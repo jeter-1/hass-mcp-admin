@@ -71,8 +71,8 @@ ZONE_KEYS = {"entity_id", "zone_id", "source", "name", "icon", "radius", "passiv
 ZONE_ABSENT = {"latitude": None, "longitude": None, "person_count": None, "person_ids": None,
                "person_ids_truncated": False, "device_tracker_count": None, "device_tracker_ids": None,
                "device_tracker_ids_truncated": False, "personal_data": []}
-TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "items", "items_truncated",
-             "invalid_fields"}
+TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "state", "state_reason", "item_counts", "items",
+             "items_truncated", "invalid_fields"}
 COUNT_KEYS = ("total", "needs_action", "completed", "no_status", "unrecognized")
 
 
@@ -97,9 +97,12 @@ def contracts_todo_kept():
     return core_reads.TODO_ITEMS_KEPT
 
 
-def entry(summary=SUMMARY_NEEDLE, status="needs_action", due=None, description=None):
-    # One returned item: the four fields, never the uid.
-    return {"summary": summary, "status": status, "due": due, "description": description}
+def entry(summary=SUMMARY_NEEDLE, status="needs_action", due=None, description=None, uid="synthetic-uid",
+          completed=None):
+    # One returned item: the four fields, and since HAMCP-679 (release 2.17.0
+    # B3) Core's uid and completed time.
+    return {"summary": summary, "status": status, "due": due, "description": description, "uid": uid,
+            "completed": completed}
 
 
 def counts(total=0, needs_action=0, completed=0, no_status=0, unrecognized=0):
@@ -529,7 +532,7 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual(list(rows), ["todo.synthetic_chores", "todo.synthetic_groceries"])
         self.assertEqual(rows["todo.synthetic_chores"], {
             "entity_id": "todo.synthetic_chores", "name": "Synthetic chores", "icon": "mdi:broom",
-            "supported_features": 7, "item_counts": counts(4, 1, 2, 1),
+            "supported_features": 7, "state": 1, "state_reason": None, "item_counts": counts(4, 1, 2, 1),
             "items": [entry(), entry(status="completed"), entry(status="completed"), entry(status=None)],
             "items_truncated": False, "invalid_fields": []})
         self.assertEqual(rows["todo.synthetic_groceries"]["item_counts"], counts(3, 2, 1))
@@ -539,18 +542,18 @@ class TodoProjectionTests(TodoBase):
             self.assertEqual(set(row), TODO_KEYS)
             self.assertEqual(tuple(row["item_counts"]), COUNT_KEYS)
             for kept in row["items"]:
-                self.assertEqual(tuple(kept), ("summary", "status", "due", "description"))
+                self.assertEqual(tuple(kept), ("summary", "status", "due", "description", "uid", "completed"))
         self.assertEqual([(source["source"], source["status"]) for source in reply["sources"]],
                          [("states", "complete"), ("todo_items", "complete")])
 
-    async def test_item_text_is_returned_but_the_uid_and_list_state_are_not(self):
+    async def test_item_text_uid_and_list_state_are_returned_but_no_other_state_text(self):
+        # HAMCP-679 (release 2.17.0 B3) supersedes "uid and list state are not
+        # returned"; another entity's state text still never is.
         rendered = json.dumps(await self.run_list())
-        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE):
+        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE, "synthetic-uid", '"state": 2'):
             with self.subTest(needle=needle):
                 self.assertIn(needle, rendered)
-        for needle in ("synthetic-uid", STATE_NEEDLE, '"state"', '"uid"'):
-            with self.subTest(needle=needle):
-                self.assertNotIn(needle, rendered)
+        self.assertNotIn(STATE_NEEDLE, rendered)
 
     async def test_items_keep_core_order_and_the_cap_counts_the_rest(self):
         kept = contracts_todo_kept()
@@ -1080,8 +1083,10 @@ class RegistrationTests(unittest.TestCase):
                  ("without coordinates", "never read out"),
                  ("latitude, longitude and person and device tracker ids returned", "personal_data"),
                  ("no coordinates", "counts only")),
-                (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
-                 ("up to 15 items", "summary, status, due date and description"),
+                # HAMCP-679 (J8, D14): v3 when the uid, completed time and
+                # list state are returned.
+                (TODO, "todo-list-read-v3", "todo-list-v1", "todo_list_read_v1",
+                 ("up to 15 items", "summary, status, due date, description, uid and completed"),
                  ("without item text", "no item summary"),
                  ("up to 15 items' summary, status, due date and description",),
                  ("no item text", "counts by status only"))):
@@ -1181,7 +1186,7 @@ class CoreRowTests(unittest.TestCase):
         self.assertEqual((result.status, result.partial), (core.COMPLETE, ()))
         self.assertEqual(dict(result.value), counts(5, 2, 1, 2))
 
-    def test_items_are_kept_in_order_without_the_uid(self):
+    def test_items_are_kept_in_order_with_the_uid(self):
         result = core_reads.project_todo_items({"items": [
             item(description=DESCRIPTION_NEEDLE, due=DUE_NEEDLE), item("completed", summary="second"),
             {"uid": "synthetic-uid"}]})
@@ -1190,7 +1195,6 @@ class CoreRowTests(unittest.TestCase):
             (entry("second", "completed"), ()),
             (entry(None, None), ())])
         self.assertEqual(result.dropped, 0)
-        self.assertNotIn("synthetic-uid", repr(result))
 
     def test_items_past_the_cap_are_counted_not_kept(self):
         kept = core_reads.TODO_ITEMS_KEPT
@@ -1212,7 +1216,7 @@ class CoreRowTests(unittest.TestCase):
         for bad in ("needs_action", None, ["x"], 7):
             with self.subTest(bad=bad):
                 result = core_reads.project_todo_items({"items": [bad]})
-                self.assertEqual(result.entries, ((entry(None, None), ()),))
+                self.assertEqual(result.entries, ((entry(None, None, uid=None), ()),))
                 self.assertEqual(result.value["unrecognized"], 1)
 
     def test_unrecognized_items_are_drift(self):
@@ -1319,9 +1323,9 @@ class ParityTests(unittest.TestCase):
         "entity_id": ("field", "entity_id"), "friendly_name": ("field", "name"), "icon": ("field", "icon"),
         "supported_features": ("field", "supported_features"), "status": ("field", "item_counts"),
         "todo_lists": ("reply", "todo_lists"), "count": ("reply", "returned"),
-        "state": ("excluded", "the open item count; item_counts holds it"),
+        "state": ("field", "state"),  # HAMCP-679: the open item count
         "items": ("field", "items"), "summary": ("field", "items"),
-        "uid": ("excluded", "HAMCP-599: the item uid is not returned"),
+        "uid": ("field", "items"),  # HAMCP-679: each item's uid
         "status_filter": ("excluded", "an argument of the item read; ha_get_todo stays (B1)"),
         "message": ("excluded", "ha-mcp's own advice text"), "warnings": ("excluded", "the envelope's warnings"),
         "success": ("excluded", "the Engineering envelope reports success and errors"),
@@ -1353,9 +1357,12 @@ class ProjectionUnitTests(unittest.TestCase):
                                                     persons=["person.b"], device_trackers=[]))
         self.assertNotEqual(fields, other)
 
-    def test_todo_projection_reads_no_state(self):
+    def test_todo_projection_withholds_a_state_that_is_not_an_open_count(self):
+        # HAMCP-679 (release 2.17.0 B3): the state is read as the open count;
+        # any other text is withheld and named, never returned.
         fields, invalid = projections.project_todo_list({"state": STATE_NEEDLE, "attributes": {"icon": "mdi:x"}})
-        self.assertEqual((fields, invalid), ({"name": None, "icon": "mdi:x", "supported_features": None}, []))
+        self.assertEqual((fields, invalid), ({"name": None, "icon": "mdi:x", "supported_features": None,
+                                              "state": None, "state_reason": None}, ["state"]))
 
     def test_attributes_that_are_not_a_mapping_are_withheld_and_named(self):
         # The guard is checked directly: the state read already turns an
@@ -1365,8 +1372,9 @@ class ProjectionUnitTests(unittest.TestCase):
                 self.assertEqual(projections.project_zone({"attributes": attributes}), (
                     {"name": None, "icon": None, "radius": None, "passive": None, "editable": None,
                      **ZONE_ABSENT}, ["attributes"], set()))
-                self.assertEqual(projections.project_todo_list({"attributes": attributes}),
-                                 ({"name": None, "icon": None, "supported_features": None}, ["attributes"]))
+                self.assertEqual(projections.project_todo_list({"state": "0", "attributes": attributes}),
+                                 ({"name": None, "icon": None, "supported_features": None, "state": 0,
+                                   "state_reason": None}, ["attributes"]))
 
 
 if __name__ == "__main__":

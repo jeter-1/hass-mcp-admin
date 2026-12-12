@@ -70,8 +70,12 @@ from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
 your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
 the items past the cap, and the trailing ones whose JSON size passes
 ``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
-(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
-``uid`` are withheld.
+(``items_truncated``, ``todo_items_truncated``). HAMCP-679 (release 2.17.0
+B3, D2 "nothing lost") supersedes the withheld ``state`` and item ``uid``:
+each kept item also returns its ``uid`` and ``completed`` time, and each list
+its ``state`` as the int open item count; Core's ``unknown`` or
+``unavailable`` is null with ``state_reason`` ``state_unknown`` or
+``state_unavailable``, any other text is withheld and named.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
 bounded subscription in ``clients/websocket.py`` (``read_system_health``,
@@ -320,7 +324,7 @@ ZONES = ListContract(
 TODO_LISTS = ListContract(
     name="list_todo_lists",
     schema="todo-list-v1",
-    profile="todo-list-read-v2",
+    profile="todo-list-read-v3",
     reads=("states", "todo_items"),
     requirements=core.requirements_for(("states", "todo_items")),
     row_key="todo_lists",
@@ -435,7 +439,7 @@ TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
 TODO_ITEMS = ListContract(
     name="get_todo_items",
     schema="todo-item-list-v1",
-    profile="todo-item-list-read-v1",
+    profile="todo-item-list-read-v2",
     reads=("todo_item_rows",),
     requirements=core.requirements_for(("todo_item_rows",)),
     row_key="items",
@@ -448,7 +452,7 @@ TODO_ITEMS = ListContract(
 CALENDAR_EVENTS = ListContract(
     name="get_calendar_events",
     schema="calendar-event-list-v1",
-    profile="calendar-event-list-read-v1",
+    profile="calendar-event-list-read-v2",
     reads=("calendar_events",),
     requirements=core.requirements_for(("calendar_events",)),
     row_key="events",

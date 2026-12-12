@@ -299,21 +299,46 @@ def project_zone(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
             sorted(invalid), {"member_list_truncated"} if persons_capped or trackers_capped else set())
 
 
-def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
-    """A ``todo.*`` state row's allowlisted attributes and sorted invalid
-    names. The state (the open item count) is never read."""
+# HAMCP-679: a to-do list's state is Core's count of its ``needs_action``
+# items as decimal text, or Core's ``unknown`` / ``unavailable``.
+_TODO_OPEN_COUNT = re.compile(r"[0-9]{1,9}\Z")
+_TODO_STATE_REASONS = {"unknown": "state_unknown", "unavailable": "state_unavailable"}
 
+
+def _todo_state(row: dict, invalid: list[str]) -> tuple[int | None, str | None]:
+    """``(state, state_reason)``: the open count as an int; ``unknown`` and
+    ``unavailable`` are null with their own reason (architect, 2026-12-11);
+    any other value is withheld and named ``state``."""
+
+    value = row.get("state")
+    if type(value) is str:
+        if _TODO_OPEN_COUNT.match(value):
+            return int(value), None
+        if value in _TODO_STATE_REASONS:
+            return None, _TODO_STATE_REASONS[value]
+    invalid.append("state")
+    return None, None
+
+
+def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
+    """A ``todo.*`` state row's allowlisted attributes, its state (the open
+    item count, HAMCP-679) with its ``state_reason``, and sorted invalid
+    names."""
+
+    invalid: list[str] = []
+    state, state_reason = _todo_state(row, invalid)
     attributes = row.get("attributes")
     if attributes is INVALID or type(attributes) is not dict:
-        return {"name": None, "icon": None, "supported_features": None}, ["attributes"]
-    invalid: list[str] = []
+        return ({"name": None, "icon": None, "supported_features": None, "state": state,
+                 "state_reason": state_reason}, sorted({*invalid, "attributes"}))
     name = _optional_str(attributes, "friendly_name", "name", invalid)
     icon = _optional_str(attributes, "icon", "icon", invalid)
     features = attributes.get("supported_features")
     if features is not None and type(features) is not int:
         invalid.append("supported_features")
         features = None
-    return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)
+    return ({"name": name, "icon": icon, "supported_features": features, "state": state,
+             "state_reason": state_reason}, sorted(invalid))
 
 
 def _optional_bool(row: dict, key: str, invalid: list[str]) -> bool | None:
@@ -549,7 +574,7 @@ def todo_item_identity(position: int, item: Any) -> str:
     then the first 8 hex characters of a SHA-256 of its ``uid`` (its
     summary when it has none), so Core's order is kept and an item added,
     removed or replaced changes the set the cursor binds. The ``uid`` is
-    never returned."""
+    also returned as its own field (HAMCP-679)."""
 
     basis = ""
     if item is not INVALID:
@@ -561,21 +586,25 @@ def todo_item_identity(position: int, item: Any) -> str:
 
 def project_todo_item(item: Any) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: one item's ``summary``, ``status``, ``due`` and
-    ``description``; a field of the wrong kind is withheld and named, and a
-    status Core does not define is withheld with ``unrecognized_item_status``."""
+    ``description``, and (HAMCP-679) Core's ``uid`` and ``completed`` time;
+    a field of the wrong kind is withheld and named, and a status Core does
+    not define is withheld with ``unrecognized_item_status``."""
 
     if item is INVALID:
-        return {"summary": None, "status": None, "due": None, "description": None}, ["item"], set()
+        return ({"summary": None, "status": None, "due": None, "description": None, "uid": None,
+                 "completed": None}, ["item"], set())
     invalid: list[str] = []
     own: set[str] = set()
-    fields = {key: _optional_str(item, key, key, invalid) for key in ("summary", "due", "description")}
+    fields = {key: _optional_str(item, key, key, invalid)
+              for key in ("summary", "due", "description", "uid", "completed")}
     status = item.get("status")
     if status is not None and not (type(status) is str and status in c.core.TODO_STATUSES):
         own.add("unrecognized_item_status")
         status = None
     fields["status"] = status
     return {"summary": fields["summary"], "status": fields["status"], "due": fields["due"],
-            "description": fields["description"]}, sorted(invalid), own
+            "description": fields["description"], "uid": fields["uid"],
+            "completed": fields["completed"]}, sorted(invalid), own
 
 
 def calendar_event_identity(position: int, event: Any) -> str:
@@ -583,7 +612,7 @@ def calendar_event_identity(position: int, event: Any) -> str:
     then the first 8 hex characters of a SHA-256 of its ``uid`` (its summary
     and start when it has none), so Core's order is kept and an event added,
     removed or replaced changes the set the cursor binds. The ``uid`` is
-    never returned."""
+    also returned as its own field (HAMCP-678)."""
 
     basis = ""
     if event is not INVALID:
@@ -611,17 +640,22 @@ def _calendar_time(event: dict, key: str, invalid: list[str]) -> tuple[str | Non
 def project_calendar_event(event: Any) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: one event's ``summary``, ``start``, ``end``, ``all_day``,
     ``description``, ``location`` and whether it ``recurring`` (a recurrence
-    rule or a recurrence id is set). The ``uid``, ``recurrence_id`` and rule
-    text are not returned. A field of the wrong kind is withheld and named."""
+    rule or a recurrence id is set). HAMCP-678: also Core's ``uid``,
+    ``rrule``, ``recurrence_id`` and ``status`` as Core sent them (``status``
+    is not filtered to Core's current values). A field of the wrong kind is
+    withheld and named."""
 
     if event is INVALID:
         return {"summary": None, "start": None, "end": None, "all_day": None, "description": None,
-                "location": None, "recurring": None}, ["event"], set()
+                "location": None, "recurring": None, "uid": None, "rrule": None, "recurrence_id": None,
+                "status": None}, ["event"], set()
     invalid: list[str] = []
     start, all_day = _calendar_time(event, "start", invalid)
     end, _ = _calendar_time(event, "end", invalid)
-    fields = {key: _optional_str(event, key, key, invalid) for key in ("summary", "description", "location")}
+    fields = {key: _optional_str(event, key, key, invalid)
+              for key in ("summary", "description", "location", "uid", "rrule", "recurrence_id", "status")}
     recurring = bool(event.get("rrule")) or bool(event.get("recurrence_id"))
     return {"summary": fields["summary"], "start": start, "end": end, "all_day": all_day,
             "description": fields["description"], "location": fields["location"],
-            "recurring": recurring}, sorted(set(invalid)), set()
+            "recurring": recurring, "uid": fields["uid"], "rrule": fields["rrule"],
+            "recurrence_id": fields["recurrence_id"], "status": fields["status"]}, sorted(set(invalid)), set()
