@@ -33,6 +33,8 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from ..clients.paths import rest_path
+from ..clients.rest import ExpectedHttpStatus
+from ..clients.single_read import SINGLE_READ
 from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import (
     AuthorizationError,
@@ -51,6 +53,15 @@ _CALENDAR_EVENT_KEYS = frozenset({
     "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
 # The closed keys of a stored scene configuration (Core's scene platform schema).
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
+# HAMCP-711: the top-level keys of Core 2026.12.2's diagnostics download
+# (``diagnostics/__init__.py`` ``_async_get_json_file_response``); ``issues``
+# is present when the integration has repair issues.
+_DIAGNOSTICS_KEYS = frozenset({
+    "home_assistant", "custom_components", "integration_manifest", "setup_times", "data", "issues"})
+# The statuses a diagnostics download classifies instead of raising: 401 and
+# 403 are a non-admin token (``http.require_admin``), 404 is no diagnostics
+# for that entry or device.
+_DIAGNOSTICS_REFUSALS = frozenset({401, 403, 404})
 
 
 # Core 2026.12.0 ``zwave_js`` ``node_status``: the reply keys, the two ha-mcp
@@ -135,6 +146,14 @@ def rest_route(name: str, *values: str):
     if name == "scene_config" and len(values) == 1:
         # HAMCP-645: one scene's stored configuration, read only (GET).
         return rest_path("/config/scene/config/{}", c.scene_config_argument(values[0]))
+    if name == "config_entry_diagnostics" and len(values) == 1:
+        # HAMCP-711: one config entry's diagnostics download, read only (GET).
+        entry_id, _ = c.diagnostics_arguments(values[0])
+        return rest_path("/diagnostics/config_entry/{}", entry_id)
+    if name == "device_diagnostics" and len(values) == 2 and values[1] is not None:
+        # HAMCP-711: one device's diagnostics download under its entry (GET).
+        entry_id, device_id = c.diagnostics_arguments(*values)
+        return rest_path("/diagnostics/config_entry/{}/device/{}", entry_id, device_id)
     raise c.CoreReadError("invalid_arguments")
 
 
@@ -707,6 +726,17 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     if INVALID in (value["name"], value["icon"], value["metadata"]):
         partial.add("field_drift")
     return _finished(name, value, partial, dropped)
+
+
+def project_diagnostics(name: str, raw: Any) -> ReadResult:
+    """HAMCP-711: one diagnostics download, kept whole for the caller's
+    sanitizer and pager. Not a mapping, or no ``data``, is an
+    ``invalid_response``; a top-level key outside Core's payload is drift."""
+
+    if type(raw) is not dict or "data" not in raw:
+        return _unavailable(name, "invalid_response")
+    partial = set() if set(raw) <= _DIAGNOSTICS_KEYS else {"field_drift"}
+    return _finished(name, raw, partial)
 
 
 def project_calendar_events(raw: Any) -> ReadResult:
@@ -1399,6 +1429,37 @@ class CoreReadSession:
         route = rest_route(name, config_id)
         raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
         return self._record(_unavailable(name, reason) if reason else project_scene_config(raw, config_id))
+
+    async def diagnostics(self, entry_id, device_id=None) -> ReadResult:
+        """HAMCP-711: one Core diagnostics download, one GET of the config
+        entry route, or of its device route when ``device_id`` is given.
+
+        The arguments are checked before anything is sent. The read is one
+        attempt with no redirect and a body bound of
+        ``single_read.MAX_READ_BYTES``; a larger body fails like an
+        unreachable Core (``home_assistant_unavailable``). A non-admin token
+        (401 or 403) is ``permission_failure``; a 404 is
+        ``diagnostics_not_available``. The production callers are the
+        ``include_diagnostics`` opt-ins, once per call, never by default."""
+
+        name = "config_entry_diagnostics" if device_id is None else "device_diagnostics"
+        self._declared(name, "diagnostics")
+        route = rest_route(name, entry_id) if device_id is None else rest_route(name, entry_id, device_id)
+
+        async def call():
+            token = SINGLE_READ.set(True)
+            try:
+                return await self.rest_client.request("GET", route, expected_statuses=_DIAGNOSTICS_REFUSALS)
+            finally:
+                SINGLE_READ.reset(token)
+
+        raw, reason = await self._dispatch(call)
+        if reason:
+            return self._record(_unavailable(name, reason))
+        if isinstance(raw, ExpectedHttpStatus):
+            return self._record(_unavailable(
+                name, "diagnostics_not_available" if raw.status == 404 else "permission_failure"))
+        return self._record(project_diagnostics(name, raw))
 
     async def zha_device_rows(self) -> ReadResult:
         """HAMCP-601: every ZHA device's ``lqi`` and ``rssi``, from

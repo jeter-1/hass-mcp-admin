@@ -167,7 +167,10 @@ class _CoreNetwork:
             def get(self, url, **_kwargs):
                 url = str(url)  # HAMCP-200: the transport passes a verified yarl URL.
                 if url.endswith("/config"):
-                    return Response(json.dumps({"version": network.version}).encode())
+                    # HAMCP-711: a loaded diagnostics component, so only the
+                    # device evidence decides what these regressions withhold.
+                    return Response(json.dumps({"version": network.version,
+                                                "components": ["diagnostics"]}).encode())
                 if url.endswith(("/states", "/services")):
                     return core_tests._RawJsonResponse(b"[]")
                 raise AssertionError("unexpected synthetic REST probe")

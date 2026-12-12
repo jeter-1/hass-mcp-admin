@@ -641,8 +641,9 @@ class CoreLaneAuthorityTests(unittest.IsolatedAsyncioTestCase):
         def transport(configured, *, release_registry):
             class Source:
                 async def capture_core_snapshot(self):
+                    # HAMCP-711: with Core's diagnostics component loaded.
                     evidence = capability_evidence_for_probes(**probe_inputs(
-                        release_registry.probe_profile_for(version), data, version))
+                        release_registry.probe_profile_for(version), data, version, diagnostics=True))
                     return {"identity": CORE_IDENTITY, "connected": True, "authenticated": True,
                             "session_id": "synthetic-lane", "rest_config": {"version": version},
                             "websocket_auth_ok": {"type": "auth_ok", "ha_version": version},

@@ -1482,6 +1482,47 @@ CORE_STORAGE_HELPER_CONFIGURATION_PROFILES = (
                      "session_fingerprint", "generation"),
     ),
 )
+# HAMCP-711 (B11, Josh J4): the opt-in diagnostics download of one config
+# entry, or of one device under it (``list_config_entries`` with
+# ``include_diagnostics``).  Admitted by verified capability checks (ADR-025):
+# the REST /api/config version matches and its ``components`` include
+# ``diagnostics``; never by an exact Core version pin.  Core 2026.12.2 serves
+# the download on REST only (``diagnostics/__init__.py`` ``DownloadDiagnosticsView``)
+# and only to an administrator (``@http.require_admin``): a refused token is
+# the classified reason ``admin_required``, never a retry.  Each integration
+# redacts its own payload, so Engineering sanitizes the whole payload before
+# any of it is returned.
+CORE_INTEGRATION_DIAGNOSTICS_PROFILES = (
+    _contract(
+        "core.integration_diagnostics_read",
+        CoreCapabilityClass.INTEGRATION_INSPECTION_METADATA_READ,
+        "compiled-core-integration-diagnostics-read-v1",
+        ("rest_config_version_match", "rest_config_components_include_diagnostics"),
+        provider_boundary="direct_ha_api",
+        response_contract={
+            "routes": [
+                "GET /api/diagnostics/config_entry/{entry_id}",
+                "GET /api/diagnostics/config_entry/{entry_id}/device/{device_id}",
+            ],
+            "arguments": {"entry_id": "config_entry_id_pattern", "device_id": "32_lowercase_hex"},
+            "result": {
+                "keys": ["home_assistant", "custom_components", "integration_manifest", "setup_times",
+                         "data", "issues"],
+                "required": ["data"],
+                "unexpected_top_level_key": "field_drift",
+            },
+            "admin_only": True,
+            "refusals": {
+                "unauthorized": "admin_required",
+                "forbidden": "admin_required",
+                "not_found": "diagnostics_not_available",
+            },
+            "body_bound": "single_read_max_read_bytes",
+            "sanitization": "whole_payload_shared_sanitizer_before_window",
+            "dispatch": "at_most_once_per_call_read_only",
+        },
+    ),
+)
 CORE_RUNTIME_CAPABILITY_PROFILES = (
     CORE_CAPABILITY_PROFILES + CORE_TYPED_OPERATION_PROFILES + CORE_INTEGRATION_INSPECTION_PROFILES
     + CORE_AUTOMATION_BASELINE_PROFILES + CORE_ENTITY_METADATA_PROFILES
@@ -1495,6 +1536,7 @@ CORE_RUNTIME_CAPABILITY_PROFILES = (
     + CORE_CREATED_OBJECT_PROFILES
     + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
     + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
+    + CORE_INTEGRATION_DIAGNOSTICS_PROFILES
 )
 
 
@@ -1565,6 +1607,7 @@ __all__ = [
     "CORE_CREATED_OBJECT_PROFILES",
     "CORE_THREAD_MATTER_TOPOLOGY_PROFILES",
     "CORE_STORAGE_HELPER_CONFIGURATION_PROFILES",
+    "CORE_INTEGRATION_DIAGNOSTICS_PROFILES",
     "CORE_RUNTIME_CAPABILITY_PROFILES",
     "SUPPORTED_CORE_RELEASES",
     "compiled_exact_authority",

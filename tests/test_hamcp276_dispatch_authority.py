@@ -93,6 +93,7 @@ NOT_F3 = {
     "core.marketplace_read": "read",  # HAMCP-290: direct typed read, never an F3 plan
     "core.security_metadata_read": "read",  # HAMCP-134: direct read, never an F3 plan
     "core.thread_matter_topology_read": "read",  # HAMCP-231: direct typed read, never an F3 plan
+    "core.integration_diagnostics_read": "read",  # HAMCP-711: opt-in read, never an F3 plan
     "core.template_semantics": "planning",
     "core.configuration_validation": "planning",
     "core.dependency_helper_planning": "planning",
@@ -215,7 +216,24 @@ from support.core_signed_reference_required import signed_reference_required  # 
 class SignedCore(unittest.IsolatedAsyncioTestCase):
     """The real ``CoreRuntime`` behind a TEST-signed registry (not seq 15)."""
 
-    asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
+    async def asyncSetUp(self):
+        await october.OctoberSignedSelectionTests.asyncSetUp(self)
+        # HAMCP-711: every compiled profile is signed here, so Core's
+        # diagnostics component is loaded too and the integration
+        # diagnostics read has its capability evidence.
+        outer = self
+
+        class Source:
+            async def capture_core_snapshot(self):
+                version = '2026.10.0'
+                evidence = october.capability_evidence_for_probes(**october.probe_inputs(
+                    outer.registry.probe_profile_for(version), diagnostics=True))
+                return {'identity': october.CORE_IDENTITY, 'connected': True, 'authenticated': True,
+                        'session_id': 'synthetic-october-core', 'rest_config': {'version': version},
+                        'websocket_auth_ok': {'type': 'auth_ok', 'ha_version': version},
+                        'websocket_get_config': {'version': version}, 'capability_evidence': evidence}
+
+        self.core.configure(object(), source=Source(), release_registry=self.registry)
 
     async def asyncTearDown(self):
         from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
@@ -707,7 +725,9 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
                     # HAMCP-297: the direct typed device-configuration tool.
                     "core.device_configuration_entity_operation",
                     # HAMCP-231: and the dormant Thread/Matter topology read.
-                    "core.thread_matter_topology_read"}
+                    "core.thread_matter_topology_read",
+                    # HAMCP-711: and the integration diagnostics read.
+                    "core.integration_diagnostics_read"}
         self.assertLessEqual(never_f3, F3_ENTRY_ADMISSION_PROFILES)
         # HAMCP-329/298: gate F3 entries, but no signed entry binds them yet.
         dormant = {"core.scene_create_delete_operation",

@@ -157,12 +157,15 @@ class Filter:
 
     ``boolean`` (HAMCP-645): the argument must be a JSON boolean, kept in
     the request as ``"true"`` or ``"false"``; ``pattern`` is not used.
+    ``bounds`` (HAMCP-711): the argument must be a JSON integer in the closed
+    range, kept in the request as its decimal text; ``pattern`` is not used.
     """
 
     name: str
     pattern: re.Pattern
     required: bool
     boolean: bool = False
+    bounds: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +358,12 @@ BOOLEAN = re.compile(r"(?:true|false)\Z")
 # unavailable, and a registered entity with no state that is not disabled.
 DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
 
+# HAMCP-711: a JSON Pointer (RFC 6901) into a sanitized diagnostics payload,
+# at most 1024 characters and 32 segments; "" is the whole payload.
+DIAGNOSTICS_PATH = re.compile(r"(?=.{0,1024}\Z)(?:/(?:[^/~\x00-\x1f\x7f]|~[01])*){0,32}\Z")
+MAX_DIAGNOSTICS_OFFSET = 1_000_000
+UNUSED = re.compile(r"(?!)")  # the pattern of a boolean or integer filter
+
 CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
     schema="config-entry-list-v1",
@@ -367,9 +376,16 @@ CONFIG_ENTRIES = ListContract(
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
         "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
         "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
+        "diagnostics_unavailable",  # HAMCP-711: the opted-in diagnostics block is unavailable; it names why
+        "diagnostics_partial",      # HAMCP-711: the opted-in diagnostics block is partial; it names why
     },
     filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
-             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True),
+             # HAMCP-711: requires entry_id; the path, offset and limit require include_diagnostics.
+             Filter("include_diagnostics", BOOLEAN, False, boolean=True),
+             Filter("diagnostics_path", DIAGNOSTICS_PATH, False),
+             Filter("diagnostics_offset", UNUSED, False, bounds=(0, MAX_DIAGNOSTICS_OFFSET)),
+             Filter("diagnostics_limit", UNUSED, False, bounds=(1, MAX_DIAGNOSTICS_OFFSET))),
 )
 REPAIRS = ListContract(
     name="list_repairs",
@@ -597,6 +613,10 @@ def validate_list_arguments(arguments: Any, contract: ListContract) -> ListReque
             if type(value) is not bool:
                 raise refusal("invalid_arguments")
             value = "true" if value else "false"
+        elif rule.bounds is not None:
+            if type(value) is not int or not rule.bounds[0] <= value <= rule.bounds[1]:
+                raise refusal("invalid_arguments")
+            value = str(value)
         elif type(value) is not str or rule.pattern.fullmatch(value) is None:
             raise refusal("invalid_arguments")
         filters.append((rule.name, value))

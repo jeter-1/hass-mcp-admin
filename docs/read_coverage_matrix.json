@@ -3784,11 +3784,11 @@
    "read_paths": [
     {
      "tool": "list_devices",
-     "provider": "direct_ha_api (config/device_registry/list WebSocket; detail_level=\"full\" and a device_id or entity_id lookup also read config/entity_registry/list)",
+     "provider": "direct_ha_api (config/device_registry/list WebSocket; detail_level=\"full\" and a device_id or entity_id lookup also read config/entity_registry/list; an opted-in lookup with include_diagnostics also reads REST /api/diagnostics/config_entry/{entry}/device/{device} through CoreReadSession)",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_device_registry_read",
-     "admission": "transitional_direct exception; signed:core.direct_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); detail_level=\"full\" or a lookup also requires core.non_device_registry_read (static_tool_requirements, HAMCP-592); an exact lookup with include_matter_diagnostics=true also requires core.basic_websocket_read (static_tool_requirements, HAMCP-673)",
+     "admission": "transitional_direct exception; signed:core.direct_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); detail_level=\"full\" or a lookup also requires core.non_device_registry_read (static_tool_requirements, HAMCP-592); an exact lookup with include_matter_diagnostics=true also requires core.basic_websocket_read (static_tool_requirements, HAMCP-673); an exact lookup with include_diagnostics=true also requires core.integration_diagnostics_read (static_tool_requirements, HAMCP-711, D21)",
      "completeness": "partial",
-     "detail": "Summary projection id, name(name_by_user or name), manufacturer, model, area_id, disabled_by, plus (HAMCP-592 A8) sw_version, via_device_id, integration_type and integration_sources (ha-mcp 9.2.0 classification) and effective_area_id; substring filter, area_id (effective area), integration and manufacturer filters with total_devices and filter echoes; limit default 100 caller supplied. detail_level=\"full\" adds name_by_user, default_name, hw_version, serial_number, labels, config_entries, connections and identifiers through the reviewed HAMCP-319 pair allowlist (registry_pairs_withheld counts the rest), and the device's entities. An exact device_id or entity_id lookup serves one full row with errors, queried_by and queried_entity_id. With include_matter_diagnostics=true (HAMCP-673, D32; exact lookup only, refused otherwise) the reply adds matter_diagnostics (status complete, partial, unavailable with reason, or not_applicable) from one matter/node_diagnostics WebSocket read through CoreReadSession, and the static requirements add core.basic_websocket_read only then. Omits parent_device_id. Not in CAPABILITY_PROVIDER_MATRIX. Core 2026.8 composite-device shape handling is in the readmission profile (child reduced shape, parent integrity, effective area, MAX_DEVICE_RECORDS=4096). Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
+     "detail": "Summary projection id, name(name_by_user or name), manufacturer, model, area_id, disabled_by, plus (HAMCP-592 A8) sw_version, via_device_id, integration_type and integration_sources (ha-mcp 9.2.0 classification) and effective_area_id; substring filter, area_id (effective area), integration and manufacturer filters with total_devices and filter echoes; limit default 100 caller supplied. detail_level=\"full\" adds name_by_user, default_name, hw_version, serial_number, labels, config_entries, connections and identifiers through the reviewed HAMCP-319 pair allowlist (registry_pairs_withheld counts the rest), and the device's entities. An exact device_id or entity_id lookup serves one full row with errors, queried_by and queried_entity_id. With include_matter_diagnostics=true (HAMCP-673, D32; exact lookup only, refused otherwise) the reply adds matter_diagnostics (status complete, partial, unavailable with reason, or not_applicable) from one matter/node_diagnostics WebSocket read through CoreReadSession, and the static requirements add core.basic_websocket_read only then. With include_diagnostics=true (HAMCP-711, D21; exact lookup only, refused with a query, filters or cursor; diagnostics_path, diagnostics_offset and diagnostics_limit are refused without it) the reply adds diagnostics: the device's Core diagnostics download (/api/diagnostics/config_entry/{entry}/device/{device}, REST GET, admin token only) from its only config entry or else its primary one (otherwise not_applicable no_config_entry, config_entry_ambiguous or device_not_found, with nothing read), read once through native_reads.diagnostics.read_block, sanitized whole and paged like list_config_entries' diagnostics; a non-admin token gives status unavailable, reason admin_required. The page is sized first and the block gets the room left. The static requirements add core.integration_diagnostics_read only then. Omits parent_device_id. Not in CAPABILITY_PROVIDER_MATRIX. Core 2026.8 composite-device shape handling is in the readmission profile (child reduced shape, parent integrity, effective area, MAX_DEVICE_RECORDS=4096). Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3813,6 +3813,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "elif tool_name == \"list_devices\" and _device_entities_read(arguments):"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "async def _device_diagnostics"
       }
      ]
     },
@@ -4123,7 +4127,7 @@
    "name": "Config entries and integrations",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list.",
+   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list. HAMCP-711: include_diagnostics adds one entry's diagnostics download (admin token only), sanitized whole and paged by JSON Pointer path, offset and limit.",
    "read_paths": [
     {
      "tool": "get_integration_inspection",
@@ -4281,9 +4285,9 @@
      "tool": "list_config_entries",
      "provider": "direct_ha_api",
      "purpose_binding": "config_entry_list_read_v1",
-     "admission": "native; core.basic_websocket_read compiled-active",
+     "admission": "native; core.basic_websocket_read compiled-active; include_diagnostics=true (requires entry_id) also requires core.integration_diagnostics_read (static_tool_requirements, HAMCP-711), a runtime-only profile admitted by verified capability checks (the diagnostics component in /api/config)",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it. HAMCP-711 (ha-mcp diagnostics data_path and limit): include_diagnostics=true (requires entry_id) adds a diagnostics block from one REST GET /api/diagnostics/config_entry/{entry_id} through CoreReadSession (Core serves the payload on REST only, to an admin token only: require_admin). Each integration redacts its own payload, so the whole payload is sanitized with the shared sanitizer before any of it is shown, and the block reports the sanitizer's and Core's redaction counts and the sanitized payload's sha256. diagnostics_path (a JSON Pointer), diagnostics_offset and diagnostics_limit select one window; a list or mapping pages by next_offset, and an entry too large for any reply is named in omitted, never cut. A non-admin token, a missing integration platform or an unknown path leaves the block unavailable with a closed reason (diagnostics_unavailable on the page); the entry is served either way. Read only; no diagnostics write exists.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4296,6 +4300,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
        "anchor": "async def list_config_entries("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/diagnostics.py",
+       "anchor": "async def read_block("
       }
      ]
     },
@@ -7409,6 +7417,14 @@
     "helpers_storage_other"
    ],
    "note": "Runtime-only: needs signed Core registry admission for the observed Core release; signed in registry sequence 20 for Core 2026.11.3 only (HAMCP-549). HAMCP-346 settings updates of counter, input_button, input_datetime, input_select, input_text and timer, planned through create_configuration_plan."
+  },
+  "core.integration_diagnostics_read": {
+   "probe_profile": false,
+   "used_by": [
+    "config_entries_and_integrations",
+    "device_registry"
+   ],
+   "note": "Runtime-only, admitted by verified capability checks (ADR-025) when /api/config lists the diagnostics component; no signed registry sequence names it. HAMCP-711: the opt-in diagnostics download of list_config_entries (include_diagnostics with entry_id) and, per D21, of list_devices (include_diagnostics on an exact device_id or entity_id lookup), REST only, admin token only."
   }
  },
  "reader_purpose_index": {
@@ -7697,7 +7713,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "5c88a59db5074800f381156bbfd7b99b399ad4bf8d89954f9bc55415a3c1ad00",
+   "fingerprint": "d174e963426d39881898563bd7d876901b21ada95256e3c4feeb37b7d2be654c",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7722,6 +7738,7 @@
     "core.f3_mutation_verification": "c0af858580eb1ff2",
     "core.governance_observability": "af35433b7fdd503c",
     "core.governed_configuration_operation": "ce61382eb15c3e6f",
+    "core.integration_diagnostics_read": "ced4bb2156b4d733",
     "core.integration_inspection_metadata_read": "4847ae7887b44924",
     "core.label_registry_operation": "4d952e41a4f2afef",
     "core.marketplace_read": "bfbfc7cde0921b34",

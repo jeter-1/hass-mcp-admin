@@ -70,12 +70,18 @@ def projection():
     ]}
 
 
-def probe_inputs(profile, records=None, version='2026.10.0'):
+def probe_inputs(profile, records=None, version='2026.10.0', *, diagnostics=False):
+    """HAMCP-711: ``diagnostics`` adds Core's loaded diagnostics component to
+    /api/config, so the runtime-only integration diagnostics read gets its
+    capability evidence; opt-in, like HAMCP-641's ``dashboard_save``."""
     data = fixture() if records is None else records
+    rest_config = {'version': version}
+    if diagnostics:
+        rest_config['components'] = ['diagnostics']
     return dict(version=version, probe_profile=profile,
         include_typed_operations=True, include_integration_inspection=True,
         include_automation_baseline=True, include_entity_metadata=True,
-        rest_config={'version':version}, websocket_config={'version':version},
+        rest_config=rest_config, websocket_config={'version':version},
         states=[{'entity_id':'sensor.synthetic','state':'ready','attributes':{}}],
         services=[{'domain':'input_boolean','services':{}}],
         configuration_validation={'result':'valid','errors':None,'warnings':None},
@@ -115,8 +121,12 @@ class OctoberDeviceShapeTests(unittest.TestCase):
         self.assertTrue(DEVICE_CAPABILITIES.isdisjoint(ids))
 
     def test_october_profile_restores_all_required_probe_evidence(self):
-        ids = {e['capability_id'] for e in capability_evidence_for_probes(**probe_inputs(OCTOBER))}
+        ids = {e['capability_id'] for e in capability_evidence_for_probes(**probe_inputs(OCTOBER, diagnostics=True))}
         self.assertEqual(ids, {p.capability_id for p in CORE_RUNTIME_CAPABILITY_PROFILES})
+        # HAMCP-711: without Core's diagnostics component, only that read lacks evidence.
+        ids = {e['capability_id'] for e in capability_evidence_for_probes(**probe_inputs(OCTOBER))}
+        self.assertEqual({p.capability_id for p in CORE_RUNTIME_CAPABILITY_PROFILES} - ids,
+                         {'core.integration_diagnostics_read'})
 
     def test_september_records_still_pass_default_but_not_october(self):
         old = json.loads((ROOT/'tests/fixtures/ha_core_2026_9_device_registry.json').read_text())

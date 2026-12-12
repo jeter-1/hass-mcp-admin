@@ -336,6 +336,17 @@ def capability_evidence_for_probes(
                 and _bounded_mapping(websocket_results.get("dashboard")),
                 semantic=True,
             )
+            # HAMCP-711: the diagnostics download needs Core's diagnostics
+            # component loaded (it serves /api/diagnostics), seen in the same
+            # bounded /api/config the version is read from; admitted by these
+            # checks and never by a version pin.
+            add(
+                "core.integration_diagnostics_read",
+                rest_ok
+                and isinstance(rest_config.get("components"), list)
+                and "diagnostics" in rest_config["components"],
+                semantic=True,
+            )
     return evidence
 
 
