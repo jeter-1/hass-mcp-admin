@@ -17,7 +17,9 @@ source) are request-wide.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 from typing import Any, Callable, Iterable
 
@@ -25,15 +27,16 @@ from .. import paging
 from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
-from ..search import core_contracts as core
-from ..search.core_reads import INVALID
+from ..search import config_files, core_contracts as core
+from ..search.core_reads import INVALID, iso
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
+from .options_reader import WITHHELD, OptionsRead
 from .projections import (
     calendar_event_identity, project_calendar_event,
     project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
-    project_todo_item, project_todo_list, project_zone, todo_item_identity,
+    project_todo_item, project_todo_list, project_yaml_helpers, project_zone, todo_item_identity,
 )
 
 
@@ -523,59 +526,308 @@ def _registry_name(row: dict, stored_name: str | None, invalid: set[str]) -> str
     return stored_name
 
 
-async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of one storage helper type, or a closed ``contracts.refusal``.
+_YAML_SOURCE = "configuration_files"
+_OPTIONS_SOURCE = "stored_options"
 
-    The session declares only the type's collection and the entity
-    registry; the collection is read first, and an unreadable one refuses
-    before the registry is read.
+
+def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
+    """The YAML helpers of each read domain and their reasons, recorded in
+    ``session.sources`` as the ``configuration_files`` source."""
+
+    items: dict[str, list] = {}
+    reasons: set[str] = set()
+    failed = []
+    for helper_type, result in results:
+        if type(result) is not config_files.YamlPathResult:
+            found, own = [], {"configuration_files_unavailable"}
+        else:
+            found, own = project_yaml_helpers(helper_type, result)
+        if "configuration_files_unavailable" in own:
+            failed.append(result.cause if type(result) is config_files.YamlPathResult
+                          and type(result.cause) is str else "read_failed")
+        items[helper_type] = found
+        reasons |= own
+    status = (core.UNAVAILABLE if results and len(failed) == len(results)
+              else core.PARTIAL if reasons else core.COMPLETE)
+    session.sources.append({
+        "source": _YAML_SOURCE, "status": status, "reason": failed[0] if failed else None,
+        "partial": sorted(reasons), "observed": sum(len(found) for found in items.values()),
+        "observed_at": iso(session.clock()),
+    })
+    return items, reasons
+
+
+async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple) -> list[tuple[str, Any]]:
+    """``(type, result)`` for each YAML domain, read in one worker thread
+    (the reader is blocking); a domain whose read raised has no result."""
+
+    def read_all() -> list[tuple[str, Any]]:
+        results = []
+        for helper_type in helper_types:
+            try:
+                results.append((helper_type, yaml_reader(yaml_path=helper_type, known_secrets=known_secrets)))
+            except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+                results.append((helper_type, None))
+        return results
+
+    try:
+        return await asyncio.to_thread(read_all)
+    except Exception:  # noqa: BLE001 - fail closed
+        return [(helper_type, None) for helper_type in helper_types]
+
+
+async def _read_entry_options(options_reader, session) -> OptionsRead | None:
+    """The stored config-entry options (D29), recorded in ``session.sources``
+    as ``stored_options`` (``observed_at`` is the file's modification time);
+    ``None`` when the read failed."""
+
+    try:
+        result = await asyncio.to_thread(options_reader)
+    except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+        result = None
+    read = type(result) is OptionsRead and result.status == "read"
+    observed_at = iso(session.clock())
+    if read:
+        try:
+            observed_at = iso(datetime.fromtimestamp(result.mtime, timezone.utc))
+        except (TypeError, ValueError, OverflowError, OSError):
+            read = False
+    cause = result.cause if type(result) is OptionsRead and type(result.cause) is str else "storage_unreadable"
+    session.sources.append({
+        "source": _OPTIONS_SOURCE, "status": core.COMPLETE if read else core.UNAVAILABLE,
+        "reason": None if read else cause, "partial": [],
+        "observed": len(result.entries) if read else 0, "observed_at": observed_at,
+    })
+    return result if read else None
+
+
+def _shown_options(tree: Any) -> Any:
+    # A withheld or cut node stays as null, so the shape is visible.
+    if tree is WITHHELD:
+        return None
+    if type(tree) is dict:
+        return {key: _shown_options(value) for key, value in tree.items()}
+    if type(tree) is list:
+        return [_shown_options(value) for value in tree]
+    return tree
+
+
+def _options_fields(entry_id: str | None, options: OptionsRead | None, own: set[str]) -> dict:
+    """``include_options`` fields of one row: a flow helper's stored options
+    (D29), or ``not_applicable`` on another source's row."""
+
+    if entry_id is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_applicable"}
+    if options is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_read"}
+    stored_entry = options.entries.get(entry_id)
+    if stored_entry is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_stored"}
+    if stored_entry.redacted:
+        own.add("redacted_by_policy")
+    if stored_entry.truncated or stored_entry.omitted:
+        own.add("truncated_text")
+    return {"options": None if stored_entry.omitted else _shown_options(stored_entry.options),
+            "options_redacted": stored_entry.redacted, "options_truncated": stored_entry.truncated,
+            "options_status": "omitted" if stored_entry.omitted else "read"}
+
+
+@dataclass(frozen=True, slots=True)
+class _Helper:
+    source: str  # storage, yaml or config_entry
+    helper_type: str
+    helper_id: str
+    name: str | None
+    name_state: str  # ok, withheld or invalid
+
+
+def _flow_index(registry) -> tuple[dict[str, list[str]], bool]:
+    """Registry entity ids by ``config_entry_id``, and whether any row's
+    ``config_entry_id`` is not text or null (every flow helper is then
+    uncertain)."""
+
+    by_entry: dict[str, list[str]] = {}
+    uncertain = False
+    for entity_id, row in registry.value.items():
+        entry_id = row.get("config_entry_id")
+        if entry_id is None:
+            continue
+        if type(entry_id) is not str:
+            uncertain = True
+            continue
+        by_entry.setdefault(entry_id, []).append(entity_id)
+    return by_entry, uncertain
+
+
+async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int,
+                       yaml_reader: Callable[..., Any], options_reader: Callable[[], Any] | None) -> dict:
+    """One page of one helper type, of ``all``, or a closed ``contracts.refusal``.
+
+    The session declares only ``contracts.helper_reads(helper_type)``. A
+    single type's list is read first, and an unreadable one refuses before
+    the registry is read; under ``all`` an unreadable list is the partial
+    reason ``helper_source_unavailable`` and only every list unreadable
+    refuses. A storage type's YAML helpers come from ``yaml_reader``
+    (``search.config_files.read_yaml_path``) per domain; a flow helper's
+    stored options from ``options_reader`` (D29) only with
+    ``include_options``.
     """
 
     contract = c.HELPERS
     helper_type = request.get("helper_type")
+    include_options = request.get("include_options") == "true"
     fingerprint = codec.fingerprint(dict(request.filters))
     position = paging.open_cursor(codec, request.cursor, fingerprint)
-    collection, registry_read = c.helper_reads(helper_type)
+    every = helper_type == c.ALL_HELPERS
+    reads = c.helper_reads(helper_type)
+    lists, registry_read = reads[:-1], reads[-1]
+    reasons: set[str] = set()
+    helpers: list[_Helper] = []
+    entries: dict[str, Any] = {}
     try:
-        session = session_factory((collection, registry_read))
-        stored = await session.inventory(collection)
-    except core.CoreReadError:
-        raise c.refusal("authority_unavailable") from None
-    if stored.status == core.UNAVAILABLE:
-        raise c.refusal("sources_unavailable")
-    try:
+        session = session_factory(reads)
+        available = 0
+        for name in lists:
+            result = await (session.person_rows() if name == "persons" else session.inventory(name))
+            if result.status == core.UNAVAILABLE:
+                if not every:
+                    raise c.refusal("sources_unavailable")
+                reasons.add("helper_source_unavailable")
+                continue
+            available += 1
+            reasons |= _source_reasons(result)
+            if name == "persons":
+                for person_id, row in result.value.items():
+                    stored_name = row.get("name")
+                    helpers.append(_Helper("storage" if row.get("source") == "storage" else "yaml", "person",
+                                           person_id, None if stored_name is INVALID else stored_name,
+                                           "invalid" if stored_name is INVALID else "ok"))
+            elif name == "helper_config_entries":
+                for entry_id, row in result.value.items():
+                    domain, title = row.get("domain"), row.get("title")
+                    if type(domain) is not str or c.INTEGRATION_DOMAIN.fullmatch(domain) is None:
+                        reasons.add("malformed_rows")
+                        continue
+                    if not every and domain != helper_type:
+                        continue
+                    entries[entry_id] = row
+                    helpers.append(_Helper("config_entry", domain, entry_id,
+                                           title if type(title) is str else None,
+                                           "ok" if type(title) is str else "invalid"))
+            else:
+                stored_type = name.removesuffix("_list")
+                for helper_id, row in result.value.items():
+                    stored_name, drifted = project_helper(row)
+                    helpers.append(_Helper("storage", stored_type, helper_id, stored_name,
+                                           "invalid" if drifted else "ok"))
+        if not available:
+            raise c.refusal("sources_unavailable")
         registry = await session.inventory(registry_read)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
 
-    reasons = _source_reasons(stored)
+    yaml_types = c.YAML_HELPER_TYPES if every else tuple(t for t in c.YAML_HELPER_TYPES if t == helper_type)
+    if yaml_types:
+        found, yaml_reasons = _yaml_helpers(await _read_yaml(yaml_reader, yaml_types, known_secrets), session)
+        reasons |= yaml_reasons
+        for yaml_type in yaml_types:
+            helpers.extend(_Helper("yaml", yaml_type, item_id, name, state)
+                           for item_id, name, state in found[yaml_type])
+    options = None
+    if include_options and entries and options_reader is not None:
+        options = await _read_entry_options(options_reader, session)
+    if include_options and entries and options is None:
+        reasons.add("options_unavailable")
+
     if registry.status == core.UNAVAILABLE:
         reasons.add("entity_registry_unavailable")
-        index = None
     else:
         # Registry drift counts only through a helper's own claims.
         reasons |= _source_reasons(registry)
-        index = _helper_index(registry, helper_type)
+    # Home Assistant keeps a YAML and a storage item that share an id: neither is joined.
+    by_source: dict[str, set] = {}
+    for helper in helpers:
+        if helper.source in ("storage", "yaml") and helper.helper_type != "person":
+            by_source.setdefault(helper.source, set()).add((helper.helper_type, helper.helper_id))
+    clashes = by_source.get("storage", set()) & by_source.get("yaml", set())
+    indexes: dict[str, _HelperIndex] = {}
+    flow_index = None
 
-    def project(helper_id, row):
-        stored_name, drifted = project_helper(row)
-        invalid = set(drifted)
-        name, entity_id, original_name, status = stored_name, None, None, "unresolved"
-        if index is not None:
-            claims = index.matches.get(helper_id, ())
-            if len(claims) == 1 and helper_id not in index.uncertain_ids:
-                entity_id, entry = claims[0]
-                name = _registry_name(entry, stored_name, invalid)
-                original_name, status = stored_name, "resolved"
-            elif claims or helper_id in index.uncertain_ids or index.uncertain_all:
-                invalid.add("entity_id")  # never a guess between claims
-            elif not registry.dropped:
-                status = "not_registered"
-        return ({"helper_type": helper_type, "entity_id": entity_id, "name": name,
-                 "original_name": original_name, "entity_status": status}, sorted(invalid), set())
+    def join_unique(helper: _Helper, invalid: set[str]) -> tuple:
+        """``(entity_id, entity_ids, name, original_name, status)`` by ``unique_id``."""
 
-    return _list(contract, request, ((helper_id, row) for helper_id, row in stored.value.items()),
+        name = helper.name
+        if registry.status == core.UNAVAILABLE:
+            return None, None, name, None, "unresolved"
+        if (helper.helper_type, helper.helper_id) in clashes:
+            invalid.add("entity_id")
+            return None, None, name, None, "unresolved"
+        if helper.helper_type not in indexes:
+            indexes[helper.helper_type] = _helper_index(registry, helper.helper_type)
+        index = indexes[helper.helper_type]
+        claims = index.matches.get(helper.helper_id, ())
+        if len(claims) == 1 and helper.helper_id not in index.uncertain_ids:
+            entity_id, entry = claims[0]
+            return entity_id, [entity_id], _registry_name(entry, name, invalid), name, "resolved"
+        if claims or helper.helper_id in index.uncertain_ids or index.uncertain_all:
+            invalid.add("entity_id")  # never a guess between claims
+            return None, None, name, None, "unresolved"
+        if registry.dropped:
+            return None, None, name, None, "unresolved"
+        return None, [], name, None, "not_registered"
+
+    def join_entry(helper: _Helper, invalid: set[str]) -> tuple:
+        """The same by ``config_entry_id``: one entity is joined as above;
+        several are all listed and the helper keeps its title."""
+
+        nonlocal flow_index
+        name = helper.name
+        if registry.status == core.UNAVAILABLE:
+            return None, None, name, None, "unresolved"
+        if flow_index is None:
+            flow_index = _flow_index(registry)
+        by_entry, uncertain = flow_index
+        if uncertain:
+            invalid.add("entity_id")
+            return None, None, name, None, "unresolved"
+        entity_ids = sorted(by_entry.get(helper.helper_id, ()))
+        if len(entity_ids) == 1:
+            entry = registry.value[entity_ids[0]]
+            return entity_ids[0], entity_ids, _registry_name(entry, name, invalid), name, "resolved"
+        if entity_ids:
+            return None, entity_ids, name, None, "resolved"
+        if registry.dropped:
+            return None, None, name, None, "unresolved"
+        return None, [], name, None, "not_registered"
+
+    def project(_key, helper: _Helper):
+        invalid: set[str] = set()
+        own: set[str] = set()
+        if helper.name_state == "invalid":
+            invalid.add("name")
+        elif helper.name_state == "withheld":
+            own.add("redacted_by_policy")
+        flow = helper.source == "config_entry"
+        entity_id, entity_ids, name, original_name, status = (
+            join_entry if flow else join_unique)(helper, invalid)
+        truncated = entity_ids is not None and len(entity_ids) > c.MAX_MEMBERS
+        if truncated:
+            entity_ids = entity_ids[:c.MAX_MEMBERS]
+            own.add("member_list_truncated")
+        fields = {"id": helper.helper_id, "helper_type": helper.helper_type, "source": helper.source,
+                  "entry_id": helper.helper_id if flow else None, "entity_id": entity_id,
+                  "entity_ids": entity_ids, "entity_ids_truncated": truncated, "name": name,
+                  "original_name": original_name, "entity_status": status}
+        if include_options:
+            fields.update(_options_fields(helper.helper_id if flow else None, options, own))
+        return fields, sorted(invalid), own
+
+    return _list(contract, request,
+                 ((f"{helper.source}:{helper.helper_type}:{helper.helper_id}", helper) for helper in helpers),
                  project, reasons, session, position=position, fingerprint=fingerprint,
                  known_secrets=known_secrets, codec=codec, budget=budget)
 

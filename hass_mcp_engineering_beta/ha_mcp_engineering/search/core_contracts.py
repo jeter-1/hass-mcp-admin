@@ -157,7 +157,8 @@ P1 and S1-S11 recorded by Josh): additive rows for the native reads ha-mcp
 serves today. Core 2026.12.0 (the source read for this change):
 
 - ``config_entries/get`` (``components/config/config_entries.py``, no admin
-  check; optional ``type_filter`` and ``domain`` are never sent) replies with
+  check; ``domain`` is never sent; ``type_filter`` is sent only by
+  ``helper_config_entries`` below) replies with
   every entry's ``as_json_fragment``: ``entry_id``, ``domain``, ``title``,
   ``source``, ``state``, ``reason``, ``disabled_by`` and the support and
   preference flags. The wire dict has no ``data``, ``options`` or
@@ -172,6 +173,14 @@ serves today. Core 2026.12.0 (the source read for this change):
 - ``entity_registry_rows`` repeats ``config/entity_registry/list`` kept whole
   (a registry row's ``modified_at`` is the only time a registered entity
   with no state has).
+
+HAMCP-676 (2.17.0, Builder C row B1): ``helper_config_entries`` is
+``config_entries/get`` with ``type_filter: ["helper"]`` (Core 2026.12.0
+``components/config/config_entries.py`` ``config_entries_get``: no admin
+check; with that filter only entries whose loaded integration's
+``integration_type`` is ``helper`` are returned, and an entry of an integration
+Core cannot load is left out). It is the flow-helper list of ``list_helpers``;
+the same requirement as ``config_entries``, kept whole.
 """
 
 from __future__ import annotations
@@ -369,6 +378,8 @@ READS = MappingProxyType({
         CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
         # HAMCP-645: the native config-entry, log-level and dead-entity reads.
         _rows("config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
+        # HAMCP-676: the helper config entries only (``inventory_payload``).
+        _rows("helper_config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
         _rows("log_levels", "logger/log_info", BASIC_WEBSOCKET, False, "domain"),
         _rows("entity_registry_rows", "config/entity_registry/list", NON_DEVICE_REGISTRY, True, "entity_id"),
         # Admin only in Core 2026.12.0 (``require_admin``): a non-admin token is refused.
@@ -495,6 +506,7 @@ ROW_FIELDS = MappingProxyType({
                                      "language": STR}),
     # HAMCP-645: kept whole; the native projections check every field they return.
     "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
+    "helper_config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
     "log_levels": MappingProxyType({"level": OPTIONAL_INT}),
     "entity_registry_rows": MappingProxyType({"platform": STR}),
     "config_flows": MappingProxyType({"handler": STR, "context": MAPPING}),
@@ -524,6 +536,8 @@ WHOLE_ROWS = frozenset({
     *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
     # HAMCP-645.
     "config_entries", "log_levels", "entity_registry_rows", "config_flows",
+    # HAMCP-676.
+    "helper_config_entries",
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
@@ -625,6 +639,19 @@ def config_payload(url_path) -> dict:
     if type(url_path) is not str or read.argument.fullmatch(url_path) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "url_path": url_path}
+
+
+# HAMCP-676: the one whole-list read sent with a fixed argument.
+_INVENTORY_ARGUMENTS = MappingProxyType({"helper_config_entries": MappingProxyType({"type_filter": ("helper",)})})
+
+
+def inventory_payload(name: str) -> dict:
+    """The payload of one whole-list WebSocket read: the command, and for
+    ``helper_config_entries`` its fixed ``type_filter``."""
+
+    read = READS[name]
+    fixed = _INVENTORY_ARGUMENTS.get(name, {})
+    return {"type": read.command, **{key: list(value) for key, value in fixed.items()}}
 
 
 def scoped_payload(name: str, scope) -> dict:

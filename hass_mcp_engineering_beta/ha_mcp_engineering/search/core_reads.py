@@ -1196,7 +1196,8 @@ class CoreReadSession:
         if read.transport == "rest":
             call = lambda: self.rest_client.request("GET", rest_route(name))  # noqa: E731
         else:
-            call = lambda: self.client.command({"type": read.command})  # noqa: E731
+            payload = c.inventory_payload(name)
+            call = lambda: self.client.command(payload)  # noqa: E731
         raw, reason = await self._dispatch(call)
         return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
 

@@ -235,7 +235,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "list_helpers", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "helper_list_read_v1", "direct_write_allowed": False,
     },
     {
@@ -1354,11 +1354,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_helpers", "capability": "configuration_definitions",
-        "required_semantics": "One storage helper type's ids, names and registry entity ids with an entity status; closed type set without person; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
+        "required_semantics": "One helper type's, or every helper's, ids, names, sources (storage, configuration.yaml with includes and packages, or config entry) and registry entity ids with an entity status, covering storage, person and config-flow helpers; opt-in stored config-flow options; PC-1 cursor pages; partial when a source, file or field cannot be read or the entity registry cannot answer.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Two fixed reads from search.core_contracts.READS: one <type>/list storage collection (non-admin) and config/entity_registry/list; id and name projection, every stored setting withheld; shared sanitizer; no create, update, reload, delete, service call or fallback.",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS chosen by helper type: the <type>/list storage collections, person/list, config_entries/get with the fixed type_filter helper, and config/entity_registry/list; configuration.yaml helper domains read through search.config_files.read_yaml_path on the read-only mount (secrets never opened); opt-in options from the D29 stored-options reader, credential-like values withheld; id and name projection, every stored setting withheld; shared sanitizer; no create, update, reload, delete, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-list-read-v1",
     },
     {

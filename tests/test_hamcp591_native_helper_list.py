@@ -47,6 +47,7 @@ from ha_mcp_engineering.native_reads import contracts, projections, service  # n
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_1_config as upstream_config  # noqa: E402
 from ha_mcp_engineering.providers.upstream_reads_9_2_keys import ROWS as TWIN_ROWS  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
 from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
@@ -54,14 +55,34 @@ from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 HELPERS = contracts.HELPERS
 REGISTRY = "config/entity_registry/list"
-# ha-mcp 9.2.0 ``StorageHelperType`` minus ``person`` (a never-sent command).
+# ha-mcp 9.2.0 ``StorageHelperType`` minus ``person`` (read by ``person/list``).
 HELPER_TYPES = ("input_boolean", "input_number", "input_select", "input_text", "input_datetime",
                 "input_button", "timer", "counter", "schedule", "zone", "tag")
+# HAMCP-676: Core 2026.12.0's helper-type config-flow integrations
+# (``generated/integrations.json`` ``integration_type: helper`` with a config flow).
+FLOW_TYPES = ("derivative", "filter", "generic_hygrostat", "generic_thermostat", "group", "history_stats",
+              "integration", "min_max", "mold_indicator", "random", "statistics", "switch_as_x", "template",
+              "threshold", "tod", "trend", "utility_meter")
+TOOL_TYPES = (*HELPER_TYPES, "person", *FLOW_TYPES, "all")
 LATITUDE_NEEDLE = 52.123456
 TIME_NEEDLE = "07:15:00"
 DEVICE_NEEDLE = "synthetic-device-needle"
 SCAN_NEEDLE = "2026-11-30T21:00:00.000000+00:00"
-ROW_KEYS = {"id", "helper_type", "entity_id", "name", "original_name", "entity_status", "invalid_fields"}
+ROW_KEYS = {"helper_key", "id", "helper_type", "source", "entry_id", "entity_id", "entity_ids",
+            "entity_ids_truncated", "name", "original_name", "entity_status", "invalid_fields"}
+
+
+def yaml_result(value=None, *, found=None, outcome="read", cause=None, limitations=(), not_read=(),
+                sanitization_failed=False):
+    """A synthetic ``read_yaml_path`` result (HAMCP-676); by default the
+    domain is absent from configuration.yaml."""
+
+    return config_files.YamlPathResult(
+        outcome=outcome, cause=cause, basis="mount_homeassistant" if outcome == "read" else None,
+        found=value is not None if found is None else found, value=value, partial=bool(limitations),
+        limitations=tuple(limitations), redacted_field_count=0, redaction_categories=(),
+        sanitization_failed=sanitization_failed, files_read=("configuration.yaml",),
+        includes_followed=False, packages_merged=(), not_read=tuple(not_read), audit=None)
 
 
 def item(item_id, name=None, **values):
@@ -120,12 +141,25 @@ class HelperBase(Base):
         for helper_type in HELPER_TYPES[1:]:
             self.values[f"{helper_type}/list"] = stored(helper_type)
         self.codec = CursorCodec(HELPERS.name)
+        # HAMCP-676: YAML helpers by domain (absent unless a test sets one),
+        # and the stored options reader (unset unless a test sets one).
+        self.yaml: dict = {}
+        self.yaml_reads: list = []
+        self.options_reader = None
+
+    def yaml_reader(self, *, yaml_path, known_secrets):
+        self.yaml_reads.append((yaml_path, known_secrets))
+        result = self.yaml.get(yaml_path, yaml_result())
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     async def run_list(self, budget=BUDGET, **arguments):
         arguments.setdefault("helper_type", "input_boolean")
         request = contracts.validate_list_arguments(arguments, HELPERS)
         return await service.list_helpers(request, session_factory=self.factory,
-                                          known_secrets=(SECRET, ID_SECRET), codec=self.codec, budget=budget)
+                                          known_secrets=(SECRET, ID_SECRET), codec=self.codec, budget=budget,
+                                          yaml_reader=self.yaml_reader, options_reader=self.options_reader)
 
     async def refused(self, reason, **arguments):
         with self.assertRaises(GovernanceError) as error:
@@ -140,26 +174,30 @@ class ProjectionTests(HelperBase):
     async def test_rows_join_the_registry_as_the_twin_does(self):
         reply = await self.run_list()
         self.assertEqual((reply["schema"], reply["completeness"], reply["partial_reasons"]),
-                         ("helper-list-v1", "complete", []))
+                         ("helper-list-v2", "complete", []))
         self.assertEqual((reply["total"], reply["returned"], reply["has_more"], reply["next_cursor"]),
                          (3, 3, False, None))
         rows = self.rows(reply)
         self.assertEqual(list(rows), ["synthetic_flag", "synthetic_orphan", "synthetic_plain"])
         self.assertEqual(rows["synthetic_flag"], {
-            "id": "synthetic_flag", "helper_type": "input_boolean",
-            "entity_id": "input_boolean.synthetic_renamed", "name": "Synthetic renamed flag",
+            "helper_key": "storage:input_boolean:synthetic_flag", "id": "synthetic_flag",
+            "helper_type": "input_boolean", "source": "storage", "entry_id": None,
+            "entity_id": "input_boolean.synthetic_renamed", "entity_ids": ["input_boolean.synthetic_renamed"],
+            "entity_ids_truncated": False, "name": "Synthetic renamed flag",
             "original_name": "Synthetic flag", "entity_status": "resolved", "invalid_fields": []})
         # No registry name: the registry's original name, as the twin.
         self.assertEqual((rows["synthetic_plain"]["name"], rows["synthetic_plain"]["original_name"]),
                          ("Synthetic plain original", "Synthetic plain"))
         # A platform mismatch is not a match.
         self.assertEqual(rows["synthetic_orphan"], {
-            "id": "synthetic_orphan", "helper_type": "input_boolean", "entity_id": None,
-            "name": "Synthetic orphan", "original_name": None, "entity_status": "not_registered",
-            "invalid_fields": []})
+            "helper_key": "storage:input_boolean:synthetic_orphan", "id": "synthetic_orphan",
+            "helper_type": "input_boolean", "source": "storage", "entry_id": None, "entity_id": None,
+            "entity_ids": [], "entity_ids_truncated": False, "name": "Synthetic orphan", "original_name": None,
+            "entity_status": "not_registered", "invalid_fields": []})
         self.assertEqual(reply["redaction"], {"redacted_field_count": 0, "categories": [],
                                               "truncated_field_count": 0})
-        self.assertEqual([source["source"] for source in reply["sources"]], ["input_boolean_list", "entity_registry"])
+        self.assertEqual([source["source"] for source in reply["sources"]], ["input_boolean_list", "entity_registry",
+                                                                     "configuration_files"])
 
     async def test_a_registry_row_without_any_name_falls_back_to_the_stored_name(self):
         self.values[REGISTRY][1]["original_name"] = None
@@ -323,7 +361,8 @@ class SourceTests(HelperBase):
 
     def test_reads_are_declared_core_reads_with_the_routed_requirements(self):
         self.assertEqual(HELPERS.reads, (*(f"{helper_type}_list" for helper_type in HELPER_TYPES),
-                                         "entity_registry"))
+                                         "persons", "helper_config_entries", "entity_registry",
+                                         "entity_registry_rows"))
         for helper_type in HELPER_TYPES:
             read = core.READS[f"{helper_type}_list"]
             self.assertEqual((read.transport, read.command, read.requirement, read.attested, read.shape, read.key),
@@ -406,7 +445,7 @@ class AuthorityTests(HelperBase):
             return self.factory(reads)
         request = contracts.validate_list_arguments({"helper_type": "counter"}, HELPERS)
         await service.list_helpers(request, session_factory=factory, known_secrets=(), codec=self.codec,
-                                   budget=BUDGET)
+                                   budget=BUDGET, yaml_reader=self.yaml_reader, options_reader=None)
         self.assertEqual(declared, [("counter_list", "entity_registry")])
 
 
@@ -551,8 +590,10 @@ class ArgumentTests(unittest.TestCase):
                 self.assertEqual(request, contracts.ListRequest(100, "", (("helper_type", helper_type),)))
 
     def test_refused(self):
-        for arguments in ({}, {"helper_type": None}, {"helper_type": "person"}, {"helper_type": "all"},
-                          {"helper_type": "template"}, {"helper_type": "group"}, {"helper_type": "Input_boolean"},
+        for arguments in ({}, {"helper_type": None}, {"helper_type": "persons"}, {"helper_type": "All"},
+                          {"helper_type": "synthetic_custom"}, {"helper_type": "light"},
+                          {"helper_type": "Input_boolean"}, {"helper_type": "zone", "include_options": "true"},
+                          {"helper_type": "zone", "include_options": 1},
                           {"helper_type": "zone\n"}, {"helper_type": " zone"}, {"helper_type": 5},
                           {"helper_type": ["zone"]}, {"helper_type": "zone", "limit": 0},
                           {"helper_type": "zone", "limit": 201}, {"helper_type": "zone", "offset": 1},
@@ -562,12 +603,13 @@ class ArgumentTests(unittest.TestCase):
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        self.assertEqual(HELPERS.filters, (contracts.Filter("helper_type", contracts.HELPER_TYPE, True),))
-        self.assertEqual(contracts.HELPER_TYPES, HELPER_TYPES)
-        self.assertNotIn("person", contracts.HELPER_TYPES)
+        self.assertEqual(HELPERS.filters, (contracts.Filter("helper_type", contracts.HELPER_TYPE, True),
+                                           contracts.Filter("include_options", contracts.BOOLEAN, False, boolean=True)))
+        self.assertEqual(contracts.HELPER_TYPES, TOOL_TYPES)
         self.assertEqual(HELPERS.partial_reasons, {
             "malformed_rows", "duplicate_rows", "field_drift", "redacted_by_policy", "truncated_text",
-            "entity_registry_unavailable"})
+            "entity_registry_unavailable", "helper_source_unavailable", "configuration_files_unavailable",
+            "configuration_files_partial", "options_unavailable", "member_list_truncated"})
         self.assertIn(HELPERS.name, contracts.CONTRACTS)
         self.assertEqual(set(contracts.CONTRACTS), set(routing.NATIVE_LIST_TOOLS))
         self.assertEqual(contracts.PLATFORM_STATUSES, {"resolved", "not_registered", "unresolved"})
@@ -579,6 +621,10 @@ class ToolTests(HelperBase):
                                  known_secrets=(SECRET, ID_SECRET))
         runtime.start()
         self.addCleanup(runtime.stop)
+        # HAMCP-676: the mounted configuration is synthetic too.
+        mount = patch.object(tool_module.config_files, "read_yaml_path", self.yaml_reader)
+        mount.start()
+        self.addCleanup(mount.stop)
 
     async def call(self, **arguments):
         return json.loads(await tool_module.registered_helpers_tool().run(arguments))
@@ -588,9 +634,10 @@ class ToolTests(HelperBase):
         self.assertEqual(response["data"]["total"], 3)
         self.assertEqual({key: response["metadata"][key] for key in
                           ("provider", "data_providers", "fallback", "fallback_occurred", "completeness")},
-                         {"provider": "engineering", "data_providers": ["direct_ha_api"],
+                         {"provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
                           "fallback": "none", "fallback_occurred": False, "completeness": "complete"})
         self.assertEqual(response["warnings"], [])
+        self.assertEqual(self.yaml_reads, [("input_boolean", (SECRET, ID_SECRET))])
 
     async def test_partial_results_warn(self):
         self.values[REGISTRY] = RuntimeError("synthetic")
@@ -602,7 +649,8 @@ class ToolTests(HelperBase):
     async def test_invalid_arguments_are_not_reflected_and_dispatch_nothing(self):
         needle = "Synthetic-Argument-Needle"
         for arguments in ({}, {"helper_type": needle}, {"helper_type": "zone", needle: 1},
-                          {"helper_type": "person"}, {"helper_type": "zone", "limit": needle}):
+                          {"helper_type": "persons"}, {"helper_type": "zone", "limit": needle},
+                          {"helper_type": "template", "include_options": needle}):
             with self.subTest(arguments=list(arguments)):
                 rendered = await tool_module.registered_helpers_tool().run(arguments)
                 response = json.loads(rendered)
@@ -645,19 +693,20 @@ class RegistrationTests(unittest.TestCase):
         tool = tool_module.registered_helpers_tool()
         self.assertEqual(tool.name, "list_helpers")
         self.assertFalse(tool.parameters["additionalProperties"])
-        self.assertEqual(set(tool.parameters["properties"]), {"helper_type", "limit", "cursor"})
+        self.assertEqual(set(tool.parameters["properties"]), {"helper_type", "include_options", "limit", "cursor"})
         self.assertEqual(tool.parameters["required"], ["helper_type"])
-        self.assertEqual(tool.parameters["properties"]["helper_type"]["enum"], list(HELPER_TYPES))
+        self.assertEqual(tool.parameters["properties"]["helper_type"]["enum"], list(TOOL_TYPES))
         annotations = tool.annotations
         self.assertEqual((annotations.readOnlyHint, annotations.destructiveHint, annotations.idempotentHint,
                           annotations.openWorldHint), (True, False, True, False))
         self.assertIn("Read-only", tool.description)
         self.assertIn("Never creates, changes", tool.description)
-        self.assertIn("ha_config_list_helpers", tool.description)
         # HAMCP-591 #613 r1: the description says where settings can and cannot be read,
         # and that original_name is set only when resolved.
         description = " ".join(tool.description.split())
-        self.assertIn("original_name (the stored name, only when resolved; otherwise null)", description)
+        self.assertIn("original_name (the helper's own name, only when resolved; otherwise null)", description)
+        # HAMCP-676: person and config-flow helpers are listed here now.
+        self.assertNotIn("are not listed here", description)
         self.assertIn("get_helper_settings reads the settings of the input_* types, timer and counter", description)
         self.assertIn("not those of schedule, zone or tag", description)
         # A zone's state attributes carry its coordinates, so "no native read" overclaimed.
@@ -675,7 +724,8 @@ class RegistrationTests(unittest.TestCase):
         entry = capabilities.capability_for_tool(name)
         self.assertEqual((entry["risk"], entry["operation_class"], entry["fallback"], entry["direct_write_allowed"],
                           entry["data_providers"], entry["policy"]),
-                         ("read", "read", "none", False, ["direct_ha_api"], "helper_list_read_v1"))
+                         ("read", "read", "none", False, ["direct_ha_api", "mounted_configuration"],
+                          "helper_list_read_v1"))
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
         self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
                          ("none", "helper-list-read-v1", "engineering"))

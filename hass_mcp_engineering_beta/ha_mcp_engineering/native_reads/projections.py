@@ -13,6 +13,7 @@ import hashlib
 import re
 from typing import Any
 
+from ..sanitization import REDACTION_MARKER
 from ..search.core_reads import INVALID
 from . import contracts as c
 
@@ -171,6 +172,76 @@ def project_helper(row: Any) -> tuple[str | None, list[str]]:
     if name is None or type(name) is str:
         return name, []
     return None, ["name"]
+
+
+# HAMCP-676: of a configuration read's notes, only the package merge's shape
+# note leaves a domain's items whole; any other limitation, or a file or
+# include outside the mount or unreadable, may hide an item.
+_YAML_WHOLE_LIMITATIONS = frozenset({"package_merge_shape_inferred"})
+_YAML_INCOMPLETE = frozenset({"outside_mount", "unreadable"})
+
+
+def _yaml_name(conf: Any) -> tuple[str | None, str]:
+    """A YAML helper's name and its state: ``ok``, ``withheld`` (the
+    configuration read redacted it, or it is a ``!secret``, ``!env_var`` or
+    ``!input`` reference, never resolved) or ``invalid``."""
+
+    if type(conf) is str and REDACTION_MARKER.fullmatch(conf):
+        return None, "withheld"
+    if conf is None:
+        return None, "ok"
+    name = conf.get("name")
+    if name is None:
+        return None, "ok"
+    if type(name) is dict or (type(name) is str and REDACTION_MARKER.fullmatch(name)):
+        return None, "withheld"
+    if type(name) is not str:
+        return None, "invalid"
+    return name, "ok"
+
+
+def project_yaml_helpers(helper_type: str, result: Any) -> tuple[list[tuple[str, str | None, str]], set[str]]:
+    """HAMCP-676: one YAML helper domain's ``(id, name, name_state)`` items
+    from a ``search.config_files.read_yaml_path`` result, and its reasons.
+
+    Only the ids and names leave; every setting stays in the result. A
+    failed or unsanitized read is ``configuration_files_unavailable``; a
+    file, include or package not read is ``configuration_files_partial``.
+    A key that is not a slug, or an item that is not a mapping (or null, for
+    a keyed domain), is dropped (``malformed_rows``). A zone list item is
+    named by its 1-based position (``position-00001``), as Core gives a YAML
+    zone no id.
+    """
+
+    if result.outcome != "read" or result.sanitization_failed:
+        return [], {"configuration_files_unavailable"}
+    reasons: set[str] = set()
+    if (set(result.not_read) & _YAML_INCOMPLETE
+            or any(limitation not in _YAML_WHOLE_LIMITATIONS for limitation in result.limitations)):
+        reasons.add("configuration_files_partial")
+    value = result.value
+    if not result.found or value is None:
+        return [], reasons
+    if helper_type == "zone":
+        listed = value if type(value) is list else [value]
+        entries = [(f"position-{at:05d}", conf) for at, conf in enumerate(listed, 1)]
+    elif type(value) is dict:
+        entries = []
+        for key, conf in value.items():
+            if type(key) is not str or c.YAML_HELPER_ID.fullmatch(key) is None:
+                reasons.add("malformed_rows")
+                continue
+            entries.append((key, conf))
+    else:
+        return [], reasons | {"malformed_rows"}
+    items = []
+    for item_id, conf in entries:
+        withheld = type(conf) is str and REDACTION_MARKER.fullmatch(conf) is not None
+        if not (withheld or type(conf) is dict or (conf is None and helper_type != "zone")):
+            reasons.add("malformed_rows")
+            continue
+        items.append((item_id, *_yaml_name(conf)))
+    return items, reasons
 
 
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
