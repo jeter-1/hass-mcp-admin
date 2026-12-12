@@ -1046,8 +1046,11 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's
             # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
+            # HAMCP-686: get_blueprint reads one blueprint file through
+            # config_files.read_blueprint_source (no read_bodies).
             ("ha_mcp_engineering/tools/compatibility.py", (
-                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
+                "ha_mcp_engineering.search.core_contracts")),
             # HAMCP-592 (A1/A7): the native registry reads take the effective
             # device and entity area rules, pure functions with no I/O.
             ("ha_mcp_engineering/tools/compatibility.py", (
