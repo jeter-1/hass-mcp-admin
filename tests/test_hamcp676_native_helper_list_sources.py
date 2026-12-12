@@ -280,6 +280,22 @@ class OptionsTests(SourceBase):
                 self.assertIn("options_unavailable", reply["partial_reasons"])
                 self.assertEqual(self.source(reply, "stored_options")["status"], "unavailable")
 
+    async def test_a_reader_outside_its_contract_shows_nothing(self):
+        # The reader never pairs "failed" with a time and entries, or an
+        # omitted entry with options; the service does not rely on that.
+        failed = OptionsRead("failed", "storage_unreadable", 1, MTIME, "mount_homeassistant",
+                             MappingProxyType({"01SYNTHFLOWB": options_entry(
+                                 "01SYNTHFLOWB", "template", {"state": OPTION_NEEDLE})}), 0)
+        omitted = stored_options(StoredOptions("01SYNTHFLOWB", "template", False, False,
+                                               {"state": OPTION_NEEDLE}, True, False, 0))
+        for result, status in ((failed, "not_read"), (omitted, "omitted")):
+            with self.subTest(status=status):
+                self.options_result = result
+                reply = await self.run_list(helper_type="template", include_options=True)
+                row = self.keyed(reply)["config_entry:template:01SYNTHFLOWB"]
+                self.assertEqual((row["options"], row["options_status"]), (None, status))
+                self.assertNotIn(OPTION_NEEDLE, json.dumps(reply))
+
     async def test_no_options_read_without_a_flow_helper_in_scope(self):
         reply = await self.run_list(helper_type="input_boolean", include_options=True)
         self.assertEqual(self.options_calls, 0)
