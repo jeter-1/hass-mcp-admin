@@ -314,19 +314,9 @@ HELPER_VALUE_PROFILE = "core.typed_helper_value_operation"
 DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
-    "ha_config_get_automation": ("core.automation_configuration_read",),
-    "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_scene": ("core.basic_websocket_read",),
-    # Retired in 2.17 (HAMCP-730): script dependency analysis reads stored
-    # scripts through the native script_config.script_dependency_reader.
-    "ha_config_get_script": ("core.basic_websocket_read",),
-    "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_helpers": ("core.basic_websocket_read",),
     "ha_eval_template": ("core.template_semantics",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
-    "ha_get_device": ("core.delegated_device_effective_area",),
-    "ha_get_entity_exposure": ("core.delegated_device_effective_area",),
     "ha_get_operation_status": ("core.basic_websocket_read",),
     "ha_get_overview": ("core.delegated_device_effective_area",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
@@ -334,9 +324,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_app": ("core.basic_websocket_read",),
     "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_get_state": ("core.direct_entity_state_read",),
-    "ha_get_todo": ("core.basic_websocket_read",),
-    "ha_list_services": ("core.state_service_discovery",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 
