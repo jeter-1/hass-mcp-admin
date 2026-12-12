@@ -15,12 +15,15 @@ is a protected-file edit. The owner named it: decision D17 (Josh,
 2026-12-12, "J12 yes"), recorded in the owner decision record kept outside
 this repository. "2.17.0" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.20 (#691).
-CI requires a pull request that changes Engineering runtime files to carry a
-version newer than its base (`scripts/validate_addon_metadata.py`,
-`.github/workflows/ci.yml`). So 2.4.2-beta.21 is materialized once on
-`release/2.17.0`, created from `main` at 1732732e, and item pull requests
-carry no version change of their own.
+**Why the version is materialized now.** `main` carries 2.4.2-beta.20 (#691),
+and CI validates every pull request against `origin/main` with a
+materialized, unstaged release whatever its base
+(`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`). So
+2.4.2-beta.21 is materialized once on `release/2.17.0`, created from `main`
+at 1732732e, and item pull requests carry no version change of their own.
+
+The release is materialized in all three version authorities, with no staged
+declaration left. Nothing is published or deployed.
 
 The contract has four stages:
 1. source and offline acceptance;
