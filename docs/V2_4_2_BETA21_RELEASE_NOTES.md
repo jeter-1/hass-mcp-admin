@@ -1,13 +1,17 @@
 # Engineering 2.4.2-beta.21 release notes
 
-**Status: items landed, not published.** Engineering 2.4.2-beta.21 is the
-2.17.0 build. It builds on 2.4.2-beta.20 (the 2.16.0 build, HAMCP-637, #691).
-Its content landed through item pull requests #694-#722 into the
-`release/2.17.0` integration branch, except #713 (B11, moved to 2.18) and
-#698, which merged to `main` and reached the branch through the main-sync
-pull request #707. Nothing is published or deployed. The
-final release pull request into `main` binds the final head's integration
-review, Evidence tier and release CI (see Evidence).
+**Status: released and accepted with notes (D30, 2026-12-13).** Engineering
+2.4.2-beta.21 is the 2.17.0 build. It builds on 2.4.2-beta.20 (the 2.16.0
+build, HAMCP-637, #691). Its content landed through item pull requests
+#694-#722 into the `release/2.17.0` integration branch, except #713 (B11,
+moved to 2.18) and #698, which merged to `main` and reached the branch
+through the main-sync pull request #707. Release pull request #724 merged it
+to `main` as 0b8dd9a4 on 2026-12-13. It is published as tag `v2.4.2-beta.21`
+(a prerelease) and image
+`sha256:6c5cd7d4d06d65dd79df3a00ec67313d692c74fb25cb068d6b525cb604d4c1a1`.
+Josh installed it on Core 2026.12.2 and accepted it with notes (D30); the
+notes include slow `handoff_generation` on a large house (HAMCP-736, a
+2.17.1 hotfix; see Known limitations).
 
 Acceptance: [`V2_4_2_BETA21_ACCEPTANCE.md`](V2_4_2_BETA21_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
@@ -18,7 +22,9 @@ Every planned item has landed except B11, the config-entry diagnostics read
 (#713, HAMCP-711), which moved to 2.18 under D26 (see Owner decisions). The
 repository tracker for this build is HAMCP-709; the version declaration is
 HAMCP-716 (#699, owner decision D17). The release notes and acceptance are
-HAMCP-699.
+HAMCP-699. Release pull request #724 merged `release/2.17.0` (head d232173d)
+to `main` as 0b8dd9a44327a45e8456df902b5f94560d98a103. The tag
+`v2.4.2-beta.21` points at that commit.
 
 This release does not remove ha-mcp. ha-mcp 9.2.0 stays installed and three
 delegated reads stay behind the Engineering endpoint until 2.18 (see
@@ -101,7 +107,7 @@ ha-mcp 9.4.0 and the `ha_mcp_tools` component stay held.
 | HAMCP-697 | Real-Core tool lane, first slice | landed (#717) |
 | HAMCP-730 | Retire 14 delegated reads (plan unit B12) | landed (#722) |
 | HAMCP-711 | Config-entry diagnostics read (plan unit B11) | not landed; moved to 2.18 (D26) |
-| HAMCP-699 | These release notes and the acceptance | this pull request |
+| HAMCP-699 | These release notes and the acceptance | landed (#723) |
 
 Not in this build (planned for 2.18 unless stated):
 - add-on inventory and management, radio health, and the ha-mcp uninstall
@@ -277,9 +283,11 @@ Not in this build (planned for 2.18 unless stated):
     (Core's warnings and error text, screened whole, then cut to 1,024
     characters per message; the reason line to 256). Any of them renders once
     over Home Assistant's websocket.
-  - Gains `condition`, an admin-only test of one automation condition or a
-    list, with optional `variables`; it returns `condition_result` and
-    `warnings`.
+  - Gains `condition`, an admin-only test of one automation condition, with
+    optional `variables`; it returns `condition_result` and `warnings`. The
+    schema and description also accept a list, but Core tests one condition
+    and refuses a list as `condition_invalid` (found in installed acceptance;
+    HAMCP-737, 2.18).
   - New runtime capability profile `core.template_condition` (D12, J4),
     admitted by capability checks (ADR-025; the one capability-check line is
     D20). The runtime profile count goes from 40 to 41.
@@ -474,7 +482,8 @@ Carried from the 2.16.0 record (`release-2160-named-oks`):
   notes the check passed on 2026-12-11.
 - D85, "Both in 2.17. No need to run ci and evidence again for a doc change
   and this is a \"beta\"": the `ha_config_get_script` retirement (#722) and
-  the 2.16 doc corrections (this pull request).
+  the 2.16 doc corrections (#723, merged to `main` by release pull request
+  #724).
 - D89, "Let's wrap it up. And agreed": 2.17 is nothing lost; 2.18 is add-ons,
   radio health and the ha-mcp uninstall.
 
@@ -495,6 +504,27 @@ sha256 prefix e5deee27).
 
 ## Known limitations
 
+- **`handoff_generation` on a large house (HAMCP-736, 2.17.1).** A handoff
+  on a large house can take about 45 s or time out (`provider_timeout` after
+  89.9 s in the read sweep). The likely cause, inferred and not yet measured,
+  is a synchronous scan of the whole governance plan history in the
+  handoff's fetch, which blocks the event loop; that code is unchanged since
+  2.4.2-beta.20, so the slowness is not shown to be new in this release.
+  HAMCP-704's page planning was measured and is not the cause. After such a
+  call Core authority retired and recovered in
+  19 s to about 1 minute; meanwhile other analysis calls are refused
+  `core_authority_recovering`, and the recovery replaces the index
+  generation, so an open page cursor is refused `stale_cursor`. The audit log
+  records no retirement event or reason. Nothing unsafe is done and no data
+  is lost. Josh authorized a 2.17.1 hotfix (D30).
+- **Governed backup refused before dispatch (HAMCP-739, 2.17.1 candidate).**
+  On the installed release, a governed `create_backup_plan` apply was refused
+  at preflight with `dispatch_authority_unavailable` and ended
+  `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
+  was created, and the approval was not consumed. So HAMCP-713 (#708) is not
+  proven live, although the CI lane's backup apply reached
+  `succeeded_verified` (Evidence). The refusal point, and whether other
+  governed writes are refused the same way, are under investigation.
 - **Governed Home Assistant restart (HAMCP-732).** A governed HA restart is
   sent but its verification ends `manual_review_required`; confirm HA came
   back. The architect placed the fix at the front of 2.18.
@@ -506,6 +536,20 @@ sha256 prefix e5deee27).
   row; there is no live canary, and the held fields (held_tools,
   live_canary_required_tools, held_read_count) are empty. These fields retire
   with the ha-mcp pin machinery in 2.18.
+- **Retired `ha_get_integration` still in the provider matrix (R724-01,
+  HAMCP-735).** The integration review of the release head found that
+  `CAPABILITY_PROVIDER_MATRIX` in `capabilities.py` still has a row for
+  `ha_get_integration`, retired by HAMCP-730 (#722). The no-argument
+  `list_capabilities` summary omits the provider matrix, but
+  `list_capabilities detail_section=provider_matrix` with no other filter
+  returns that row with `selected_provider` `upstream_platform_reads` and the
+  old delegated semantics. The tool is not
+  in the catalog and the gateway does not register it, so it cannot be
+  called; the row is wrong reporting only, and it disagrees with the
+  read-coverage matrix, which says the delegated tool is retired. The
+  architect deferred the fix to 2.18 as HAMCP-735 (drop the row, update the
+  provider-matrix fingerprint, and test that retired names that are not
+  same-named native tools are absent from the matrix).
 - **Gateway error contracts on real ha-mcp.** After the B12 retirements, the
   9.2.0 exact-image strict-full lane runs no gateway error contract (every
   9.2.0 UPSTREAM_ERROR_CALLS entry now names a retired read, or ha_search,
@@ -570,8 +614,30 @@ this path. For Core 2026.12.0 and 2026.12.1, see the
 ## Evidence
 
 The acceptance, section 1, binds each item pull request's merged head, merge
-commit and review record. The final head's integration review, Evidence tier
-and release CI are bound by the final release pull request into `main`.
+commit and review record. On the final head (d232173d):
+- integration review: Cursor READY_WITH_FOLLOW_UP, round 1, one Low
+  finding (R724-01, HAMCP-735; see Known limitations);
+- Evidence tier: 18/18 steps, with the unit suite reused from CI run
+  49122401110 (19,351 results, 21 skipped; HAMCP-365);
+- release pull request CI 49122401110 attempt 1: 21 of 21 jobs;
+- Core evidence 49122401154: success (19 jobs succeeded, 3 skipped);
+- full-tier `ci.yml` dispatch 49133070694: 22 of 22 jobs, including the
+  Real HA rollback lane on Core 2026.12.1;
+- readiness sweep: 3 of 3.
+
+Publication: publish run 49135834394 attempt 1 (32 of 32 jobs), tag
+`v2.4.2-beta.21` on 0b8dd9a4, watchdog run 49138631220 succeeded
+(acceptance, section 3).
+
+Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it
+with notes (D30, 2026-12-13): post-release verify items 0-2, 4 (except 4g
+not testable and 4i partial) and 6-11 PASS, item 3 `handoff_generation` FAIL
+(HAMCP-736), item 5 two FAIL (HAMCP-737 and a 2.18 question), item 12 not
+run at acceptance (run later, it failed before dispatch: HAMCP-739, see Known
+limitations); read sweep 62 of 64 PASS, 1 FAIL, 1 SKIPPED. See the acceptance,
+section 4.
+
+Item evidence carried from the item pull requests:
 
 - **`core.template_condition` admission.** Admitted through the real
   admission path on CI Core 2026.12.2: CI run 49043544791 (pull request #717,
