@@ -1513,10 +1513,11 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                     # ha_get_hacs_info is unsupported, ha_get_operation_status is
                     # held_for_canary and the optional ha_config_get_yaml reader is
                     # not a policy row, so none is a matched read to withhold; the
-                    # other nine are. HAMCP-730: with the 11 retired in 2.17, 20.
+                    # other nine are. HAMCP-730: with the 12 retired in 2.17 (the 11 gap-row
+                    # reads and ha_eval_template), 21.
                     retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
                     withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 20)
+                    self.assertEqual(len(withheld), 21)
                     self.assertEqual(health["core_withheld_read_count"], len(withheld))
                     self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
                                      withheld)

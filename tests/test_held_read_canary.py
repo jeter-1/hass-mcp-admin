@@ -92,8 +92,9 @@ READ_ROUTES_920 = 27
 # label, groups, traces, entity, history, skill guide, zone, floors); ha_config_get_yaml
 # is the optional reader, not a dynamic row.  HAMCP-730 (D10, 2.17): eleven more
 # (automation, calendar events, scene, script, dashboard resources, helpers, device,
-# entity exposure, state, to-do, services), so 9 + 11.
-RETIRED_EXPOSED_READ_ROUTES_920 = 20
+# entity exposure, state, to-do, services), so 9 + 11; and ha_eval_template at the
+# eval gate (CI Core 2026.12.2), so 9 + 12.
+RETIRED_EXPOSED_READ_ROUTES_920 = 21
 EXPOSED_READ_ROUTES_920 = (
     READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS) - RETIRED_EXPOSED_READ_ROUTES_920
 )

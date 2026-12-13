@@ -678,8 +678,8 @@ def blueprint_get_answer():
 def lift_retirement(test, name):
     """Publish one retired delegated read again, for this test only.
 
-    HAMCP-730 (D10) retired ha_config_get_script, ha_get_device and
-    ha_list_services. These matrices still compare the frozen 9.2.0 replies
+    HAMCP-730 (D10) retired ha_config_get_script, ha_get_device,
+    ha_list_services and ha_eval_template. These matrices still compare the frozen 9.2.0 replies
     with the native twins; the route is lifted the way ScriptGatewayTests in
     test_script_dependency_analysis lifts it, before the gateway initializes.
     """
@@ -763,6 +763,8 @@ def STATISTICS_READER():
 
 class A3TemplateTests(DelegatedBase):
     """``ha_eval_template`` against ``render_template``."""
+
+    RETIRED_READ = cfg.TEMPLATE  # HAMCP-730: retired at the eval gate
 
     async def delegated_template(self):
         arguments, structured = self.fixture("row_10_template")

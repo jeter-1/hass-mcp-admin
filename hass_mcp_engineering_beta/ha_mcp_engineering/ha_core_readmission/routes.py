@@ -297,6 +297,9 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_state",
     "ha_get_todo",
     "ha_list_services",
+    # HAMCP-730 (D10 eval gate): native render_template, condition included,
+    # was admitted on CI Core 2026.12.2, so the delegated template read retires.
+    "ha_eval_template",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -314,7 +317,6 @@ HELPER_VALUE_PROFILE = "core.typed_helper_value_operation"
 DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
-    "ha_eval_template": ("core.template_semantics",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
     "ha_get_operation_status": ("core.basic_websocket_read",),

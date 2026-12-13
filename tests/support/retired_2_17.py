@@ -25,6 +25,7 @@ RETIRED_2_17 = frozenset({
     "ha_get_state",  # D81
     "ha_list_services",  # D81
     "ha_config_list_dashboard_resources",  # HAMCP-682 closed; Q5
+    "ha_eval_template",  # eval gate met (CI Core 2026.12.2)
 })
 
 

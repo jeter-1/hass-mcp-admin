@@ -173,9 +173,9 @@ class Scope(unittest.TestCase):
         """The complete used set per release (listed in the PR body)."""
         # HAMCP-652: the nine matched reads whose native twin is equal or better
         # are retired and no longer used. HAMCP-730: the 11 delegated reads
-        # retired in 2.17 (D10) are no longer used either.
+        # retired in 2.17 (D10) and ha_eval_template (eval gate) are no longer
+        # used either.
         expected_reads = {
-            'ha_eval_template',
             'ha_get_app', 'ha_get_integration',
             'ha_get_overview',
             'ha_get_system_health',
@@ -194,10 +194,11 @@ class Scope(unittest.TestCase):
             'ha_config_get_scene', 'ha_config_list_helpers', 'ha_get_device',
             'ha_get_entity_exposure', 'ha_get_todo', 'ha_config_get_script',
             'ha_get_state', 'ha_list_services',
-            'ha_config_list_dashboard_resources'}))  # HAMCP-730 (D10)
+            'ha_config_list_dashboard_resources',  # HAMCP-730 (D10)
+            'ha_eval_template'}))  # HAMCP-730 (eval gate)
         # HAMCP-652: the policy still lists the retired reads as routes.
         self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
-        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 20)  # HAMCP-730: 9 -> 20
+        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 21)  # HAMCP-730: 9 -> 21 (the 11 gap-row reads and ha_eval_template)
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
         self.assertEqual(YAML_TOOL, 'ha_config_get_yaml')
@@ -307,13 +308,13 @@ class ReadGatewayExactAdmission(adm.Harness):
     def assert_exact_exposure(self, version, exposed, base):
         self.assertEqual(exposed, base)
         self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 7)  # HAMCP-730: 18 -> 7, the 11 delegated reads retired in 2.17 (D10); HAMCP-652: retired delegated reads (D74)
+        self.assertEqual(len(exposed - {YAML_TOOL}), 6)  # HAMCP-730: 18 -> 6, the 11 delegated reads retired in 2.17 (D10) and ha_eval_template (eval gate); HAMCP-652: retired delegated reads (D74)
         self.assertNotIn(EXTRA, exposed)
 
     async def test_reordered_catalog_is_admitted(self):
         for version in VERSIONS:
             base = await self.baseline(version)
-            self.assertEqual(len(base), 7)  # HAMCP-730: 18 -> 7, the 11 delegated reads retired in 2.17 (D10); HAMCP-652: retired delegated reads (D74)
+            self.assertEqual(len(base), 6)  # HAMCP-730: 18 -> 6, the 11 delegated reads retired in 2.17 (D10) and ha_eval_template (eval gate); HAMCP-652: retired delegated reads (D74)
             self.assertNotIn(YAML_TOOL, base)  # HAMCP-652: the delegated YAML reader is retired
             tools = gateway_catalog(version)
             variants = {

@@ -2295,7 +2295,9 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["admission_status"], "partially_admitted")
 
     async def test_long_reviewed_runtime_description_is_admitted(self):
-        entry = policy_entry("ha_eval_template")
+        # HAMCP-730: ha_eval_template is retired (eval gate), so the probe is a
+        # kept delegated read.
+        entry = policy_entry("ha_get_system_health")
         runtime_description = (
             f"{entry.description}\n\n"
             + ("Detailed reviewed runtime guidance and examples. " * 120)
@@ -5883,6 +5885,13 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
 class Exact920TelemetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_projection_refusal_success_and_provider_error_balance_attempts(self):
         # HAMCP-437: re-pinned from the retired 8.6.0 lane to the 9.2.0 receipts.
+        # HAMCP-730: ha_eval_template is retired (eval gate); its projection
+        # refusal stays pinned on a fixture route lifted for this test only.
+        self.enterContext(patch.object(
+            gateway_module, "RETIRED_DELEGATED_READS",
+            gateway_module.RETIRED_DELEGATED_READS - {"ha_eval_template"}))
+        self.enterContext(patch.dict(
+            DELEGATED_CORE_REQUIREMENTS, {"ha_eval_template": ("core.template_semantics",)}))
         from support import ha_mcp_captures as helper
         gateway, transport = await helper.gateway_920()
         refused, telemetry = await helper.call(gateway, 'ha_eval_template',

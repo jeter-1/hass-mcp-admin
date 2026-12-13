@@ -2754,7 +2754,7 @@ class SignedGatewayReadmissionTests(
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 119)  # HAMCP-730 (D10): the 8.2.0 catalog exposes 3 delegated reads (ha_eval_template, ha_get_blueprint, ha_get_overview), so 116 + 3; HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 118)  # HAMCP-730 (D10): the 8.2.0 catalog exposes 2 delegated reads (ha_get_blueprint, ha_get_overview; ha_eval_template retired at the eval gate), so 116 + 2; HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"
@@ -2957,8 +2957,10 @@ class SignedGatewayReadmissionTests(
         self.assertNotIn("ha_search", gateway._internal)
         # HAMCP-730: the other error-bound reads (ha_get_state,
         # ha_config_get_automation) are retired; the unbound kept reads stay.
-        for kept in ("ha_eval_template", "ha_get_blueprint", "ha_get_overview"):
+        for kept in ("ha_get_blueprint", "ha_get_overview"):
             self.assertIn(kept, registered)
+        # HAMCP-730 (eval gate): ha_eval_template is retired, never exposed.
+        self.assertNotIn("ha_eval_template", registered)
         # HAMCP-652: ha_get_entity is a retired delegated read, never exposed.
         self.assertNotIn("ha_get_entity", registered)
         self.assertEqual(snapshot["fallback_count"], 0)
@@ -2981,9 +2983,11 @@ class SignedGatewayReadmissionTests(
             "ha_get_entity",
         ):
             self.assertNotIn(affected, registered)
-        # HAMCP-730: the reads no error probe binds stay exposed.
-        for kept in ("ha_eval_template", "ha_get_blueprint", "ha_get_overview"):
+        # HAMCP-730: the reads no error probe binds stay exposed; ha_eval_template
+        # is retired at the eval gate.
+        for kept in ("ha_get_blueprint", "ha_get_overview"):
             self.assertIn(kept, registered)
+        self.assertNotIn("ha_eval_template", registered)
         self.assertEqual(snapshot["fallback_count"], 0)
         self.assertEqual(transport.calls, 0)
 

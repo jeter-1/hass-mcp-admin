@@ -47,7 +47,6 @@ STILL_DELEGATED = frozenset({
     "ha_get_overview",  # B7, HAMCP-684
     "ha_get_integration",  # B8, HAMCP-685
     "ha_get_blueprint",  # B9, HAMCP-686
-    "ha_eval_template",  # listed into 2.18 unless its admission gate clears
     "ha_get_app",  # 2.18
     "ha_get_system_health",  # 2.18
 })
@@ -75,7 +74,7 @@ class RetiredSet(unittest.TestCase):
     def test_the_retired_set_is_the_2_16_set_plus_the_2_17_set(self):
         self.assertEqual(RETIRED_DELEGATED_READS, RETIRED_2_16 | RETIRED_2_17)
         self.assertEqual(len(RETIRED_2_16 & RETIRED_2_17), 0)
-        self.assertEqual(len(RETIRED_2_17), 11)
+        self.assertEqual(len(RETIRED_2_17), 12)
         self.assertEqual(len(RETIRED_DELEGATED_READ_TOOLS), len(RETIRED_DELEGATED_READS))
 
     def test_no_retired_name_has_a_core_requirement_row(self):
