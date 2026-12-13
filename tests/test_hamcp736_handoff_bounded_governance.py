@@ -7,13 +7,17 @@ index is current, and reads the projection index through a public accessor
 that never rebuilds it. An unknown or unreadable plan is omitted and disclosed
 on the coverage row (F1) instead of failing the section. A stored plan that
 fails the safety re-scan is withheld and counted under its own reason,
-``withheld_unsafe_record``, never as an I/O error (Addendum 3 C1).
+``withheld_unsafe_record``, never as an I/O error (Addendum 3 C1). The
+signal is an attribute the safety path sets on the detector's own
+GovernanceError, so the type, code, details, message, client error name and
+logs are unchanged (Addendum 4).
 
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
 ``test_unknown_requested_id_keeps_the_not_found_metric`` and
-``test_safety_detector_and_caller_error_are_unchanged`` have no mutant: they
-pin existing behaviour and are not guards. All plans are synthetic.
+``test_safety_detector_and_caller_error_are_unchanged`` and
+``test_marker_is_never_serialized`` have no mutant: they pin existing
+behaviour and are not guards. All plans are synthetic.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import sys
@@ -37,8 +42,16 @@ from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.handoff import provider as provider_module
 from ha_mcp_engineering.handoff.provider import EngineeringHandoffProvider
 from ha_mcp_engineering.audit import AuditLogger
-from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.errors import (
+    ErrorCode,
+    GovernanceError,
+    client_error_name,
+    error_definition,
+    map_exception,
+)
+from ha_mcp_engineering.logging_config import JsonFormatter
 from ha_mcp_engineering.observability import capture_classified_outcomes
+from ha_mcp_engineering.tool_framework import run_structured
 
 from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
 from tests.test_governance import Clock, FakeGateway
@@ -822,11 +835,9 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
                 "                        unreadable[origin] += 1\n"
                 "                        return None\n"
             )),
-            "marker_removed": (service_module, (
-                "            raise UnsafePersistedPlanError(\n"
-                "                exc.code, details=exc.details\n"
-                "            ) from None\n"
-            ), "            raise\n"),
+            "marker_never_set": (service_module, (
+                "            setattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, True)\n"
+            ), ""),
         }
 
     async def test_mutants_of_the_withheld_disclosure_are_detected(self):
@@ -881,15 +892,30 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
     async def test_mutant_storage_error_labelled_unsafe_is_detected(self):
         mutant = _load_mutant(
             provider_module,
-            "                    if isinstance(exc, UnsafePersistedPlanError):\n",
+            "                    if getattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, False)"
+            " is True:\n",
             "                    if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:\n",
         )
         with self.assertRaises(AssertionError):
             self.check_storage_error_is_unreadable(module=mutant)
 
+    async def test_mutant_marker_on_every_governance_error_is_detected(self):
+        # Over-wide marking: every GovernanceError carries the marker, so the
+        # I/O error must no longer read as unreadable.
+        original = GovernanceError.__init__
+
+        def marking(error, *args, **kwargs):
+            original(error, *args, **kwargs)
+            setattr(error, service_module.UNSAFE_PERSISTED_PLAN_MARKER, True)
+
+        with patch.object(GovernanceError, "__init__", marking):
+            with self.assertRaises(AssertionError):
+                self.check_storage_error_is_unreadable()
+
     async def test_safety_detector_and_caller_error_are_unchanged(self):
         # No mutant: pins today's detector and caller-visible error. The
-        # detector records no metric or log, and still raises the base type.
+        # detector records no metric or log and raises a plain, unmarked
+        # GovernanceError; the loads re-raise that same type, marked.
         service = self.fresh_service()
         self.tamper()
         plan = service.repository.get(self.unsafe_id)
@@ -898,6 +924,11 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
                 plan, service.sensitive_values
             )
         self.assertIs(type(detector.exception), GovernanceError)
+        self.assertFalse(
+            hasattr(
+                detector.exception, service_module.UNSAFE_PERSISTED_PLAN_MARKER
+            )
+        )
         self.assertEqual(
             detector.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
         )
@@ -909,9 +940,67 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
                 loaded.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             )
             self.assertEqual(loaded.exception.details, UNSAFE_REASON)
+            self.assertIs(type(loaded.exception), GovernanceError)
+            self.assertIs(
+                getattr(
+                    loaded.exception,
+                    service_module.UNSAFE_PERSISTED_PLAN_MARKER,
+                ),
+                True,
+            )
             self.assertEqual(
                 loaded.exception.safe_message, detector.exception.safe_message
             )
+            self.assertEqual(
+                str(loaded.exception), str(detector.exception)
+            )
+            self.assertIsNone(loaded.exception.__cause__)
+
+    async def test_marker_is_never_serialized(self):
+        # No mutant: the marker reaches no client reply, mapped error or log.
+        # The reconciliation logs and request_failed name type(exc), which
+        # stays GovernanceError.
+        marker = service_module.UNSAFE_PERSISTED_PLAN_MARKER
+        service = self.fresh_service()
+        self.tamper()
+        with self.assertRaises(GovernanceError) as loaded:
+            service._load_for_projection(self.unsafe_id)
+        error = loaded.exception
+        self.assertEqual(type(error).__name__, "GovernanceError")
+        self.assertEqual(client_error_name(error), "GovernanceError")
+        message = error_definition(ErrorCode.CHANGE_PLAN_STORAGE_ERROR).message
+        mapped = map_exception(error)
+        self.assertEqual(
+            mapped,
+            (
+                ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+                message,
+                mapped[2],
+                UNSAFE_REASON,
+            ),
+        )
+        self.assertNotIn(marker, repr(mapped))
+
+        def load():
+            service._load_for_projection(self.unsafe_id)
+
+        reply = json.loads(
+            await run_structured("hamcp736_probe", "Probe", load)
+        )
+        self.assertEqual(reply["error"], "GovernanceError")
+        self.assertEqual(reply["error_code"], "change_plan_storage_error")
+        self.assertEqual(reply["message"], message)
+        self.assertEqual(reply["details"], UNSAFE_REASON)
+        self.assertNotIn(marker, json.dumps(reply))
+        self.assertNotIn(SECRET, json.dumps(reply))
+
+        record = logging.LogRecord(
+            "ha_mcp_engineering.probe", logging.ERROR, __file__, 0,
+            "MCP request failed.", None, (type(error), error, None),
+        )
+        line = JsonFormatter().format(record)
+        self.assertEqual(json.loads(line)["exception_type"], "GovernanceError")
+        self.assertNotIn(marker, line)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from ..dependency.global_sources import (
     scoped_partition_findings,
 )
 from ..errors import ErrorCode, GovernanceError
-from ..governance.service import UnsafePersistedPlanError
+from ..governance.service import UNSAFE_PERSISTED_PLAN_MARKER
 from ..incident.models import IncidentSourceCoverage
 from ..observability import METRICS
 from ..providers import (
@@ -415,7 +415,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     if exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
                         missing[origin] += 1
                         return None
-                    if isinstance(exc, UnsafePersistedPlanError):
+                    if getattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, False) is True:
                         # Integrity signal, not an I/O error: count only.
                         withheld[origin] += 1
                         return None
