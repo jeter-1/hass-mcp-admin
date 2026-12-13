@@ -1,13 +1,16 @@
 # Engineering 2.4.2-beta.21 acceptance
 
-**Status: released; installed acceptance pending.** This contract covers the
+**Status: released and accepted with notes (D30, Josh, 2026-12-13).** This
+contract covers the
 2.17.0 build, released as 2.4.2-beta.21. It follows 2.4.2-beta.20 (the 2.16.0
 build, HAMCP-637, #691). Its content landed through item pull requests
 #694-#722 into the `release/2.17.0` integration branch, except #713 (B11,
 moved to 2.18 under D26) and #698, which merged to `main` and reached the
 branch through the main-sync pull request #707. Release pull request #724
 merged it to `main` as 0b8dd9a4 on 2026-12-13, and it is published (section
-3). Stages 1-3 are recorded; stage 4 waits for Josh to install it.
+3). The release pull request completed the final-head records; the
+publication and installed-acceptance records were filled in after release
+(post-release documentation pull request #725).
 
 See also the release notes:
 [`V2_4_2_BETA21_RELEASE_NOTES.md`](V2_4_2_BETA21_RELEASE_NOTES.md).
@@ -26,7 +29,7 @@ materialized, unstaged release whatever its base
 at 1732732e, and item pull requests carry no version change of their own.
 
 The release is materialized in all three version authorities, with no staged
-declaration left. It is published (section 3); it is not deployed.
+declaration left. It is published (section 3) and installed (section 4).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -231,9 +234,44 @@ The post-publication watchdog run 49138631220 succeeded.
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** Installed acceptance: pending Josh's install of
-2.4.2-beta.21 and the Home Assistant admin post-release verify and read
-sweep. A later pull request records the results here.
+release. **Accepted with notes.** Josh installed 2.4.2-beta.21 (build
+0b8dd9a4) on Core 2026.12.2 and accepted it with notes on 2026-12-13 (D30,
+"j25 yes"): no rollback, and a 2.17.1 hotfix for HAMCP-736. The results below
+come from the architect's record and Home Assistant admin's reports (reads
+only: no plans, approvals, writes, reloads or restarts); this document does
+not re-observe them.
+- Post-release verify (2026-12-13, 11:22-11:31 CST): items 0, 1, 2, 4a-4f,
+  4h, 4j and 6-11 PASS; item 3 FAIL for `handoff_generation` (its batch
+  analysis PASS); 4i PARTIAL; 4g not testable (the house has no Zigbee or
+  Z-Wave radio); item 5 two PASS and two FAIL; item 12 (the HAMCP-713 backup
+  live proof) not run, Josh's separate call.
+  - Item 0: the catalog is 118 tools (115 Engineering and 3 delegated:
+    ha_get_app, ha_get_blueprint, ha_get_system_health); ha-mcp 9.2.0
+    `admitted_exact`; Core authority 41 compatible and 0 withheld.
+  - Item 1: no retired delegated read is served, and 14 are listed
+    `retired_delegated_read`; the held-read canary is gone (held-read count 0).
+  - Item 2 (HAMCP-703): the first analysis after a restart, with no
+    `refresh_index`, includes dashboard evidence with no failed dashboard
+    read; the default dashboard reads as no saved configuration.
+  - Item 4i: `used_by` is empty on both of the house's blueprints and
+    `get_blueprint` serves no `used_by` (by design, HAMCP-686).
+  - Item 5: arithmetic rendering and strict-undefined refusal PASS. A list
+    `condition` FAIL: the schema accepts a list but Core tests one condition
+    and refuses it (`condition_invalid`; closed and typed; HAMCP-737, 2.18).
+    An unknown argument was not refused (unresolved whether the client
+    dropped it; a 2.18 question).
+- Read sweep (2026-12-13, 11:47-11:56 CST), 64 reads: 62 PASS, 1 FAIL
+  (`handoff_generation`, `provider_timeout` after 89.9 s), 0 REFUSED,
+  1 SKIPPED.
+- Known issue (HAMCP-736, 2.17.1 hotfix): `handoff_generation` is slow on a
+  large house since HAMCP-704's up-front page planning. In the verify, page 1
+  returned in 46.5 s with correct totals, and Core authority retired the same
+  second the call finished, twice, recovering after 19 s and about 1 minute;
+  other analysis calls were refused `core_authority_recovering` meanwhile.
+  The recovery replaced the index generation, so the page-2 cursor was refused
+  `stale_cursor`. The audit log records no retirement event or reason. The
+  architect's hypothesis is synchronous planning that blocks the event loop;
+  it is not yet measured. Nothing unsafe is done and no data is lost.
 
 ## Rollback
 
