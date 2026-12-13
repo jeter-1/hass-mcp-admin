@@ -44,13 +44,20 @@ ENTRIES = "config_entries/get"
 OPTION_NEEDLE = "synthetic-685-option-needle"
 DATA_NEEDLE = "synthetic-685-data-needle"
 UNIQUE_NEEDLE = "synthetic-685-unique-needle"
+# Under ``data.host``, a key the shared sanitizer leaves alone, so a returned
+# ``data`` object would show it (``data.token`` is redacted before any check).
+DATA_HOST_NEEDLE = "synthetic-685-data-host-needle"
+# Core's own ``options`` on the row (``config_entries`` keeps whole rows):
+# never matched by ``query`` and never returned; only the reader's tree is.
+LIVE_OPTION_NEEDLE = "synthetic-685-live-option-needle"
 SUBENTRIES = "config_entries/subentries/list"
 
 
 def entry(entry_id, domain, title, **extra):
     # A config entry as ``config_entries/get`` returns it (``json_fragment``), trimmed.
     row = {"entry_id": entry_id, "domain": domain, "title": title, "state": "loaded", "reason": None,
-           "disabled_by": None, "source": "user", "data": {"token": DATA_NEEDLE}, "unique_id": UNIQUE_NEEDLE}
+           "disabled_by": None, "source": "user", "data": {"token": DATA_NEEDLE, "host": DATA_HOST_NEEDLE}, "unique_id": UNIQUE_NEEDLE,
+           "options": {"synthetic_live_option": LIVE_OPTION_NEEDLE}}
     row.update(extra)
     return row
 
@@ -112,8 +119,9 @@ class QueryTests(EntryBase):
         self.assertEqual(self.ids(await self.run_list(query="thetic_z")), ["01SYNTHC"])
 
     async def test_a_query_matches_nothing_else(self):
-        # Never the entry id, source, state, data or unique id.
-        for query in ("01SYNTHA", "user", "loaded", DATA_NEEDLE, UNIQUE_NEEDLE, "token"):
+        # Never the entry id, source, state, data, unique id or Core's live options.
+        for query in ("01SYNTHA", "user", "loaded", DATA_NEEDLE, UNIQUE_NEEDLE, "token", DATA_HOST_NEEDLE,
+                      LIVE_OPTION_NEEDLE, "synthetic_live_option"):
             with self.subTest(query=query):
                 reply = await self.run_list(query=query)
                 self.assertEqual((reply["total"], self.ids(reply)), (0, []))
@@ -196,9 +204,29 @@ class OptionsTests(EntryBase):
         self.assertNotIn("options_unavailable", reply["partial_reasons"])
 
     async def test_data_and_unique_id_still_never_reach_the_reply(self):
-        text = repr(await self.run_list(include_options=True))
-        for needle in (DATA_NEEDLE, UNIQUE_NEEDLE):
-            self.assertNotIn(needle, text)
+        for arguments in ({}, {"include_options": True}):
+            with self.subTest(arguments=arguments):
+                reply = await self.run_list(**arguments)
+                for row in reply["config_entries"]:
+                    self.assertNotIn("data", row)
+                    self.assertNotIn("unique_id", row)
+                text = repr(reply)
+                for needle in (DATA_NEEDLE, DATA_HOST_NEEDLE, UNIQUE_NEEDLE):
+                    self.assertNotIn(needle, text)
+
+    async def test_core_s_live_options_never_reach_the_reply(self):
+        # Only the reader's screened tree is returned; Core's row ``options`` is not
+        # shown, merged or used in its place, with or without the flag.
+        for arguments in ({}, {"include_options": True}):
+            with self.subTest(arguments=arguments):
+                reply = await self.run_list(**arguments)
+                self.assertNotIn(LIVE_OPTION_NEEDLE, repr(reply))
+                self.assertNotIn("synthetic_live_option", repr(reply))
+        rows = {row["entry_id"]: row for row in reply["config_entries"]}
+        self.assertEqual(rows["01SYNTHA"]["options"],
+                         {"interval": 30, "nested": {"synthetic_withheld": None, "list": [OPTION_NEEDLE, None]}})
+        self.assertEqual(rows["01SYNTHC"]["options"], {"long": "x"})
+        self.assertEqual((rows["01SYNTHB"]["options"], rows["01SYNTHD"]["options"]), (None, None))
 
     async def test_an_unreadable_options_file_is_partial_and_every_row_is_not_read(self):
         for result in (stored_options(status="failed", cause="storage_missing"), RuntimeError("synthetic"),
