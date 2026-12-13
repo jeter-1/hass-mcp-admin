@@ -11,10 +11,14 @@ same lease row. Added:
 - `system_info.state`, Core's run state from `get_config` (for example
   `RUNNING`); unreadable or absent is `null`, named `core_config.state`.
 - `area_analysis[].name`, the area registry name, sanitized; unreadable is
-  `null`, named `area_registry.name`, and the area is kept.
+  `null`, named `area_registry.name`, and the area is kept. The returned
+  areas' names share 4,000 characters of compact JSON in area_id order;
+  from the first past it on, each is omitted and counted in
+  `truncated_field_count` (`truncated_text`).
 - `repairs[].learn_more_url`, Core's link for the issue (an optional row
   field: an issue without it is not drift, and `list_repairs` still never
-  returns it).
+  returns it). The returned repairs' links share 5,000 characters in Core's
+  order, omitted and counted past it the same way.
 - `repairs[].translation_placeholders`, the values Core fills into the
   issue's text, sanitized. It is the one field of the new `mapping|None`
   row kind (test-bound), optional like `learn_more_url`. It is returned only
