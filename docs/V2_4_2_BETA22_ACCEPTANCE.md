@@ -45,10 +45,11 @@ claim about its behavior.
 | Item | Scope | State |
 | --- | --- | --- |
 | HAMCP-736 | Bounded governance read for `handoff_generation`, so a large governance history no longer runs whole on the event loop (owner decisions D30, D31) | in progress on its branch; not landed; evidence pending |
+| HAMCP-739 | The approval panel's review inbox and review page no longer rebuild the plan projection index on the event loop before they load (owner decision D34); the stuck-records page and `list_change_plans` are not included | planned; not landed; evidence pending |
 
 ## 1. Source and offline acceptance
 
-**Pending.** The final release pull request binds the landed item's
+**Pending.** The final release pull request binds each landed item's
 owner decision and scope, its pull request, reviewed head and review record,
 its offline evidence (success and refusal paths and negative reachability),
 and its security section. It also binds `2.4.2-beta.22` materialized with
