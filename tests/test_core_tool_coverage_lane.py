@@ -658,6 +658,35 @@ class WriteBounds(unittest.TestCase):
                              "restart_outcome_unverified")
         self.assertEqual(governed(FakeWriteTools())["task_state"], "succeeded_verified")
 
+    def test_every_terminal_state_but_verified_fails_the_apply(self):
+        # Cursor r2 F-697-3 (i): over the constant, so a new terminal state is covered.
+        self.assertIn("succeeded_verified", lane.TERMINAL_TASK_STATES)
+        for terminal in sorted(lane.TERMINAL_TASK_STATES - {"succeeded_verified"}):
+            with self.subTest(terminal=terminal):
+                with self.assertRaises(lane.LaneCheckFailed) as caught:
+                    governed(FakeWriteTools(terminal=terminal))
+                self.assertEqual(caught.exception.label, "apply_verified")
+                self.assertEqual(caught.exception.detail["task_state"], terminal)
+
+    def test_proposal_without_the_dispatch_fact_is_refused_before_approval(self):
+        # Cursor r2 F-697-3 (ii): a missing provider_dispatch_occurred is not "no dispatch".
+        for plan_tool in ("create_home_assistant_restart_plan", "create_dashboard_update_plan"):
+            with self.subTest(plan_tool=plan_tool):
+                tools = FakeWriteTools()
+
+                async def without_fact(core_runtime, name, arguments):
+                    reply = await tools(core_runtime, name, arguments)
+                    data = reply["data"]
+                    data.pop("provider_dispatch_occurred", None)
+                    (data.get("dry_run_results") or {}).pop("provider_dispatch_occurred", None)
+                    return reply
+
+                with self.assertRaises(lane.LaneCheckFailed) as caught:
+                    governed(without_fact, plan_tool, apply=False)
+                self.assertEqual(caught.exception.label, plan_tool + "_proposal_only")
+                self.assertIsNone(caught.exception.detail["provider_dispatch_occurred"])
+                self.assertEqual([name for name, _ in tools.calls], [plan_tool])
+
     def test_no_lane_reaches_the_restart_apply(self):
         harness = ast.parse((ROOT / "scripts/real_ha_contract_tests.py").read_text())
         names = {node.id if isinstance(node, ast.Name) else node.attr
