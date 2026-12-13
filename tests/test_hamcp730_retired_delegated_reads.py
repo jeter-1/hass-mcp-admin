@@ -10,6 +10,8 @@ held for 2.18) still published.
 
 from __future__ import annotations
 
+import importlib.util
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -29,6 +31,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_reviewed_upstream_release_registry,
@@ -67,6 +70,15 @@ async def _gateway():
     server = server_with_native_tools()
     await gateway.initialize(server)
     return gateway, server, transport
+
+
+_SPEC = importlib.util.spec_from_file_location(
+    "hamcp730_exact_image_acceptance",
+    ROOT / "scripts" / "exact_image_read_gateway_acceptance.py",
+)
+acceptance = importlib.util.module_from_spec(_SPEC)
+assert _SPEC.loader is not None
+_SPEC.loader.exec_module(acceptance)
 
 
 class RetiredSet(unittest.TestCase):
@@ -145,6 +157,52 @@ class NativeScriptReaderIsWired(unittest.TestCase):
             source,
         )
         self.assertNotIn("UPSTREAM_READ_GATEWAY.script_dependency_reader", source)
+
+
+class StrictFullLaneLastFailureCategory(unittest.IsolatedAsyncioTestCase):
+    """The CI strict-full lane failed on 8bcc5bab: with every 9.2.0 error
+    contract naming a retired read, no error call runs after the prevalidation
+    probe, so the probe's argument_validation stays the last call failure."""
+
+    async def test_the_probe_refusal_is_the_last_failure_when_no_error_call_runs(self):
+        gateway, _server, transport = await _gateway()
+        automatic = set(gateway._exposed)
+        contracts = {
+            name: expected
+            for name, expected in acceptance.UPSTREAM_ERROR_CALLS.items()
+            if expected["tool"] in automatic
+            and (expected.get("reviewed_versions") is None or "9.2.0" in expected["reviewed_versions"])
+        }
+        self.assertEqual(contracts, {})
+        self.assertEqual(
+            acceptance.expected_last_call_failure_category_after(contracts),
+            "argument_validation",
+        )
+        self.assertIsNone(gateway.health_snapshot()["last_call_failure_category"])
+        _, token = begin_request("synthetic-hamcp730-prevalidation")
+        try:
+            result = json.loads(
+                await gateway._registered_tool_registry.snapshot()["ha_get_blueprint"].run(
+                    {"unknown": "value"}
+                )
+            )
+        finally:
+            end_request(token)
+        self.assertIs(result["success"], False)
+        self.assertEqual(result["error_code"], "invalid_request")
+        self.assertEqual(result["details"]["failure_category"], "argument_validation")
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(
+            gateway.health_snapshot()["last_call_failure_category"],
+            acceptance.expected_last_call_failure_category_after(contracts),
+        )
+
+    def test_a_later_error_call_still_decides_the_last_failure(self):
+        expected = acceptance.expected_last_call_failure_category_after
+        operational = {"failure_category": "upstream_error"}
+        outcome = {"failure_category": "entity_not_found"}
+        self.assertEqual(expected({"a": outcome, "b": operational}), "upstream_error")
+        self.assertIsNone(expected({"a": operational, "b": outcome}))
 
 
 if __name__ == "__main__":

@@ -1006,6 +1006,30 @@ class AcceptanceFailure(RuntimeError):
         self.expected = _bounded_value(expected, max_string=MAX_HELD_STRING_CHARS)
 
 
+# The prevalidation probe sends invalid arguments to a delegated read. The
+# gateway refuses them before dispatch and records argument_validation as its
+# last call failure.
+PREVALIDATION_FAILURE_CATEGORY = "argument_validation"
+
+
+def expected_last_call_failure_category_after(
+    error_call_contracts: dict[str, dict[str, Any]],
+) -> str | None:
+    """The gateway's ``last_call_failure_category`` after the error calls.
+
+    The error calls run after the prevalidation probe. An ``upstream_error`` is an
+    operational failure and stays recorded; any other structured outcome clears
+    the category. With no error call (HAMCP-730: every 9.2.0 error contract names
+    a retired read), the probe's refusal is still the last call failure.
+    """
+
+    contracts = tuple(error_call_contracts.values())
+    if not contracts:
+        return PREVALIDATION_FAILURE_CATEGORY
+    category = contracts[-1]["failure_category"]
+    return category if category == "upstream_error" else None
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise AcceptanceFailure(message)
@@ -2223,14 +2247,8 @@ async def inspect_engineering(
                 expected_outcome_category_counts[category] = (
                     expected_outcome_category_counts.get(category, 0) + 1
                 )
-            expected_last_call_failure_category = next(
-                (
-                    value["failure_category"]
-                    if value["failure_category"] == "upstream_error"
-                    else None
-                    for value in reversed(tuple(error_call_contracts.values()))
-                ),
-                None,
+            expected_last_call_failure_category = (
+                expected_last_call_failure_category_after(error_call_contracts)
             )
             automatic_wire = frozenset(wire_names.values())
             if not base_names <= names or not automatic_wire <= names:
