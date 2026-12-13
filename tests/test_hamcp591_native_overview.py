@@ -924,9 +924,11 @@ class RegistrationTests(unittest.TestCase):
         for phrase in ("no location", "update entity ids only"):
             self.assertNotIn(phrase, scope)
 
-    def test_no_cursor_audit_entry(self):
-        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
-        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_MAX_CHARS)
+    def test_the_entity_page_cursor_is_audited_and_capped(self):
+        # HAMCP-684: the entity page's cursor is audited by presence and capped
+        # like every list cursor.
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_ARGUMENTS[OVERVIEW.name], ("cursor",))
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_MAX_CHARS[OVERVIEW.name], 2048)
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         allowed = routing.routing_for_tool(OVERVIEW.name)
