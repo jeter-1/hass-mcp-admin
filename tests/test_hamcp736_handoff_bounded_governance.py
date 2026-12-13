@@ -39,26 +39,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from ha_mcp_engineering.governance import service as service_module
-from ha_mcp_engineering.governance import storage as storage_module
-from ha_mcp_engineering.governance.service import ChangeGovernanceService
-from ha_mcp_engineering.governance.storage import ChangePlanRepository
-from ha_mcp_engineering.handoff import provider as provider_module
-from ha_mcp_engineering.handoff.provider import EngineeringHandoffProvider
-from ha_mcp_engineering.audit import AuditLogger
-from ha_mcp_engineering.errors import (
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+from ha_mcp_engineering.governance import service as service_module  # noqa: E402
+from ha_mcp_engineering.governance import storage as storage_module  # noqa: E402
+from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noqa: E402
+from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.handoff import provider as provider_module  # noqa: E402
+from ha_mcp_engineering.handoff.provider import EngineeringHandoffProvider  # noqa: E402
+from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
+from ha_mcp_engineering.errors import (  # noqa: E402
     ErrorCode,
     GovernanceError,
     client_error_name,
     error_definition,
     map_exception,
 )
-from ha_mcp_engineering.logging_config import JsonFormatter
-from ha_mcp_engineering.observability import capture_classified_outcomes
-from ha_mcp_engineering.tool_framework import run_structured
+from ha_mcp_engineering.logging_config import JsonFormatter  # noqa: E402
+from ha_mcp_engineering.observability import capture_classified_outcomes  # noqa: E402
+from ha_mcp_engineering.tool_framework import run_structured  # noqa: E402
 
-from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
-from tests.test_governance import Clock, FakeGateway
+from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase  # noqa: E402
+from tests.test_governance import Clock, FakeGateway  # noqa: E402
 
 PLAN_COUNT = 45
 # Projection failures inside the newest 20, so the newest read must skip them.
