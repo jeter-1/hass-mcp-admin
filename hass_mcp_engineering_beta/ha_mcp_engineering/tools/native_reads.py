@@ -47,9 +47,10 @@ THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
-# list_helpers also reads YAML helpers (HAMCP-676), and get_scene_config YAML
-# scenes (HAMCP-681), from the read-only configuration mount
-# (``search.config_files``).
+# list_helpers also reads YAML helpers (HAMCP-676), get_scene_config YAML
+# scenes (HAMCP-681) and list_config_entries stored options (HAMCP-669), from
+# the read-only configuration mount (``search.config_files``,
+# ``native_reads.options_reader``).
 HELPER_DATA_PROVIDERS = ("direct_ha_api", config_files.NATIVE_YAML_PROVIDER)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -412,6 +413,9 @@ async def list_config_entries(
     state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
     entry_id: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[0-9A-Za-z]+$")] = None,
     include_subentries: Annotated[bool | None, Field(strict=True)] = None,
+    query: Annotated[str | None, Field(strict=True, min_length=1, max_length=contracts.MAX_CONFIG_ENTRY_QUERY,
+                                       pattern=r"^[^\x00-\x1f\x7f]+$")] = None,
+    include_options: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
@@ -425,8 +429,12 @@ async def list_config_entries(
     created_at and modified_at (Unix times), and log_level (the integration
     domain's effective log level name with log_level_value, the number;
     null for a domain Core does not list). Pass domain or state to return
-    only those entries. An entry's data, options and unique_id are never
-    returned. Pass entry_id to return that one entry. include_subentries
+    only those entries, or query to return those whose domain or title
+    contains it (case-insensitive). An entry's data and unique_id are never
+    returned. include_options adds each entry's options (options,
+    options_redacted, options_truncated, options_status), read from the
+    saved config entries; credential-like values are withheld. Pass
+    entry_id to return that one entry. include_subentries
     (requires entry_id) adds subentry_count and up to 100 subentries
     (subentry_id, subentry_type, title; subentries_truncated is true when
     more exist; a subentry's unique_id and data are never returned). It
@@ -442,9 +450,11 @@ async def list_config_entries(
     return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
                       {"limit": limit, "cursor": cursor,
                        **_present(domain=domain, state=state, entry_id=entry_id,
-                                  include_subentries=include_subentries)},
+                                  include_subentries=include_subentries, query=query,
+                                  include_options=include_options)},
                       lambda request, **kwargs: service.list_config_entries(
-                          request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
+                          request, codec=CONFIG_ENTRY_CURSORS, options_reader=SEARCH.options_reader(), **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
 
 
 async def list_repairs(
