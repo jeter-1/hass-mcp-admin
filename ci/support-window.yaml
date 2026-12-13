@@ -54,8 +54,8 @@
 # The 2026.7.2 migration-fixture writer image in ci.yml is a deliberate constant
 # (it writes the persisted fixture), not a window slot.
 #
-# Current slots (HAMCP-698, release 2.17.0): current Core 2026.12.2, the production
-# Core (bound in HAMCP-698; its Core evidence groups run from main once the release
+# Current slots (HAMCP-698, release 2.17.0): current Core 2026.12.2, the CI current
+# slot (bound in HAMCP-698; its Core evidence groups run from main once the release
 # reaches main); rollback 2026.12.1, the Core that ran before it (bound in HAMCP-663;
 # its Core evidence groups have not run from main); no candidate.
 # Per-Core owner signing is retired for CI (Josh D17, Q-H): rotating to current needs

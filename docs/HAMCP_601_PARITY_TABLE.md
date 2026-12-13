@@ -1,6 +1,6 @@
 # HAMCP-601 / HAMCP-621: parity table for retiring the delegated `ha_*` reads (2.16.0)
 
-Status: draft record, docs only, updated for the 2.16.0 release head `b66e63aa` (HAMCP-696). The per-row text in "The table" is the plan as of `7884d777`; "Final dispositions at the release head" below is the record of what landed and supersedes any row text that disagrees. The twin check and the "not re-measured" statements below stay pinned to `acb43b4f`.
+Status: draft record, docs only, updated for the 2.16.0 release head `b66e63aa` (HAMCP-696). The per-row text in "The table" is the plan as of `7884d777`; "Final dispositions at the release head" below is the record of what landed and supersedes any row text that disagrees. The twin check and the "not re-measured" statements below stay pinned to `acb43b4f`. 2.17.0 (2.4.2-beta.21): the dispositions marked 2.17 landed in `release/2.17.0` through #722 (HAMCP-730) at `6423f46c`; see the 2.4.2-beta.21 release notes.
 
 Decision record: Josh answered the 2.16.0 build sheet (rev 8, sha `de6d331662ce`) with P1 "Yes" and S1-S11 as recorded in
 `architect-outbox/release-2160-named-oks.md` (D20). The goal (D2) is to remove ha-mcp with nothing lost.
@@ -43,7 +43,7 @@ the other rows.
 | 11 | `ha_eval_template` | retired (2.17, HAMCP-730) | `render_template` with variables, timeout, strict, report_errors and the condition test (HAMCP-710, #714); the eval gate passed on CI Core 2026.12.2 (run 49043544791) |
 | 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.18 |
 | 13 | `ha_get_automation_traces` | retired | `list_automation_traces`, `get_automation_trace` (#672) |
-| 14 | `ha_get_blueprint` | kept delegated | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
+| 14 | `ha_get_blueprint` | kept delegated until 2.18 (HAMCP-731) | alias of upstream `ha_manage_blueprints`; the retirement tuple matches upstream names; `used_by` is native through `list_blueprints include_used_by=true` (HAMCP-686, #719); `file_stem_name`, `list_count`, `request_echoes` and `yaml_source` are not served (presentation) |
 | 15 | `ha_get_device` | retired (2.17, HAMCP-730) | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); `ieee_address` and zwave_js `node_id` are native on every `list_devices` row (HAMCP-677, 2.17.0); Z2M `friendly_name` equals the row's `name`; `bridge` and the hint strings are presentation (D6); the zha and zwave_js radio diagnostics are 2.18 (D3) |
 | 16 | `ha_get_entity` | retired | `list_entity_registry` (100 ids, D43, #681) |
 | 17 | `ha_get_entity_exposure` | retired (2.17, HAMCP-730) | `get_assistant_exposure` and `list_assistant_exposure` carry legacy exposure and the enrichment (HAMCP-683, #712); `should_expose` false outside the registry is an accepted loss (D5) |
@@ -58,7 +58,7 @@ the other rows.
 | 26 | `ha_get_zone` | retired | `list_zones` (member cap 1000, #667) |
 | 27 | `ha_list_floors_areas` | retired | `list_areas` |
 | 28 | `ha_list_services` | retired (2.17, HAMCP-730) | `list_services` with translations (HAMCP-674, #687; D81); the native read passed on CI Core 2026.12.2 (run 49043544791) |
-| 29 | `ha_search` (internal) | native | flow-helper rows are native (#682); the ha-mcp sub-call route is retired |
+| 29 | `ha_search` (internal) | native | flow-helper rows are native (#682); the ha-mcp sub-call route is retired; replies still carry `subcall_route: "not_admitted"` until the 2.18 pin-machinery cleanup (#700) |
 | - | themes | native, new | `list_themes` (#688) |
 
 Retiring rows 11, 23 and 28 is a 2.17 decision after the live check (D81). HAMCP-730 retires them in 2.17: the native reads passed on CI Core 2026.12.2 (run 49043544791, job 150855509891, the `Core tool coverage reads` line; that job failed later on its backup-apply check, not on the reads). Real-Core coverage of the native reads that have unit

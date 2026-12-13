@@ -301,10 +301,13 @@ native twin still differs (HAMCP-652; D74, D77, D81):
 | `ha_get_overview` | native twin withholds 14 fields (named in `withheld`) |
 | `ha_get_integration` | native twin has no substring query filter |
 | `ha_get_blueprint` | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
-| `ha_config_get_script` | script dependency analysis still reads it (HAMCP-687) |
+| `ha_config_get_script` | kept by an architect ruling whose reason was wrong: dependency analysis already reads scripts natively (since beta.19). It retires in 2.17 (HAMCP-687, HAMCP-730; D85) |
 | `ha_get_operation_status` | held route that the held-read canary dispatches; it leaves with the canary (HAMCP-690) |
 | `ha_eval_template`, `ha_list_services`, `ha_get_state` | kept as a fallback until the post-release Home Assistant admin live check confirms each native twin (`render_template`, `list_services`, `get_entity`); they retire in 2.17 (D81, "Qb-C a") |
-| `ha_get_app`, `ha_manage_app` | add-on inventory and management move to 2.17 (D4) |
+| `ha_get_app` | add-on inventory moves to 2.17 (D4) |
+
+`ha_manage_app` is a delegated action, not a read; add-on management moves
+with it (D4).
 
 `run_held_read_canary` and its routing, registry and providers entries are
 unchanged (D77, "QAZ a"). HAMCP-690 removes the canary with promotion item

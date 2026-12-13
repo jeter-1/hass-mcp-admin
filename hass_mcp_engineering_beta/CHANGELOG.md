@@ -1,28 +1,49 @@
 # Changelog
 
-## 2.4.2-beta.21 - 2.17.0 build, in progress (HAMCP-709)
+## 2.4.2-beta.21 - 2.17.0 build, items landed, not published (HAMCP-709)
 
-Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). In progress: items
-land through reviewed pull requests into `release/2.17.0`, and the final
-release pull request completes this entry.
+Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). Every item pull
+request into `release/2.17.0` has merged (#694-#722) except B11 (HAMCP-711,
+#713), which moved to 2.18 under D26. #698 merged to `main` and reached
+`release/2.17.0` through the main-sync pull request #707. Nothing is published or deployed. The
+final head's integration review, Evidence tier and release CI are pending;
+the final release pull request completes this entry and binds them.
 
 - Version materialized on `release/2.17.0`, created from `main` at 1732732e,
   so item pull requests carry no version change. The release transition is
-  from 2.4.2-beta.20 to 2.4.2-beta.21 (HAMCP-716).
-- Planned (2.17.0 plan): Core 2026.12.2 in CI; the remaining native-read gaps
-  closed, then the delegated reads they replace retired in one pull request;
-  the 2.16.0 acceptance fixes; the first real-Core CI checks for native
-  reads. No item has landed yet.
-- New in-progress `V2_4_2_BETA21` release notes and acceptance contract.
-- Rollback: pending; stated by the final release pull request.
+  from 2.4.2-beta.20 to 2.4.2-beta.21 (HAMCP-716, #699).
+- Core 2026.12.2 bound in CI; support window: current 2026.12.2, rollback
+  2026.12.1 (HAMCP-698, #695). Release readiness judges the Core evidence
+  fixture at the Core the workflow runs (HAMCP-701).
+- 2.16.0 acceptance fixes: pages sized to the reply ceiling (HAMCP-704);
+  startup dependency build reads dashboards as `dependency_index`
+  (HAMCP-703; breaking: the dependency dashboard `failed_item_count` now
+  counts dashboards); config-entry reload lock key lower-cased (HAMCP-712); backup
+  create reads inside the pre-dispatch window (HAMCP-713); refusal, bound and
+  description fixes (HAMCP-707); `ha_search` provider disclosure (HAMCP-700);
+  Core log colour codes stripped (HAMCP-706).
+- Native-read gaps closed: `list_helpers`, `list_devices`, calendar and
+  to-do fields, automation and scene config, assistant exposure,
+  `render_template` arguments and condition test (new capability profile
+  `core.template_condition`), `list_config_entries`, `list_blueprints
+  include_used_by`, `get_overview include_entities` (HAMCP-676 to 681,
+  683 to 686, 669, 710).
+- 14 delegated reads retired (HAMCP-730) and the held-read canary removed
+  (HAMCP-690). The catalog is 118 tools (115 registered by Engineering, 3
+  delegated reads that stay until 2.18).
+- First slice of the real-Core tool lane in CI (HAMCP-697).
+- Release notes and acceptance contract: `V2_4_2_BETA21`. Rollback target is
+  2.4.2-beta.20, by restoring the pre-deploy backup or snapshot; there is no
+  in-place rollback. Finish or discard config-entry reload plans first.
 
-## 2.4.2-beta.20 - 2.16.0 build, items landed, not published (HAMCP-637)
+## 2.4.2-beta.20 - 2.16.0 build, released and accepted with notes (HAMCP-637)
 
 Builds on 2.4.2-beta.19 (2.15.0 build, HAMCP-608, #652). Every item pull
-request into `release/2.16.0` has merged (#654-#689). Nothing is published or
-deployed. The final head's integration review, Evidence tier and release CI
-are pending; the final release pull request completes this entry and binds
-them.
+request into `release/2.16.0` merged (#654-#689). The release pull request
+#691 merged to `main` as 487a5de1 and bound the final head's integration
+review, Evidence tier and release CI. Published as GitHub pre-release
+`v2.4.2-beta.20` (tag object 31c536b0) on 2026-12-11 (20:48 UTC). Accepted
+with notes after install (D88).
 
 - Version materialized on `release/2.16.0`, created from `main` at d2f636bc,
   so item pull requests carry no version change (HAMCP-659, #663). The

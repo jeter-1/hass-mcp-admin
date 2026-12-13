@@ -596,8 +596,9 @@ class FourOperationalWritesTests(AdmissionBase):
     exact-version pin for them: an unlisted, not-held Core with a fresh signed
     registry grants the Core lease on capability checks, a held or revoked Core
     grants nothing, and only the ha-mcp provider gate (9.2.0 holds backup)
-    remains. Notify posts with no Core check at all. HAMCP-630 (2.16) decides
-    whether these four need a Core pin and how.
+    remains. Notify posts with no Core check at all. HAMCP-630 settled this in
+    2.16 (D20, build sheet S3 "A": no new pin, capability checks);
+    tests/test_hamcp630_no_core_pin.py guards it.
     """
 
     FOUR = (
