@@ -4023,6 +4023,15 @@ async def _run_core_2026_9_child_contract(
                 receipt.write_text(json.dumps(retained, sort_keys=True, indent=2) + "\n")
                 if any(value.get("result") != "PASS" for value in seq15_results.values()):
                     raise RuntimeError("Required seq-15 disposable scenarios failed; inspect retained receipts")
+        if _core_test_authority(EXPECTED_HA_VERSION):
+            # HAMCP-697 D1: the reads B12 retires and the five write plans, run as
+            # registered tools under the gateway's lease rules. Restart is plan and
+            # approve only: its governed apply ends manual_review_required while a
+            # Core runtime is present (HAMCP-732), so the lane does not apply it.
+            # The reads line (the condition admission proof) prints before any
+            # write, and a failed lane check prints its own label (run_coverage).
+            from core_tool_coverage_lane import run_coverage
+            await run_coverage(configured, core_runtime)
         # Native interval observations must finish before the independent
         # upstream client starts its background traffic. Unexpected commands
         # still fail the observer; they are not silently attributed away.
