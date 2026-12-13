@@ -2047,10 +2047,11 @@ path, Supervisor call, upstream route, fallback or write path.
   nothing returned.
 - **Bounded reply.** The first 100 domains and areas, 50 repairs and 64
   update entity ids are returned; the rest are counted and the result is
-  partial with a reason. At these caps a reply with realistic id lengths
-  uses 38,671 of the 55,904-character reply budget (test-bound below
-  75 %); a larger reply refuses as `sources_unavailable` rather than
-  truncating silently. Every returned string passes the sanitizer.
+  partial with a reason. Before 2.17.0, a reply at these caps with
+  realistic id lengths used 38,671 of the 55,904-character reply budget
+  (then test-bound below 75 %). A larger reply refuses as
+  `sources_unavailable` rather than truncating silently. Every returned
+  string passes the sanitizer.
   2.17.0 (HAMCP-684, B7-HEADROOM-01): the returned area names share 4,000
   characters of compact JSON in area_id order, and the returned repairs'
   `learn_more_url` values share 5,000 in Core's order (beside the

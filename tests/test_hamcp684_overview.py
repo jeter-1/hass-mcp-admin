@@ -453,17 +453,25 @@ class HeadroomTests(Base):
         self.assertEqual([row["name"] for row in reply["area_analysis"]], values[:100])
         self.assertEqual(reply["redaction"]["truncated_field_count"], 0)
 
+    async def unavailable(self, **kwargs):
+        # The closed refusal's code, not only its reason (B7-ERR-01): the
+        # page-size error is an internal_server_error.
+        with self.assertRaises(GovernanceError) as error:
+            await self.read(**kwargs)
+        self.assertRefused("sources_unavailable", error)
+        self.assertEqual(error.exception.code, ErrorCode.ANALYSIS_UNAVAILABLE)
+
     async def test_a_head_too_large_for_a_page_refuses_on_both_paths(self):
         self.cap_house(72, 162)
         size = len(_compact(await self.read()))
         for budget in (size, size + 1):
             with self.subTest(budget=budget):
                 await self.read(budget=budget)
-                await self.refused("sources_unavailable", budget=budget, arguments={"include_entities": True})
+                await self.unavailable(budget=budget, arguments={"include_entities": True})
         for budget in (size - 1, 1000):
             with self.subTest(budget=budget):
-                await self.refused("sources_unavailable", budget=budget)
-                await self.refused("sources_unavailable", budget=budget, arguments={"include_entities": True})
+                await self.unavailable(budget=budget)
+                await self.unavailable(budget=budget, arguments={"include_entities": True})
 
     async def test_only_the_page_size_error_becomes_the_refusal(self):
         # Today the lister raises no other GovernanceError once the cursor is
@@ -475,7 +483,7 @@ class HeadroomTests(Base):
         self.assertIs(error.exception, other)
         size = GovernanceError(ErrorCode.INTERNAL_SERVER_ERROR, details={"reason": "page_exceeds_response_limit"})
         with mock.patch.object(service, "_list", side_effect=size):
-            await self.refused("sources_unavailable", arguments={"include_entities": True})
+            await self.unavailable(arguments={"include_entities": True})
 
 
 class SecurityDocTests(unittest.TestCase):
@@ -491,6 +499,11 @@ class SecurityDocTests(unittest.TestCase):
                        "refuses as `sources_unavailable` on both paths, never as an internal error"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.text)
+
+    def test_the_pre_2_17_0_size_is_labelled(self):
+        # B7-DOC-01: 38,671 is the size before the 2.17.0 fields.
+        self.assertIn("Before 2.17.0, a reply at these caps with realistic id lengths used 38,671", self.text)
+        self.assertNotIn("uses 38,671", self.text)
 
     def test_hidden_entity_rows_are_documented(self):
         self.assertIn("with `include_entities`, a hidden entity's row, with its `friendly_name` and `state`, "
