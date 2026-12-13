@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import posixpath
 import re
 import secrets
 import time
@@ -78,7 +79,7 @@ from ..sanitization import (
     ReferenceMarkerRegistry,
     sanitize_untrusted_data,
 )
-from ..search import core_contracts
+from ..search import config_files, core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
@@ -2858,15 +2859,20 @@ async def _bound_config(reply: str, body: Any, operation: str, summary: str, met
 
 # ----- Blueprints ------------------------------------------------------------
 
-BLUEPRINT_BASES = ["/homeassistant/blueprints", "/config/blueprints"]
-
-
-def _blueprint_base() -> Optional[str]:
-    for base in BLUEPRINT_BASES:
-        if os.path.isdir(base):
-            return base
-    return None
-
+# HAMCP-686 (2.17.0, ruling 5): get_blueprint reads the file through the
+# confined, sanitized reader of the configuration mount
+# (``config_files.read_blueprint_source``): realpath inside
+# ``blueprints/<domain>``, no symlink at the last component, a regular file,
+# the deny floor and the ``secrets`` names refused before any open, at most
+# ``config_files.MAX_FILE_BYTES``. The mount root is the one that holds
+# ``configuration.yaml``.
+BLUEPRINT_SOURCE_BASES = config_files.DEFAULT_BASES
+BLUEPRINT_NOT_MOUNTED = (
+    "Blueprint directory not mounted. Ensure the add-on config.yaml "
+    "includes map: [homeassistant_config:ro] and the add-on was rebuilt."
+)
+BLUEPRINT_ESCAPE_REFUSAL = "Refused: path escapes the blueprints directory."
+BLUEPRINT_EXTENSION_REFUSAL = "Refused: only .yaml/.yml blueprint files are readable."
 
 # HAMCP-592 A6 (ii): get_blueprint keeps ``data`` as the file text and adds
 # fields parsed from that same text. The parse is file-only, runs only on an
@@ -2879,7 +2885,13 @@ MAX_BLUEPRINT_DEPTH = 64
 BLUEPRINT_METADATA_KEYS = ("name", "description", "source_url", "author", "domain", "homeassistant")
 BLUEPRINT_TRUNCATION_MARKER = "\n... [truncated]"
 BLUEPRINT_USED_BY_WARNING = (
-    "used_by is not served: a file-only read cannot list what uses the blueprint (HAMCP-601)."
+    "used_by is not served here: a file-only read cannot list what uses the blueprint; "
+    "list_blueprints with include_used_by=true lists each blueprint's automations or "
+    "scripts (HAMCP-686)."
+)
+BLUEPRINT_UNSANITIZED_WARNING = (
+    "blueprint_source_unsanitized: the file text failed sanitization; data, inputs and "
+    "config are omitted."
 )
 BLUEPRINT_PARSE_WARNING = (
     "blueprint_parse_failed: the file is not a single YAML mapping; inputs and config "
@@ -2978,18 +2990,31 @@ def _parse_blueprint(text: str) -> tuple[Optional[dict], Optional[str]]:
     return (document, None) if isinstance(document, dict) else (None, BLUEPRINT_PARSE_WARNING)
 
 
-def _blueprint_reply(path: str, domain: str, text: str) -> tuple[Optional[str], dict, list[str]]:
+def _blueprint_reply(path: str, domain: str, text: Optional[str]) -> tuple[Optional[str], dict, list[str]]:
     """The sanitized ``data``, metadata fields and warnings for one blueprint read.
 
-    ``text`` is the whole file. It is sanitized whole, without a string bound,
-    and only then cut to MAX_CHARS, so a secret across the cut is still found;
-    a cut can end inside a redaction marker. The truncation marker is appended
-    after the pass: the sanitizer would read it as a collision.
+    ``text`` is the whole file as the confined reader returns it: sanitized
+    whole, without a string bound, or None when that pass failed. It is cut to
+    MAX_CHARS only here, so a secret across the cut is still found; a cut can
+    end inside a redaction marker. The truncation marker is appended after the
+    pass: the sanitizer would read it as a collision.
+
+    The fields are parsed from that sanitized text and pass the strict
+    sanitizer again: a YAML escape can decode into a value the text pass did
+    not see. Each redaction marker the text pass left is parsed and scanned as
+    a random token, then put back (``_mask_markers``), so a field keeps the
+    shape and the surrounding text it had when the raw file was parsed.
     """
 
-    truncated = len(text) > MAX_CHARS
+    truncated = text is not None and len(text) > MAX_CHARS
     warnings = [BLUEPRINT_USED_BY_WARNING]
-    document, failure = (None, BLUEPRINT_TRUNCATED_WARNING) if truncated else _parse_blueprint(text)
+    if text is None:
+        document, failure = None, BLUEPRINT_UNSANITIZED_WARNING
+    elif truncated:
+        document, failure = None, BLUEPRINT_TRUNCATED_WARNING
+    else:
+        masked, unmask = _mask_markers(text)
+        document, failure = _parse_blueprint(masked)
     section = document.get("blueprint") if document is not None else None
     section = section if isinstance(section, dict) else {}
     fields: dict[str, Any] = {
@@ -3009,14 +3034,51 @@ def _blueprint_reply(path: str, domain: str, text: str) -> tuple[Optional[str], 
         known_secrets=(ACCESS_SECRET, HA_TOKEN),
         max_string=2_048,
     )
-    source = sanitize_untrusted_data(text, known_secrets=(ACCESS_SECRET, HA_TOKEN))
-    data = source.value if isinstance(source.value, str) else None
+    data = text
     if data is not None and truncated:
         data = data[:MAX_CHARS] + BLUEPRINT_TRUNCATION_MARKER
-    if sanitation.failed_closed or source.failed_closed:
+    if sanitation.failed_closed or text is None:
         warnings.append("One or more unsafe fields were replaced because sanitization failed.")
     fields = _restore_scalars(fields, sanitation.value)
+    if text is not None and not truncated:
+        fields = unmask(fields)
     return data, _fit_blueprint_fields(fields, data, warnings), warnings
+
+
+# HAMCP-686: the reader's text pass collapses a file holding any planted
+# marker to the collision marker, so every marker left in its text is its own.
+# The second pass would read each as a collision and replace the whole field,
+# and YAML reads an unquoted ``[REDACTED:token]`` as a list. So each marker is
+# swapped for a token the file cannot hold (a random nonce absent from the
+# text) before the parse and swapped back after the second pass. A token the
+# second pass rewrites (a URL credential around it) stays redacted by it.
+def _mask_markers(text: str) -> tuple[str, Any]:
+    markers: list[str] = []
+    if REDACTION_MARKER.search(text) is None:
+        return text, lambda value: value
+    nonce = "rdx" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(10))
+    while nonce in text:
+        nonce = "rdx" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(10))
+
+    def swap(match: Any) -> str:
+        markers.append(match.group(0))
+        return f"{nonce}{len(markers) - 1}q"
+
+    masked = REDACTION_MARKER.sub(swap, text)
+    token = re.compile(re.escape(nonce) + r"(\d+)q")
+
+    def restore(value: Any) -> Any:
+        if isinstance(value, str):
+            return token.sub(lambda match: markers[int(match.group(1))], value)
+        if isinstance(value, dict):
+            # Two keys that differed only in their tokens meet again here; the
+            # later one is kept, as YAML keeps a repeated key's later value.
+            return {restore(key): restore(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [restore(item) for item in value]
+        return value
+
+    return masked, restore
 
 
 # The sanitizer passes booleans and numbers unread, and YAML reads unquoted
@@ -3079,14 +3141,130 @@ def _fit_blueprint_fields(fields: dict, text: Optional[str], warnings: list[str]
     return fields
 
 
+def _blueprint_source_refusal(outcome: str, cause: Optional[str], domain: str, path: str) -> str:
+    """The reply text for a blueprint read the confined reader did not complete.
+
+    ``cause`` is the reader's closed vocabulary; the path is echoed only for a
+    missing file, which the reader admitted inside ``blueprints/<domain>``.
+    """
+
+    if outcome == "not_found":
+        shown = posixpath.normpath(posixpath.join(domain, path))
+        shown = shown[len(domain) + 1:] if shown.startswith(domain + "/") else posixpath.basename(shown)
+        return f"Not found: {shown} (use list_blueprints to see installed paths)."
+    if outcome == "refused" and cause == "outside_root":
+        return BLUEPRINT_ESCAPE_REFUSAL
+    if outcome == "refused" and cause == "extension":
+        return BLUEPRINT_EXTENSION_REFUSAL
+    if outcome == "refused":
+        return f"Refused: the blueprint file is not readable ({cause})."
+    if cause == "mount_unavailable":
+        return BLUEPRINT_NOT_MOUNTED
+    return f"Blueprint source read failed ({cause})."
+
+
+# HAMCP-686 (2.17.0, ruling 5, the cautious option): list_blueprints with
+# include_used_by sends one ``search/related`` read per installed blueprint,
+# ``item_type`` ``<domain>_blueprint`` and ``item_id`` its path, under the
+# tool's own ``core.basic_websocket_read`` lease (the ``search_related`` read
+# of ``core_contracts``; not admin-only in Core). Core fills the
+# ``<domain>`` bucket with the entity ids of the automations or scripts whose
+# ``use_blueprint.path`` is that path; only that bucket is read, as ha-mcp
+# 9.2.0 ``_blueprint_consumers`` does. A blueprint whose read was not answered
+# gets ``used_by`` null and a closed reason, never an empty list.
+MAX_BLUEPRINT_USED_BY_READS = 100
+BLUEPRINT_USED_BY_REASONS = frozenset({
+    "command_failed", "permission_failure", "timeout", "home_assistant_unavailable",
+    "invalid_response", "invalid_path", "not_attempted", "read_limit_exceeded",
+})
+_BLUEPRINT_USED_BY_FAILURES = (
+    (AuthorizationError, "permission_failure"),
+    (HomeAssistantTimeoutError, "timeout"),
+    (HomeAssistantUnavailableError, "home_assistant_unavailable"),
+    (HomeAssistantApiError, "command_failed"),
+)
+
+
+def _blueprint_consumers(reply: Any, domain: str) -> Optional[list[str]]:
+    """The sorted entity ids of ``reply``'s ``domain`` bucket; None when malformed."""
+
+    if type(reply) is not dict:
+        return None
+    if domain not in reply:
+        return []
+    ids = reply[domain]
+    if type(ids) is not list or not all(
+        type(item) is str and item.startswith(domain + ".") and STRICT_ENTITY_ID.fullmatch(item)
+        for item in ids
+    ):
+        return None
+    return sorted(set(ids))
+
+
+async def _blueprint_used_by(result: dict, domain: str) -> None:
+    """Add ``used_by`` (and a reason when it is null) to each entry of ``result``."""
+
+    telemetry = current_telemetry()
+    stopped = None
+    for index, (path, entry) in enumerate(result.items()):
+        if type(entry) is not dict:
+            continue
+        reason = stopped
+        if reason is None and index >= MAX_BLUEPRINT_USED_BY_READS:
+            reason = "read_limit_exceeded"
+        if reason is None and not (type(path) is str and core_contracts.ROW_ID.fullmatch(path)):
+            reason = "invalid_path"
+        used_by = None
+        if reason is None:
+            prior = telemetry.error_code if telemetry is not None else None
+            try:
+                reply = await ws_command({
+                    "type": "search/related", "item_type": f"{domain}_blueprint", "item_id": path,
+                })
+            except tuple(kind for kind, _ in _BLUEPRINT_USED_BY_FAILURES) as exc:
+                # Lost dispatch authority ends the call as before; a Core
+                # failure is this blueprint's reason, not the call's error.
+                if telemetry is not None and not telemetry.authorize_core_dispatch():
+                    raise
+                if telemetry is not None:
+                    telemetry.error_code = prior
+                reason = next(name for kind, name in _BLUEPRINT_USED_BY_FAILURES if isinstance(exc, kind))
+                if reason != "command_failed":
+                    # Core did not answer: the rest are not sent.
+                    stopped = "not_attempted"
+            else:
+                used_by = _blueprint_consumers(reply, domain)
+                if used_by is None:
+                    reason = "invalid_response"
+        entry["used_by"] = used_by
+        if used_by is None:
+            entry["used_by_unavailable_reason"] = reason
+
+
 @mcp.tool()
-async def list_blueprints(domain: str = "automation") -> str:
+async def list_blueprints(
+    domain: str = "automation",
+    include_used_by: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+) -> str:
     """List installed blueprints for a domain ('automation' or 'script'),
     with their path (used by get_blueprint and by automations'
-    use_blueprint.path), name, and input definitions."""
+    use_blueprint.path), name, and input definitions.
+    include_used_by=true (opt-in) adds used_by to each blueprint: the sorted
+    entity ids of the automations (or scripts) that use it, from one Home
+    Assistant search/related read per blueprint (at most 100; later ones get
+    used_by null with used_by_unavailable_reason 'read_limit_exceeded'). When
+    a read is not answered, used_by is null and used_by_unavailable_reason
+    names why ('command_failed', 'permission_failure', 'timeout',
+    'home_assistant_unavailable', 'invalid_response', 'invalid_path', or
+    'not_attempted' after Home Assistant stopped answering); an empty list
+    means Home Assistant answered and nothing uses it."""
     if domain not in ("automation", "script"):
         return "Refused: domain must be 'automation' or 'script'."
+    if type(include_used_by) is not bool:
+        return "Refused: include_used_by must be true or false."
     result = await ws_command({"type": "blueprint/list", "domain": domain})
+    if include_used_by and type(result) is dict:
+        await _blueprint_used_by(result, domain)
     return dump(result)
 
 
@@ -3099,23 +3277,13 @@ async def get_blueprint(path: str, domain: str = "automation") -> str:
     blueprints directory."""
     if domain not in ("automation", "script"):
         return "Refused: domain must be 'automation' or 'script'."
-    base = _blueprint_base()
-    if base is None:
-        return (
-            "Blueprint directory not mounted. Ensure the add-on config.yaml "
-            "includes map: [homeassistant_config:ro] and the add-on was rebuilt."
-        )
-    root = os.path.realpath(os.path.join(base, domain))
-    full = os.path.realpath(os.path.join(root, path))
-    if not (full == root or full.startswith(root + os.sep)):
-        return "Refused: path escapes the blueprints directory."
-    if not full.endswith((".yaml", ".yml")):
-        return "Refused: only .yaml/.yml blueprint files are readable."
-    if not os.path.isfile(full):
-        return f"Not found: {os.path.relpath(full, root)} (use list_blueprints to see installed paths)."
-    with open(full, encoding="utf-8") as f:
-        text = f.read()
-    data, metadata, warnings = _blueprint_reply(os.path.relpath(full, root), domain, text)
+    source = config_files.read_blueprint_source(
+        domain=domain, path=path, known_secrets=(ACCESS_SECRET, HA_TOKEN),
+        bases=BLUEPRINT_SOURCE_BASES,
+    )
+    if source.outcome != "read":
+        return _blueprint_source_refusal(source.outcome, source.cause, domain, path)
+    data, metadata, warnings = _blueprint_reply(source.relative_path, domain, source.text)
     return await run_structured(
         "get_blueprint",
         "Read the blueprint source file.",
