@@ -78,7 +78,7 @@ from test_hamcp319_no_redirect import (  # noqa: E402
 
 PAGE_SIZE = 30
 OPTIONAL_READER = "ha_config_get_yaml"
-PROBE_TOOL = "ha_get_state"
+PROBE_TOOL = "ha_get_system_health"  # HAMCP-730: ha_get_state is retired (D10)
 CANARIES = ("synthetictoken123", "synthetic-upstream-secret", "synthetic-pass")
 
 
@@ -364,7 +364,8 @@ class OrderAcrossPagesTests(unittest.TestCase):
             # HAMCP-501 W6 (G1, as relayed by the architect): the delegated
             # ha_search is admitted internal-only, never exposed (27 -> 26).
             # HAMCP-652: nine more delegated reads are retired (26 -> 17).
-            self.assertEqual(len(exposed - {OPTIONAL_READER}), 17)
+            # HAMCP-730: the 11 delegated reads retired in 2.17 (D10) (17 -> 6).
+            self.assertEqual(len(exposed - {OPTIONAL_READER}), 6)
             self.assertFalse(RETIRED_DELEGATED_READS & exposed)
             self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & exposed)
             self.assertGreaterEqual(counters.origin["tools/list:cursor"], 1)

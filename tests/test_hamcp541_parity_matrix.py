@@ -269,6 +269,13 @@ def native_parameters(name):
     return tools[name].parameters
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from test_hamcp730_retired_delegated_reads import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class FakeCore:
     """The Core lease ``get_automation_config``'s enrichment takes (HAMCP-582)."""
 

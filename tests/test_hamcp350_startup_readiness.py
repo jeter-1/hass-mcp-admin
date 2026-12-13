@@ -50,7 +50,7 @@ from tests.test_readonly_upstream_gateway import (  # noqa: E402
 
 
 SECRET = "synthetic-hamcp350-access-secret"
-DELEGATED = "ha_get_state"
+DELEGATED = "ha_hamcp350_delegated_read"  # HAMCP-730: ha_get_state is retired (D10)
 NATIVE_CALLS = (
     ("server_info", {"check_ha": False}),
     ("get_server_health", {"check_ha": False}),

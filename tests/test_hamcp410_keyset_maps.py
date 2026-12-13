@@ -92,6 +92,13 @@ def _old_rows():
     return rows
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from test_hamcp730_retired_delegated_reads import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class Sweep(unittest.TestCase):
 
     def test_every_9_2_0_row_map_is_the_swept_set(self):

@@ -33,7 +33,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 from mcp.server.fastmcp import FastMCP
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
+from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module
 from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
 from ha_mcp_engineering.providers.upstream_reads_9_2_entities import (
     SERVICES_TYPE_NOTE, ZONE_ICON_NOTE, ZONE_LOCATION_NOTE,
@@ -98,7 +98,9 @@ def public_calls(set_name, sub='calls', kinds=('public',)):
     index = receipt(f'{base}/_index.json')
     for call in index['calls']:
         # HAMCP-652: a retired delegated read has no gateway route to replay.
-        if call['kind'] in kinds and call['public_tool'] not in RETIRED_DELEGATED_READS:
+        # HAMCP-730: read the gateway's own set at call time, so a module that
+        # lifts the 2.17 retirements (D10) replays those reads' receipts.
+        if call['kind'] in kinds and call['public_tool'] not in gateway_module.RETIRED_DELEGATED_READS:
             yield call, receipt(f'{base}/{call["file"]}')
 
 
@@ -114,6 +116,13 @@ def all_keys(value, acc=None):
             all_keys(x, acc)
     return acc
 
+
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from test_hamcp730_retired_delegated_reads import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
 
 class _Transport(_GatewayTransport):
     def __init__(self, tools, version):
@@ -440,7 +449,7 @@ class RealCoreReplay920(unittest.TestCase):
 
     def test_every_profile_b_read_has_a_receipt(self):
         tools = {c['public_tool'] for c, _ in public_calls('B/9.2.0')}
-        self.assertEqual(tools & set(READS), set(READS) - RETIRED_DELEGATED_READS)
+        self.assertEqual(tools & set(READS), set(READS) - gateway_module.RETIRED_DELEGATED_READS)
 
     def test_admitted_keys_and_withheld_counts(self):
         cases = list(_cases_920())

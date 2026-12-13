@@ -12,12 +12,16 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
-sys.path.insert(0, str(BETA))
-sys.path.insert(0, str(ROOT / "tests"))
+# Other modules import this one from setUpModule (lift_2_17_retirements_for_module);
+# leave sys.path as it is when the paths are already there.
+for _path in (str(BETA), str(ROOT / "tests")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     DELEGATED_CORE_REQUIREMENTS,
@@ -25,6 +29,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     RETIRED_DELEGATED_READ_TOOLS,
     RETIRED_DELEGATED_READS,
 )
+from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
@@ -68,6 +73,25 @@ STILL_DELEGATED = frozenset({
 # canary read, the internal search subcall read, and the upstream blueprint
 # tool, published as the ha_get_blueprint read.
 NOT_PUBLISHED = frozenset({"ha_get_operation_status", "ha_search", "ha_manage_blueprints"})
+
+
+def lift_2_17_retirements_for_module():
+    """Publish the 2.17 retired reads again, for the calling test module only.
+
+    Call it from setUpModule. The gateway's projection, key-set and guard code
+    for these reads stays in source until a later cleanup (listed as dead
+    special cases in the B12 PR body); the modules that pin that code lift the
+    retirement the way lift_retirement in test_hamcp592_parity_matrix does,
+    before any gateway initializes. RetiredReadsAreUnreachable pins the real
+    retirement.
+    """
+    patcher = patch.object(
+        gateway_module,
+        "RETIRED_DELEGATED_READS",
+        gateway_module.RETIRED_DELEGATED_READS - RETIRED_2_17,
+    )
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 async def _gateway():

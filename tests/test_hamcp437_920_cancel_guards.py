@@ -73,9 +73,10 @@ class ReadSettlement920Tests(unittest.IsolatedAsyncioTestCase):
         g, t = self.gateway, self.transport
         t.cancel = True
         with self.assertRaises(asyncio.CancelledError):
-            await _call(g, "ha_get_state", _arguments("ha_get_state"))
+            # HAMCP-730: ha_get_state is retired (D10); a kept read settles the same.
+            await _call(g, "ha_get_blueprint", _arguments("ha_get_blueprint"))
         t.cancel = False
-        result, telemetry = await _call(g, "ha_get_state", _arguments("ha_get_state"))
+        result, telemetry = await _call(g, "ha_get_blueprint", _arguments("ha_get_blueprint"))
         self.assertTrue(result["success"], result)
         self.assertFalse(result["metadata"]["fallback_occurred"])
         self.assertEqual(telemetry.upstream_active_requests, 0)
