@@ -213,11 +213,13 @@ class DelegatedFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering.tools import registered_tools
 
         raw = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
-        transport = FakeTransport([catalog_tool("ha_get_state")], result=raw)
+        # HAMCP-730: a synthetic generic read; ha_get_state is retired (D10).
+        name = "ha_hamcp191_delegated_read"
+        transport = FakeTransport([catalog_tool(name)], result=raw)
         _gateway, server, _ = await initialize(
-            [policy_entry("ha_get_state")], [catalog_tool("ha_get_state")], transport=transport
+            [policy_entry(name)], [catalog_tool(name)], transport=transport
         )
-        tool = registered_tools(server)["ha_get_state"]
+        tool = registered_tools(server)[name]
         return json.loads(await tool.run({"entity_id": "sun.sun"}))
 
     async def test_generic_read_collides_and_reports_partial(self):

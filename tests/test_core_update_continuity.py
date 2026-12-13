@@ -29,10 +29,13 @@ from support.core_signed_reference_required import signed_reference_required
 
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES
 
-STATE_RECEIPT = "r19-state"
+# HAMCP-730: ha_get_state is a retired delegated read (D10, 2.17); the
+# successful read uses ha_get_system_health, which stays delegated.
+READ_TOOL = "ha_get_system_health"
+READ_RECEIPT = "r20-system-health"
 # HAMCP-710: capability checks admit it wherever a fresh registry is current.
 TEMPLATE_CONDITION = "core.template_condition"
-STATE_ARGUMENTS = ha_mcp_920_receipts.receipt(STATE_RECEIPT)[0]
+READ_ARGUMENTS = ha_mcp_920_receipts.receipt(READ_RECEIPT)[0]
 
 
 @signed_reference_required
@@ -500,9 +503,9 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         review = json.loads((ROOT / release.artifact_evidence_resource).read_text())
         descriptors = {item["name"]: item for item in capture["tools"]}
         # 9.2.0 rebuilds reads from its reviewed output-key contract, so the
-        # read result is the committed HAMCP-371 ha_get_state receipt.
+        # read result is the committed HAMCP-371 ha_get_system_health receipt.
         transport = FakeTransport([descriptors[name] for name in review["runtime_catalog"]["runtime_tool_order"]], version="9.2.0",
-                                  result=ha_mcp_920_receipts.result(STATE_RECEIPT))
+                                  result=ha_mcp_920_receipts.result(READ_RECEIPT))
         gateway = UpstreamReadGateway()
         gateway.configure(settings(), transport=transport, release_registry=releases, core_runtime=runtime)
         server = FastMCP("synthetic-core-continuity")
@@ -518,13 +521,13 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         # 2026-11-08) and never exposed. HAMCP-501 W6 (G1, as relayed by the
         # architect): the delegated ha_search is internal-only, so 28 matched
         # reads expose 26.
-        self.assertEqual(len(tools), 17)  # HAMCP-652: the retired delegated reads leave 17 exposed; ruling A: ha_config_get_script stays delegated (kept until 2.17)
+        self.assertEqual(len(tools), 3)  # HAMCP-652: the retired delegated reads leave 17 exposed; HAMCP-730 (D10, 2.17): 14 more retired (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration) leave 3
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 132)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652: the retired delegated reads leave 17 exposed; ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 118)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - ha_eval_template (eval gate); HAMCP-644: + create_config_entry_reload_plan; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652: the retired delegated reads leave 17 exposed; ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes; HAMCP-730: - 11 retired delegated reads, - ha_get_overview (HAMCP-684), - ha_get_integration (HAMCP-685/669)
         self.assertNotIn("ha_get_operation_status", tools)
-        result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
+        result = json.loads(await tools[READ_TOOL].run(dict(READ_ARGUMENTS)))
         self.assertTrue(result["success"])
         self.assertEqual(len(transport.calls), 1)
         self.clock += timedelta(days=2)
@@ -551,8 +554,8 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
             return await execute(*args, **kwargs)
 
         with patch.object(transport, "execute_read", side_effect=cross_publication):
-            result = json.loads(await registered_tools(server)["ha_get_state"].run(
-                dict(STATE_ARGUMENTS)
+            result = json.loads(await registered_tools(server)[READ_TOOL].run(
+                dict(READ_ARGUMENTS)
             ))
         self.assertFalse(result["success"])
         self.assertEqual(len(transport.attempts), 1)

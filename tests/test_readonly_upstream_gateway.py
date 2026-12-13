@@ -38,6 +38,10 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    DELEGATED_CORE_REQUIREMENTS,
+    RETIRED_DELEGATED_READS,
+)
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     PROVIDER_ID,
@@ -66,6 +70,48 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_description_fingerprint,
     schema_fingerprint,
 )
+
+
+# HAMCP-730 (D10, 2.17): ha_get_state, ha_get_device and ha_get_integration
+# are retired delegated reads, but the gateway mechanics below (binding,
+# dispatch, quarantine, telemetry, Core admission) are generic and use them as
+# fixture reads. This module keeps them as test-only delegated reads, with
+# their 2.16 Core requirement rows; the retirement itself is pinned in
+# test_hamcp730_retired_delegated_reads.
+RETIRED_2_17_CORE_ROWS = {
+    "ha_config_get_automation": ("core.automation_configuration_read",),
+    "ha_config_get_calendar_events": ("core.basic_websocket_read",),
+    "ha_config_get_scene": ("core.basic_websocket_read",),
+    "ha_config_get_script": ("core.basic_websocket_read",),
+    "ha_config_list_helpers": ("core.basic_websocket_read",),
+    "ha_get_device": ("core.delegated_device_effective_area",),
+    "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
+    "ha_get_state": ("core.direct_entity_state_read",),
+}
+FIXTURE_DELEGATED_READS = {
+    name: RETIRED_2_17_CORE_ROWS[name]
+    for name in ("ha_get_state", "ha_get_device", "ha_get_integration")
+}
+_FIXTURE_PATCHES = (
+    patch.object(
+        gateway_module,
+        "RETIRED_DELEGATED_READS",
+        gateway_module.RETIRED_DELEGATED_READS - set(FIXTURE_DELEGATED_READS),
+    ),
+    patch.dict(DELEGATED_CORE_REQUIREMENTS, FIXTURE_DELEGATED_READS),
+)
+
+
+def domain_outcome_rows_as_fixtures(test):
+    # The reviewed domain-outcome table still has rows for retired reads
+    # (dead special cases, listed for removal in HAMCP-730's PR). Their
+    # semantics stay pinned on fixture routes until those rows are removed.
+    test = patch.object(
+        gateway_module,
+        "RETIRED_DELEGATED_READS",
+        gateway_module.RETIRED_DELEGATED_READS - set(RETIRED_2_17_CORE_ROWS),
+    )(test)
+    return patch.dict(DELEGATED_CORE_REQUIREMENTS, RETIRED_2_17_CORE_ROWS)(test)
 
 
 SECRET = "synthetic-engineering-access-secret"
@@ -2269,7 +2315,9 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["admission_status"], "partially_admitted")
 
     async def test_long_reviewed_runtime_description_is_admitted(self):
-        entry = policy_entry("ha_eval_template")
+        # HAMCP-730: ha_eval_template is retired (eval gate), so the probe is a
+        # kept delegated read.
+        entry = policy_entry("ha_get_system_health")
         runtime_description = (
             f"{entry.description}\n\n"
             + ("Detailed reviewed runtime guidance and examples. " * 120)
@@ -3760,9 +3808,10 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_malformed_live_identity_blocks_all_routes_and_resets_accounting(self):
+        # HAMCP-730: was ha_get_todo, now a retired delegated read.
         entries = [
             policy_entry("ha_get_state"),
-            policy_entry("ha_get_todo"),
+            policy_entry("ha_get_system_health"),
         ]
         tools = [catalog_tool(entry.upstream_name) for entry in entries]
         transport = FakeTransport(tools)
@@ -3789,7 +3838,7 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(transport.calls, [])
         self.assertIsNone(registered_tools(server).get("ha_get_state"))
-        self.assertIsNone(registered_tools(server).get("ha_get_todo"))
+        self.assertIsNone(registered_tools(server).get("ha_get_system_health"))
         invalid = gateway.health_snapshot()
         self.assertEqual(invalid["accounted_automatic_read_count"], 0)
         self.assertFalse(invalid["automatic_read_accounting_valid"])
@@ -4210,6 +4259,7 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
             health["failure_counts"]["capability_unavailable"], 1
         )
 
+    @domain_outcome_rows_as_fixtures
     async def test_reviewed_tool_aware_domain_outcomes_are_non_operational(self):
         cases = (
             (
@@ -4362,6 +4412,7 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(health["failure_counts"][category], 1)
                 self.assertEqual(health["fallback_count"], 0)
 
+    @domain_outcome_rows_as_fixtures
     async def test_unreviewed_domain_tool_code_combinations_fail_closed(self):
         for key in (("ha_search", "ENTITY_NOT_FOUND"), ("ha_get_history", "ENTITY_NOT_FOUND")):
             self.assertNotIn(key, gateway_module._UPSTREAM_DOMAIN_OUTCOMES)
@@ -5854,6 +5905,13 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
 class Exact920TelemetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_projection_refusal_success_and_provider_error_balance_attempts(self):
         # HAMCP-437: re-pinned from the retired 8.6.0 lane to the 9.2.0 receipts.
+        # HAMCP-730: ha_eval_template is retired (eval gate); its projection
+        # refusal stays pinned on a fixture route lifted for this test only.
+        self.enterContext(patch.object(
+            gateway_module, "RETIRED_DELEGATED_READS",
+            gateway_module.RETIRED_DELEGATED_READS - {"ha_eval_template"}))
+        self.enterContext(patch.dict(
+            DELEGATED_CORE_REQUIREMENTS, {"ha_eval_template": ("core.template_semantics",)}))
         from support import ha_mcp_captures as helper
         gateway, transport = await helper.gateway_920()
         refused, telemetry = await helper.call(gateway, 'ha_eval_template',
@@ -5872,7 +5930,24 @@ class Exact920TelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(transport.sent), 2)
 
 
+class FixtureReadsAreRetiredInProduction(unittest.TestCase):
+    def test_the_fixture_reads_are_retired_outside_this_module(self):
+        # The routes set is never patched here; only the gateway's view is.
+        self.assertLessEqual(set(RETIRED_2_17_CORE_ROWS), RETIRED_DELEGATED_READS)
+        self.assertEqual(
+            gateway_module.RETIRED_DELEGATED_READS,
+            RETIRED_DELEGATED_READS - set(FIXTURE_DELEGATED_READS),
+        )
+
+
+def setUpModule():
+    for fixture_patch in _FIXTURE_PATCHES:
+        fixture_patch.start()
+
+
 def tearDownModule():
+    for fixture_patch in reversed(_FIXTURE_PATCHES):
+        fixture_patch.stop()
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.

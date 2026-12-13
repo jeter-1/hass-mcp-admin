@@ -512,6 +512,44 @@ class ContextToolTests(unittest.TestCase):
         fixture.write(runtime + "upstream_tool_policy.json", json.dumps(policy))
         self.assertEqual(count(), 22)
 
+    def test_context_subtracts_retired_read_projections_from_source(self):
+        # HAMCP-730: a retired read projection is subtracted like a retired
+        # automatic read; the gateway retires by upstream name, so the blueprint
+        # projection retires as ha_manage_blueprints.  Only retired projections
+        # are subtracted, and the internal-only subtraction is unchanged.
+        fixture = RepositoryFixture()
+        self.addCleanup(fixture.close)
+        runtime = "hass_mcp_engineering_beta/ha_mcp_engineering/"
+        policy = (ROOT / runtime / "upstream_tool_policy_9_2_0.json").read_text()
+        fixture.write(runtime + "upstream_tool_policy.json", policy)
+        for adapter in ("providers/upstream_blueprint.py", "providers/upstream_platform_reads.py"):
+            fixture.write(runtime + adapter, (ROOT / runtime / adapter).read_text()
+                          + "\nraise RuntimeError('must not execute')\n")
+
+        def counts(retired):
+            fixture.write(runtime + "ha_core_readmission/routes.py",
+                          f"RETIRED_DELEGATED_READ_TOOLS = {tuple(retired)!r}\n"
+                          "INTERNAL_ONLY_DELEGATED_READ_TOOLS = ('ha_search',)\n")
+            result = run([sys.executable, str(CONTEXT_SCRIPT), "--repo-root",
+                          str(fixture.root), "--format", "json"], cwd=fixture.root)
+            payload = json.loads(result.stdout)["tool_counts"]
+            self.assertEqual(payload["expected_connector_total"],
+                             payload["static_registered"] + payload["expected_delegated_reads"])
+            return payload["expected_delegated_reads"]
+
+        # 23 automatic reads less the internal-only ha_search, one blueprint
+        # projection and three platform projections (9.2.0).
+        self.assertEqual(counts(["ha_get_hacs_info"]), 26)
+        self.assertEqual(counts(["ha_get_integration"]), 25)
+        self.assertEqual(counts(["ha_get_integration", "ha_get_app"]), 24)
+        self.assertEqual(counts(["ha_manage_blueprints"]), 25)
+        self.assertEqual(counts(["ha_manage_blueprints", "ha_get_integration"]), 24)
+        # The exposed blueprint name is not an upstream name; nothing retires.
+        self.assertEqual(counts(["ha_get_blueprint"]), 26)
+        # Retiring ha_search with a projection subtracts ha_search once.
+        self.assertEqual(counts(["ha_get_integration", "ha_search"]), 25)
+        self.assertEqual(counts(["ha_get_integration", "ha_get_state"]), 24)
+
     def test_context_subtracts_retired_delegated_reads_from_source(self):
         # HAMCP-290: a retired name is subtracted only while it is an automatic
         # read; an unreadable retired-read literal makes the totals unknown.

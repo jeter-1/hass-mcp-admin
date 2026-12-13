@@ -52,7 +52,7 @@ def automatic() -> set[str]:
 
 
 class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
-    def test_nine_retired_reads_are_matched_and_seventeen_remain_delegated(self):
+    def test_twenty_three_retired_reads_are_matched_and_three_remain_delegated(self):
         retired = acceptance.retired_exposed_names(POLICY, frozenset(RETIRED_DELEGATED_READS))
         # ha_get_hacs_info is not an automatic read in 9.2.0 and the YAML reader is the optional reader.
         # HAMCP-690: ha_get_operation_status is retired but held for a canary, not an automatic read.
@@ -60,8 +60,10 @@ class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
             retired,
             set(RETIRED_DELEGATED_READS) - {"ha_get_hacs_info", "ha_config_get_yaml", "ha_get_operation_status"},
         )
-        self.assertEqual(len(retired), 9)
-        self.assertEqual(len(automatic()), 17)
+        # HAMCP-730 (2.17): 9 retired in 2.16 (HAMCP-652) plus 14 in 2.17 (the 11 gap-row
+        # reads, ha_eval_template, ha_get_overview and ha_get_integration).
+        self.assertEqual(len(retired), 23)
+        self.assertEqual(len(automatic()), 3)
         self.assertEqual(automatic() & set(RETIRED_DELEGATED_READS), set())
 
     def test_no_retired_read_has_a_wire_name_but_its_native_twin_still_serves(self):
@@ -106,11 +108,13 @@ class RealHealthProjectionMatchesTheLaneExpectations(adm.Harness):
         self.assertEqual(view["core_withheld_tools"], [])
         self.assertEqual(view["exposed_tools"], [])
         reads = view["reviewed_automatic_read_count"]
-        # 27 policy reads - 1 internal-only (ha_search) - 9 retired = 17 exposed; 9 withheld.
-        self.assertEqual((reads, len(internal), len(matched)), (27, 1, 9))
+        # 27 policy reads - 1 internal-only (ha_search) - 23 retired = 3 exposed; 23 withheld
+        # (9 retired in 2.16, HAMCP-652, and 14 in 2.17, HAMCP-730: the 11 gap-row reads,
+        # ha_eval_template, ha_get_overview and ha_get_integration).
+        self.assertEqual((reads, len(internal), len(matched)), (27, 1, 23))
         self.assertEqual(view["exact_matched_automatic_read_count"], reads)
         self.assertEqual(view["dynamically_exposed_count"], reads - len(internal) - len(matched))
-        self.assertEqual(view["dynamically_exposed_count"], 17)
+        self.assertEqual(view["dynamically_exposed_count"], 3)
         self.assertEqual(view["core_withheld_read_count"], len(matched))
         # The acceptance script derives the same exposed count from the policy.
         self.assertEqual(view["dynamically_exposed_count"], len(automatic()))

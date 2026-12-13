@@ -794,6 +794,10 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
     RAW_ONLY = {"ha_config_get_script": set()}
 
     async def test_each_internal_reader_validates_the_same_under_both_schemas(self):
+        # HAMCP-730: ha_config_get_script is retired (D10); the gateway's
+        # script reader stays in source, so its route is lifted for this test.
+        from test_hamcp592_parity_matrix import lift_retirement
+        lift_retirement(self, "ha_config_get_script")
         gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
         with gateway._lock:
             routes = {route.entry.upstream_name: route for route in gateway._exposed.values()

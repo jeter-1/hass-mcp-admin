@@ -268,7 +268,7 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-652 (D74, 2.16): delegated reads whose native twin is equal or
     # better.  The gateway never lists, aliases or dispatches them.  The
     # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
-    # ha_config_get_script is not retired (kept until 2.17, HAMCP-687).
+    # ha_config_get_script was kept until 2.17 (HAMCP-687, retired below).
     # HAMCP-690 (D77, 2.17): ha_get_operation_status leaves with the held
     # read canary, its only dispatcher.  The signed policy still holds it
     # held_for_canary; Engineering never dispatches or advertises it as held.
@@ -283,6 +283,31 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_skill_guide",
     "ha_get_zone",
     "ha_list_floors_areas",
+    # HAMCP-730 (D10, 2.17): delegated reads whose native gap row has merged.
+    # Script dependency analysis reads stored scripts through the native
+    # script_config.script_dependency_reader (application.py, HAMCP-592 Q-I),
+    # not through this route.  ha_config_list_dashboard_resources has no gap
+    # row (HAMCP-682 closed; Q5 accepted the presentation-only loss).
+    "ha_config_get_automation",
+    "ha_config_get_calendar_events",
+    "ha_config_get_scene",
+    "ha_config_get_script",
+    "ha_config_list_dashboard_resources",
+    "ha_config_list_helpers",
+    "ha_get_device",
+    "ha_get_entity_exposure",
+    "ha_get_state",
+    "ha_get_todo",
+    "ha_list_services",
+    # HAMCP-730 (D10 eval gate): native render_template, condition included,
+    # was admitted on CI Core 2026.12.2, so the delegated template read retires.
+    "ha_eval_template",
+    # HAMCP-730 (D10, after train 2): native get_overview returns the twin's
+    # fields it withheld, except the entity rows' registry name (HAMCP-684, #720).
+    "ha_get_overview",
+    # HAMCP-730 (D10, after train 2): native list_config_entries filters by
+    # domain or title and returns stored options opt-in (HAMCP-685/669, #718).
+    "ha_get_integration",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -300,28 +325,12 @@ HELPER_VALUE_PROFILE = "core.typed_helper_value_operation"
 DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
-    "ha_config_get_automation": ("core.automation_configuration_read",),
-    "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_scene": ("core.basic_websocket_read",),
-    # Kept delegated until 2.17 (HAMCP-687): script dependency analysis reads
-    # this route through UpstreamReadGateway.script_dependency_reader.
-    "ha_config_get_script": ("core.basic_websocket_read",),
-    "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_helpers": ("core.basic_websocket_read",),
-    "ha_eval_template": ("core.template_semantics",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
-    "ha_get_device": ("core.delegated_device_effective_area",),
-    "ha_get_entity_exposure": ("core.delegated_device_effective_area",),
-    "ha_get_overview": ("core.delegated_device_effective_area",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_app": ("core.basic_websocket_read",),
-    "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_get_state": ("core.direct_entity_state_read",),
-    "ha_get_todo": ("core.basic_websocket_read",),
-    "ha_list_services": ("core.state_service_discovery",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 

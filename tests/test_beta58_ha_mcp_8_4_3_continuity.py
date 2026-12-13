@@ -328,8 +328,8 @@ class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
         try:
             result = json.loads(
                 await gateway._registered_tool_registry.snapshot()[
-                    "ha_list_services"
-                ].run({})
+                    "ha_get_blueprint"
+                ].run({"domain": "automation"})
             )
         finally:
             end_request(token)
@@ -341,14 +341,16 @@ class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls, 1)
 
         tools = deepcopy(self.capture["tools"])
-        drifted = next(item for item in tools if item["name"] == "ha_get_state")
+        # HAMCP-730: ha_list_services and ha_get_state are retired (D10), so
+        # the dispatch and drift probes use the still-delegated blueprint read.
+        drifted = next(item for item in tools if item["name"] == "ha_get_blueprint")
         drifted["description"] += " synthetic drift"
         gateway, transport, snapshot = await self._initialize(
             version=FUTURE, tools=tools, entry=entry
         )
         self.assertEqual(
             set(gateway._registered_tool_registry.snapshot()),
-            EXPOSED_READS - {"ha_get_state"},
+            EXPOSED_READS - {"ha_get_blueprint"},
         )
         self.assertEqual(snapshot["readmission_withheld_read_count"], 0)
         self.assertEqual(transport.calls, 0)

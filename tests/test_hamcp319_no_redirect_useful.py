@@ -64,9 +64,11 @@ import test_hamcp319_dashboard as dashboard_fixtures  # noqa: E402
 import test_hamcp319_no_redirect as part1  # noqa: E402
 import test_hamcp319_no_redirect_matrix as part2  # noqa: E402
 
-CONFIG_91 = json.loads(
-    (ROOT / "tests/fixtures/ha_mcp_9_1_0/config/responses.json").read_text()
-)["success"]["row_1_automation"]
+# HAMCP-730: the delegated config reads are retired (D10); the useful delegated
+# read is the kept ha_get_system_health, with the synthetic HAMCP-129 reply.
+HEALTH_RESULT = json.loads(
+    (ROOT / "tests/fixtures/hamcp129/results-8.6.0.json").read_text(encoding="utf-8")
+)["health_baseline"]["result"]
 URL_PATH = dashboard_fixtures.URL_PATH
 # Request types the peer sees for one successful client session (no redirect).
 SESSION_REQUESTS = frozenset(
@@ -128,13 +130,10 @@ class NoRedirectUseful(_UsefulAssertions, unittest.IsolatedAsyncioTestCase):
     def _delegated_read_case(self, version: str):
         # One case for every 9.x release; version is kept for callers.
         return SimpleNamespace(
-            public_tool="ha_config_get_automation",
-            public_arguments=dict(CONFIG_91["arguments"]),
-            upstream=(
-                "ha_config_get_automation",
-                {"entity_id": CONFIG_91["arguments"]["identifier"]},
-            ),
-            structured=CONFIG_91["structuredContent"],
+            public_tool="ha_get_system_health",
+            public_arguments={},
+            upstream=("ha_get_system_health", {}),
+            structured=HEALTH_RESULT,
         )
 
     async def delegated_read(self, version: str, form: str):
@@ -178,7 +177,12 @@ class NoRedirectUseful(_UsefulAssertions, unittest.IsolatedAsyncioTestCase):
         self.assertIs(metadata["fallback_occurred"], False, result)
         self.assertEqual(result["timing"]["upstream_request_count"], 1, result)
         self.assertEqual(peer.calls, [case.upstream], label)
-        self.assertEqual(result["data"]["config"], case.structured["config"], result)
+        self.assertIs(result["data"]["baseline_available"], True, result)
+        self.assertEqual(
+            result["data"]["platform"]["hassio"]["host_os"],
+            case.structured["health_info"]["data"]["hassio"]["info"]["host_os"],
+            result,
+        )
         self.assert_no_redirect_cost(peer, bindings, result, label=label)
 
     # -- governed dashboard list and get (S-c) -------------------------------

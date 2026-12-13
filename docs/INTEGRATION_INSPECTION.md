@@ -93,7 +93,9 @@ No generic command, options flow, diagnostic dump, filesystem, user, action,
 readiness or subscription interface is exposed. The inspector makes no ha-mcp
 feature call and has no fallback. Since 2.4.1-beta.7, `ha_get_integration` is
 separately exposed as a closed list-only wrapper with no options flow (see
-[HAMCP-129](HAMCP_129_PLATFORM_READS_DESIGN.md)). The inspector does not use it.
+[HAMCP-129](HAMCP_129_PLATFORM_READS_DESIGN.md)). HAMCP-730 retires it in 2.17,
+and `list_config_entries` lists the config entries natively. The inspector
+does not use either.
 
 The response distinguishes complete selected fields, partial evidence,
 unavailable sources, empty membership, omitted records and stale identity.

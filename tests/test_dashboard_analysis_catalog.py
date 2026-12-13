@@ -287,8 +287,12 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(INTERNAL_ONLY_DELEGATED_READS <= set(baseline["descriptors"]))
         self.assertFalse(withheld & set(descriptors))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline))
-        self.assertEqual(len(descriptors), 17)
+        # HAMCP-730: of the three platform reads added after c82, the
+        # integration read is retired in 2.17 (HAMCP-685/669).
+        withheld_added = withheld & {"ha_get_app", "ha_get_integration", "ha_get_system_health"}
+        self.assertEqual(withheld_added, {"ha_get_integration"})
+        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline) - len(withheld_added))
+        self.assertEqual(len(descriptors), 3)  # HAMCP-730: 14 more retired in 2.17 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
         kept = {name: value for name, value in baseline["descriptors"].items() if name not in withheld}
         # Every kept descriptor is still the c82 baseline (the HAMCP-437 skill
         # guide description change no longer applies: its delegated read is
@@ -296,7 +300,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ha_get_skill_guide", kept)
         self.assertEqual({name: descriptors[name] for name in kept}, kept)
         self.assertEqual(set(descriptors) - set(baseline["descriptors"]),
-                         {"ha_get_app", "ha_get_integration", "ha_get_system_health"})
+                         {"ha_get_app", "ha_get_system_health"})
 
     async def test_schema_arguments_and_read_only_no_fallback_policy(self):
         from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements

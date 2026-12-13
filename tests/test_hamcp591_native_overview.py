@@ -947,7 +947,7 @@ class RegistrationTests(unittest.TestCase):
                 self.assertFalse(routing.native_list_policy_allows_read(OVERVIEW.name))
 
     def test_the_delegated_twin_stays(self):
-        # C8 and B8: ha_get_overview stays until 2.15.
+        # C8 and B8: the twin's projection and key set stay in source; HAMCP-730 retires the read in 2.17 (HAMCP-684).
         self.assertIn("ha_get_overview", twin_projection.PROJECTIONS)
         self.assertIn("ha_get_overview", twin_keys.ROWS)
 

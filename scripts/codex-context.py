@@ -90,11 +90,14 @@ def blueprint_read_projection_count(repo_root: Path, policy: dict[str, Any]) -> 
 
 
 
-def platform_read_projection_count(repo_root: Path, policy: dict[str, Any]) -> int:
+def platform_read_projection_count(
+    repo_root: Path, policy: dict[str, Any], only: set[str] | None = None
+) -> int:
     """Count HAMCP-129 platform read projections bound to this exact policy.
 
     Like the blueprint count, this reads literal bindings only and never
     executes adapter source; an absent or unparseable adapter counts nothing.
+    With ``only``, projections of other tools are not counted (HAMCP-730).
     """
     source = repo_root / "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py"
     try:
@@ -134,6 +137,8 @@ def platform_read_projection_count(repo_root: Path, policy: dict[str, Any]) -> i
         return 0
     count = 0
     for tool in names.values():
+        if only is not None and tool not in only:
+            continue
         fingerprint, kind = fingerprints.get((tool, version)), kinds.get(tool)
         if not isinstance(fingerprint, str) or not isinstance(kind, str):
             continue
@@ -721,6 +726,13 @@ def build_context(repo_root_hint: Path) -> dict[str, Any]:
         and isinstance(policy.get("tools"), list)
         else None
     )
+    # HAMCP-730: a retired read projection is never exposed either.  The
+    # gateway retires by upstream name, so the blueprint projection retires
+    # as ha_manage_blueprints.
+    if retired_count is not None:
+        retired_count += platform_read_projection_count(repo_root, policy, only=retired_names)
+        if "ha_manage_blueprints" in retired_names:
+            retired_count += blueprint_read_projection_count(repo_root, policy)
     # HAMCP-501 W6 (G1): an internal-only reviewed read is admitted for
     # native sub-calls but never listed, so it is subtracted as well.  The
     # internal-only names are read from source.

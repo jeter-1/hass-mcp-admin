@@ -223,10 +223,11 @@ class OperationStatusIsUnreachable(unittest.IsolatedAsyncioTestCase):
         gateway, _server, transport = await _gateway()
         policy = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy
         entry = policy.by_name[HELD_READ]
+        # HAMCP-730: ha_get_device is retired in 2.17; ha_get_system_health stays until 2.18.
         template = next(
             route
             for route in gateway._exposed.values()
-            if route.entry.upstream_name == "ha_get_device"
+            if route.entry.upstream_name == "ha_get_system_health"
         )
         route = dataclasses.replace(template, entry=entry)
         gateway._exposed["planted_operation_status"] = route
@@ -256,13 +257,16 @@ class OperationStatusIsUnreachable(unittest.IsolatedAsyncioTestCase):
         # the retired clause stands between the route and dispatch.
         gateway, _server, transport = await _gateway()
         policy = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy
+        # The signed policy still classifies the retired ha_get_device as an automatic
+        # read; only its entry is copied here, its route is gone (HAMCP-730).
         device = policy.by_name["ha_get_device"]
         entry = dataclasses.replace(device, upstream_name=HELD_READ)
         self.assertTrue(entry.is_read_route)
+        # HAMCP-730: ha_get_device is retired in 2.17; ha_get_system_health stays until 2.18.
         template = next(
             route
             for route in gateway._exposed.values()
-            if route.entry.upstream_name == "ha_get_device"
+            if route.entry.upstream_name == "ha_get_system_health"
         )
         route = dataclasses.replace(template, entry=entry)
         gateway._exposed["planted_operation_status"] = route
@@ -310,11 +314,15 @@ class KeptReadsAreUnaffected(unittest.IsolatedAsyncioTestCase):
     async def test_the_kept_reads_still_publish(self):
         gateway, server, transport = await _gateway()
         tools = registered_tools(server)
-        for name in ("ha_get_device", "ha_config_get_script", "ha_get_overview"):
+        # HAMCP-730 (D10, 2.17) retires ha_get_device and ha_config_get_script; these
+        # three stay until 2.18.  Script dependency analysis reads stored scripts
+        # natively (script_config.script_dependency_reader, HAMCP-592 Q-I), so the
+        # gateway's own reader is gone with the retired route.
+        for name in ("ha_get_system_health", "ha_get_app", "ha_get_blueprint"):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
                 self.assertNotIn(name, RETIRED_DELEGATED_READS)
-        self.assertIsNotNone(gateway.script_dependency_reader())
+        self.assertIsNone(gateway.script_dependency_reader())
         self.assertEqual(transport.calls, [])
 
 

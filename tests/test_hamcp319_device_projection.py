@@ -125,6 +125,13 @@ def placements(payload, clean):
     yield "text_disagrees", text_disagrees(payload, clean), False
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class Recorder:
     """Mock Core REST / WebSocket / radio client. Records any request."""
 

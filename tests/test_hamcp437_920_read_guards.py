@@ -47,6 +47,13 @@ def _get_result(component: bool) -> dict:
     return with_content(receipt(RECEIPTS_920["ha_get_blueprint"])[1], blueprint_9_2._get_answer(component))
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class ReadGuards920Tests(unittest.IsolatedAsyncioTestCase):
     async def test_scene_lookup_cannot_become_search(self):
         g, t = await gateway_920()
