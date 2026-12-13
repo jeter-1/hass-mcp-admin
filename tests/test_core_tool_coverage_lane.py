@@ -473,6 +473,54 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(caught.exception.detail["execution_task"],
                          {"record_unavailable": "LaneCheckFailed"})
 
+    def test_failure_line_shows_iso_timestamps_and_the_child_deadline(self):
+        child = {"operation_id": "create_full_backup", "state": "observation",
+                 "evidence_deadline": "2026-12-13T00:11:02.123456+00:00",
+                 "provider_response_recorded_at": "2026-12-13T00:09:02Z",
+                 "lock_recovery": {"note": "Core text"}}
+        events = [{"sequence": 5, "event_type": "observation_pending",
+                   "occurred_at": "2026-12-13T00:09:02.5-06:00"}]
+        near_misses = {
+            "space": "2026-12-13 00:09:02+00:00",
+            "no_zone": "2026-12-13T00:09:02",
+            "suffix": "2026-12-13T00:09:02Z password=hunter2",
+            "prefix": "at 2026-12-13T00:09:02Z",
+            "wide_digits": "٢٠٢٦-12-13T00:09:02Z",
+            "long_fraction": "2026-12-13T00:09:02.1234567Z",
+        }
+        exc = lane.LaneCheckFailed("x", "apply_reached_terminal_state", {
+            "execution_task": {"f3_children": [child], "lifecycle_events": events},
+            "near_misses": near_misses})
+        line = lane.failure_line(exc)
+        detail = json.loads(line.split(": ", 1)[1])["detail"]
+        self.assertEqual(detail["execution_task"]["f3_children"], [{
+            "operation_id": "create_full_backup", "state": "observation",
+            "evidence_deadline": "2026-12-13T00:11:02.123456+00:00",
+            "provider_response_recorded_at": "2026-12-13T00:09:02Z",
+            "lock_recovery": "<nested>"}])
+        self.assertEqual(detail["execution_task"]["lifecycle_events"][0]["occurred_at"],
+                         "2026-12-13T00:09:02.5-06:00")
+        self.assertEqual(detail["near_misses"], {key: "<text>" for key in near_misses})
+        self.assertNotIn("hunter2", line)
+
+    def test_backup_apply_waits_ten_minutes_and_others_keep_their_deadlines(self):
+        self.assertEqual(lane.APPLY_DEADLINE_SECONDS,
+                         {"backup": 600, "restart": 240, "default": 90})
+        deadlines = {}
+        real = lane._apply_until_terminal
+
+        async def until_terminal(core_runtime, service, plan, deadline_seconds):
+            deadlines[plan["plan_id"]] = deadline_seconds
+            return await real(core_runtime, service, plan, deadline_seconds)
+
+        with patch.object(lane, "_apply_until_terminal", until_terminal):
+            run_writes(FakeWriteTools())
+        self.assertEqual(deadlines.pop("create_backup_plan"), 600)
+        self.assertEqual(sorted(deadlines), ["create_config_entry_reload_plan",
+                                             "create_dashboard_update_plan",
+                                             "create_reload_plan"])
+        self.assertEqual(set(deadlines.values()), {90})
+
 
 
 class FakeService:

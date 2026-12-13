@@ -63,7 +63,7 @@ TERMINAL_TASK_STATES = frozenset({
     "manual_review_required", "cancelled_pre_dispatch",
 })
 # Backup and restart verify over minutes (HAMCP-644 receipt); reload in seconds.
-APPLY_DEADLINE_SECONDS = {"backup": 180, "restart": 240, "default": 90}
+APPLY_DEADLINE_SECONDS = {"backup": 600, "restart": 240, "default": 90}
 # Core's own lifecycle snapshot is compared before and after a restart. The
 # lane's Engineering process does not restart, so its stand-in stays constant.
 LANE_RUNTIME_SNAPSHOT = {
@@ -104,9 +104,14 @@ def _check(condition: bool, label: str, **detail: Any) -> None:
 
 
 # The harness's failure summary drops exception text, so the lane prints its
-# own failure line. Only identifier-shaped strings survive: no Core message,
+# own failure line. Only identifier-shaped strings and ISO 8601 timestamps
+# (lifecycle times, a child's evidence_deadline) survive: no Core message,
 # template text or secret reaches the log.
 IDENTIFIER = re.compile(r"[a-z0-9_.:/-]{1,80}")
+TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})"
+)
 DETAIL_DEPTH = 4
 DETAIL_ITEMS = 20
 
@@ -115,7 +120,9 @@ def _safe_detail(value: Any, depth: int = 0) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value if IDENTIFIER.fullmatch(value) else "<text>"
+        if IDENTIFIER.fullmatch(value) or TIMESTAMP.fullmatch(value):
+            return value
+        return "<text>"
     if depth >= DETAIL_DEPTH:
         return "<nested>"
     if isinstance(value, dict):
