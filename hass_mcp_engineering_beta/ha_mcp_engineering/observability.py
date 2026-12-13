@@ -15,9 +15,9 @@ _CLASSIFIED_CAPTURE = threading.local()
 # HAMCP-517: who dispatched an upstream read gateway request. A direct
 # delegated tool call; an internal reader running as a child request of
 # another tool; an Engineering tool calling the gateway in its own request;
-# the held read canary; or no request context.
+# or no request context.  HAMCP-690 (D77) removed the held read canary.
 GATEWAY_CONSUMERS = frozenset({
-    "delegated_tool", "internal_reader", "engineering_tool", "held_read_canary", "unattributed",
+    "delegated_tool", "internal_reader", "engineering_tool", "unattributed",
 })
 
 

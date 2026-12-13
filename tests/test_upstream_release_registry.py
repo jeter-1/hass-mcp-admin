@@ -70,10 +70,11 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 # it is matched and routed but never published.
 INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
 # HAMCP-652: the matched automatic reads retired on 9.2.0 (the retired names
-# that are not policy automatic reads there are not counted).
+# that are not policy automatic reads there are not counted). HAMCP-690:
+# ha_get_operation_status is held for a canary, not an automatic read.
 RETIRED_MATCHED_COUNT = len(
     RETIRED_DELEGATED_READS
-    - {"ha_get_hacs_info", "ha_config_get_yaml"}
+    - {"ha_get_hacs_info", "ha_config_get_yaml", "ha_get_operation_status"}
 )
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08) and is never exposed.

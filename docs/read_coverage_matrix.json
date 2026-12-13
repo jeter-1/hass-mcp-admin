@@ -4626,20 +4626,6 @@
      ]
     },
     {
-     "tool": "ha_get_operation_status",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "none (generic delegated read)",
-     "admission": "ha-mcp automatic_read; held_for_canary in later reviewed policies",
-     "completeness": "partial",
-     "detail": "Status of device operations started through ha-mcp; not a general state read.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"exposed_name\":\"ha_get_operation_status\""
-      }
-     ]
-    },
-    {
      "tool": "list_persons",
      "provider": "direct_ha_api",
      "purpose_binding": "person_list_read_v1",
@@ -7014,16 +7000,6 @@
    ]
   },
   {
-   "tool": "run_held_read_canary",
-   "reason": "Exercises held upstream reads (ha_get_operation_status held_for_canary at 8.6.0)",
-   "refs": [
-    {
-     "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/canary.py",
-     "anchor": "def run_held_read_canary"
-    }
-   ]
-  },
-  {
    "tool": "entity_dependency_analysis",
    "reason": "Compose-only analysis",
    "refs": [
@@ -7568,7 +7544,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "a91c11bbfe70847dd3897c4fb51f14914697972bc48848697d27fce4a5075153",
+   "fingerprint": "3e092b9d18d6905a26bcc4cc984337d0144be5cce8539803c24ed2dc00cf5629",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7783,7 +7759,6 @@
     "native:render_template": "5ba794e1315b731e",
     "native:reverify_configuration_task": "afb8f579a8ddc7f4",
     "native:rollback_change": "5ca030834ac57577",
-    "native:run_held_read_canary": "1c7a43c34eaa302d",
     "native:search_entities": "4b30c103858b5555",
     "native:search_services": "bcdecf73c5575c39",
     "native:server_info": "be0768a662e71e7f",
@@ -7849,7 +7824,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "47ac2b4bf4a3a092bebb0c0bd15ec870fb106319434b8d2000fc47967c2b825c",
+   "fingerprint": "7b4a5680dc5a0a3e80ddb618075e29328282ccaab00eeb585e1ccd7a5ed16573",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -8011,7 +7986,6 @@
     "route:governed_apply": "0ef89a82779c1ed5",
     "route:governed_rollback": "0ef89a82779c1ed5",
     "route:handoff_generation": "e568704b8e5d25a8",
-    "route:held_read_canary": "e568704b8e5d25a8",
     "route:history_read": "19ab6e4933ec5d69",
     "route:history_slices": "e568704b8e5d25a8",
     "route:impact_analysis": "e568704b8e5d25a8",
@@ -8151,7 +8125,6 @@
     "tool_capability:render_template": "ffdd4a70c825733b",
     "tool_capability:reverify_configuration_task": "bbf1fc33a8c96874",
     "tool_capability:rollback_change": "3927c26403ea0436",
-    "tool_capability:run_held_read_canary": "de4ec3dbe4c185c7",
     "tool_capability:search_entities": "0e75c7ac747487bb",
     "tool_capability:search_services": "66c3ef0b898d55eb",
     "tool_capability:server_info": "bae446938ecf8e89",

@@ -245,7 +245,11 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current = without_hamcp508_descriptor_changes(self, current)
         from hamcp346_descriptor_changes import without_hamcp346_descriptor_changes  # + HAMCP-346
         current = without_hamcp346_descriptor_changes(self, current)
-        self.assertEqual({name: current[name] for name in baseline["descriptors"]}, baseline["descriptors"])
+        # HAMCP-690 (D77): the held read canary is retired, the only removal.
+        retired = {"run_held_read_canary"}
+        self.assertEqual(set(baseline["descriptors"]) - set(current), retired)
+        kept = {name: value for name, value in baseline["descriptors"].items() if name not in retired}
+        self.assertEqual({name: current[name] for name in kept}, kept)
 
     async def test_old_delegated_descriptors_are_identical(self):
         from mcp.server.fastmcp import FastMCP

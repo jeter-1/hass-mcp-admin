@@ -555,7 +555,7 @@ ENTRY_POINTS = frozenset(
 # The eight ranked families of design section 2.
 FAMILIES = {
     "logs": "error and Core logs",
-    "delegated": "delegated ha_* reads and the held-read canary",
+    "delegated": "delegated ha_* reads",  # HAMCP-690: the held-read canary is retired
     "logbook": "logbook",
     "analysis": "analysis tools: incident, handoff, reliability, impact, integrity, traces, dependency, "
                 "history slices",
@@ -677,7 +677,6 @@ SANITIZER_SITES = {
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway._safe_identity_evidence", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway._safe_observed_tool_name", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway.execute", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_read_gateway.py", "UpstreamReadGateway.run_held_read_canary", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "project_value", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),

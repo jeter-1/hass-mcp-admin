@@ -1525,30 +1525,6 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(registered_tools(server).get(TOOL))
                     self.assertEqual(transport.sent, [])
 
-    async def test_held_read_canary_never_dispatches_the_retired_read(self):
-        """The evidence-only canary path does not pass the dispatch guard, so
-        prove it refuses the retired read on the exact reviewed captures
-        (HAMCP-437: the 9.2.0 stock capture; 8.4.3 and 8.5.0 before)."""
-
-        from support import ha_mcp_920_yaml as yaml920
-
-        harness = _yaml_920_harness(self)
-        version = yaml920.VERSION
-        with self.subTest(version=version):
-            gateway, transport = await harness.gateway(version, yaml920.stock_catalog())
-            health = gateway.health_snapshot()
-            self.assertEqual(health["admission_status"], "admitted_exact")
-            value = json.loads(await gateway.run_held_read_canary(
-                upstream_tool_name=RETIRED,
-                expected_compatibility_entry_id=health["selected_compatibility_entry_id"],
-                arguments={},
-            ))
-            self.assertFalse(value["success"])
-            self.assertEqual(value["details"]["reason"], "tool_not_held_for_canary")
-            self.assertFalse(value["details"]["canary_evidence"]["dispatch_occurred"])
-            self.assertEqual(transport.sent, [])
-            self.assertNotIn(RETIRED, gateway.health_snapshot()["held_tools"])
-
     async def test_retired_read_is_withheld_on_the_9_2_0_capture(self):
         # HAMCP-437: re-pinned from the 9.1.0 catalog evidence to the exact
         # 9.2.0 stock capture; 9.2.0 also uses per-used-tool admission.
@@ -1662,11 +1638,10 @@ class YamlHarnessCleanupTests(unittest.TestCase):
 
         before = yaml_admission.yaml_response
         self.assertIsNot(before, yaml920.yaml_response)
-        names = ("test_retired_read_is_withheld_on_the_exact_reviewed_captures",
-                 "test_held_read_canary_never_dispatches_the_retired_read")
+        names = ("test_retired_read_is_withheld_on_the_exact_reviewed_captures",)
         result = unittest.TestResult()
         unittest.TestSuite(GatewayRetirementTests(name) for name in names).run(result)
-        self.assertEqual(result.testsRun, 2)
+        self.assertEqual(result.testsRun, 1)
         self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
         self.assertIs(yaml_admission.yaml_response, before)
 
