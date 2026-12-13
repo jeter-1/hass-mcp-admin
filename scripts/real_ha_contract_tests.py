@@ -2797,7 +2797,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "component_lookup",
         "composite_core_authority",
         "child_consumer_catalog",
-        "child_consumer_ha_get_overview",
         "child_consumer_ha_search",
         "child_device_registry",
         "child_effective_area",
@@ -4137,15 +4136,10 @@ async def _run_core_2026_9_child_contract(
             "child_consumer_catalog",
             missing_key="retired_not_listed",
         )
-        # HAMCP-730 (D10, 2.17): ha_get_device and ha_get_entity_exposure are
-        # retired delegated reads, so they are no longer child consumers.
+        # HAMCP-730 (D10, 2.17): ha_get_device, ha_get_entity_exposure and
+        # ha_get_overview are retired delegated reads, so they are no longer
+        # child consumers.
         calls = {
-            "ha_get_overview": {
-                "detail_level": "full",
-                "domains": ["switch"],
-                "include_notifications": False,
-                "limit": 200,
-            },
             "ha_search": {
                 "query": child_entity_id,
                 "domain_filter": "switch",
@@ -4252,12 +4246,11 @@ async def _run_core_2026_9_child_contract(
             "child_entity",
             diagnostic=child_entity_diagnostic,
         )
-        for name in ("ha_get_overview", "ha_search"):
-            _assert_device_contract(
-                _contains_exact_projection(results[name], created_area_id)
-                or _contains_exact_projection(results[name], area_name),
-                "child_effective_area",
-            )
+        _assert_device_contract(
+            _contains_exact_projection(results["ha_search"], created_area_id)
+            or _contains_exact_projection(results["ha_search"], area_name),
+            "child_effective_area",
+        )
     except BaseException as exc:
         body_error = exc
     finally:
