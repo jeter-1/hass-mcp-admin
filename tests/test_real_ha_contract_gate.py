@@ -1601,15 +1601,16 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             }.issubset(call_names)
         )
         source = ast.get_source_segment(self.source, runner) or ""
-        for tool_name in (
-            "ha_get_overview",
-            "ha_search",
-        ):
-            self.assertIn(f'"{tool_name}"', source)
+        self.assertIn('"ha_search"', source)
         # HAMCP-652: the retired delegated ha_get_entity is no consumer.
-        # HAMCP-730 (D10, 2.17): nor are the retired ha_get_device and
-        # ha_get_entity_exposure.
-        for retired in ("ha_get_entity", "ha_get_device", "ha_get_entity_exposure"):
+        # HAMCP-730 (D10, 2.17): nor are the retired ha_get_device,
+        # ha_get_entity_exposure and ha_get_overview.
+        for retired in (
+            "ha_get_entity",
+            "ha_get_device",
+            "ha_get_entity_exposure",
+            "ha_get_overview",
+        ):
             self.assertNotIn(f'"{retired}"', source)
             self.assertNotIn(f'"child_consumer_{retired}"', source)
         self.assertIn('"config/device_registry/update"', source)
@@ -1617,8 +1618,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
         # HAMCP-652: the count is derived from the reviewed policy of the release
-        # under test (9.2.0: 27 reads - 1 internal-only - 20 retired = 6; 9 retired
-        # in 2.16, HAMCP-652, and 11 in 2.17, HAMCP-730), never
+        # under test (9.2.0: 27 reads - 1 internal-only - 23 retired = 3; 9 retired
+        # in 2.16, HAMCP-652, and 14 in 2.17, HAMCP-730), never
         # from a literal or a hard-coded exclusion list.
         self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
         self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
