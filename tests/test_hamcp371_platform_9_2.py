@@ -46,6 +46,14 @@ COUNTS = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_repl
 INJECTED = "hamcp371_d5_injected"
 
 
+def setUpModule():
+    # HAMCP-730: ha_get_integration is retired in 2.17 (HAMCP-685/669); its
+    # projection code is still in source and its r26 receipts replay here (the
+    # B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module({"ha_get_integration"})
+
+
 def project(version, tool, payload, arguments=None):
     entry = shipped_tests.policy_entry(version, tool)
     return platform.project_result(entry, deepcopy(payload), arguments or {})

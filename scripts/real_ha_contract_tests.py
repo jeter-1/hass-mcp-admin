@@ -4069,8 +4069,8 @@ async def _run_core_2026_9_child_contract(
         # so neither is among the 27.
         # Derived from the reviewed policy of the release under test, not
         # from a literal.  9.2.0: 27 policy read routes - 1 internal-only
-        # (ha_search) - 22 retired reads that are policy read routes (9 in
-        # 2.16, HAMCP-652; 13 in 2.17, HAMCP-730) = 4 listed.
+        # (ha_search) - 23 retired reads that are policy read routes (9 in
+        # 2.16, HAMCP-652; 14 in 2.17, HAMCP-730) = 3 listed.
         # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
         # reader) are retired but are not read routes, so they do not count.
         reviewed_reads = {

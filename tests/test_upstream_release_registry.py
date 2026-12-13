@@ -1098,7 +1098,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         assert policy is not None
         # HAMCP-129: on 9.2.0 three mixed tools are read routes only through
         # their compiled platform adapters; every other non-automatic entry
-        # stays unreachable.
+        # stays unreachable. HAMCP-730: the integration read is retired in 2.17.
         blocked = {
             entry.upstream_name
             for entry in policy.tools
@@ -1112,7 +1112,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
                 if entry.classification != "automatic_read"
             }
             & gateway._registered_names,
-            {"ha_get_app", "ha_get_integration", "ha_get_system_health"},
+            {"ha_get_app", "ha_get_system_health"},
         )
         self.assertNotIn("ha_call_service", gateway._registered_names)
         self.assertNotIn("ha_set_entity", gateway._registered_names)

@@ -305,6 +305,9 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-730 (D10, after train 2): native get_overview returns the twin's
     # fields it withheld, except the entity rows' registry name (HAMCP-684, #720).
     "ha_get_overview",
+    # HAMCP-730 (D10, after train 2): native list_config_entries filters by
+    # domain or title and returns stored options opt-in (HAMCP-685/669, #718).
+    "ha_get_integration",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -328,7 +331,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_app": ("core.basic_websocket_read",),
-    "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 

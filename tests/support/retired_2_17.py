@@ -27,11 +27,12 @@ RETIRED_2_17 = frozenset({
     "ha_config_list_dashboard_resources",  # HAMCP-682 closed; Q5
     "ha_eval_template",  # eval gate met (CI Core 2026.12.2)
     "ha_get_overview",  # HAMCP-684 (#720)
+    "ha_get_integration",  # HAMCP-685 and HAMCP-669 (#718)
 })
 
 
-def lift_2_17_retirements_for_module():
-    """Publish the 2.17 retired reads again, for the calling test module only.
+def lift_2_17_retirements_for_module(names=RETIRED_2_17):
+    """Publish the 2.17 retired reads (or the named ones) again, for the calling test module only.
 
     Call it from setUpModule. The gateway's projection, key-set and guard code
     for these reads stays in source until a later cleanup (listed as dead
@@ -40,10 +41,12 @@ def lift_2_17_retirements_for_module():
     before any gateway initializes. test_hamcp730_retired_delegated_reads pins
     the real retirement.
     """
+    names = frozenset(names)
+    assert names <= RETIRED_2_17, names - RETIRED_2_17
     patcher = patch.object(
         gateway_module,
         "RETIRED_DELEGATED_READS",
-        gateway_module.RETIRED_DELEGATED_READS - RETIRED_2_17,
+        gateway_module.RETIRED_DELEGATED_READS - names,
     )
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)

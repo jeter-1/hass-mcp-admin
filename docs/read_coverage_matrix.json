@@ -3952,7 +3952,7 @@
    "name": "Config entries and integrations",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list. HAMCP-685 and HAMCP-669 (2.17.0): list_config_entries adds a domain/title query and opt-in stored options (D29 reader, credential-like values withheld).",
+   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and the config-entry list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list. HAMCP-685 and HAMCP-669 (2.17.0): list_config_entries adds a domain/title query and opt-in stored options (D29 reader, credential-like values withheld); the delegated ha_get_integration is retired (HAMCP-730, after HAMCP-685 #718), and its include_schema and include_subentry_schema are a disclosed loss (D31(3)).",
    "read_paths": [
     {
      "tool": "get_integration_inspection",
@@ -3981,32 +3981,6 @@
       {
        "path": "upstream-trust/ha-core-release-registry.json",
        "anchor": "\"capability_id\":\"core.integration_inspection_metadata_read\""
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_integration",
-     "provider": "upstream_read_gateway wrapper (upstream_platform_reads)",
-     "purpose_binding": "adapter ha-mcp-8.6.0-platform-integrations-v1 (mixed_or_requires_wrapper)",
-     "admission": "upstream:ha_get_integration 8.6.0 wrapper; core.basic_websocket_read + core.basic_rest_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1))",
-     "completeness": "partial",
-     "detail": "List mode only, fixed upstream window UPSTREAM_INTEGRATION_WINDOW=200 entries, public limit 1-100 and offset 0-200, no options, Engineering-side filtering by domain/query/state; truncation reported as upstream_window_exceeded (partial). Allowlist-projected.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "anchor": "\"tool\": \"ha_get_integration\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "UPSTREAM_INTEGRATION_WINDOW = 200"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "upstream_window_exceeded\")"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_integration\""
       }
      ]
     },
@@ -4168,9 +4142,9 @@
     },
     {
      "id": "RCG-062",
-     "missing": "ha_get_integration beyond first 200 upstream entries / no detail mode",
+     "missing": "config-entry options-flow and subentry-flow schemas (the retired ha_get_integration include_schema and include_subentry_schema)",
      "requirement_type": "feature_work",
-     "requirement": "Window is capped and options/detail mode is not built; absence outside window is not definitive.",
+     "requirement": "Not served natively; a disclosed loss (D31(3)). Every config entry, the domain/title query, stored options and subentries are native on list_config_entries, so no upstream window applies (HAMCP-730).",
      "register": [],
      "refs": [
       {

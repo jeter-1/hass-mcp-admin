@@ -72,11 +72,11 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
 )
 
 
-# HAMCP-730 (D10, 2.17): ha_get_state and ha_get_device are retired delegated
-# reads, but the gateway mechanics below (binding, dispatch, quarantine,
-# telemetry, Core admission) are generic and use them as fixture reads. This
-# module keeps them as test-only delegated reads, with their 2.16 Core
-# requirement rows; the retirement itself is pinned in
+# HAMCP-730 (D10, 2.17): ha_get_state, ha_get_device and ha_get_integration
+# are retired delegated reads, but the gateway mechanics below (binding,
+# dispatch, quarantine, telemetry, Core admission) are generic and use them as
+# fixture reads. This module keeps them as test-only delegated reads, with
+# their 2.16 Core requirement rows; the retirement itself is pinned in
 # test_hamcp730_retired_delegated_reads.
 RETIRED_2_17_CORE_ROWS = {
     "ha_config_get_automation": ("core.automation_configuration_read",),
@@ -85,10 +85,12 @@ RETIRED_2_17_CORE_ROWS = {
     "ha_config_get_script": ("core.basic_websocket_read",),
     "ha_config_list_helpers": ("core.basic_websocket_read",),
     "ha_get_device": ("core.delegated_device_effective_area",),
+    "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_state": ("core.direct_entity_state_read",),
 }
 FIXTURE_DELEGATED_READS = {
-    name: RETIRED_2_17_CORE_ROWS[name] for name in ("ha_get_state", "ha_get_device")
+    name: RETIRED_2_17_CORE_ROWS[name]
+    for name in ("ha_get_state", "ha_get_device", "ha_get_integration")
 }
 _FIXTURE_PATCHES = (
     patch.object(

@@ -44,6 +44,15 @@ from test_ha_mcp_production_readmission import _GatewayTransport, _settings  # n
 from support.ha_mcp_captures import capture  # noqa: E402  (HAMCP-437)
 from support.ha_mcp_920_receipts import receipt  # noqa: E402  (HAMCP-437)
 
+
+def setUpModule():
+    # HAMCP-730: ha_get_integration is retired in 2.17 (HAMCP-685/669); its
+    # projection code is still in source and stays pinned here (the B12 PR
+    # lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module({"ha_get_integration"})
+
+
 HEALTH, APP, INTEGRATION = platform.HEALTH, platform.APP, platform.INTEGRATION
 TOOLS = (HEALTH, APP, INTEGRATION)
 VERSIONS = ("9.2.0",)
@@ -599,10 +608,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 # on every reviewed release (Josh decision 2026-11-08).
                 # HAMCP-501 W6 (G1): the delegated ha_search is admitted
                 # internal-only (the native search sub-call route), never
-                # published.
-                self.assertEqual(set(tools), EXACT_READS - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS,
-                                 g.health_snapshot())
-                self.assertEqual(len(tools), len(EXACT_READS - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS))  # HAMCP-652: the matched retired reads are not published
+                # published. HAMCP-730: the gateway's retired set, less the
+                # module's lifted ha_get_integration.
+                self.assertEqual(set(tools), EXACT_READS - gateway_module.RETIRED_DELEGATED_READS
+                                 - INTERNAL_ONLY_DELEGATED_READS, g.health_snapshot())
+                self.assertEqual(len(tools), len(EXACT_READS - gateway_module.RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS))  # HAMCP-652: the matched retired reads are not published
                 self.assertEqual(set(g._internal), set(INTERNAL_ONLY_DELEGATED_READS))
                 upstream = {item["name"]: item for item in capture(version)["tools"]}
                 for name in TOOLS:
@@ -1305,7 +1315,8 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
                         exposed = set(g._registered_tool_registry.snapshot())
                         # HAMCP-290: the retired read is never exposed.
                         # HAMCP-501 W6 (G1): internal-only reads are never exposed.
-                        self.assertEqual(exposed, EXACT_READS - RETIRED_DELEGATED_READS
+                        # HAMCP-730: less the module's lifted ha_get_integration.
+                        self.assertEqual(exposed, EXACT_READS - gateway_module.RETIRED_DELEGATED_READS
                                          - INTERNAL_ONLY_DELEGATED_READS - {tool}, g.health_snapshot())
                         # A platform-read drift leaves the internal route admitted.
                         self.assertEqual(set(g._internal), set(INTERNAL_ONLY_DELEGATED_READS))
@@ -1466,7 +1477,10 @@ class CatalogMetadataTests(unittest.TestCase):
     def test_core_routes_cover_every_new_read(self):
         self.assertEqual(delegated_requirements(HEALTH), ("core.basic_websocket_read", "core.basic_rest_read"))
         self.assertEqual(delegated_requirements(APP), ("core.basic_websocket_read",))
-        self.assertEqual(delegated_requirements(INTEGRATION), ("core.basic_websocket_read", "core.basic_rest_read"))
+        # HAMCP-730: ha_get_integration is retired in 2.17 and has no row; its
+        # former row is a fixture on CoreRouteTests.
+        self.assertEqual(delegated_requirements(INTEGRATION), ())
+        self.assertIn(INTEGRATION, RETIRED_DELEGATED_READS)
         registry = load_reviewed_upstream_release_registry()
         for version in VERSIONS:
             reads = {e.upstream_name for e in registry.by_version[version].policy.tools if e.is_read_route}
@@ -1496,6 +1510,9 @@ from core_registry_fixtures import core_entry  # noqa: E402
 
 
 @signed_reference_required
+# HAMCP-730: the retired ha_get_integration's former Core row, as a fixture
+# for the module's lifted route.
+@patch.dict(DELEGATED_CORE_REQUIREMENTS, {INTEGRATION: ("core.basic_websocket_read", "core.basic_rest_read")})
 class CoreRouteTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime

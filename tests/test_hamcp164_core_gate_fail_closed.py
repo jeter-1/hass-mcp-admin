@@ -400,7 +400,7 @@ class StaticCoreTableTests(unittest.TestCase):
     def test_every_delegated_route_maps_a_non_empty_requirement_set(self):
         # HAMCP-162 maps ha_config_get_yaml (30 -> 31); HAMCP-290 retired
         # the delegated ha_get_hacs_info from the mapping (31 -> 30).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 6)  # HAMCP-730: the 11 gap-row reads, ha_eval_template and ha_get_overview retired in 2.17 (D10) drop their rows; HAMCP-690: - ha_get_operation_status Core row; HAMCP-652: retired delegated reads (D74)
+        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 5)  # HAMCP-730: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 (D10) drop their rows; HAMCP-690: - ha_get_operation_status Core row; HAMCP-652: retired delegated reads (D74)
         self.assertNotIn("ha_get_hacs_info", DELEGATED_CORE_REQUIREMENTS)
         # HAMCP-501 W6 (G1/G2, as relayed by the architect): the only name both
         # static and delegated is an internal-only route a native tool replaces;

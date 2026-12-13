@@ -2362,6 +2362,10 @@ class Core20269DeviceSemanticsTests(unittest.TestCase):
 # never matched, so it is not recorded as withheld. HAMCP-690:
 # ha_get_operation_status is held for a canary, not an automatic read.
 MATCHED_RETIRED_920 = frozenset(RETIRED_DELEGATED_READS - {"ha_config_get_yaml", "ha_get_operation_status"})
+# HAMCP-730: ha_get_integration is a 9.2.0 platform read projection (HAMCP-129);
+# the frozen 8.2.0 row has no platform adapter, so 8.2.0 never matches it as a
+# read and never withholds it.
+MATCHED_RETIRED_820 = MATCHED_RETIRED_920 - {"ha_get_integration"}
 
 
 class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -3142,8 +3146,10 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         retired = {
             item.upstream_name
             for item in policy.tools
-            if item.classification == "automatic_read"
+            if item.is_read_route
         } & RETIRED_DELEGATED_READS
+        # HAMCP-730: counted as classification_counts counts reads, so the
+        # retired platform projection ha_get_integration is one of them.
         self.assertEqual(retired, {name for name in MATCHED_RETIRED_920 if name != "ha_get_hacs_info"})  # HAMCP-652; HAMCP-730
         internal_only = {
             item.upstream_name
@@ -3151,12 +3157,12 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
             if item.classification == "automatic_read"
         } & INTERNAL_ONLY_DELEGATED_READS
         self.assertEqual(internal_only, {"ha_search"})
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 119)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 13 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template and ha_get_overview); HAMCP-644: + create_config_entry_reload_plan; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 118)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-644: + create_config_entry_reload_plan; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
         # HAMCP-162: the optional ha_config_get_yaml route is mapped but is
         # never a stock policy entry; HAMCP-290 retired ha_get_hacs_info
         # from the mapping (31 -> 30). The ha_manage_blueprints mapping
         # serves only releases before 8.5.0 and is kept (ANSWER 0305-01 B).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 6)  # HAMCP-652: 11 retired delegated reads leave the table; HAMCP-690: - ha_get_operation_status (D77, left with the canary); HAMCP-730: the 13 retired in 2.17 (the 11 gap-row reads, ha_eval_template and ha_get_overview) leave it too (D10)
+        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 5)  # HAMCP-652: 11 retired delegated reads leave the table; HAMCP-690: - ha_get_operation_status (D77, left with the canary); HAMCP-730: the 14 retired in 2.17 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration) leave it too (D10)
         self.assertEqual(
             {item.upstream_name for item in policy.tools
              if item.is_read_route or item.classification == "held_for_canary"}
@@ -3231,8 +3237,8 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         # already marks it unsupported, so 27 stay and 87 + 27 = 114 (HAMCP-134, HAMCP-297, HAMCP-231, HAMCP-476).
         # HAMCP-501 W6 (G1): the delegated ha_search is internal-only and the
         # native ha_search is static, so 88 + 26 = 114 (89 + 26 = 115 with HAMCP-519; 90 + 26 = 116 with HAMCP-547 get_statistics; 91 + 26 = 117 with get_state_runs; 92 + 26 = 118 with HAMCP-445 list_scenes; 95 + 26 = 121 with HAMCP-591 list_labels, list_categories, list_groups; 96 + 26 = 122 with list_helpers; 98 + 26 = 124 with list_dashboard_resources, get_assistant_exposure; 100 + 26 = 126 with list_zones, list_todo_lists; 101 + 26 = 127 with get_system_health).
-        self.assertEqual(counts["expected_delegated_reads"], 4)  # HAMCP-730: - 13 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template and ha_get_overview); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17)
-        self.assertEqual(counts["expected_connector_total"], 119)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 13 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template and ha_get_overview); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
+        self.assertEqual(counts["expected_delegated_reads"], 3)  # HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17)
+        self.assertEqual(counts["expected_connector_total"], 118)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
 
     async def test_missing_dashboard_evidence_withholds_no_kept_delegated_read(self):
         evidence = [
@@ -3329,12 +3335,17 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         health = gateway.health_snapshot()
         # HAMCP-290: the retired delegated read is withheld beside the five
         # device-dependent reads; 25 matched, 5 Core-withheld, 1 retired.
-        self.assertEqual(health["core_withheld_read_count"], len(set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_920))  # HAMCP-652: ha_get_entity is both device-dependent and retired
-        self.assertEqual(health["dynamically_exposed_count"], 20 - len(MATCHED_RETIRED_920 - DEVICE_DEPENDENT_DELEGATED_TOOLS))  # HAMCP-652
+        self.assertEqual(
+            MATCHED_RETIRED_820,
+            {item.upstream_name for item in legacy.policy.tools if item.is_read_route}
+            & RETIRED_DELEGATED_READS,
+        )  # HAMCP-730
+        self.assertEqual(health["core_withheld_read_count"], len(set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820))  # HAMCP-652: ha_get_entity is both device-dependent and retired
+        self.assertEqual(health["dynamically_exposed_count"], 20 - len(MATCHED_RETIRED_820 - DEVICE_DEPENDENT_DELEGATED_TOOLS))  # HAMCP-652
         self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + 19, 134)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-621: + list_themes
         self.assertEqual(
             {item["tool"] for item in health["core_withheld_tools"]},
-            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_920,  # HAMCP-652
+            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820,  # HAMCP-652
         )
         result = json.loads(
             await registered_tools(server).get("ha_get_blueprint").run(
@@ -3440,7 +3451,7 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
             {
                 item["tool"] for item in gateway.health_snapshot()["core_withheld_tools"]
             },
-            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_920,  # HAMCP-290; HAMCP-652
+            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820,  # HAMCP-290; HAMCP-652
         )
         # HAMCP-437 I2a-D: the same reason code as the 8.4.1 row gave (0305-01 A).
         self.assertEqual(
