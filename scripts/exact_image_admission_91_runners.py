@@ -441,9 +441,9 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
             # (core_withheld_tools is always []), so the retired matched set is
             # derived from the reviewed 9.2.0 policy and only counts are compared.
             # Real 9.2.0 arithmetic: 27 policy reads - 1 internal-only (ha_search)
-            # - 21 retired reads = 5 exposed; 21 core-withheld (9 retired in 2.16,
-            # HAMCP-652, and 12 in 2.17, HAMCP-730: the 11 gap-row reads and
-            # ha_eval_template). The other two retired
+            # - 22 retired reads = 4 exposed; 22 core-withheld (9 retired in 2.16,
+            # HAMCP-652, and 13 in 2.17, HAMCP-730: the 11 gap-row reads,
+            # ha_eval_template and ha_get_overview). The other two retired
             # names (ha_config_get_yaml, ha_get_hacs_info) are not policy read
             # routes: the YAML reader is the optional tool checked above, and the
             # HACS read is classified unsupported.

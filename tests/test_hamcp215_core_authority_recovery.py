@@ -98,8 +98,8 @@ def _events(records, event):
 # HAMCP-290: the retired delegated read is never a Core catalog withdrawal or
 # restoration. HAMCP-437: the reviewed 9.2.0 policy blocks it as unsupported,
 # so it is never matched and never recorded beside the 28 Core withholdings.
-CORE_WITHHELD_920 = 6  # HAMCP-730: 18 -> 6, the 11 gap-row reads and ha_eval_template retired in 2.17 are listed, not withdrawn; HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
-CORE_WITHHELD_LISTED_920 = 27  # HAMCP-730: 6 withdrawn + 21 listed as delegated_read_retired; HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
+CORE_WITHHELD_920 = 5  # HAMCP-730: 18 -> 5, the 11 gap-row reads, ha_eval_template and ha_get_overview retired in 2.17 are listed, not withdrawn; HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
+CORE_WITHHELD_LISTED_920 = 27  # HAMCP-730: 5 withdrawn + 22 listed as delegated_read_retired; HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
 
 
 def assert_retired_reads_blocked(case, gateway):

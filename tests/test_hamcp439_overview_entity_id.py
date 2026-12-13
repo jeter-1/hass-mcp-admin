@@ -63,6 +63,10 @@ _BEFORE = None
 def setUpModule():
     global _BEFORE
     _BEFORE = Guard().capture()
+    # HAMCP-730: ha_get_overview is retired in 2.17 (HAMCP-684); its projection
+    # code is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
 
 
 def tearDownModule():

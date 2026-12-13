@@ -302,6 +302,9 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-730 (D10 eval gate): native render_template, condition included,
     # was admitted on CI Core 2026.12.2, so the delegated template read retires.
     "ha_eval_template",
+    # HAMCP-730 (D10, after train 2): native get_overview returns the twin's
+    # fields it withheld, except the entity rows' registry name (HAMCP-684, #720).
+    "ha_get_overview",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -321,7 +324,6 @@ DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
-    "ha_get_overview": ("core.delegated_device_effective_area",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),

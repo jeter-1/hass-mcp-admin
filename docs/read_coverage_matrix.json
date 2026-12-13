@@ -4186,7 +4186,7 @@
    "name": "Entity states, search, overview and templates",
    "group": "Integrations, states and services",
    "completeness": "complete",
-   "completeness_reason": "Current state of any entity is exactly readable (get_entity; the delegated ha_get_state is retired (HAMCP-730); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version; HAMCP-684 adds Core's state, area names, a repair's learn_more_url and translation_placeholders and opt-in entity rows), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld). The delegated ha_eval_template is retired (HAMCP-730; render_template, its condition test included, passed on CI Core 2026.12.2).",
+   "completeness_reason": "Current state of any entity is exactly readable (get_entity; the delegated ha_get_state is retired, HAMCP-730); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version; HAMCP-684 adds Core's state, area names, a repair's learn_more_url and translation_placeholders and opt-in entity rows), read directly from Core (direct_ha_api); the delegated ha_get_overview is retired (HAMCP-730, after HAMCP-684 #720). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld). The delegated ha_eval_template is retired (HAMCP-730; render_template, its condition test included, passed on CI Core 2026.12.2).",
    "read_paths": [
     {
      "tool": "get_entity",
@@ -4255,24 +4255,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/search.py",
        "anchor": "CONFIG_BODIES = \"files_as_saved\""
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_overview",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_get_overview 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "System/entity overview summary from ha-mcp; gateway sanitization and size bound.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_overview\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_overview\","
       }
      ]
     },

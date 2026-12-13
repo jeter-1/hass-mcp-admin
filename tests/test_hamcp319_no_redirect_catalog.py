@@ -364,9 +364,9 @@ class OrderAcrossPagesTests(unittest.TestCase):
             # HAMCP-501 W6 (G1, as relayed by the architect): the delegated
             # ha_search is admitted internal-only, never exposed (27 -> 26).
             # HAMCP-652: nine more delegated reads are retired (26 -> 17).
-            # HAMCP-730: the 11 delegated reads retired in 2.17 (D10) and
-            # ha_eval_template (eval gate) (17 -> 5).
-            self.assertEqual(len(exposed - {OPTIONAL_READER}), 5)
+            # HAMCP-730: the 11 delegated reads retired in 2.17 (D10),
+            # ha_eval_template (eval gate) and ha_get_overview (HAMCP-684) (17 -> 4).
+            self.assertEqual(len(exposed - {OPTIONAL_READER}), 4)
             self.assertFalse(RETIRED_DELEGATED_READS & exposed)
             self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & exposed)
             self.assertGreaterEqual(counters.origin["tools/list:cursor"], 1)

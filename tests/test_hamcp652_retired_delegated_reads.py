@@ -192,11 +192,12 @@ class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
         gateway, _server, transport = await _gateway()
         policy = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy
         entry = policy.by_name[upstream_name]
-        # HAMCP-730: ha_get_device is retired, so the template is ha_get_overview.
+        # HAMCP-730: ha_get_device and ha_get_overview are retired, so the
+        # template is ha_get_system_health (kept until 2.18).
         template = next(
             route
             for route in gateway._exposed.values()
-            if route.entry.upstream_name == "ha_get_overview"
+            if route.entry.upstream_name == "ha_get_system_health"
         )
         route = dataclasses.replace(template, entry=entry)
         gateway._exposed[f"planted_{upstream_name}"] = route
@@ -234,9 +235,9 @@ class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_same_planting_for_a_kept_read_passes_the_gate(self):
         gateway, _server, transport = await _gateway()
-        entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name["ha_get_overview"]
+        entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name["ha_get_system_health"]
         route = next(
-            r for r in gateway._exposed.values() if r.entry.upstream_name == "ha_get_overview"
+            r for r in gateway._exposed.values() if r.entry.upstream_name == "ha_get_system_health"
         )
         name = next(n for n, r in gateway._exposed.items() if r is route)
         with self.assertRaises(_GatewayFailure) as raised:

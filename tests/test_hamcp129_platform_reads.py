@@ -1531,7 +1531,11 @@ class CoreRouteTests(unittest.IsolatedAsyncioTestCase):
         exposed = set(g._registered_tool_registry.snapshot())
         self.assertFalse(set(TOOLS) & exposed, g.health_snapshot())
         self.assertNotIn("ha_get_skill_guide", exposed)  # HAMCP-652: retired delegated read
-        self.assertIn("ha_get_overview", exposed)  # HAMCP-652: a non-consumer read stays published
+        # HAMCP-730: ha_get_overview is retired and every kept published
+        # delegated read consumes the profile; the non-consumer internal
+        # ha_search read stays admitted.
+        self.assertEqual(exposed, set())
+        self.assertEqual(set(g._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertEqual(t.sent, [])
 
     async def test_admitted_core_leases_each_dispatch_and_releases(self):
