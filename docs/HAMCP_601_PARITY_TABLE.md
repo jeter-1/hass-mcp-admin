@@ -22,40 +22,45 @@ Derived from #689 (HAMCP-652; D74, D77, D81) and the item pull requests. Ten del
 was retired earlier (HAMCP-290), so the `RETIRED_DELEGATED_READ_TOOLS` set has eleven names. Everything else is still
 delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
 
+HAMCP-730 (2.17, D10) retires twelve more delegated reads, the rows marked `retired (2.17, HAMCP-730)` below: every read
+whose gap row merged, `ha_config_get_script`, `ha_get_state`, `ha_list_services` and, after the eval gate, `ha_eval_template`.
+`RETIRED_DELEGATED_READ_TOOLS` then has 23 names. `ha_get_app` and `ha_get_system_health` stay until 2.18. HAMCP-699 updates
+the other rows.
+
 | # | Delegated tool | Disposition | Native twin / reason |
 |---|---|---|---|
-| 1 | `ha_config_get_automation` | kept delegated | `get_automation_config` omits registry fields and validation (2.17) |
-| 2 | `ha_config_get_calendar_events` | kept delegated | `get_calendar_events` omits uid, rrule, recurrence_id, status |
+| 1 | `ha_config_get_automation` | retired (2.17, HAMCP-730) | `get_automation_config` carries the full registry entry and the validation issue (HAMCP-680, #705) |
+| 2 | `ha_config_get_calendar_events` | retired (2.17, HAMCP-730) | `get_calendar_events` returns uid, rrule, recurrence_id and status (HAMCP-678, #701) |
 | 3 | `ha_config_get_category` | retired | `list_categories` (text 8192, #667) |
 | 4 | `ha_config_get_label` | retired | `list_labels` (text 8192, #667) |
-| 5 | `ha_config_get_scene` | kept delegated | `get_scene_config` lacks the config body and `config_hash` |
-| 6 | `ha_config_get_script` | kept delegated | dependency analysis still reads it (HAMCP-687) |
+| 5 | `ha_config_get_scene` | retired (2.17, HAMCP-730) | `get_scene_config` returns the stored or YAML scene body and `config_hash` (HAMCP-681, #711) |
+| 6 | `ha_config_get_script` | retired (2.17, HAMCP-730) | dependency analysis reads stored scripts natively (`script_config.script_dependency_reader`, HAMCP-592 Q-I); `get_script_config` is the twin (HAMCP-687) |
 | 7 | `ha_config_get_yaml` | retired | native `ha_config_get_yaml` (#668) |
-| 8 | `ha_config_list_dashboard_resources` | kept delegated | native twin lacks by_type, content_truncated, inline_count, migration_hint, note |
+| 8 | `ha_config_list_dashboard_resources` | retired (2.17, HAMCP-730) | `list_dashboard_resources`; the five missing items are presentation (Q5: HAMCP-682 dropped as a row) |
 | 9 | `ha_config_list_groups` | retired | `list_groups` (member cap 1000, #667) |
-| 10 | `ha_config_list_helpers` | kept delegated | person and config-flow helpers are not listed natively |
-| 11 | `ha_eval_template` | kept delegated (D81) | `render_template` (#683) is the native twin; fallback until the post-release live check |
+| 10 | `ha_config_list_helpers` | retired (2.17, HAMCP-730) | `list_helpers` lists persons, config-flow helpers and YAML helpers (HAMCP-676, #710) |
+| 11 | `ha_eval_template` | retired (2.17, HAMCP-730) | `render_template` with variables, timeout, strict, report_errors and the condition test (HAMCP-710, #714); the eval gate passed on CI Core 2026.12.2 (run 49043544791) |
 | 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.17 |
 | 13 | `ha_get_automation_traces` | retired | `list_automation_traces`, `get_automation_trace` (#672) |
 | 14 | `ha_get_blueprint` | kept delegated | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
-| 15 | `ha_get_device` | kept delegated | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); `ieee_address` and zwave_js `node_id` are native on every `list_devices` row (HAMCP-677, 2.17.0); Z2M `friendly_name` equals the row's `name`; `bridge` and the hint strings are presentation (D6); the zha and zwave_js radio diagnostics are 2.18 (D3) |
+| 15 | `ha_get_device` | retired (2.17, HAMCP-730) | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); `ieee_address` and zwave_js `node_id` are native on every `list_devices` row (HAMCP-677, 2.17.0); Z2M `friendly_name` equals the row's `name`; `bridge` and the hint strings are presentation (D6); the zha and zwave_js radio diagnostics are 2.18 (D3) |
 | 16 | `ha_get_entity` | retired | `list_entity_registry` (100 ids, D43, #681) |
-| 17 | `ha_get_entity_exposure` | kept delegated | native twin lacks legacy YAML exposure and enrichment |
+| 17 | `ha_get_entity_exposure` | retired (2.17, HAMCP-730) | `get_assistant_exposure` and `list_assistant_exposure` carry legacy exposure and the enrichment (HAMCP-683, #712); `should_expose` false outside the registry is an accepted loss (D5) |
 | 18 | `ha_get_history` | retired | `get_history` (relative times, #681) |
 | 19 | `ha_get_integration` | kept delegated | native twin has no substring filter |
 | 20 | `ha_get_operation_status` | kept delegated | the canary's held route; leaves with the canary (HAMCP-690, D77) |
 | 21 | `ha_get_overview` | kept delegated | native twin withholds 14 fields |
 | 22 | `ha_get_skill_guide` | retired | native `ha_get_skill_guide`, full library (D28, #677) |
-| 23 | `ha_get_state` | kept delegated (D81) | `get_entity` is the native twin; fallback until the post-release live check |
+| 23 | `ha_get_state` | retired (2.17, HAMCP-730) | `get_entity` (D81); the native read passed on CI Core 2026.12.2 (run 49043544791) |
 | 24 | `ha_get_system_health` | kept delegated | radio health is not native yet; theme names are native in `list_themes` (#688) |
-| 25 | `ha_get_todo` | kept delegated | `get_todo_items` omits the item uid |
+| 25 | `ha_get_todo` | retired (2.17, HAMCP-730) | `get_todo_items` keeps the item uid and completed (HAMCP-679, #701) |
 | 26 | `ha_get_zone` | retired | `list_zones` (member cap 1000, #667) |
 | 27 | `ha_list_floors_areas` | retired | `list_areas` |
-| 28 | `ha_list_services` | kept delegated (D81) | `list_services` with translations (#687) is the native twin; fallback until the post-release live check |
+| 28 | `ha_list_services` | retired (2.17, HAMCP-730) | `list_services` with translations (HAMCP-674, #687; D81); the native read passed on CI Core 2026.12.2 (run 49043544791) |
 | 29 | `ha_search` (internal) | native | flow-helper rows are native (#682); the ha-mcp sub-call route is retired |
 | - | themes | native, new | `list_themes` (#688) |
 
-Retiring rows 11, 23 and 28 is a 2.17 decision after the live check (D81). Real-Core coverage of the native reads that have unit
+Retiring rows 11, 23 and 28 is a 2.17 decision after the live check (D81). HAMCP-730 retires them in 2.17: the native reads passed on CI Core 2026.12.2 (run 49043544791, job 150855509891, the `Core tool coverage reads` line; that job failed later on its backup-apply check, not on the reads). Real-Core coverage of the native reads that have unit
 and fixture evidence only is HAMCP-697 (D82).
 
 ## How to read this table
@@ -92,34 +97,34 @@ and fixture evidence only is HAMCP-697 (D82).
 
 | # | Delegated tool | Native twin (acb43b4f) | Known differences (2.14 measurement unless noted) | Disposition for 2.16 | Retires in |
 |---|---|---|---|---|---|
-| 1 | `ha_config_get_automation` | `get_automation_config` | `config_hash` also when redacted (register row; Codex noted) | close in the HAMCP-601 PR, then retire | HAMCP-601 PR |
-| 2 | `ha_config_get_calendar_events` | `get_calendar_events` (new, HAMCP-645) | none measured; twin has no native today | build in HAMCP-645 | HAMCP-601 PR after HAMCP-645 |
+| 1 | `ha_config_get_automation` | `get_automation_config` | `config_hash` also when redacted (register row; Codex noted) | close in the HAMCP-601 PR, then retire | HAMCP-730 (2.17) |
+| 2 | `ha_config_get_calendar_events` | `get_calendar_events` (new, HAMCP-645) | none measured; twin has no native today | build in HAMCP-645 | HAMCP-730 (2.17) |
 | 3 | `ha_config_get_category` | `list_categories` | design 15.1: full parity with named exclusions (paging max 200 vs one reply; long text shortened; hidden-entity text served natively but refused by the twin under enforce) | named exclusions disclosed | HAMCP-601 PR |
 | 4 | `ha_config_get_label` | `list_labels` | same as category | named exclusions disclosed | HAMCP-601 PR |
-| 5 | `ha_config_get_scene` | `get_scene_config` (new, HAMCP-645) + `list_scenes` | none measured | build in HAMCP-645 | HAMCP-601 PR after HAMCP-645 |
-| 6 | `ha_config_get_script` | `get_script_config` | `config_hash` also when redacted; neither read profile attests the script config routes | close in the HAMCP-601 PR, then retire | HAMCP-601 PR |
+| 5 | `ha_config_get_scene` | `get_scene_config` (new, HAMCP-645) + `list_scenes` | none measured | build in HAMCP-645 | HAMCP-730 (2.17) |
+| 6 | `ha_config_get_script` | `get_script_config` | `config_hash` also when redacted; neither read profile attests the script config routes | close in the HAMCP-601 PR, then retire | HAMCP-730 (2.17) |
 | 7 | `ha_config_get_yaml` | native YAML reader (HAMCP-642, Builder C) | returns more (includes, packages); same redaction (S9) | C builds | HAMCP-601 PR after HAMCP-642 |
-| 8 | `ha_config_list_dashboard_resources` | `list_dashboard_resources` | query strings stay redacted (S6 = A, Josh) | accepted by Josh, disclosed | HAMCP-601 PR |
+| 8 | `ha_config_list_dashboard_resources` | `list_dashboard_resources` | query strings stay redacted (S6 = A, Josh) | accepted by Josh, disclosed | HAMCP-730 (2.17) |
 | 9 | `ha_config_list_groups` | `list_groups` | member cap 200 vs uncapped; page 200 vs 500; entity_id vs friendly_name order; cursor vs offset; hidden listed | close or disclose per gap | HAMCP-601 PR |
-| 10 | `ha_config_list_helpers` | `list_helpers` | no type `all`; no helper flows; no person rows; page 200 vs 500; cursor; hidden ids listed | flows and persons via HAMCP-645 (`list_config_flows`, `list_persons`); rest per gap | HAMCP-601 PR after HAMCP-645 |
-| 11 | `ha_eval_template` | `render_template` (HAMCP-646) | secret-class input passes through and the output is redacted with the class named (architect ruling under D26, HANDOFF.md:335, not Josh's words); listeners via `read_template_render` (S4 = A); REST and WebSocket render separately; no `timeout`/`report_errors` inputs (HAMCP-710 in 2.17.0 adds `variables`, `timeout`, `strict`, `report_errors` and the admin-only `condition` test; the template error line stays an accepted loss) | closed in HAMCP-646 (Codex); remaining gaps disclosed | HAMCP-601 PR after HAMCP-646 |
+| 10 | `ha_config_list_helpers` | `list_helpers` | no type `all`; no helper flows; no person rows; page 200 vs 500; cursor; hidden ids listed | closed by HAMCP-676 (#710): `list_helpers` lists persons, config-flow helpers and YAML helpers; the rest per gap | HAMCP-730 (2.17) |
+| 11 | `ha_eval_template` | `render_template` (HAMCP-646) | secret-class input passes through and the output is redacted with the class named (architect ruling under D26, HANDOFF.md:335, not Josh's words); listeners via `read_template_render` (S4 = A); REST and WebSocket render separately; no `timeout`/`report_errors` inputs (HAMCP-710 in 2.17.0 adds `variables`, `timeout`, `strict`, `report_errors` and the admin-only `condition` test; the template error line stays an accepted loss) | closed in HAMCP-646 (Codex); remaining gaps disclosed | HAMCP-730 (2.17) |
 | 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.17 | not in 2.16 |
 | 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; list hint (see hints below) | close or disclose per gap | HAMCP-601 PR |
 | 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 5 more matrix data gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config) | close `used_by`; raw YAML [JOSH] | HAMCP-601 PR |
-| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool. HAMCP-677 (2.17.0) adds `ieee_address` and zwave_js `node_id` to every `list_devices` row (summary, full and lookup), derived from ha-mcp 9.2.0 `_get_device_info` but only from reviewed-format pairs (null otherwise), with a fixed zha, Z2M, connection precedence and null for conflicting zwave_js nodes (accepted B2 choices 3-4) | HAMCP-673 PR; HAMCP-677 PR; kept delegated (D2) |
+| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool. HAMCP-677 (2.17.0) adds `ieee_address` and zwave_js `node_id` to every `list_devices` row (summary, full and lookup), derived from ha-mcp 9.2.0 `_get_device_info` but only from reviewed-format pairs (null otherwise), with a fixed zha, Z2M, connection precedence and null for conflicting zwave_js nodes (accepted B2 choices 3-4) | HAMCP-730 (2.17) |
 | 16 | `ha_get_entity` | `list_entity_registry` | native cap raised 50 to 100 ids (D43, Josh "Q-AE all"; ha-mcp 9.2.0 takes 100 per the architect relay); one `get_entries` frame of 100 ids on a real Core is not measured | closed by D43 | HAMCP-601 PR |
-| 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | HAMCP-601 PR |
+| 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | HAMCP-730 (2.17) |
 | 18 | `ha_get_history` | `get_history` | history note and timestamp-format rows (see hints below); 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; relative `start_time`/`end_time` added by D43 (`min`, `h`, `d`, `w`, `m` = 30 days; the 168 h window still refuses `1m`, with the chaining recipe) | close or disclose per gap | HAMCP-601 PR |
 | 19 | `ha_get_integration` | `get_integration_inspection` + `list_config_entries` (new, HAMCP-645) | config-entry status for all entries is the missing piece | build in HAMCP-645; `include_subentries` (admin token, id/type/title only) in the HAMCP-601 subentries PR (D31(4)); `include_options` in the HAMCP-643 options-reader follow-up; `include_schema` and `include_subentry_schema` are a disclosed 2.16 loss (D31(3)) | HAMCP-601 PR after HAMCP-645 |
 | 20 | `ha_get_operation_status` | none | `held_for_canary`; absent from the public catalog and the live listing; dispatched only on the held-canary path (`run_held_read_canary`); no add-on use | retired, nothing lost to callers (never exposed) | HAMCP-652 |
 | 21 | `ha_get_overview` | `get_overview` | personal-data fields moved to 2.15 (HAMCP-599); `OVERVIEW_WITHHELD` names unserved fields | re-measure | HAMCP-601 PR |
 | 22 | `ha_get_skill_guide` | none (S5 scope) | only `SKILL.md` and `references/dashboard-guide.md` ship (Builder C owns that wiring); 13 reference files not carried. **Also a governed-write prerequisite (HAMCP601-R2):** `clients/mcp.py` `execute_best_practices_read` calls it for `references/dashboard-guide.md`, and `best_practices_acknowledgement_key` keeps the text only when it matches `I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-[0-9a-f]{8}`; `best_practice_key` runs that read before a governed dashboard write (`providers/upstream_dashboard.py`, `f3_dashboard/gateway.py`). "Unused" describes the assistant-facing skill catalog only. | **Public tool retired unconditionally, disclosed** (architect ruling relayed; unused as an assistant-facing tool per the architect's reading of the HA Admin audit) [JOSH to confirm loss of the 13 files]. Acknowledgement-key ruling (architect, relayed 2026-12-08): the key is ha-mcp's own precondition. Builder C's native dashboard save (HAMCP-641) removes the step, and the key and the upstream call retire together: `clients/mcp.py` `execute_best_practices_read`, the key regexes (`providers/upstream_dashboard.py` `best_practices_acknowledgement_key`, `clients/mcp.py` `validate_dashboard_write_arguments`, and the adapter refusal `ephemeral_bps_receipt_missing` in `f3_dashboard/adapter.py`) and the `routes.py` row are removed by HAMCP-652 only after HAMCP-641 lands. HAMCP-601 and HAMCP-621 do not edit `clients/mcp.py` or `upstream_dashboard.py`. Until HAMCP-641 lands the governed dashboard write still runs the guide read internally; retiring the public `routes.py` entry does not change that. Test required with HAMCP-652: no governed dashboard write sends a guide read, and none fails for lack of a key. | HAMCP-601 PR (public tool); HAMCP-652 (upstream call and key, after HAMCP-641) |
-| 23 | `ha_get_state` | `get_entity` | 50 vs 100 ids (Q19(c) accepted by Josh); all-missing error shape | accepted, disclosed | after Builder D (HAMCP-601 last) |
+| 23 | `ha_get_state` | `get_entity` | 50 vs 100 ids (Q19(c) accepted by Josh); all-missing error shape | accepted, disclosed | HAMCP-730 (2.17) |
 | 24 | `ha_get_system_health` | `get_system_health` | keeps typed values; pending-vs-complete fix is the orchestrator's | orchestrator | HAMCP-601 PR |
-| 25 | `ha_get_todo` | `list_todo_lists` + `get_todo_items` (new, HAMCP-645) | personal-data fields moved to 2.15 | build in HAMCP-645 | HAMCP-601 PR after HAMCP-645 |
+| 25 | `ha_get_todo` | `list_todo_lists` + `get_todo_items` (new, HAMCP-645) | personal-data fields moved to 2.15 | build in HAMCP-645 | HAMCP-730 (2.17) |
 | 26 | `ha_get_zone` | `list_zones` | personal-data fields moved to 2.15 | re-measure | HAMCP-601 PR |
 | 27 | `ha_list_floors_areas` | `list_areas` | none beyond presentation; areas message (see hints below) | presentation not carried | HAMCP-601 PR |
-| 28 | `ha_list_services` | `list_services`, `search_services` | translations: applied in `list_services` (HAMCP-674; ha-mcp 9.2.0 fallback chain, placeholders, sections; `translations` reply key); `search_services` is unchanged | closed in HAMCP-674 | HAMCP-674 PR |
+| 28 | `ha_list_services` | `list_services`, `search_services` | translations: applied in `list_services` (HAMCP-674; ha-mcp 9.2.0 fallback chain, placeholders, sections; `translations` reply key); `search_services` is unchanged | closed in HAMCP-674 | HAMCP-730 (2.17) |
 | 29 | `ha_search` (internal) | native `ha_search` | flow-helper rows come from the delegated route today | HAMCP-643 | HAMCP-643 PR (before HAMCP-652) |
 | - | themes (HAMCP-621) | `list_themes` (new) | no delegated twin in `routes.py`; names, defaults and `themes_not_loaded` only, no CSS bodies | built in HAMCP-621 (draft PR into `release/2.16.0`); the system-health `themes` section stays until HAMCP-601/652 | HAMCP-621 PR; removal in HAMCP-601 / HAMCP-652 |
 

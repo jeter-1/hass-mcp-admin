@@ -23,7 +23,7 @@
    "name": "Automations (UI-managed storage and YAML-defined)",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Stored config readable one automation at a time for UI-managed automations with an id (get_automation_config, ha_config_get_automation); the list is state-based; YAML-defined automations without ids have no config route. Writes limited to governed create/update (+ delete when profile admitted).",
+   "completeness_reason": "Stored config readable one automation at a time for UI-managed automations with an id (get_automation_config; the delegated ha_config_get_automation is retired (HAMCP-730); the list is state-based; YAML-defined automations without ids have no config route. Writes limited to governed create/update (+ delete when profile admitted).",
    "read_paths": [
     {
      "tool": "list_automations",
@@ -70,28 +70,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "def dump(data: Any) -> str:"
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_get_automation",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_config_get_automation (automatic_read in stock policies 7.14.2 through 8.6.0; README reviewed healthy pairing 8.4.3/8.5.0; 8.6.0 adapter ha-mcp-8.6.0-public-reads-v1); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
-     "completeness": "complete",
-     "detail": "Delegated exact-schema read of one automation config; same stored-config coverage as get_automation_config, via upstream.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_automation\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "INPUT_FINGERPRINTS = {'ha_config_get_automation'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_automation\""
       }
      ]
     },
@@ -338,7 +316,7 @@
    "name": "Scripts",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script also reads one script by id and stays until its config_hash gap closes (decision B8). Since HAMCP-592 PR-5 (Q-I) the dependency analysis's stored script read is native too (get_script_config's stored read, provider direct_ha_api, label stored_native). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
+   "completeness_reason": "The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script is retired (HAMCP-730). Since HAMCP-592 PR-5 (Q-I) the dependency analysis's stored script read is native too (get_script_config's stored read, provider direct_ha_api, label stored_native). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
    "read_paths": [
     {
      "tool": "get_script_config",
@@ -359,28 +337,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"get_script_config\": (\"core.basic_rest_read\""
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_get_script",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_config_get_script (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
-     "completeness": "complete",
-     "detail": "Delegated exact read of one script's stored config.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_script\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_get_script': '"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_script\""
       }
      ]
     },
@@ -412,7 +368,7 @@
      "purpose_binding": "script_dependency_reader (get_script_config stored read), STORED_SCRIPT_SOURCE stored_native [tools/script_config.py script_dependency_reader; replaces gateway_reader:script_dependency_reader, which is not wired]",
      "admission": "core.basic_rest_read + core.basic_websocket_read (get_script_config's own lease; these basic profiles do not attest the script config read as such), held under the dependency build's Core authorizer; registry row under core.basic_websocket_read + core.non_device_registry_read",
      "completeness": "partial",
-     "detail": "Internal stored read used as fallback to the loaded read (HAMCP-212). HAMCP-592 PR-5 (Q-I): the native get_script_config stored read replaces the delegated ha_config_get_script read, which stays in the gateway but is not wired. Stored body only (nothing stored is resource_not_found, never a loaded read inside the reader); no client-visible tool binds to it directly.",
+     "detail": "Internal stored read used as fallback to the loaded read (HAMCP-212). HAMCP-592 PR-5 (Q-I): the native get_script_config stored read replaces the delegated ha_config_get_script read, which HAMCP-730 retired with its gateway route. Stored body only (nothing stored is resource_not_found, never a loaded read inside the reader); no client-visible tool binds to it directly.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/script_sources.py",
@@ -599,30 +555,8 @@
    "name": "Scenes",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), single-scene delegated read and loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
+   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), loaded-membership references (the delegated single-scene ha_config_get_scene is retired (HAMCP-730); no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
    "read_paths": [
-    {
-     "tool": "ha_config_get_scene",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read); scene_id required",
-     "admission": "upstream:ha_config_get_scene (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
-     "completeness": "partial",
-     "detail": "Delegated read of one scene by scene_id (scene_identity_required otherwise). Listing is via the native list_scenes (HAMCP-445), ha_search or ha_get_state. UNCERTAIN: whether upstream returns YAML-defined scene config (upstream behavior not verified).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_scene\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "if name == \"ha_config_get_scene\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_scene\""
-      }
-     ]
-    },
     {
      "tool": "list_scenes",
      "provider": "direct_ha_api",
@@ -937,24 +871,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_config_get_yaml\": CoreIndependence("
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_config_list_helpers; core.basic_websocket_read",
-     "completeness": "partial",
-     "detail": "Overlap with the helper research group: lists helper entities (includes group helpers). See research_helpers output for completeness.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': '"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
       }
      ]
     }
@@ -1604,26 +1520,8 @@
    "name": "input_boolean and input_number helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definitions readable through the native get_helper_settings (HAMCP-519), the delegated helper list and the governed plan baseline; YAML-defined definitions only through the held YAML reader. Governed create and update exist; the only delete is the rollback of a governed create, under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-298).",
+   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definitions readable through the native get_helper_settings (HAMCP-519) and the governed plan baseline (the delegated ha_config_list_helpers is retired (HAMCP-730); YAML-defined definitions only through the held YAML reader. Governed create and update exist; the only delete is the rollback of a governed create, under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-298).",
    "read_paths": [
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "complete",
-     "detail": "Storage-collection (input_boolean/list, UI/API-created records only; YAML-defined entries are NOT listed). Returns id, entity_id, name, icon and type-specific settings; limit<=500, offset. settings: icon, initial, name. UI-created: complete stored config. Not Engineering-native; depends on admitted ha-mcp version. (Researched for: input_boolean, input_number.)",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
-      }
-     ]
-    },
     {
      "tool": "list_helpers",
      "provider": "direct_ha_api",
@@ -1840,9 +1738,9 @@
     },
     {
      "id": "RCG-022",
-     "missing": "Storage-collection input_boolean and input_number definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only. Other stored keys have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it, and get_configuration_definitions excludes storage helper domains.",
+     "missing": "Storage-collection input_boolean and input_number definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only. Other stored keys have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it, and get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Either accept ha_config_list_helpers as the read contract with a per-type acceptance fixture, or add a native bounded {type}/list reader. Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -1894,26 +1792,8 @@
    "name": "input_select helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definition readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; the state write selects an existing option, and set_options is never sent; the dormant HAMCP-346 settings update (signed seq 20 for Core 2026.11.3 only) replaces the stored item.",
+   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definition readable through the native get_helper_settings (HAMCP-519); the delegated ha_config_list_helpers is retired (HAMCP-730); the state write selects an existing option, and set_options is never sent; the dormant HAMCP-346 settings update (signed seq 20 for Core 2026.11.3 only) replaces the stored item.",
    "read_paths": [
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "complete",
-     "detail": "Storage-collection (input_select/list, UI/API-created records only; YAML-defined entries are NOT listed). Returns id, entity_id, name, icon and type-specific settings; limit<=500, offset. Settings include the options list and initial. UI-created: complete stored config.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
-      }
-     ]
-    },
     {
      "tool": "list_helpers",
      "provider": "direct_ha_api",
@@ -2149,9 +2029,9 @@
     },
     {
      "id": "RCG-028",
-     "missing": "Storage-collection input_select definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only (options capped at 100). Other stored keys and options beyond the cap have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it, and get_configuration_definitions excludes storage helper domains.",
+     "missing": "Storage-collection input_select definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only (options capped at 100). Other stored keys and options beyond the cap have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it, and get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Either accept ha_config_list_helpers as the read contract with a per-type acceptance fixture, or add a native bounded {type}/list reader. Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -2193,26 +2073,8 @@
    "name": "Other storage-collection helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings, for these types and for tag (a tag's device_id and other stored keys are withheld). input_text, input_datetime, input_button, counter and timer storage definitions readable through the native get_helper_settings (HAMCP-519, HAMCP-551) and the delegated helper list; get_helper_settings does not read schedule settings; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (signed seq 20 for Core 2026.11.3 only); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
+   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings, for these types and for tag (a tag's device_id and other stored keys are withheld). input_text, input_datetime, input_button, counter and timer storage definitions readable through the native get_helper_settings (HAMCP-519, HAMCP-551); the delegated ha_config_list_helpers is retired (HAMCP-730); get_helper_settings does not read schedule settings; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (signed seq 20 for Core 2026.11.3 only); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
    "read_paths": [
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "complete",
-     "detail": "Storage-collection (input_text/list, UI/API-created records only; YAML-defined entries are NOT listed). Returns id, entity_id, name, icon and type-specific settings; limit<=500, offset. Typical settings: min, max, mode, pattern, initial (upstream-defined; exact field set not re-verified against the live tool). UI-created: stored config; YAML-defined not listed. (Researched for: input_text, input_datetime, input_button, counter, timer, schedule.)",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
-      }
-     ]
-    },
     {
      "tool": "list_helpers",
      "provider": "direct_ha_api",
@@ -2402,9 +2264,9 @@
     },
     {
      "id": "RCG-032",
-     "missing": "Storage-collection input_text, input_datetime, input_button, counter and timer definitions are read natively by get_helper_settings (HAMCP-519, HAMCP-551) for its allowlisted fields only (input_text initial as presence and length). Schedule settings, and the other stored keys, have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it. get_configuration_definitions excludes storage helper domains.",
+     "missing": "Storage-collection input_text, input_datetime, input_button, counter and timer definitions are read natively by get_helper_settings (HAMCP-519, HAMCP-551) for its allowlisted fields only (input_text initial as presence and length). Schedule settings, and the other stored keys, have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it. get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Either accept ha_config_list_helpers as the read contract with a per-type acceptance fixture, or add a native bounded {type}/list reader. Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -2446,7 +2308,7 @@
    "name": "template, filter and statistics helpers (UI)",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Three distinct reads. Native: get_configuration_definitions reads YAML definitions from configuration.yaml and only Core entry metadata for UI helpers. Delegated: ha_config_list_helpers can return ConfigEntry.options where the reviewed ha-mcp version and its component path support it (filter verified; template and statistics unverified). Governed planning: the options-flow baseline inside create_helper_options_plan, restricted to planning by HAMCP-232 OD-1. Options update is governed for the catalogued steps. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
+   "completeness_reason": "Three distinct reads. Native: get_configuration_definitions reads YAML definitions from configuration.yaml and only Core entry metadata for UI helpers. The delegated ha_config_list_helpers is retired (HAMCP-730); the native list_helpers below reads the stored options. Governed planning: the options-flow baseline inside create_helper_options_plan, restricted to planning by HAMCP-232 OD-1. Options update is governed for the catalogued steps. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
    "read_paths": [
     {
      "tool": "get_configuration_definitions",
@@ -2487,24 +2349,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/configuration_definitions/schemas.py",
        "anchor": "LEGACY_PLATFORM_KEYS = MappingProxyType"
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "partial",
-     "detail": "helper_type=<flow type> lists UI config-entry helpers through ha-mcp's component helper-list path. Requires the ha_mcp_tools custom component (>=1.1.0); otherwise COMPONENT_NOT_INSTALLED maps to capability_unavailable, and its install state is unknown from source. At the reviewed ha-mcp 8.5.0 source (311d6dc273fb4e9a5b8cde0de15f69472a64fe44, src/ha_mcp/tools/tools_config_helpers.py:3705-3728, records obtained through the component helper-list path from :4072), each flow-helper record preserves ConfigEntry.options; the 8.5.0 policy classifies the tool automatic_read without argument restrictions. ConfigEntry.options is not ConfigEntry.data and is not proof of a complete definition for every type. Engineering's own readers do not use component commands (owner decision 2026-10-21); this delegated read is a separate, conditional path. Options content: filter verified; template and statistics unverified; unverified means not yet evidenced, not impossible. Verified for filter: HA Admin observation recorded in HAMCP-230 (audit HAAC-E008, 2026-10-26), a UI-created filter helper returned its full options. (Researched for: template, filter, statistics.)",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
       }
      ]
     },
@@ -2669,7 +2513,7 @@
    "gaps": [
     {
      "id": "RCG-034",
-     "missing": "HAMCP-676 (2.17.0): the native list_helpers returns the stored options with include_options (D29 reader); the gap is now the definition read: get_configuration_definitions reports definition_not_readable_without_flow (Core metadata only). The delegated ha_config_list_helpers list can return ConfigEntry.options where the reviewed ha-mcp version and component path support it: verified for filter (HAMCP-230), unverified for template and statistics.",
+     "missing": "HAMCP-676 (2.17.0): the native list_helpers returns the stored options with include_options (D29 reader); the gap is now the definition read: get_configuration_definitions reports definition_not_readable_without_flow (Core metadata only). The delegated ha_config_list_helpers is retired (HAMCP-730); it returned ConfigEntry.options where the reviewed ha-mcp version and component path supported it: verified for filter (HAMCP-230), unverified for template and statistics.",
      "requirement_type": "feature_work",
      "requirement": "First, per-type source or fixture evidence of what the admitted delegated list returns and what stays absent, without opening or submitting an options flow. Only if a needed field is absent: an owner decision on HAMCP-232 OD-1 (the options baseline is never a general read) and, if reversed, a new signed read-only options profile (open, read suggested values, abort; no submit reachable; bounded redaction; own audit event; negative tests). The existing write-capable options profile must not be reused as a read path. This authorizes no new component or route.",
      "register": [
@@ -2763,7 +2607,7 @@
     },
     {
      "id": "RCG-039",
-     "missing": "ha_config_list_helpers flow types need the ha_mcp_tools custom component; its availability is unverified, and options content is evidenced for filter only.",
+     "missing": "Historical: the delegated ha_config_list_helpers is retired (HAMCP-730). ha_config_list_helpers flow types need the ha_mcp_tools custom component; its availability is unverified, and options content is evidenced for filter only.",
      "requirement_type": "owner_decision",
      "requirement": "Record per-type, per-version evidence of what the delegated list returns (filter evidence exists in HAMCP-230). Whether the component becomes a supported dependency of Engineering's own readers is an owner decision (ruled out on 2026-10-21); nothing here changes that.",
      "register": [
@@ -2788,7 +2632,7 @@
    "name": "Other config-entry helpers (UI)",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native: YAML definitions from configuration.yaml for the allowlisted platforms, and only Core entry metadata for UI helpers. Delegated: ha_config_list_helpers can return ConfigEntry.options where the reviewed ha-mcp version and its component path support it (unverified for these types). No options-flow baseline and no write path. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
+   "completeness_reason": "Native: YAML definitions from configuration.yaml for the allowlisted platforms, and only Core entry metadata for UI helpers. The delegated ha_config_list_helpers is retired (HAMCP-730). No options-flow baseline and no write path. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
    "read_paths": [
     {
      "tool": "get_configuration_definitions",
@@ -2825,24 +2669,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/configuration_definitions/schemas.py",
        "anchor": "SENSOR_PLATFORM_KEYS = MappingProxyType\n\"filter\": frozenset({\"entity_id\", \"name\", \"unique_id\", \"filters\"}),"
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "partial",
-     "detail": "helper_type=<flow type> lists UI config-entry helpers through ha-mcp's component helper-list path. Requires the ha_mcp_tools custom component (>=1.1.0); otherwise COMPONENT_NOT_INSTALLED maps to capability_unavailable, and its install state is unknown from source. At the reviewed ha-mcp 8.5.0 source (311d6dc273fb4e9a5b8cde0de15f69472a64fe44, src/ha_mcp/tools/tools_config_helpers.py:3705-3728, records obtained through the component helper-list path from :4072), each flow-helper record preserves ConfigEntry.options; the 8.5.0 policy classifies the tool automatic_read without argument restrictions. ConfigEntry.options is not ConfigEntry.data and is not proof of a complete definition for every type. Engineering's own readers do not use component commands (owner decision 2026-10-21); this delegated read is a separate, conditional path. Options content: unverified for each of these types; unverified means not yet evidenced, not impossible. (Researched for: derivative, integration, min_max, history_stats, threshold, trend, utility_meter, sql, group.)",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
       }
      ]
     },
@@ -2994,26 +2820,8 @@
    "name": "Helper types Engineering does not model",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "switch_as_x, tod, random, generic_thermostat, generic_hygrostat and mold_indicator are outside Engineering's closed helper integration set, so get_configuration_definitions does not see them. The delegated helper list names them, and it can return ConfigEntry.options where the reviewed ha-mcp version and its component path support it (unverified for these types). No write path. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
+   "completeness_reason": "switch_as_x, tod, random, generic_thermostat, generic_hygrostat and mold_indicator are outside Engineering's closed helper integration set, so get_configuration_definitions does not see them. The delegated ha_config_list_helpers, which named them, is retired (HAMCP-730). No write path. HAMCP-676 (2.17.0): the native list_helpers lists these helpers (helper_type <domain> or all) and, with include_options, returns their stored options through the D29 stored-options reader, credential-like values withheld.",
    "read_paths": [
-    {
-     "tool": "ha_config_list_helpers",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-8.6.0-public-reads-v1 (argument_restrictions, schema fingerprint 853fbabc); earlier policies 8a743a0f / c25b0b38",
-     "admission": "upstream:ha_config_list_helpers automatic_read (7.14.x-8.6.0 policy JSONs); Core gating core.basic_websocket_read",
-     "completeness": "partial",
-     "detail": "helper_type=<flow type> lists UI config-entry helpers through ha-mcp's component helper-list path. Requires the ha_mcp_tools custom component (>=1.1.0); otherwise COMPONENT_NOT_INSTALLED maps to capability_unavailable, and its install state is unknown from source. At the reviewed ha-mcp 8.5.0 source (311d6dc273fb4e9a5b8cde0de15f69472a64fe44, src/ha_mcp/tools/tools_config_helpers.py:3705-3728, records obtained through the component helper-list path from :4072), each flow-helper record preserves ConfigEntry.options; the 8.5.0 policy classifies the tool automatic_read without argument restrictions. ConfigEntry.options is not ConfigEntry.data and is not proof of a complete definition for every type. Engineering's own readers do not use component commands (owner decision 2026-10-21); this delegated read is a separate, conditional path. Options content: unverified for each of these types; unverified means not yet evidenced, not impossible. (Researched for: switch_as_x, tod, random, generic_thermostat, generic_hygrostat, mold_indicator.)",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_helpers': {'additionalProperties'"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_helpers\""
-      }
-     ]
-    },
     {
      "tool": "list_helpers",
      "provider": "direct_ha_api",
@@ -3524,37 +3332,15 @@
    "name": "Dashboard resources (Lovelace resource list)",
    "group": "Dashboards",
    "completeness": "partial",
-   "completeness_reason": "Native resource list (list_dashboard_resources, HAMCP-591): ids, types and URLs without query, fragment or user information, with the resource mode. Readable; writes unreachable by design.",
+   "completeness_reason": "Native resource list (list_dashboard_resources, HAMCP-591): ids, types and URLs without query, fragment or user information, with the resource mode. Readable; writes unreachable by design. The delegated ha_config_list_dashboard_resources is retired (HAMCP-730).",
    "read_paths": [
-    {
-     "tool": "ha_config_list_dashboard_resources",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_config_list_dashboard_resources 9.2.0 adapter ha-mcp-9.2.0-public-reads-v1; signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Read-only list of resources via the generic delegated read adapter; per-result size and sanitization bounds of the gateway apply. Whether the 60k limit truncates or refuses was not verified.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_list_dashboard_resources\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_dashboard_resources\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_dashboard_resources': '"
-      }
-     ]
-    },
     {
      "tool": "list_dashboard_resources",
      "provider": "direct_ha_api",
      "purpose_binding": "dashboard_resource_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 3: Engineering-native list of the dashboard resources from lovelace/resources and the resource mode from lovelace/info (search.core_contracts dashboard_resources and dashboard_resource_mode) under the request's Core lease. Returns resource_id (Core's stored id, or position-NNNNN for a YAML resource, its 1-based position in Core's reply) with id_kind, type (js, css, module or html), url with the query string, fragment and user information removed (decision B2: tokens can live there), url_withheld naming the parts removed and invalid_fields, plus resource_mode (storage or yaml). Safe mode returns no resources, as Core does. Pages of at most 200 by resource_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the resource mode cannot be read. No create, update or delete is reachable. The delegated ha_config_list_dashboard_resources stays until 2.15 (decision B8).",
+     "detail": "HAMCP-591 PR 3: Engineering-native list of the dashboard resources from lovelace/resources and the resource mode from lovelace/info (search.core_contracts dashboard_resources and dashboard_resource_mode) under the request's Core lease. Returns resource_id (Core's stored id, or position-NNNNN for a YAML resource, its 1-based position in Core's reply) with id_kind, type (js, css, module or html), url with the query string, fragment and user information removed (decision B2: tokens can live there), url_withheld naming the parts removed and invalid_fields, plus resource_mode (storage or yaml). Safe mode returns no resources, as Core does. Pages of at most 200 by resource_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the resource mode cannot be read. No create, update or delete is reachable. The delegated ha_config_list_dashboard_resources is retired (HAMCP-730).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -3667,7 +3453,7 @@
    "name": "Entity registry (metadata, availability, exposure)",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit); that lookup is the registry twin of the retired delegated ha_get_entity (HAMCP-652), and its options are limited to the display/unit/assistant-exposure allowlist (ENTITY_OPTIONS_ALLOWLIST), so options outside the allowlist are withheld, where the retired delegated read left them open. get_entity returns current state, not the registry row. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
+   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit); that lookup is the registry twin of the retired delegated ha_get_entity (HAMCP-652), and its options are limited to the display/unit/assistant-exposure allowlist (ENTITY_OPTIONS_ALLOWLIST), so options outside the allowlist are withheld, where the retired delegated read left them open. get_entity returns current state, not the registry row. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively. The delegated ha_get_entity_exposure is retired (HAMCP-730; get_assistant_exposure and list_assistant_exposure carry legacy exposure, HAMCP-683).",
    "read_paths": [
     {
      "tool": "list_entity_registry",
@@ -3700,30 +3486,12 @@
      ]
     },
     {
-     "tool": "ha_get_entity_exposure",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_get_entity_exposure 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Assistant exposure read for entities via ha-mcp (use in exposure planning not verified).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_entity_exposure\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_entity_exposure\","
-      }
-     ]
-    },
-    {
      "tool": "get_assistant_exposure",
      "provider": "direct_ha_api",
      "purpose_binding": "assistant_exposure_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read + core.non_device_registry_read + core.direct_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 3: Engineering-native read of one entity's assistant exposure from config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) under the request's Core lease, for one strict entity_id. Returns should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored. HAMCP-683 (2.17.0, D5; supersedes decision B3, ADR-022): for an entity with no registry entry only, it sends homeassistant/expose_entity/list (search.core_contracts exposed_entities), admin-only in Core (require_admin); a token that is not admin gets partial legacy_exposure_admin_required, any other failure legacy_exposure_unavailable, and the registry part never fails. A stored false outside the registry is not read (accepted loss, D5 item 6; .storage is never read). It adds friendly_name and state (states), area and floor (entity area, else the device's, from the area, floor and device registries) and labels (label registry), each source read once; a failed source adds enrichment_unavailable. Partial when the entity has no registry entry, a stored setting drifts or a source fails. No exposure change is reachable. The delegated ha_get_entity_exposure stays until 2.15 (decision B8).",
+     "detail": "HAMCP-591 PR 3: Engineering-native read of one entity's assistant exposure from config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) under the request's Core lease, for one strict entity_id. Returns should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored. HAMCP-683 (2.17.0, D5; supersedes decision B3, ADR-022): for an entity with no registry entry only, it sends homeassistant/expose_entity/list (search.core_contracts exposed_entities), admin-only in Core (require_admin); a token that is not admin gets partial legacy_exposure_admin_required, any other failure legacy_exposure_unavailable, and the registry part never fails. A stored false outside the registry is not read (accepted loss, D5 item 6; .storage is never read). It adds friendly_name and state (states), area and floor (entity area, else the device's, from the area, floor and device registries) and labels (label registry), each source read once; a failed source adds enrichment_unavailable. Partial when the entity has no registry entry, a stored setting drifts or a source fails. No exposure change is reachable. The delegated ha_get_entity_exposure is retired (HAMCP-730).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -3745,7 +3513,7 @@
      "purpose_binding": "assistant_exposure_list_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read + core.non_device_registry_read + core.direct_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-600: Engineering-native list of assistant exposure for every entity in the entity registry, paged. Reads config/entity_registry/list for the inventory and then config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) for the page's entities only, in chunks of 50 (HAMCP-634), under the request's Core lease. Returns entity_id and should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored. HAMCP-683 (2.17.0, D5; supersedes decision B3, ADR-022): homeassistant/expose_entity/list (search.core_contracts exposed_entities), admin-only in Core (require_admin), is sent once per call, and each entity without a registry entry that it shows exposed is listed (entity_status not_registered); a token that is not admin gets partial legacy_exposure_admin_required, and the registry rows are still served. Each row adds entity_status, friendly_name, state, area, floor and labels, from the states list and the area, floor, label and device registries, each read once per page (no per-row request); a failed source adds enrichment_unavailable. Coverage: legacy_yaml_exposure read, entities_without_registry_entry listed_when_exposed, should_expose_false_outside_registry not_read (accepted loss, D5 item 6; .storage is never read); when the list read fails, legacy_yaml_exposure not_read and entities_without_registry_entry not_listed. An unknown assistant or key in the list adds field_drift. An entity whose read fails has null values and the reason exposure_unavailable. Larger rows mean a 200-row page can end at the response size limit, with the rest on the cursor. No exposure change is reachable. The per-entity get_assistant_exposure and the delegated ha_get_entity_exposure are unchanged.",
+     "detail": "HAMCP-600: Engineering-native list of assistant exposure for every entity in the entity registry, paged. Reads config/entity_registry/list for the inventory and then config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) for the page's entities only, in chunks of 50 (HAMCP-634), under the request's Core lease. Returns entity_id and should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored. HAMCP-683 (2.17.0, D5; supersedes decision B3, ADR-022): homeassistant/expose_entity/list (search.core_contracts exposed_entities), admin-only in Core (require_admin), is sent once per call, and each entity without a registry entry that it shows exposed is listed (entity_status not_registered); a token that is not admin gets partial legacy_exposure_admin_required, and the registry rows are still served. Each row adds entity_status, friendly_name, state, area, floor and labels, from the states list and the area, floor, label and device registries, each read once per page (no per-row request); a failed source adds enrichment_unavailable. Coverage: legacy_yaml_exposure read, entities_without_registry_entry listed_when_exposed, should_expose_false_outside_registry not_read (accepted loss, D5 item 6; .storage is never read); when the list read fails, legacy_yaml_exposure not_read and entities_without_registry_entry not_listed. An unknown assistant or key in the list adds field_drift. An entity whose read fails has null values and the reason exposure_unavailable. Larger rows mean a 200-row page can end at the response size limit, with the rest on the cursor. No exposure change is reachable. The per-entity get_assistant_exposure is unchanged; the delegated ha_get_entity_exposure is retired (HAMCP-730).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -3874,7 +3642,7 @@
    "name": "Device registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Read-only; the summary list is slim; detail_level=\"full\" (HAMCP-592 A8) serves the registry detail but withholds registry pairs outside the reviewed formats; no write profile.",
+   "completeness_reason": "Read-only; the summary list is slim; detail_level=\"full\" (HAMCP-592 A8) serves the registry detail but withholds registry pairs outside the reviewed formats; the delegated ha_get_device is retired (HAMCP-730); no write profile.",
    "read_paths": [
     {
      "tool": "list_devices",
@@ -3907,32 +3675,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "elif tool_name == \"list_devices\" and _device_entities_read(arguments):"
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_device",
-     "provider": "upstream_read_gateway + HA 2026.8 composite device adapter",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1; adapter ha-get-device-composite-ha-2026.8-v1 / ha-get-device-composite-ha-2026.8.1-v1",
-     "admission": "upstream:ha_get_device 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Exact device lookup. The 2026.8 composite adapter restores the entity join only for upstream 8.1.0/8.1.1/8.2.0 (REVIEWED_UPSTREAM_VERSIONS) and Core 2026.8.0/2026.8.1; for other upstream versions the payload passes through unadapted. Whether ha-mcp 8.6.0 still needs it on 2026.8.x is NOT established.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_device\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_device\","
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-       "anchor": "REVIEWED_UPSTREAM_VERSIONS = frozenset("
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-       "anchor": "EXACT_HA_VERSION = \"2026.8.0\""
       }
      ]
     }
@@ -4451,7 +4193,7 @@
    "name": "Entity states, search, overview and templates",
    "group": "Integrations, states and services",
    "completeness": "complete",
-   "completeness_reason": "Current state of any entity is exactly readable (get_entity, ha_get_state); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld).",
+   "completeness_reason": "Current state of any entity is exactly readable (get_entity; the delegated ha_get_state is retired (HAMCP-730); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld). The delegated ha_eval_template is retired (HAMCP-730; render_template, its condition test included, passed on CI Core 2026.12.2).",
    "read_paths": [
     {
      "tool": "get_entity",
@@ -4494,24 +4236,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
        "anchor": "\"policy_id\": \"bounded_entity_state_search\""
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_state",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_get_state 9.2.0; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Delegated state read (single/multi per upstream schema), gateway bounds.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_state\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_state\""
       }
      ]
     },
@@ -4604,24 +4328,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"render_template\": (\"core.template_semantics\",)"
-      }
-     ]
-    },
-    {
-     "tool": "ha_eval_template",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_eval_template 9.2.0; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Delegated template evaluation.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_eval_template\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_eval_template\""
       }
      ]
     },
@@ -4769,7 +4475,7 @@
    "name": "Service catalog",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls; a service too large for any page is named in omitted_services instead of returned.",
+   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls; a service too large for any page is named in omitted_services instead of returned. The delegated ha_list_services is retired (HAMCP-730).",
    "read_paths": [
     {
      "tool": "list_services",
@@ -4818,24 +4524,6 @@
        "anchor": "\"policy_id\": \"bounded_service_catalog_search\""
       }
      ]
-    },
-    {
-     "tool": "ha_list_services",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_list_services 9.2.0; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Delegated service listing.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_list_services\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_list_services\""
-      }
-     ]
     }
    ],
    "write_paths": [],
@@ -4860,7 +4548,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description, uid, completed; HAMCP-679 adds the uid, the completed time and the list state as an open count). The native lists read Core directly (direct_ha_api); ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-652: the delegated ha_get_zone is retired (list_zones caps member ids at 1000, a disclosed partial). HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (HAMCP-679: the item and event uids are returned as their own fields, never as the page identity); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description, uid, completed; HAMCP-679 adds the uid, the completed time and the list state as an open count). The native lists read Core directly (direct_ha_api); no writes. HAMCP-652: the delegated ha_get_zone is retired (list_zones caps member ids at 1000, a disclosed partial). HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (HAMCP-679: the item and event uids are returned as their own fields, never as the page identity); the delegated ha_get_todo and ha_config_get_calendar_events are retired (HAMCP-730).",
    "read_paths": [
     {
      "tool": "list_zones",
@@ -4911,24 +4599,6 @@
      ]
     },
     {
-     "tool": "ha_get_todo",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_get_todo 9.2.0; core.basic_websocket_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1))",
-     "completeness": "partial",
-     "detail": "To-do list/item read; item writes are not reachable.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_todo\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_todo\""
-      }
-     ]
-    },
-    {
      "tool": "list_todo_lists",
      "provider": "direct_ha_api",
      "purpose_binding": "todo_list_read_v1",
@@ -4947,24 +4617,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
        "anchor": "async def list_todo_lists("
-      }
-     ]
-    },
-    {
-     "tool": "ha_config_get_calendar_events",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_config_get_calendar_events 9.2.0; core.basic_websocket_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1))",
-     "completeness": "partial",
-     "detail": "Calendar event read; event create/delete are not reachable.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_calendar_events\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_calendar_events\""
       }
      ]
     },
@@ -6433,7 +6085,7 @@
    "helper_type": "input_boolean",
    "source": "helpers_input_boolean_number",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "governed",
@@ -6451,7 +6103,7 @@
    "helper_type": "input_number",
    "source": "helpers_input_boolean_number",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "governed",
@@ -6469,7 +6121,7 @@
    "helper_type": "input_select",
    "source": "helpers_input_select",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6488,7 +6140,7 @@
    "helper_type": "input_text",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6506,7 +6158,7 @@
    "helper_type": "input_datetime",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6524,7 +6176,7 @@
    "helper_type": "input_button",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6542,7 +6194,7 @@
    "helper_type": "counter",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6560,7 +6212,7 @@
    "helper_type": "timer",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6578,7 +6230,7 @@
    "helper_type": "schedule",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "delegated ha_config_list_helpers",
+   "ui_definition_read": "none (native list_helpers lists ids and names; the delegated ha_config_list_helpers is retired (HAMCP-730)",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -7522,7 +7174,7 @@
    "used_by": [
     "scripts"
    ],
-   "note": "Not wired since HAMCP-592 PR-5 (Q-I): the dependency analysis reads stored scripts through get_script_config. Stays with ha_config_get_script until that tool retires (B8)."
+   "note": "Not wired since HAMCP-592 PR-5 (Q-I): the dependency analysis reads stored scripts through get_script_config. HAMCP-730 retired ha_config_get_script, so the gateway reader returns None."
   },
   "gateway_reader:search_subcall_reader": {
    "used_by": [
