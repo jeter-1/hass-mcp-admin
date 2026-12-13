@@ -254,6 +254,20 @@ class PlaceholderTests(Base):
         self.assertEqual(reply["invalid_fields"], [])
         self.assertPartial(reply, {"truncated_text"})
 
+    async def test_an_omitted_mapping_frees_no_room_for_a_later_one(self):
+        # 16 characters short of the total, a full mapping goes past it; a
+        # 9-character mapping after it would fit the room left before it, but
+        # from the first past the total on, each is omitted.
+        per = contracts.MAX_REPAIR_PLACEHOLDER_CHARS
+        fill = contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS // per
+        values = [sized(per)] * (fill - 1) + [sized(per - 16), sized(per), sized(9)]
+        self.values[ISSUES] = {"issues": [issue("synthetic", f"synthetic_{index:02d}", translation_placeholders=value)
+                                          for index, value in enumerate(values)]}
+        reply = await self.read()
+        self.assertEqual([row.get("translation_placeholders", "omitted") for row in reply["repairs"]],
+                         [sized(per)] * (fill - 1) + [sized(per - 16), "omitted", "omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 2)
+
     async def test_a_reply_at_every_cap_with_the_largest_mappings_fits(self):
         # The CapTests house, each repair at the per-repair bound: the total
         # keeps the reply under the budget instead of refusing it.
