@@ -10,7 +10,11 @@ fails the safety re-scan is withheld and counted under its own reason,
 ``withheld_unsafe_record``, never as an I/O error (Addendum 3 C1). The
 signal is an attribute the safety path sets on the detector's own
 GovernanceError, so the type, code, details, message, client error name and
-logs are unchanged (Addendum 4).
+logs are unchanged (Addendum 4). Requested ids replace the newest set, and
+either set resolves under a 2 MiB stored-byte budget read by stat before any
+load (Addendum 5 H1b): a record that would cross it stops the read, a record
+larger than the whole budget is skipped, and both are counted under
+``governance_byte_budget``.
 
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
@@ -684,6 +688,289 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self.check_projection_not_current(module=mutant)
+
+    # -- H1b: stored-byte budget ----------------------------------------------
+
+    def pad(self, plan_id, size):
+        # Trailing whitespace: the same record, a larger file.
+        path = self.root / f"{plan_id}.json"
+        data = path.read_bytes()
+        self.assertLess(len(data), size)
+        path.write_bytes(data + b" " * (size - len(data)))
+
+    def check_budget_crossed_newest(self, module=provider_module):
+        for index in (44, 42, 41, 39):
+            self.pad(self.plan_ids[index], 700 * 1024)
+        repository, service = self.fresh()
+        before = self.counters(repository, service)
+        plans, coverage = self.run_section(service, module=module)
+        after = self.counters(repository, service)
+        # 44 and 42 fit (43 is a known failure, never charged); 41 would
+        # cross the budget, so it and the rest of the newest slots are counted.
+        self.assertEqual(
+            [plan.plan_id for plan in plans],
+            [self.plan_ids[44], self.plan_ids[42]],
+        )
+        self.assertEqual(
+            after["records_deserialized"] - before["records_deserialized"], 2
+        )
+        self.assertEqual(coverage.completeness, "partial")
+        self.assertIn("governance_byte_budget", coverage.coverage_limitations)
+        self.assertIn(
+            "18 newest governance plan(s) were not read: the governance "
+            "section reached its stored-byte budget.",
+            coverage.warnings,
+        )
+        self.assertFalse(
+            any(plan_id in warning for plan_id in self.plan_ids
+                for warning in coverage.warnings)
+        )
+        self.assertEqual(coverage.failed_items, len(FAILED_INDEXES))
+
+    def test_budget_keeps_newest_and_counts_the_rest(self):
+        self.check_budget_crossed_newest()
+
+    def test_mutant_no_budget_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "_GOVERNANCE_BYTE_BUDGET = 2 * 1024 * 1024\n",
+            "_GOVERNANCE_BYTE_BUDGET = 2 ** 62\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_budget_crossed_newest(module=mutant)
+
+    def test_mutant_budget_checked_after_resolve_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "                    verdict = admit(plan_id, origin)\n",
+            "                    resolve(plan_id, origin)\n"
+            "                    verdict = admit(plan_id, origin)\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_budget_crossed_newest(module=mutant)
+
+    def check_oversized_record(self, module=provider_module):
+        oversized = self.plan_ids[42]
+        self.pad(oversized, 2 * 1024 * 1024 + 1)
+        repository, service = self.fresh()
+        loaded = []
+        get = repository.get
+
+        def tracking_get(plan_id):
+            loaded.append(plan_id)
+            return get(plan_id)
+
+        repository.get = tracking_get
+        plans, coverage = self.run_section(service, module=module)
+        ids = [plan.plan_id for plan in plans]
+        self.assertNotIn(oversized, loaded)
+        self.assertNotIn(oversized, ids)
+        # Skipped alone: the smaller plans after it are still listed.
+        self.assertEqual(len(ids), NEWEST - 1)
+        self.assertIn(self.plan_ids[41], ids)
+        self.assertIn("governance_byte_budget", coverage.coverage_limitations)
+        self.assertIn(
+            "1 newest governance plan(s) were not read: the governance "
+            "section reached its stored-byte budget.",
+            coverage.warnings,
+        )
+
+    def test_oversized_record_is_skipped_and_counted(self):
+        self.check_oversized_record()
+
+    def test_mutant_oversized_record_resolved_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "                if size > _GOVERNANCE_BYTE_BUDGET:\n"
+            '                    return "oversized"\n',
+            "                if size > _GOVERNANCE_BYTE_BUDGET:\n"
+            '                    return "admit"\n',
+        )
+        with self.assertRaises(AssertionError):
+            self.check_oversized_record(module=mutant)
+
+    def check_requested_over_budget(self, module=provider_module):
+        for index in (44, 42, 41, 39):
+            self.pad(self.plan_ids[index], 700 * 1024)
+        repository, service = self.fresh()
+        before = self.counters(repository, service)
+        requested = [
+            self.plan_ids[41], self.plan_ids[44], self.plan_ids[42],
+            self.plan_ids[39], self.plan_ids[5],
+        ]
+        plans, coverage = self.run_section(service, requested, module=module)
+        after = self.counters(repository, service)
+        # Caller order: 41 and 44 fit; 42 would cross, so 42, 39 and 5 are
+        # counted and never loaded. Output stays newest first.
+        self.assertEqual(
+            [plan.plan_id for plan in plans],
+            [self.plan_ids[44], self.plan_ids[41]],
+        )
+        self.assertEqual(
+            after["records_deserialized"] - before["records_deserialized"], 2
+        )
+        self.assertIn("governance_byte_budget", coverage.coverage_limitations)
+        self.assertIn(
+            "3 requested governance plan(s) were not read: the governance "
+            "section reached its stored-byte budget.",
+            coverage.warnings,
+        )
+
+    def test_requested_ids_are_under_the_same_budget(self):
+        self.check_requested_over_budget()
+
+    def test_mutant_budget_not_applied_to_requested_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            '                plans = budgeted(requested_ids, "requested", len(requested_ids))\n',
+            "                plans = [\n"
+            '                    plan for plan in (resolve(i, "requested") for i in requested_ids)\n'
+            "                    if plan is not None\n"
+            "                ]\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_requested_over_budget(module=mutant)
+
+    def check_known_failure_costs_nothing(self, module=provider_module):
+        # A known projection failure is skipped without a stat or reload,
+        # so even a large one consumes no budget.
+        self.pad(self.plan_ids[43], 2047 * 1024)
+        _repository, service = self.fresh()
+        plans, coverage = self.run_section(service, module=module)
+        self.assertEqual(len(plans), NEWEST)
+        self.assertNotIn("governance_byte_budget", coverage.coverage_limitations)
+
+    def test_known_projection_failure_consumes_no_budget(self):
+        self.check_known_failure_costs_nothing()
+
+    def test_mutant_known_failure_charged_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "                if known_failures is not None and plan_id in known_failures:\n"
+            '                    return "admit"\n',
+            "",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_known_failure_costs_nothing(module=mutant)
+
+    def test_not_found_consumes_no_budget(self):
+        for index in (44, 41, 39):
+            self.pad(self.plan_ids[index], 1000 * 1024)
+        _repository, service = self.fresh()
+        plans, coverage = self.run_section(
+            service,
+            ["0" * 32, self.plan_ids[44], "1" * 32, self.plan_ids[41]],
+        )
+        self.assertEqual(
+            [plan.plan_id for plan in plans],
+            [self.plan_ids[44], self.plan_ids[41]],
+        )
+        self.assertIn("requested_plan_not_found", coverage.coverage_limitations)
+        self.assertNotIn("governance_byte_budget", coverage.coverage_limitations)
+
+    def check_stat_failure(self, module=provider_module):
+        repository, service = self.fresh()
+        broken = self.plan_ids[7]
+        stat = repository.stored_record_size
+
+        def failing_stat(plan_id):
+            if plan_id == broken:
+                raise storage_module.ChangePlanStorageError("synthetic")
+            return stat(plan_id)
+
+        repository.stored_record_size = failing_stat
+        before = self.counters(repository, service)
+        plans, coverage = self.run_section(
+            service, [broken, self.plan_ids[5]], module=module
+        )
+        after = self.counters(repository, service)
+        self.assertEqual([plan.plan_id for plan in plans], [self.plan_ids[5]])
+        self.assertEqual(
+            after["records_deserialized"] - before["records_deserialized"], 1
+        )
+        self.assertIn("requested_plan_unreadable", coverage.coverage_limitations)
+        self.assertNotIn("governance_byte_budget", coverage.coverage_limitations)
+        self.assertEqual(coverage.failed_items, len(FAILED_INDEXES) + 1)
+
+    def test_stat_failure_is_unreadable_per_id(self):
+        self.check_stat_failure()
+
+    def test_mutant_stat_failure_fails_section_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "                    unreadable[origin] += 1\n"
+            '                    return "skip"\n',
+            "                    raise\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_stat_failure(module=mutant)
+
+    def test_size_accessor_never_loads_or_indexes(self):
+        repository, _service = self.fresh()
+        before = self.counters(repository, _service)
+        failing = Exception("the size accessor must not read a record")
+        with patch.object(repository, "_load", side_effect=failing), \
+                patch.object(Path, "read_text", side_effect=failing), \
+                patch.object(Path, "read_bytes", side_effect=failing), \
+                patch.object(Path, "open", side_effect=failing):
+            sizes = {
+                plan_id: repository.stored_record_size(plan_id)
+                for plan_id in self.plan_ids
+            }
+            absent = repository.stored_record_size("0" * 32)
+            invalid = repository.stored_record_size("../not-a-plan")
+        self.assertEqual(self.counters(repository, _service), before)
+        for plan_id, size in sizes.items():
+            self.assertEqual(
+                size, (self.root / f"{plan_id}.json").stat().st_size
+            )
+        self.assertIsNone(absent)
+        self.assertIsNone(invalid)
+        # Both namespaces hold the id: ambiguous, as for a load.
+        repository.operational_root.mkdir(parents=True, exist_ok=True)
+        shutil.copy(
+            self.root / f"{self.plan_ids[3]}.json",
+            repository.operational_root / f"{self.plan_ids[3]}.json",
+        )
+        with self.assertRaises(storage_module.ChangePlanStorageError):
+            repository.stored_record_size(self.plan_ids[3])
+
+    # -- requested ids replace the newest set ---------------------------------
+
+    def check_requested_replaces_newest(self, module=provider_module):
+        repository, service = self.fresh()
+        calls = []
+        read = repository.current_navigation_plan_ids
+
+        def counting(*, limit):
+            calls.append(limit)
+            return read(limit=limit)
+
+        repository.current_navigation_plan_ids = counting
+        before = self.counters(repository, service)
+        plans, coverage = self.run_section(
+            service, [self.plan_ids[5]], module=module
+        )
+        after = self.counters(repository, service)
+        self.assertEqual([plan.plan_id for plan in plans], [self.plan_ids[5]])
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            after["records_deserialized"] - before["records_deserialized"], 1
+        )
+
+    def test_requested_ids_never_also_resolve_the_newest_set(self):
+        self.check_requested_replaces_newest()
+
+    def test_mutant_requested_and_newest_mixed_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "            else:\n"
+            "                extra = (\n",
+            "            if True:\n"
+            "                extra = (\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_requested_replaces_newest(module=mutant)
 
     # -- the section still fails closed on other errors -----------------------
 

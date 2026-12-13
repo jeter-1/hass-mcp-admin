@@ -811,6 +811,34 @@ class ChangePlanRepository:
             keys = self._ordered_keys[: max(0, int(limit))]
             return tuple(key[1] for key in keys)
 
+    def stored_record_size(self, plan_id: str) -> int | None:
+        """HAMCP-736: the stored record's size in bytes, or None if absent.
+
+        Stat only: the record is never opened, loaded or indexed, so a caller
+        can bound its reads before paying for them. The size is an estimate;
+        the file can change before a later load.
+        """
+
+        paths = self._read_paths(plan_id)
+        if paths is None:
+            return None
+        with self._lock:
+            sizes = []
+            for path in paths:
+                try:
+                    sizes.append(path.stat().st_size)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise ChangePlanStorageError(
+                        "Governance record size could not be read"
+                    ) from exc
+            if len(sizes) > 1:
+                raise ChangePlanStorageError(
+                    "Ambiguous governance record identifier"
+                )
+            return sizes[0] if sizes else None
+
     def navigation_plan_ids(
         self,
         *,
