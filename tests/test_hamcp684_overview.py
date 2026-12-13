@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -314,6 +315,186 @@ class PlaceholderTests(Base):
         self.assertNotIn("translation_placeholders", json.dumps(reply))
         self.assertEqual([row["invalid_fields"] for row in reply["repairs"]], [[], []])
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+
+
+def named(chars):
+    """An area name of exactly ``chars`` characters of compact JSON."""
+
+    value = "n" * (chars - 2)
+    assert len(_compact(value)) == chars
+    return value
+
+
+def url(chars):
+    """A ``learn_more_url`` of exactly ``chars`` characters of compact JSON."""
+
+    value = "https://synthetic.invalid/" + "z" * (chars - 28)
+    assert len(_compact(value)) == chars
+    return value
+
+
+class HeadroomTests(Base):
+    """B7-HEADROOM-01: the area names and the ``learn_more_url`` values each
+    share a total, so a reply at every cap leaves room for an entity page; a
+    head too large for a page refuses as the overview alone does."""
+
+    def cap_house(self, name_chars, url_chars, placeholders=None):
+        # The CapTests house: 101 domains, 65 update ids, 101 areas, 51 repairs.
+        rows = [state(f"synthetic_integration_domain_{index:03d}.synthetic", "unknown") for index in range(101)]
+        rows += [state(f"update.synthetic_long_update_entity_object_id_{index:03d}", "on") for index in range(65)]
+        self.values["/states"] = rows
+        self.values[ENTITIES] = []
+        self.values[AREAS] = [{**area(f"synthetic_long_area_identifier_{index:03d}"), "name": named(name_chars)}
+                              for index in range(101)]
+        extra = {} if placeholders is None else {"translation_placeholders": placeholders}
+        self.values[ISSUES] = {"issues": [
+            issue("synthetic_integration_domain", f"synthetic_long_repair_issue_identifier_{index:03d}",
+                  translation_key="synthetic_long_translation_key_for_a_repair", breaks_in_ha_version="2027.12.0",
+                  issue_domain="synthetic_integration_domain", is_fixable=True,
+                  learn_more_url=url(url_chars), **extra)
+            for index in range(51)]}
+
+    def kept(self, rows, field_name):
+        return [field_name in row for row in rows]
+
+    async def assertOmittedPastTheTotals(self, name_chars, url_chars):
+        self.cap_house(name_chars, url_chars)
+        names = contracts.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS // name_chars
+        urls = contracts.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS // url_chars
+        omitted = contracts.MAX_OVERVIEW_AREAS - names + contracts.MAX_REPAIRS - urls
+        plain = await self.read()
+        page = await self.read_entities()
+        for reply in (plain, page):
+            self.assertEqual(self.kept(reply["area_analysis"], "name"),
+                             [True] * names + [False] * (contracts.MAX_OVERVIEW_AREAS - names))
+            self.assertEqual(self.kept(reply["repairs"], "learn_more_url"),
+                             [True] * urls + [False] * (contracts.MAX_REPAIRS - urls))
+            self.assertEqual(reply["redaction"]["truncated_field_count"], omitted)
+            self.assertIn("truncated_text", reply["partial_reasons"])
+        self.assertEqual((page["area_analysis"], page["repairs"]), (plain["area_analysis"], plain["repairs"]))
+        self.assertGreaterEqual(len(page["entities"]), 1)
+        return plain
+
+    async def test_63_character_names_and_151_character_urls_are_omitted_past_the_totals(self):
+        # Compact 65 and 153: 61 names and 32 URLs are kept, 39 and 18 counted.
+        await self.assertOmittedPastTheTotals(65, 153)
+
+    async def test_70_character_names_and_160_character_urls_are_omitted_past_the_totals(self):
+        await self.assertOmittedPastTheTotals(72, 162)
+
+    async def test_with_every_total_exactly_full_nothing_is_omitted_and_a_page_holds_rows(self):
+        # Names 100 x 40, URLs 50 x 100, placeholders 48 x 82 + 2 x 80: each
+        # total exactly full, nothing omitted.
+        placeholders = [sized(82)] * 48 + [sized(80)] * 3
+        self.assertEqual(sum(len(_compact(value)) for value in placeholders[:contracts.MAX_REPAIRS]),
+                         contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS)
+        self.cap_house(contracts.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS // contracts.MAX_OVERVIEW_AREAS,
+                       contracts.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS // contracts.MAX_REPAIRS)
+        for index, row in enumerate(self.values[ISSUES]["issues"]):
+            row["translation_placeholders"] = placeholders[index]
+        plain = await self.read()
+        self.assertEqual(plain["redaction"]["truncated_field_count"], 0)
+        self.assertNotIn("truncated_text", plain["partial_reasons"])
+        self.assertTrue(all(self.kept(plain["area_analysis"], "name")))
+        self.assertTrue(all(self.kept(plain["repairs"], "learn_more_url")))
+        # 54,874 of 55,904 measured (SECURITY.md); a default page holds 5 rows.
+        self.assertLess(len(_compact(plain)), BUDGET)
+        page = await self.read_entities()
+        self.assertGreaterEqual(len(page["entities"]), 1)
+        self.assertEqual(page["redaction"]["truncated_field_count"], 0)
+
+    async def test_names_share_the_total_in_area_id_order_and_a_null_is_not_counted(self):
+        # 40 x 99 + 40 fill the total exactly past a null; the 10 after it is omitted.
+        values = [named(99)] * 40 + [None, named(40), named(10)]
+        self.values[AREAS] = [{**area(f"synthetic_area_{index:03d}"), "name": value}
+                              for index, value in enumerate(values)]
+        reply = await self.read()
+        self.assertEqual([row.get("name", "omitted") for row in reply["area_analysis"]], values[:-1] + ["omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 1)
+        self.assertIn("truncated_text", reply["partial_reasons"])
+
+    async def test_an_omitted_name_frees_no_room_for_a_later_one(self):
+        # One character past the total; the 10 after it would fit the room
+        # left before it, but from the first past the total on, each is omitted.
+        values = [named(99)] * 40 + [named(41), named(10)]
+        self.values[AREAS] = [{**area(f"synthetic_area_{index:03d}"), "name": value}
+                              for index, value in enumerate(values)]
+        reply = await self.read()
+        self.assertEqual([row.get("name", "omitted") for row in reply["area_analysis"]],
+                         values[:40] + ["omitted", "omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 2)
+
+    async def test_urls_share_the_total_in_core_order_and_a_null_is_not_counted(self):
+        # 31 x 160 + 40 fill the total exactly past a null; the 30 after it is omitted.
+        values = [url(160)] * 31 + [None, url(40), url(30)]
+        self.values[ISSUES] = {"issues": [issue("synthetic", f"synthetic_{index:02d}", learn_more_url=value)
+                                          for index, value in enumerate(values)]}
+        reply = await self.read()
+        self.assertEqual([row.get("learn_more_url", "omitted") for row in reply["repairs"]],
+                         values[:-1] + ["omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 1)
+        self.assertIn("truncated_text", reply["partial_reasons"])
+
+    async def test_an_omitted_url_frees_no_room_for_a_later_one(self):
+        values = [url(160)] * 31 + [url(41), url(30)]
+        self.values[ISSUES] = {"issues": [issue("synthetic", f"synthetic_{index:02d}", learn_more_url=value)
+                                          for index, value in enumerate(values)]}
+        reply = await self.read()
+        self.assertEqual([row.get("learn_more_url", "omitted") for row in reply["repairs"]],
+                         values[:31] + ["omitted", "omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 2)
+
+    async def test_only_the_returned_areas_share_the_name_total(self):
+        # The 101st area is cut by the cap before the names are bounded.
+        values = [named(40)] * 100 + [named(500)]
+        self.values[AREAS] = [{**area(f"synthetic_area_{index:03d}"), "name": value}
+                              for index, value in enumerate(values)]
+        reply = await self.read()
+        self.assertEqual([row["name"] for row in reply["area_analysis"]], values[:100])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 0)
+
+    async def test_a_head_too_large_for_a_page_refuses_on_both_paths(self):
+        self.cap_house(72, 162)
+        size = len(_compact(await self.read()))
+        for budget in (size, size + 1):
+            with self.subTest(budget=budget):
+                await self.read(budget=budget)
+                await self.refused("sources_unavailable", budget=budget, arguments={"include_entities": True})
+        for budget in (size - 1, 1000):
+            with self.subTest(budget=budget):
+                await self.refused("sources_unavailable", budget=budget)
+                await self.refused("sources_unavailable", budget=budget, arguments={"include_entities": True})
+
+    async def test_only_the_page_size_error_becomes_the_refusal(self):
+        # Today the lister raises no other GovernanceError once the cursor is
+        # checked; one it might raise later passes through unchanged.
+        other = GovernanceError(ErrorCode.INVALID_CURSOR, details={"reason": "synthetic_other_reason"})
+        with mock.patch.object(service, "_list", side_effect=other):
+            with self.assertRaises(GovernanceError) as error:
+                await self.read_entities()
+        self.assertIs(error.exception, other)
+        size = GovernanceError(ErrorCode.INTERNAL_SERVER_ERROR, details={"reason": "page_exceeds_response_limit"})
+        with mock.patch.object(service, "_list", side_effect=size):
+            await self.refused("sources_unavailable", arguments={"include_entities": True})
+
+
+class SecurityDocTests(unittest.TestCase):
+    """The bounded-reply totals (B7-HEADROOM-01) and the hidden entity rows
+    (B7-VIS-01) are documented."""
+
+    text = " ".join((ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8").split())
+
+    def test_the_totals_are_documented(self):
+        for phrase in (f"the returned area names share {contracts.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS:,} characters",
+                       f"`learn_more_url` values share {contracts.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS:,}",
+                       f"placeholders' {contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS:,}",
+                       "refuses as `sources_unavailable` on both paths, never as an internal error"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.text)
+
+    def test_hidden_entity_rows_are_documented(self):
+        self.assertIn("with `include_entities`, a hidden entity's row, with its `friendly_name` and `state`, "
+                      "is also returned", self.text)
 
 
 class KindTests(unittest.TestCase):

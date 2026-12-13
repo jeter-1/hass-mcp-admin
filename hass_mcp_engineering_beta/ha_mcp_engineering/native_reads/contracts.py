@@ -164,6 +164,13 @@ MAX_REPAIRS = 50
 MAX_REPAIR_PLACEHOLDERS = 16
 MAX_REPAIR_PLACEHOLDER_CHARS = 512
 MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS = 4096
+# HAMCP-684 (B7-HEADROOM-01): the returned areas' names, in area_id order,
+# and the returned repairs' ``learn_more_url``, in Core's order, each share a
+# total of compact JSON characters; from the first past it on, each is
+# omitted and counted as truncated text. With every total full, a reply at
+# every cap still leaves room for an entity page (test-bound).
+MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS = 4000
+MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS = 5000
 MAX_UPDATE_IDS = 64
 # Core 2026.11.3 ``helpers/issue_registry.py`` ``IssueSeverity``.
 REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})

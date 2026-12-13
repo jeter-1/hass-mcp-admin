@@ -1981,19 +1981,19 @@ def _placeholders_valid(value) -> bool:
             and len(_compact(value)) <= c.MAX_REPAIR_PLACEHOLDER_CHARS)
 
 
-def _bound_placeholders(repairs: list[dict], tally: _Tally) -> None:
-    """HAMCP-684: the returned repairs' ``translation_placeholders`` share
-    ``MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS``; from the first past it on, each
-    is omitted and counted as truncated text."""
+def _bound_total(rows: list[dict], field_name: str, total: int, tally: _Tally) -> None:
+    """HAMCP-684: the rows' non-null ``field_name`` values share ``total``
+    characters of compact JSON, in row order; from the first past it on,
+    each is omitted and counted as truncated text."""
 
     used = 0
-    for row in repairs:
-        value = row.get("translation_placeholders")
+    for row in rows:
+        value = row.get(field_name)
         if value is None:
             continue
         used += len(_compact(value))
-        if used > c.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS:
-            del row["translation_placeholders"]
+        if used > total:
+            del row[field_name]
             tally.truncated += 1
 
 
@@ -2028,7 +2028,10 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
     HAMCP-684: also each area's name, Core's ``state``, a repair's
     ``learn_more_url`` and, with ``include_entities``, one page of entity
     rows (of the ``domains`` given, else all) in entity_id order, the
-    overview repeated above each page.
+    overview repeated above each page. The area names, the
+    ``learn_more_url`` values and the placeholders each share a total; past
+    it each is omitted and counted as truncated text. An overview too large
+    for the reply, or for a page with it, refuses as ``sources_unavailable``.
 
     Only the states are required. An unreadable ``get_config``, registry or
     repair list leaves its part null with a partial reason; the rest is
@@ -2115,7 +2118,7 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
 
     tally = _Tally()
     if repairs:
-        _bound_placeholders(repairs, tally)
+        _bound_total(repairs, "translation_placeholders", c.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS, tally)
     listing = None
     if listed:
         shown_domains = None if wanted is None else frozenset(wanted.split(","))
@@ -2139,6 +2142,7 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         if len(area_analysis) > c.MAX_OVERVIEW_AREAS:
             reasons.add("areas_truncated")
             area_analysis = area_analysis[:c.MAX_OVERVIEW_AREAS]
+        _bound_total(area_analysis, "name", c.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS, tally)
     body = clean({
         "system_info": system_info,
         "system_summary": {"total_entities": len(entity_states.value), "total_domains": len(domains),
@@ -2150,6 +2154,8 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
                     # HAMCP-647b: labels only; they never change which ids are returned.
                     "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
+    if body["repairs"]:
+        _bound_total(body["repairs"], "learn_more_url", c.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS, tally)
     if invalid:
         reasons.add("field_drift")
     if tally.redacted:
@@ -2174,10 +2180,16 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
     }
     if listed:
         # The head counts the overview's own redactions and reasons; each
-        # page counts only the rows it shows.
-        return _list(contract, request, (), _overview_entity, reasons, session,
-                     position=position, fingerprint=fingerprint, known_secrets=known_secrets,
-                     codec=codec, budget=budget, listing=listing, head=(overview, tally))
+        # page counts only the rows it shows. An overview too large for a
+        # page refuses as the overview alone does (B7-HEADROOM-01).
+        try:
+            return _list(contract, request, (), _overview_entity, reasons, session,
+                         position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                         codec=codec, budget=budget, listing=listing, head=(overview, tally))
+        except GovernanceError as error:
+            if error.details.get("reason") != "page_exceeds_response_limit":
+                raise
+            raise c.refusal("sources_unavailable") from None
     reasons &= contract.partial_reasons
     reply = {
         "schema": contract.schema,

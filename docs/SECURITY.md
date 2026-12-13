@@ -2051,13 +2051,25 @@ path, Supervisor call, upstream route, fallback or write path.
   uses 38,671 of the 55,904-character reply budget (test-bound below
   75 %); a larger reply refuses as `sources_unavailable` rather than
   truncating silently. Every returned string passes the sanitizer.
+  2.17.0 (HAMCP-684, B7-HEADROOM-01): the returned area names share 4,000
+  characters of compact JSON in area_id order, and the returned repairs'
+  `learn_more_url` values share 5,000 in Core's order (beside the
+  placeholders' 4,096); from the first past a total on, each is omitted and
+  counted in `truncated_field_count` (`truncated_text`). With the realistic
+  lengths above, the new fields make the reply 52,778 characters. With every
+  total exactly full at every cap it is 54,874, and an `include_entities`
+  page still holds 5 entity rows (test-bound to at least one). An overview
+  too large for the reply, or for an entity page with it, refuses as
+  `sources_unavailable` on both paths, never as an internal error.
 - **No guessed value.** A drifted field is withheld and named in
   `invalid_fields`; an unreadable config, registry or repair list leaves
   its part null with a partial reason.
 - **No ha-mcp visibility filter.** ha-mcp 9.2.0 drops the entities in its
   opt-in hidden set from `ha_get_overview`; the native overview does not
   read that set. In a house with the filter on, hidden entities are counted,
-  and a hidden `update.*` entity that is `on` is named (HAMCP-499).
+  and a hidden `update.*` entity that is `on` is named (HAMCP-499). 2.17.0
+  (HAMCP-684, B7-VIS-01): with `include_entities`, a hidden entity's row,
+  with its `friendly_name` and `state`, is also returned.
 
 The 2.14.0 build (2.4.2-beta.18) also changes these boundaries without a
 new permission, add-on option, client path, Supervisor call, fallback or
