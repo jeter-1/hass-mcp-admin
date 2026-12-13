@@ -1,5 +1,7 @@
 """Offline HAMCP-697 lane boundaries: the gateway lease mirror, no Docker or network."""
+import ast
 import asyncio
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
@@ -471,6 +473,164 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(caught.exception.detail["execution_task"],
                          {"record_unavailable": "LaneCheckFailed"})
 
+
+
+class FakeService:
+    """The administrator's Ingress decision stand-in approves every challenge."""
+
+    async def issue_external_csrf(self, plan_id, challenge_id):
+        return None, "nonce"
+
+    async def decide_external_approval(self, **kwargs):
+        return {"status": "approved"}
+
+
+class FakeWriteTools:
+    """Registered-tool replies for the five write plans; records every call."""
+
+    def __init__(self, *, proposal=None, terminal="succeeded_verified"):
+        self.calls = []
+        self.proposal = proposal or {}
+        self.terminal = terminal
+        self.backups = {}
+
+    async def __call__(self, core_runtime, name, arguments):
+        self.calls.append((name, dict(arguments)))
+        if name == "approve_change_plan":
+            return {"success": True, "data": {
+                "external_approval_required": True, "challenge_id": "c",
+                "approval_action": "apply"}}
+        if name == "apply_change_plan":
+            if arguments["plan_id"] == "create_backup_plan":
+                self.backups["b1"] = lane.BACKUP_NAME
+            return {"success": True, "data": {
+                "task_state": self.terminal, "task_id": "t-" + arguments["plan_id"],
+                "status": self.terminal, "redispatch_performed": False}}
+        if name == "get_execution_task":
+            return {"success": True, "data": {"execution_task": {
+                "state": self.terminal, "terminal_outcome": self.terminal,
+                "manual_review_reason": "restart_outcome_unverified"}}}
+        plan = {"plan_id": name, "plan_hash": "h-" + name}
+        proposed = {"status": "awaiting_approval", "provider_dispatch_occurred": False,
+                    "plan": plan, **self.proposal}
+        if name == "create_dashboard_update_plan":
+            proposed = {**plan, "status": proposed["status"], "dry_run_results": {
+                "provider_dispatch_occurred": proposed["provider_dispatch_occurred"]}}
+        return {"success": True, "data": proposed}
+
+    def applied(self):
+        return [arguments["plan_id"] for name, arguments in self.calls
+                if name == "apply_change_plan"]
+
+
+class FakeWebsocket:
+    def __init__(self, tools):
+        self.tools = tools
+
+    async def command(self, message):
+        kind = message["type"]
+        if kind == "config_entries/get":
+            return [{"entry_id": "a" * 26, "domain": "sun", "state": "loaded",
+                     "supports_unload": True, "source": "user", "disabled_by": None}]
+        if kind == "lovelace/dashboards/create":
+            return {"id": "dash"}
+        if kind == "lovelace/config":
+            return {"views": [{"title": lane.DASHBOARD_TITLE_AFTER}]}
+        if kind == "backup/info":
+            return {"backups": [{"backup_id": key, "name": value}
+                                for key, value in self.tools.backups.items()]}
+        if kind == "backup/delete":
+            self.tools.backups.pop(message["backup_id"])
+        return None
+
+
+def run_writes(tools):
+    @contextmanager
+    def governance(configured, core_runtime, directory):
+        yield FakeService()
+
+    async def recovery(service, trigger):
+        return None
+
+    with patch.object(lane, "call_tool", tools), \
+            patch.object(lane, "governance_runtime", governance), \
+            patch.object(lane, "recovery_pass", recovery), \
+            patch("ha_mcp_engineering.clients.websocket.HomeAssistantWebSocketClient",
+                  lambda configured: FakeWebsocket(tools)):
+        return asyncio.run(lane.run_writes(None, None))
+
+
+def governed(tools, plan_tool="create_backup_plan", **kwargs):
+    with patch.object(lane, "call_tool", tools):
+        return asyncio.run(lane._governed(None, FakeService(), plan_tool, {}, **kwargs))
+
+
+class WriteBounds(unittest.TestCase):
+    """Cursor r1 F-697-1: the lane can never apply a restart by mistake."""
+
+    def test_restart_is_planned_and_approved_but_never_applied(self):
+        tools = FakeWriteTools()
+        result = run_writes(tools)
+        self.assertEqual(tools.applied(), [
+            "create_reload_plan", "create_config_entry_reload_plan",
+            "create_dashboard_update_plan", "create_backup_plan"])
+        restart = result["results"][-1]
+        self.assertEqual(restart, {"tool": "create_home_assistant_restart_plan",
+                                   "planned": True, "approved": True, "applied": False})
+        self.assertIn(("approve_change_plan", {
+            "plan_id": "create_home_assistant_restart_plan",
+            "expected_plan_hash": "h-create_home_assistant_restart_plan"}), tools.calls)
+        self.assertEqual(tools.backups, {})
+
+    def test_proposal_that_dispatched_is_refused_before_approval(self):
+        for plan_tool in ("create_home_assistant_restart_plan", "create_dashboard_update_plan"):
+            tools = FakeWriteTools(proposal={"provider_dispatch_occurred": True})
+            with self.assertRaises(lane.LaneCheckFailed) as caught:
+                governed(tools, plan_tool, apply=False)
+            self.assertEqual(caught.exception.label, plan_tool + "_proposal_only")
+            self.assertEqual([name for name, _ in tools.calls], [plan_tool])
+
+    def test_proposal_not_awaiting_approval_is_refused_before_approval(self):
+        for status in ("approved", "applied", None):
+            tools = FakeWriteTools(proposal={"status": status})
+            with self.assertRaises(lane.LaneCheckFailed) as caught:
+                governed(tools, "create_home_assistant_restart_plan", apply=False)
+            self.assertEqual(caught.exception.detail,
+                             {"status": status, "provider_dispatch_occurred": False})
+            self.assertEqual(len(tools.calls), 1)
+
+    def test_terminal_state_other_than_verified_fails_the_lane(self):
+        for terminal in ("manual_review_required", "failed_post_dispatch"):
+            tools = FakeWriteTools(terminal=terminal)
+            with self.assertRaises(lane.LaneCheckFailed) as caught:
+                governed(tools)
+            self.assertEqual(caught.exception.label, "apply_verified")
+            self.assertEqual(caught.exception.detail["task_state"], terminal)
+            self.assertEqual(caught.exception.detail["execution_task"]["manual_review_reason"],
+                             "restart_outcome_unverified")
+        self.assertEqual(governed(FakeWriteTools())["task_state"], "succeeded_verified")
+
+    def test_no_lane_reaches_the_restart_apply(self):
+        harness = ast.parse((ROOT / "scripts/real_ha_contract_tests.py").read_text())
+        names = {node.id if isinstance(node, ast.Name) else node.attr
+                 for node in ast.walk(harness) if isinstance(node, (ast.Name, ast.Attribute))}
+        names |= {alias.name for node in ast.walk(harness)
+                  if isinstance(node, ast.ImportFrom) for alias in node.names}
+        self.assertIn("run_coverage", names)
+        self.assertNotIn("run_restart_apply", names)
+        child = next(node for node in ast.walk(harness)
+                     if isinstance(node, ast.AsyncFunctionDef)
+                     and node.name == "_run_core_2026_9_child_contract")
+        self.assertIn("run_coverage", ast.unparse(child))
+        coverage = ast.parse((ROOT / "scripts/core_tool_coverage_lane.py").read_text())
+        callers = {node.name for node in ast.walk(coverage)
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and "run_restart_apply" in ast.unparse(node).replace(
+                       "def run_restart_apply", "")}
+        self.assertEqual(callers, set())
+        for path in ROOT.joinpath("scripts").glob("*.py"):
+            if path.name != "core_tool_coverage_lane.py":
+                self.assertNotIn("run_restart_apply", path.read_text(), path.name)
 
 if __name__ == "__main__":
     unittest.main()
