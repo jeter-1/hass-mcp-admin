@@ -383,6 +383,16 @@ class EntityPageTests(Base):
         none = await self.page(domains="synthetic_absent")
         self.assertEqual((none["entities"], none["total"], none["has_more"]), ([], 0, False))
 
+    async def test_a_domain_matches_whole_domains_never_a_prefix(self):
+        # "light_synthetic" starts with "light" but is another domain.
+        self.values["/states"] = [*overview_states(), state("light_synthetic.lamp", "on")]
+        reply = await self.page(domains="light")
+        self.assertEqual([row["entity_id"] for row in reply["entities"]],
+                         [entity_id for entity_id in ALL_IDS if entity_id.split(".")[0] == "light"])
+        self.assertNotIn("light_synthetic.lamp", json.dumps(reply["entities"]))
+        other = await self.page(domains="light_synthetic")
+        self.assertEqual([row["entity_id"] for row in other["entities"]], ["light_synthetic.lamp"])
+
     async def test_pages_follow_the_cursor_and_repeat_the_overview(self):
         for domains in (None, "light,sensor,update"):
             with self.subTest(domains=domains):
