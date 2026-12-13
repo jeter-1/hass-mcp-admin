@@ -1,13 +1,13 @@
 # Engineering 2.4.2-beta.21 acceptance
 
-**Status: items landed; stages 2-4 pending.** This contract covers the
+**Status: released; installed acceptance pending.** This contract covers the
 2.17.0 build, released as 2.4.2-beta.21. It follows 2.4.2-beta.20 (the 2.16.0
 build, HAMCP-637, #691). Its content landed through item pull requests
 #694-#722 into the `release/2.17.0` integration branch, except #713 (B11,
 moved to 2.18 under D26) and #698, which merged to `main` and reached the
-branch through the main-sync pull request #707. The final release
-pull request into `main` completes every section marked **pending** before
-it is offered for review.
+branch through the main-sync pull request #707. Release pull request #724
+merged it to `main` as 0b8dd9a4 on 2026-12-13, and it is published (section
+3). Stages 1-3 are recorded; stage 4 waits for Josh to install it.
 
 See also the release notes:
 [`V2_4_2_BETA21_RELEASE_NOTES.md`](V2_4_2_BETA21_RELEASE_NOTES.md).
@@ -26,7 +26,7 @@ materialized, unstaged release whatever its base
 at 1732732e, and item pull requests carry no version change of their own.
 
 The release is materialized in all three version authorities, with no staged
-declaration left. Nothing is published or deployed.
+declaration left. It is published (section 3); it is not deployed.
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -60,13 +60,11 @@ work the release notes list under "Not in this build", including B11 (D26).
 | HAMCP-697 | Real-Core tool lane, first slice | landed (#717) |
 | HAMCP-730 | Retire 14 delegated reads (plan unit B12) | landed (#722) |
 | HAMCP-711 | Config-entry diagnostics read (plan unit B11) | not landed; moved to 2.18 (D26) |
-| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | this pull request |
+| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | landed (#724) |
 
 ## 1. Source and offline acceptance
 
-**Recorded for the item pull requests.** The final-head rows (integration
-review, Evidence tier, readiness sweep) are **pending** for the final release
-pull request into `main`.
+**Recorded.** The final-head rows are under "Final release head" below.
 
 ### Item pull requests
 
@@ -185,25 +183,57 @@ independent review.
 
 ### Final release head
 
-**Pending.** The final release pull request into `main` binds the final head:
-its Cursor integration review over `main..release/2.17.0`, the single Evidence
-tier log, the readiness sweep and `2.4.2-beta.21` materialized with exact
-document resolution.
+Head d232173d (the `release/2.17.0` tip, tree 69ab7b83). Every row below is
+for that head.
+- Integration review over `main..release/2.17.0`: Cursor (grok-4.7-xhigh-fast,
+  hardened launcher), READY_WITH_FOLLOW_UP, round 1. One finding, R724-01
+  (Low, non-blocking): `CAPABILITY_PROVIDER_MATRIX` in `capabilities.py` still
+  lists the retired `ha_get_integration` (release notes, Known limitations).
+  The architect deferred it to 2.18 as HAMCP-735 with the head unchanged.
+  Copy: `cursor-hass-mcp-admin-724-r1.md` in the architect review store.
+- Evidence tier: local Evidence passed 18/18 steps. The unit suite was reused
+  from the release pull request CI run 49122401110 attempt 1 for tree 69ab7b83
+  (HAMCP-365): 19,351 results over 11 shards, 21 skipped, no unit test run
+  locally (validation.json sha256 prefix ad92ffa6). The image build,
+  multi-architecture build, real Home Assistant lanes and exact-image lanes
+  are CI evidence.
+- Release pull request CI, run 49122401110 attempt 1: 21 of 21 jobs
+  succeeded. Core evidence run 49122401154 (19 jobs succeeded, 3 skipped) and
+  Policy locks run 49122401116 succeeded.
+- Full-tier `ci.yml` run 49133070694, dispatched by Josh on
+  `release/2.17.0`: 22 of 22 jobs succeeded, including Real HA ha-2026-12-2
+  (current) and Real HA ha-2026-12-1 (rollback).
+- Readiness sweep (`release-planning`, `release_readiness.py`): 3 of 3. The
+  contract matrix comes from run 49133070694; Core evidence run 49122401154
+  proved coverage on Core 2026.12.2 and ran the fixture over Core 2026.11.3
+  (the HAMCP-701 fix).
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Met.** Release pull request #724 (head d232173d) ran CI
+run 49122401110 attempt 1 (21 of 21 jobs) and the dispatched full-tier run
+49133070694 (22 of 22); it merged to `main` as
+0b8dd9a44327a45e8456df902b5f94560d98a103 on 2026-12-13.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.** Publish run 49135834394 attempt 1 succeeded
+(32 of 32 jobs). It published tag `v2.4.2-beta.21` (tag object
+0c509834671cf173be1fd6089f74e7717d8e00f7) on 0b8dd9a4, the prerelease "HA MCP
+Engineering Server 2.4.2-beta.21" and image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+`sha256:6c5cd7d4d06d65dd79df3a00ec67313d692c74fb25cb068d6b525cb604d4c1a1`
+(image tags `2.4.2-beta.21` and `sha-0b8dd9a44327a45e8456df902b5f94560d98a103`).
+The post-publication watchdog run 49138631220 succeeded.
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** The final release pull request names each read.
+release. **Pending.** Installed acceptance: pending Josh's install of
+2.4.2-beta.21 and the Home Assistant admin post-release verify and read
+sweep. A later pull request records the results here.
 
 ## Rollback
 
