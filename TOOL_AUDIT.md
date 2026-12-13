@@ -795,7 +795,8 @@ sections above.
 - **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
   after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
   `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
-  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601;
+  null with the `blueprint_source_unsanitized` warning and omits `inputs`
+  and `config`. `used_by` is not served (HAMCP-601;
   2.17.0 serves it on `list_blueprints include_used_by=true`, HAMCP-686).
   The description still says raw YAML (a pinned public descriptor).
 - **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
