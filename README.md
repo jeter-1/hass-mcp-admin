@@ -19,8 +19,8 @@ the owner, applied once and verified by read-back.
 The current release is **2.4.2-beta.21**, the 2.17.0 build. Release pull
 request #724 merged it to `main` as 0b8dd9a4, and it was published on
 2026-12-13 with tag `v2.4.2-beta.21` (HAMCP-709). Josh installed it and
-accepted it with notes (D30); a 2.17.1 hotfix for the `handoff_generation`
-regression (HAMCP-736) is authorized. Its catalog is 118 tools (115 registered by Engineering and 3
+accepted it with notes (D30); a 2.17.1 hotfix for slow `handoff_generation`
+on a large house (HAMCP-736) is authorized. Its catalog is 118 tools (115 registered by Engineering and 3
 delegated reads). Read the
 [2.4.2-beta.21 release notes](docs/V2_4_2_BETA21_RELEASE_NOTES.md) and the
 [2.4.2-beta.21 acceptance contract](docs/V2_4_2_BETA21_ACCEPTANCE.md).

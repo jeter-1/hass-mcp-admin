@@ -264,14 +264,17 @@ not re-observe them.
   (`handoff_generation`, `provider_timeout` after 89.9 s), 0 REFUSED,
   1 SKIPPED.
 - Known issue (HAMCP-736, 2.17.1 hotfix): `handoff_generation` is slow on a
-  large house since HAMCP-704's up-front page planning. In the verify, page 1
+  large house. In the verify, page 1
   returned in 46.5 s with correct totals, and Core authority retired the same
   second the call finished, twice, recovering after 19 s and about 1 minute;
   other analysis calls were refused `core_authority_recovering` meanwhile.
   The recovery replaced the index generation, so the page-2 cursor was refused
   `stale_cursor`. The audit log records no retirement event or reason. The
-  architect's hypothesis is synchronous planning that blocks the event loop;
-  it is not yet measured. Nothing unsafe is done and no data is lost.
+  likely cause, inferred and not yet measured, is a synchronous scan of the
+  whole governance plan history in the handoff's fetch, which blocks the
+  event loop; that code is unchanged since 2.4.2-beta.20, so the slowness is
+  not shown to be new in this release. HAMCP-704's page planning was measured
+  and is not the cause. Nothing unsafe is done and no data is lost.
 
 ## Rollback
 

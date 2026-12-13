@@ -10,8 +10,8 @@ to `main` as 0b8dd9a4 on 2026-12-13. It is published as tag `v2.4.2-beta.21`
 (a prerelease) and image
 `sha256:6c5cd7d4d06d65dd79df3a00ec67313d692c74fb25cb068d6b525cb604d4c1a1`.
 Josh installed it on Core 2026.12.2 and accepted it with notes (D30); the
-notes include the `handoff_generation` regression (HAMCP-736, a 2.17.1
-hotfix; see Known limitations).
+notes include slow `handoff_generation` on a large house (HAMCP-736, a
+2.17.1 hotfix; see Known limitations).
 
 Acceptance: [`V2_4_2_BETA21_ACCEPTANCE.md`](V2_4_2_BETA21_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
@@ -503,10 +503,14 @@ sha256 prefix e5deee27).
 
 ## Known limitations
 
-- **`handoff_generation` on a large house (HAMCP-736, 2.17.1).** Since
-  HAMCP-704 plans every continuation page up front, a handoff on a large
-  house can take about 45 s or time out (`provider_timeout` after 89.9 s in
-  the read sweep). After such a call Core authority retired and recovered in
+- **`handoff_generation` on a large house (HAMCP-736, 2.17.1).** A handoff
+  on a large house can take about 45 s or time out (`provider_timeout` after
+  89.9 s in the read sweep). The likely cause, inferred and not yet measured,
+  is a synchronous scan of the whole governance plan history in the
+  handoff's fetch, which blocks the event loop; that code is unchanged since
+  2.4.2-beta.20, so the slowness is not shown to be new in this release.
+  HAMCP-704's page planning was measured and is not the cause. After such a
+  call Core authority retired and recovered in
   19 s to about 1 minute; meanwhile other analysis calls are refused
   `core_authority_recovering`, and the recovery replaces the index
   generation, so an open page cursor is refused `stale_cursor`. The audit log
