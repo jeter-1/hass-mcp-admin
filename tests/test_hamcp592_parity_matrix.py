@@ -1153,10 +1153,12 @@ class A6BlueprintTests(DelegatedBase):
     async def test_get_parity_rows_serve_equal_values(self):
         data = await self.delegated("ha_get_blueprint", bp.GET_ARGS, blueprint_get_answer())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as base:
-            target = Path(base, "automation", bp.PATH)
+            # HAMCP-686: the confined reader's mount root.
+            Path(base, "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
+            target = Path(base, "blueprints", "automation", bp.PATH)
             target.parent.mkdir(parents=True)
             target.write_text(data["data"]["yaml"], encoding="utf-8")
-            with patch.object(compatibility, "BLUEPRINT_BASES", [base]):
+            with patch.object(compatibility, "BLUEPRINT_SOURCE_BASES", ((base, "mount_synthetic"),)):
                 reply, rest, ws = await native(lambda: compatibility.get_blueprint(bp.PATH, "automation"))
         rest.assert_not_awaited()
         ws.assert_not_awaited()

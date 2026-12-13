@@ -5,7 +5,9 @@ refusal strings stay byte-identical plain-string returns, and the success
 path gains ``metadata`` fields parsed from the same capped text: ``path``,
 ``domain``, ``name``, ``blueprint_metadata`` (six keys), ``inputs`` and
 ``config``. The read stays file-only and Core-independent (no REST or
-WebSocket call). ``used_by`` is a named gap (HAMCP-601).
+WebSocket call); since HAMCP-686 the text comes from the confined sanitized
+reader ``config_files.read_blueprint_source``. ``used_by`` is not served here;
+the warning points to ``list_blueprints include_used_by=true`` (HAMCP-686).
 
 Security points covered here:
 
@@ -43,6 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
 from ha_mcp_engineering import sanitization  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from random_run_support import masked  # noqa: E402
 
@@ -113,13 +116,15 @@ def _bomb(levels: int = 9) -> str:
 class BlueprintCase(unittest.IsolatedAsyncioTestCase):
     async def read(self, text: str | None, path: str = "synthetic/motion.yaml", domain: str = "automation",
                    *, secret: str = KNOWN_SECRET):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as base:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
+            # HAMCP-686: the confined reader's mount root holds configuration.yaml.
+            Path(root, "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
             if text is not None:
-                target = Path(base, domain, path)
+                target = Path(root, "blueprints", domain, path)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
             with (
-                patch.object(compatibility, "_blueprint_base", return_value=base),
+                patch.object(compatibility, "BLUEPRINT_SOURCE_BASES", ((root, "mount_synthetic"),)),
                 patch.object(compatibility, "ACCESS_SECRET", secret),
                 patch.object(compatibility, "rest", new_callable=AsyncMock) as rest,
                 patch.object(compatibility, "ws_command", new_callable=AsyncMock) as ws,
@@ -128,6 +133,19 @@ class BlueprintCase(unittest.IsolatedAsyncioTestCase):
         rest.assert_not_awaited()
         ws.assert_not_awaited()
         return rendered
+
+    def reply(self, text: str, domain: str = "automation"):
+        """``_blueprint_reply`` on the text the confined reader hands it (HAMCP-686)."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
+            Path(root, "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
+            target = Path(root, "blueprints", domain, "p.yaml")
+            target.parent.mkdir(parents=True)
+            target.write_text(text, encoding="utf-8")
+            source = config_files.read_blueprint_source(
+                domain=domain, path="p.yaml", bases=((root, "mount_synthetic"),),
+                known_secrets=(compatibility.ACCESS_SECRET, compatibility.HA_TOKEN))
+        self.assertEqual(source.outcome, "read")
+        return compatibility._blueprint_reply(source.relative_path, domain, source.text)
 
     async def payload(self, text: str, **kwargs) -> dict:
         payload = json.loads(await self.read(text, **kwargs))
@@ -168,11 +186,11 @@ class SuccessEnvelopeTests(BlueprintCase):
         self.assertEqual(config["triggers"][0]["entity_id"], {"__input__": "motion_entity"})
         self.assertEqual(config["actions"][0]["target"], {"__input__": "light_target"})
 
-    async def test_used_by_is_a_named_gap(self):
+    async def test_used_by_points_to_list_blueprints(self):
         payload = await self.payload(PLAIN)
         self.assertIn(compatibility.BLUEPRINT_USED_BY_WARNING, payload["warnings"])
         self.assertIn("used_by", compatibility.BLUEPRINT_USED_BY_WARNING)
-        self.assertIn("HAMCP-601", compatibility.BLUEPRINT_USED_BY_WARNING)
+        self.assertIn("include_used_by=true", compatibility.BLUEPRINT_USED_BY_WARNING)
         self.assertNotIn("used_by", payload["metadata"])
 
     async def test_no_warning_calls_data_unsanitized(self):
@@ -238,7 +256,8 @@ class SecretTests(BlueprintCase):
         self.assertEqual(len(data.splitlines()), len(SECRETS.splitlines()))
 
     async def test_data_sanitization_failure_fails_closed(self):
-        real = compatibility.sanitize_untrusted_data
+        # HAMCP-686: the text pass is the confined reader's.
+        real = config_files.sanitize_untrusted_data
 
         def fail_on_text(value, **kwargs):
             result = real(value, **kwargs)
@@ -248,13 +267,15 @@ class SecretTests(BlueprintCase):
                                     failed_closed=True, marker_collision_count=0)
             return result
 
-        with patch.object(compatibility, "sanitize_untrusted_data", side_effect=fail_on_text):
+        with patch.object(config_files, "sanitize_untrusted_data", side_effect=fail_on_text):
             rendered = await self.read(SECRETS)
         payload = json.loads(rendered)
         self.assertIsNone(payload["data"])
         self.assertNotIn(KNOWN_SECRET, rendered)
         self.assertIn("One or more unsafe fields were replaced because sanitization failed.",
                       payload["warnings"])
+        self.assertIn(compatibility.BLUEPRINT_UNSANITIZED_WARNING, payload["warnings"])
+        self.assertNotIn("config", payload["metadata"])
 
     async def test_field_sanitization_failure_is_warned(self):
         # One parsed field whose scan fails is replaced; the clean text in
@@ -357,15 +378,16 @@ class SecretTests(BlueprintCase):
                 self.assertTrue(payload["metadata"]["config"]["password"].startswith("[REDACTED:"))
 
     def test_keys_merged_by_the_scan_keep_the_scanned_values(self):
-        # Two keys holding different known secrets scan to one key. The
-        # mapping is then returned as scanned, its numbers as their literals,
+        # Two keys holding different known secrets read as one key once the
+        # text pass redacts both (HAMCP-686: the pass runs before the parse).
+        # The later value is kept, as YAML keeps a repeated key's later value,
         # and no value is paired with another key's number.
         other = "hamcp592-synthetic-other-secret-0b61de44"
         text = f"blueprint:\n  name: K\nmerged:\n  a{KNOWN_SECRET}: 1\n  a{other}: 3\n  c: 3\n"
         with (patch.object(compatibility, "ACCESS_SECRET", KNOWN_SECRET),
               patch.object(compatibility, "HA_TOKEN", other)):
-            data, fields, warnings = compatibility._blueprint_reply("synthetic/k.yaml", "automation", text)
-        self.assertEqual(fields["config"]["merged"], {"a[REDACTED:token]": "3", "c": "3"})
+            data, fields, warnings = self.reply(text)
+        self.assertEqual(fields["config"]["merged"], {"a[REDACTED:token]": 3, "c": 3})
         self.assertNotIn(KNOWN_SECRET, json.dumps([data, fields, warnings]))
         self.assertNotIn(other, json.dumps([data, fields, warnings]))
 
@@ -373,7 +395,7 @@ class SecretTests(BlueprintCase):
         prefix = "blueprint:\n  name: Long\n  description: "
         text = prefix + KNOWN_SECRET + " " + "y" * compatibility.MAX_CHARS
         with patch.object(compatibility, "ACCESS_SECRET", KNOWN_SECRET):
-            data, _meta, warnings = compatibility._blueprint_reply("p.yaml", "automation", text)
+            data, _meta, warnings = self.reply(text)
         marker = compatibility.BLUEPRINT_TRUNCATION_MARKER
         self.assertEqual(marker, "\n... [truncated]")
         self.assertTrue(data.endswith(marker))
@@ -388,7 +410,7 @@ class SecretTests(BlueprintCase):
 
     def test_clean_truncated_text_keeps_its_bytes_and_marker(self):
         text = "blueprint:\n  name: Long\n  description: " + "y" * compatibility.MAX_CHARS
-        data, _meta, _warnings = compatibility._blueprint_reply("p.yaml", "automation", text)
+        data, _meta, _warnings = self.reply(text)
         self.assertEqual(data, text[:compatibility.MAX_CHARS] + "\n... [truncated]")
 
     def test_secret_across_the_cut_is_redacted_before_the_cut(self):
@@ -411,7 +433,7 @@ class SecretTests(BlueprintCase):
             text = head + value + " " + "z" * 50 + "\n"
             self.assertEqual(text[:compatibility.MAX_CHARS], head + value[:inside])
             with self.subTest(planted=planted), patch.object(compatibility, "ACCESS_SECRET", KNOWN_SECRET):
-                data, _meta, _warnings = compatibility._blueprint_reply("p.yaml", "automation", text)
+                data, _meta, _warnings = self.reply(text)
                 self.assertNotIn(planted, data)
                 self.assertTrue(data.endswith(marker))
                 self.assertEqual(len(data), compatibility.MAX_CHARS + len(marker))
@@ -422,7 +444,7 @@ class SecretTests(BlueprintCase):
         head = prefix + "y" * (compatibility.MAX_CHARS - len(prefix) - 4)
         text = head + KNOWN_SECRET + " " + "z" * 50 + "\n"
         with patch.object(compatibility, "ACCESS_SECRET", KNOWN_SECRET):
-            data, _meta, _warnings = compatibility._blueprint_reply("p.yaml", "automation", text)
+            data, _meta, _warnings = self.reply(text)
         self.assertEqual(data, head + "[RED" + compatibility.BLUEPRINT_TRUNCATION_MARKER)
 
     async def handed(self, text: str) -> str:
@@ -490,7 +512,8 @@ class SecretTests(BlueprintCase):
             calls.append((value, kwargs))
             return real(value, **kwargs)
 
-        with patch.object(compatibility, "sanitize_untrusted_data", side_effect=spy):
+        with (patch.object(compatibility, "sanitize_untrusted_data", side_effect=spy),
+              patch.object(config_files, "sanitize_untrusted_data", side_effect=spy)):
             await self.payload(SECRETS)
         fields = [value for value, kwargs in calls if isinstance(value, dict) and "inputs" in value]
         self.assertEqual(len(fields), 1)
@@ -498,11 +521,13 @@ class SecretTests(BlueprintCase):
         kwargs = [kwargs for value, kwargs in calls if value is fields[0]][0]
         self.assertEqual(kwargs["known_secrets"], (KNOWN_SECRET, compatibility.HA_TOKEN))
         self.assertEqual(kwargs["max_string"], 2_048)
-        # Q-N 1: the source text is the second call, with the same secrets and
-        # no string bound (MAX_CHARS already caps it).
+        # Q-N 1: the source text is the first call, the confined reader's, with
+        # the same secrets (an empty one dropped) and no string bound.
         texts = [(value, kwargs) for value, kwargs in calls if isinstance(value, str)]
         self.assertEqual([value for value, _ in texts], [SECRETS])
-        self.assertEqual(texts[0][1]["known_secrets"], (KNOWN_SECRET, compatibility.HA_TOKEN))
+        self.assertIs(calls[0][0], texts[0][0])
+        self.assertEqual(texts[0][1]["known_secrets"],
+                         tuple(s for s in (KNOWN_SECRET, compatibility.HA_TOKEN) if s))
         self.assertIsNone(texts[0][1].get("max_string"))
 
 
@@ -665,7 +690,8 @@ class RefusalTests(BlueprintCase):
         payload = json.loads(await self.read(None, path="missing.yaml"))
         self.assertEqual(payload["data"],
                          "Not found: missing.yaml (use list_blueprints to see installed paths).")
-        with patch.object(compatibility, "_blueprint_base", return_value=None):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root, patch.object(
+                compatibility, "BLUEPRINT_SOURCE_BASES", ((str(Path(root, "absent")), "mount_synthetic"),)):
             payload = json.loads(await compatibility.get_blueprint("x.yaml"))
         self.assertEqual(payload["data"], (
             "Blueprint directory not mounted. Ensure the add-on config.yaml "

@@ -2,6 +2,109 @@
 
 Date: 2026-07-10
 
+## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
+
+2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens
+the native `get_overview`; the delegated `ha_get_overview` still stays until
+the release's retirement row. It reads nothing new: the same sends under the
+same lease row. Added:
+- `system_info.state`, Core's run state from `get_config` (for example
+  `RUNNING`); unreadable or absent is `null`, named `core_config.state`.
+- `area_analysis[].name`, the area registry name, sanitized; unreadable is
+  `null`, named `area_registry.name`, and the area is kept. The returned
+  areas' names share 4,000 characters of compact JSON in area_id order;
+  from the first past it on, each is omitted and counted in
+  `truncated_field_count` (`truncated_text`).
+- `repairs[].learn_more_url`, Core's link for the issue (an optional row
+  field: an issue without it is not drift, and `list_repairs` still never
+  returns it). The returned repairs' links share 5,000 characters in Core's
+  order, omitted and counted past it the same way.
+- `repairs[].translation_placeholders`, the values Core fills into the
+  issue's text, sanitized. It is the one field of the new `mapping|None`
+  row kind (test-bound), optional like `learn_more_url`. It is returned only
+  as null or at most 16 text-to-text entries within 512 characters of
+  compact JSON; anything else is omitted and named
+  `repairs[i].translation_placeholders`, and the issue is kept. The returned
+  repairs' mappings share 4,096 characters in Core's order; from the first
+  past it on, each is omitted and counted in `truncated_field_count`
+  (`truncated_text`). At every cap with the largest mappings the reply is
+  53,090 of 55,904 characters instead of a refusal.
+- `include_entities` (a JSON boolean, opt-in, default false): one page of
+  `entities` rows (`entity_id`, `friendly_name`, null when the entity has
+  none, and `state`) in entity_id order, with `limit` and `cursor`, the
+  overview repeated above each page. `domains` (comma-separated, at most
+  100) keeps only those domains' entity rows; the counts still cover every
+  domain. A cursor is bound to the `domains` and the entity set: another
+  `domains` is `query_mismatch`, a changed set `list_continuity_broken`.
+  `domains` or a `cursor` without `include_entities` is refused as
+  `invalid_arguments` before any read. No other attribute is returned, and
+  the registry `name` ha-mcp adds when it differs stays withheld
+  (`domain_stats.entities.name`).
+
+A call without the new arguments returns the old reply plus the four
+fields above; at every cap (100 domains, 100 areas, 50 repairs, 64 update
+ids) the measured reply is 52,778 of 55,904 characters with a
+placeholder on each repair (49,163 without).
+
+## Blueprint used_by and the confined blueprint reader (2.17.0 build, HAMCP-686)
+
+2.17.0 (plan D2 "nothing lost", ruling 5, the cautious option) widens the
+native blueprint reads; the delegated `ha_get_blueprint` still stays until the
+release's retirement row. `list_blueprints` gains `include_used_by` (a JSON
+boolean, opt-in, default false). When it is true, each blueprint gains
+`used_by`: the sorted automation (or script) entity ids in the `<domain>`
+bucket of one Home Assistant `search/related` read (`item_type`
+`<domain>_blueprint`, `item_id` the blueprint path), as ha-mcp 9.2.0
+`_blueprint_consumers` reads it. The send is the declared `search_related`
+read under the tool's existing `core.basic_websocket_read` lease (not
+admin-only in Core 2026.11.3); the lease row is unchanged. At most 100 reads
+per call. A read that is not answered leaves `used_by` null with
+`used_by_unavailable_reason` from a closed set (`command_failed`,
+`permission_failure`, `timeout`, `home_assistant_unavailable`,
+`invalid_response`, `invalid_path`, `not_attempted`, `read_limit_exceeded`);
+an empty list means Core answered and nothing uses the blueprint. After a
+transport failure the later blueprints are not sent (`not_attempted`); lost
+dispatch authority still fails the whole call. Without the flag the sends
+and the reply are unchanged.
+
+`get_blueprint` now reads through `config_files.read_blueprint_source`, the
+confined reader of the YAML tools, and stays Core-independent. Visible
+changes: the mount root must hold `configuration.yaml`; a file over 4 MiB,
+a deny-floor path or a `secrets` name (also as a symlink target) is refused
+with the reader's cause, and a non-UTF-8 file is refused (`not_utf8`)
+instead of failing as an internal error. As before, a symlink whose target
+stays inside `blueprints/<domain>` is read and the reply's `path` is the
+target's. The parse
+holds each redaction marker as a per-read token, so a redacted scalar keeps
+its type and surrounding text; two keys that differ only by a redacted
+secret keep the later value. `used_by`'s warning now names
+`list_blueprints include_used_by=true`. `file_stem_name`, `list_count`,
+`request_echoes` and `yaml_source` are presentation and are not served.
+
+## Config entry list query and stored options (2.17.0 build, HAMCP-685, HAMCP-669)
+
+2.17.0 (plan D2 "nothing lost", rulings 8a and 8b) widens the native
+`list_config_entries` (HAMCP-645); the delegated `ha_get_integration` still
+stays until the release's retirement row. `query` (1 to 200 characters, no
+control characters) keeps the entries whose domain or title contains it,
+case-insensitive after trimming, as ha-mcp 9.2.0 `_filter_by_query` with its
+default `exact_match`; it matches the domain and title only (ruling 8b), a
+blank query filters nothing, and it combines with `domain`, `state` and
+`entry_id`. `include_options` (a JSON boolean, opt-in by ruling 8a; ha-mcp
+turns options on whenever a domain is named, this tool does not) adds each
+entry's stored options through the D29 stored-options reader
+(`native_reads/options_reader.read_entry_options`, the same reader
+`list_helpers` uses) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_config_entries` and the data
+providers are `direct_ha_api` and `mounted_configuration`. Credential-like
+values are withheld (null); each row gains `options`, `options_redacted`,
+`options_truncated` and `options_status` (`read`, `omitted`, `not_stored` or
+`not_read`), and an unread file names `options_unavailable`. The file is read
+only when the flag is set and at least one entry matched. The schema is
+`config-entry-list-v2`. An entry's data and unique id are still never
+returned. The lease row is unchanged (no new Core command). It still never
+creates, changes, reloads or deletes an entry.
+
 ## Assistant exposure legacy list and enrichment (2.17.0 build, HAMCP-683)
 
 `get_assistant_exposure` and `list_assistant_exposure` now read Core's
@@ -131,7 +234,8 @@ sanitizer, so secret-bearing text is redacted and a long value shortened;
 a value of the wrong kind or an absent one is `null` and named in
 `invalid_fields` as `core_config.<field>`). No coordinate, base URL,
 internal or external URL, path, component list, entity name, state text,
-attribute or translation placeholder is returned (sheet B1). The first 100
+attribute or translation placeholder is returned (sheet B1; 2.17.0 HAMCP-684 returns the
+area name, a repair's learn_more_url and translation_placeholders, and opt-in entity rows). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
 opt-in visibility filter (HAMCP-499), so in a house with that filter on,
@@ -695,7 +799,9 @@ sections above.
 - **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
   after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
   `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
-  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601).
+  null with the `blueprint_source_unsanitized` warning and omits `inputs`
+  and `config`. `used_by` is not served (HAMCP-601;
+  2.17.0 serves it on `list_blueprints include_used_by=true`, HAMCP-686).
   The description still says raw YAML (a pinned public descriptor).
 - **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
   "QM 2").** Stored scripts are read natively (`stored_native`, provider

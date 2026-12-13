@@ -286,6 +286,7 @@ def _list(
     budget: int,
     listing: tuple | None = None,
     extra: dict | None = None,
+    head: tuple[dict, _Tally] | None = None,
 ) -> dict:
     """One page of ``rows`` (``(raw_id, row)``), each projected only when
     it falls in the page's window.
@@ -294,12 +295,16 @@ def _list(
     its own reasons beside ``field_drift``. ``listing`` is ``_listing``'s
     result when the caller needed the window before projecting. ``extra``
     holds the reply-level fields of a contract that declares
-    ``extra_fields``: exactly those keys, never another.
+    ``extra_fields``: exactly those keys, never another. ``head`` is
+    reply-level fields already sanitized by ``listing``'s cleaner, with
+    their counts (HAMCP-684: the overview body above its entity rows).
     """
 
     clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
                                                          codec=codec, max_text=contract.max_text)
-    head_extra = _extra(contract, extra, clean)
+    if head is not None and (extra is not None or listing is None):
+        raise AssertionError(contract.name)
+    head_extra = head if head is not None else _extra(contract, extra, clean)
 
     # A row the pager would drop for its size alone is cut to a disclosed
     # prefix instead. The pager sizes the page against the head of the whole
@@ -1587,14 +1592,24 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
                  codec=codec, budget=budget, listing=listing)
 
 
+def _query_matches(row: Any, query: str) -> bool:
+    # ha-mcp 9.2.0 ``_filter_by_query`` with ``exact_match``: the stripped,
+    # lower-cased query is a substring of the lower-cased domain or title. A
+    # blank query is a substring of every text, so it keeps every entry.
+    return any(query in (text.lower() if type(text) is str else "")
+               for text in (row.get("domain"), row.get("title")))
+
+
 async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+                              known_secrets: tuple, codec: CursorCodec, budget: int,
+                              options_reader: Callable[[], Any] | None = None) -> dict:
     """One page of config entries with their state, reason and log level,
     or a closed ``contracts.refusal`` (HAMCP-645).
 
     Every entry is listed, whatever its state. ``domain``, ``state`` and
     ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
-    entry's data, options and unique id are never returned. ``log_level`` is
+    entry's data and unique id are never returned, its options only with
+    ``include_options``. ``log_level`` is
     the integration domain's effective level from ``logger/log_info``: null
     for a domain Core does not list, and null on every row (with
     ``log_levels_unavailable``) when that read fails.
@@ -1603,6 +1618,13 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     ``ha_get_integration``) adds that one entry's subentries from one
     ``config_entries/subentries/list`` read (admin only in Core). A failed read
     leaves ``subentries`` null and names ``subentries_unavailable``.
+
+    HAMCP-685: ``query`` keeps the entries whose domain or title holds it,
+    case-insensitively, as ha-mcp's ``ha_get_integration`` (a blank query
+    keeps every entry). HAMCP-669: ``include_options`` adds each listed
+    entry's stored options from ``options_reader`` (D29), recorded as the
+    ``stored_options`` source; an unread file leaves every row's options
+    null and names ``options_unavailable``.
     """
 
     contract = c.CONFIG_ENTRIES
@@ -1625,10 +1647,18 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
         reasons |= _source_reasons(levels)
         level_rows = levels.value
     domain, wanted_state = request.get("domain"), request.get("state")
+    query = (request.get("query") or "").strip().lower()
+    include_options = request.get("include_options") == "true"
     rows = [(entry_id, row) for entry_id, row in entries.value.items()
             if (domain is None or row.get("domain") == domain)
             and (wanted_state is None or row.get("state") == wanted_state)
-            and (wanted_entry is None or entry_id == wanted_entry)]
+            and (wanted_entry is None or entry_id == wanted_entry)
+            and _query_matches(row, query)]
+    options = None
+    if include_options and rows and options_reader is not None:
+        options = await _read_entry_options(options_reader, session)
+    if include_options and rows and options is None:
+        reasons.add("options_unavailable")
     subentries = None
     if include_subentries and rows:
         try:
@@ -1643,7 +1673,7 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
             # A key outside Core's four on any subentry is drift on this entry.
             subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
 
-    def project(_entry_id, row):
+    def project(entry_id, row):
         fields, invalid = project_config_entry(row, level_rows)
         own: set[str] = set()
         if include_subentries:
@@ -1653,6 +1683,9 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
                 extra, extra_invalid, own = subentries
                 fields.update(extra)
                 invalid = sorted({*invalid, *extra_invalid})
+        if include_options:
+            # include_subentries needs entry_id, so ``own`` is one row's set.
+            fields.update(_options_fields(entry_id, options, own))
         return fields, invalid, own
 
     return _list(contract, request, rows, project, reasons, session,
@@ -1926,7 +1959,8 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
         kept = {}
         for field_name, value in issue.items():
             if value is INVALID or (field_name == "severity" and value is not None
-                                    and value not in c.REPAIR_SEVERITIES):
+                                    and value not in c.REPAIR_SEVERITIES) or (
+                    field_name == "translation_placeholders" and not _placeholders_valid(value)):
                 if position < c.MAX_REPAIRS:
                     # Only a returned issue's fields are named.
                     invalid.add(f"repairs[{position}].{field_name}")
@@ -1936,20 +1970,85 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
     return active, dismissed
 
 
+def _placeholders_valid(value) -> bool:
+    """HAMCP-684: null, or at most ``MAX_REPAIR_PLACEHOLDERS`` text-to-text
+    entries within ``MAX_REPAIR_PLACEHOLDER_CHARS`` of compact JSON."""
+
+    if value is None:
+        return True
+    return (len(value) <= c.MAX_REPAIR_PLACEHOLDERS
+            and all(type(key) is str and type(item) is str for key, item in value.items())
+            and len(_compact(value)) <= c.MAX_REPAIR_PLACEHOLDER_CHARS)
+
+
+def _bound_total(rows: list[dict], field_name: str, total: int, tally: _Tally) -> None:
+    """HAMCP-684: the rows' non-null ``field_name`` values share ``total``
+    characters of compact JSON, in row order; from the first past it on,
+    each is omitted and counted as truncated text."""
+
+    used = 0
+    for row in rows:
+        value = row.get(field_name)
+        if value is None:
+            continue
+        used += len(_compact(value))
+        if used > total:
+            del row[field_name]
+            tally.truncated += 1
+
+
+def _overview_entity(_entity_id: str, row) -> tuple[dict, list[str], set[str]]:
+    """HAMCP-684: one opt-in ``get_overview`` entity row, ha-mcp 9.2.0
+    ``_overview`` ``entity_data``: the ``friendly_name`` attribute (null
+    when it has none) and the state."""
+
+    invalid = []
+    state = row["state"]
+    if state is INVALID:
+        invalid.append("state")
+        state = None
+    name = None
+    attributes = row["attributes"]
+    if attributes is INVALID:
+        invalid.append("attributes")
+    else:
+        name = attributes.get("friendly_name")
+        if name is not None and type(name) is not str:
+            invalid.append("friendly_name")
+            name = None
+    return {"friendly_name": name, "state": state}, invalid, set()
+
+
 async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                       known_secrets: tuple, budget: int) -> dict:
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
     """The cautious system overview (sheet C8), or a closed
     ``contracts.refusal``. HAMCP-599 (sheet B1, "your data to your own AI
     clients"): ``system_info`` also returns Core's ``location_name``,
     ``time_zone`` and ``language``; ``base_url`` is still not returned.
+    HAMCP-684: also each area's name, Core's ``state``, a repair's
+    ``learn_more_url`` and, with ``include_entities``, one page of entity
+    rows (of the ``domains`` given, else all) in entity_id order, the
+    overview repeated above each page. The area names, the
+    ``learn_more_url`` values and the placeholders each share a total; past
+    it each is omitted and counted as truncated text. An overview too large
+    for the reply, or for a page with it, refuses as ``sources_unavailable``.
 
     Only the states are required. An unreadable ``get_config``, registry or
     repair list leaves its part null with a partial reason; the rest is
     returned. Counts cover every entity in the states; the twin's
-    visibility filter is not applied.
+    visibility filter is not applied. A cursor or ``domains`` without
+    ``include_entities`` is ``invalid_arguments`` before any read.
     """
 
     contract = c.OVERVIEW
+    listed = request.get("include_entities") == "true"
+    wanted = request.get("domains")
+    if not listed and (request.cursor or wanted is not None):
+        raise c.refusal("invalid_arguments")
+    fingerprint = position = None
+    if listed:
+        fingerprint = codec.fingerprint(dict(request.filters))
+        position = paging.open_cursor(codec, request.cursor, fingerprint)
     session, entity_states = await _read(contract, session_factory,
                                          lambda session: session.inventory("states"))
     try:
@@ -1988,7 +2087,7 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         reasons.add("system_info_unavailable")
     else:
         system_info = {}
-        for key in ("version", "location_name", "time_zone", "language"):
+        for key in ("version", "location_name", "time_zone", "language", "state"):
             value = config.value[key]
             if value is INVALID:
                 invalid.add(f"core_config.{key}")
@@ -2018,16 +2117,32 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
             reasons.add("repairs_truncated")
 
     tally = _Tally()
-    clean = _Cleaner(known_secrets)
+    if repairs:
+        _bound_total(repairs, "translation_placeholders", c.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS, tally)
+    listing = None
+    if listed:
+        shown_domains = None if wanted is None else frozenset(wanted.split(","))
+        rows = [(entity_id, row) for entity_id, row in entity_states.value.items()
+                if shown_domains is None or entity_id.split(".", 1)[0] in shown_domains]
+        listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
+        clean = listing[0]
+    else:
+        clean = _Cleaner(known_secrets)
     area_analysis = None
     if area_counts is not None:
         area_analysis = []
-        for clean_id, _raw_id, count, id_tally in _identities(clean, area_counts.items(), reasons):
+        for clean_id, raw_id, count, id_tally in _identities(clean, area_counts.items(), reasons):
             tally.add(id_tally)
-            area_analysis.append({"area_id": clean_id, "count": count})
+            name = areas.value[raw_id]["name"]
+            if name is INVALID:
+                invalid.add("area_registry.name")
+                name = None
+            area_analysis.append({"area_id": clean_id,
+                                  "name": None if name is None else clean(name, str, tally), "count": count})
         if len(area_analysis) > c.MAX_OVERVIEW_AREAS:
             reasons.add("areas_truncated")
             area_analysis = area_analysis[:c.MAX_OVERVIEW_AREAS]
+        _bound_total(area_analysis, "name", c.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS, tally)
     body = clean({
         "system_info": system_info,
         "system_summary": {"total_entities": len(entity_states.value), "total_domains": len(domains),
@@ -2039,20 +2154,15 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
                     # HAMCP-647b: labels only; they never change which ids are returned.
                     "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
+    if body["repairs"]:
+        _bound_total(body["repairs"], "learn_more_url", c.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS, tally)
     if invalid:
         reasons.add("field_drift")
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
-    reasons &= contract.partial_reasons
-    reply = {
-        "schema": contract.schema,
-        "completeness": "partial" if reasons else "complete",
-        "partial_reasons": sorted(reasons),
-        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
-                      "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
+    overview = {
         "system_info": body["system_info"],
         "system_summary": body["system_summary"],
         "domain_stats": body["domain_stats"],
@@ -2067,6 +2177,28 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         "updates": body["updates"],
         "withheld": list(c.OVERVIEW_WITHHELD),
         "invalid_fields": sorted(invalid),
+    }
+    if listed:
+        # The head counts the overview's own redactions and reasons; each
+        # page counts only the rows it shows. An overview too large for a
+        # page refuses as the overview alone does (B7-HEADROOM-01).
+        try:
+            return _list(contract, request, (), _overview_entity, reasons, session,
+                         position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                         codec=codec, budget=budget, listing=listing, head=(overview, tally))
+        except GovernanceError as error:
+            if error.details.get("reason") != "page_exceeds_response_limit":
+                raise
+            raise c.refusal("sources_unavailable") from None
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        **overview,
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")

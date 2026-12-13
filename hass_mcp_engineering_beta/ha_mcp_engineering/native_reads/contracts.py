@@ -115,8 +115,11 @@ counts, repairs, update_available only"; ``ha_get_overview`` stays until
 sheet B1), entity counts by domain
 (with the ``unavailable`` and ``unknown`` counts), entity counts by registry
 area, the active repair issues and the ``update.*`` entities that are
-``on``. No URL, entity name, state text or attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
-does not return. It is one reply, not a paged list.
+``on``. HAMCP-684 adds the area name, Core's ``state``, a repair's
+``learn_more_url`` and, opt-in (``include_entities``), each entity's id,
+friendly name and state as paged rows. No base URL is returned;
+``OVERVIEW_WITHHELD`` names the twin's fields it does not return. Without
+``include_entities`` it is one reply, not a paged list.
 """
 
 from __future__ import annotations
@@ -148,23 +151,44 @@ MAX_MEMBERS = 1000
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
 # ``get_overview`` keeps the first domains, areas, repairs and update entity
-# ids; the rest are counted. At these caps a reply with realistic id lengths
-# keeps about a third of the reply budget free (test-bound).
+# ids; the rest are counted. At these caps a reply with realistic lengths
+# fits the reply budget (test-bound; HAMCP-684 measured 52,778 of 55,904).
 MAX_OVERVIEW_DOMAINS = 100
 MAX_OVERVIEW_AREAS = 100
 MAX_REPAIRS = 50
+# HAMCP-684: a repair's ``translation_placeholders`` is returned only as at
+# most this many text-to-text entries within this many characters of
+# compact JSON; otherwise it is withheld and named. The returned repairs'
+# mappings share the total, in Core's order; a later one past it is omitted
+# and counted as truncated text, so a reply at every cap still fits.
+MAX_REPAIR_PLACEHOLDERS = 16
+MAX_REPAIR_PLACEHOLDER_CHARS = 512
+MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS = 4096
+# HAMCP-684 (B7-HEADROOM-01): the returned areas' names, in area_id order,
+# and the returned repairs' ``learn_more_url``, in Core's order, each share a
+# total of compact JSON characters; from the first past it on, each is
+# omitted and counted as truncated text. With every total full, a reply at
+# every cap still leaves room for an entity page (test-bound).
+MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS = 4000
+MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS = 5000
 MAX_UPDATE_IDS = 64
 # Core 2026.11.3 ``helpers/issue_registry.py`` ``IssueSeverity``.
 REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})
 # The twin's ``ha_get_overview`` fields ``get_overview`` does not return
 # (sheet B1 and C8; design section 14.5).
+# HAMCP-684: the area name, the system state, a repair's learn_more_url and
+# translation_placeholders, and the entities of each domain (opt-in
+# ``include_entities``, paged, without the registry ``name`` the twin adds
+# when it differs) are returned.
 OVERVIEW_WITHHELD = (
-    "ai_insights", "area_analysis.domains", "area_analysis.name", "domain_stats.entities",
-    "domain_stats.states_summary", "domain_stats.truncated", "ha_mcp_update", "pagination",
-    "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",
-    "system_info.state",
+    "ai_insights", "area_analysis.domains", "domain_stats.entities.name", "domain_stats.states_summary",
+    "ha_mcp_update", "pagination", "system_info.base_url",
     "system_summary.filtered_domains", "system_summary.total_services",
 )
+# HAMCP-684: ``domains`` selects the entity rows by domain, comma separated
+# (ha-mcp 9.2.0 ``ha_get_overview`` ``domains``, "light,sensor"), at most
+# ``MAX_OVERVIEW_DOMAINS``.
+OVERVIEW_DOMAINS = re.compile(r"[a-z0-9_]{1,64}(?:,[a-z0-9_]{1,64}){0,%d}\Z" % (MAX_OVERVIEW_DOMAINS - 1))
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # A label id is Core ``slugify`` output; a category id is a ULID. A stored id
@@ -428,6 +452,10 @@ MAX_SUBENTRIES = 100
 MAX_SUBENTRY_ID = 64
 MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
+# HAMCP-685: ``list_config_entries``' text query (ha-mcp 9.2.0
+# ``ha_get_integration`` ``query``): any text without control characters.
+MAX_CONFIG_ENTRY_QUERY = 200
+CONFIG_ENTRY_QUERY = re.compile(r"[^\x00-\x1f\x7f]{1,%d}\Z" % MAX_CONFIG_ENTRY_QUERY)
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
 # The two kinds ``list_dead_entities`` returns: a restored state Core marked
@@ -436,7 +464,7 @@ DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
 
 CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
-    schema="config-entry-list-v1",
+    schema="config-entry-list-v2",
     profile="config-entry-list-read-v1",
     reads=("config_entries", "log_levels", "config_entry_subentries"),
     requirements=core.requirements_for(("config_entries", "log_levels", "config_entry_subentries")),
@@ -446,9 +474,11 @@ CONFIG_ENTRIES = ListContract(
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
         "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
         "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
+        "options_unavailable",     # include_options (HAMCP-669): the stored options file was not read
     },
     filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
-             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True),
+             Filter("query", CONFIG_ENTRY_QUERY, False), Filter("include_options", BOOLEAN, False, boolean=True)),
 )
 REPAIRS = ListContract(
     name="list_repairs",
@@ -587,8 +617,10 @@ OVERVIEW = ListContract(
     profile="overview-read-v2",
     reads=_OVERVIEW_READS,
     requirements=core.requirements_for(_OVERVIEW_READS),
-    row_key="",
-    identity="",
+    # HAMCP-684: the opt-in entity rows; without ``include_entities`` the
+    # reply has no row list.
+    row_key="entities",
+    identity="entity_id",
     partial_reasons=frozenset({
         "malformed_rows",           # Core rows or issues without a usable id were dropped
         "duplicate_rows",           # rows or issues claiming one identity were dropped
@@ -603,7 +635,8 @@ OVERVIEW = ListContract(
         "redacted_by_policy",
         "truncated_text",
     }),
-    paged=False,
+    filters=(Filter("include_entities", BOOLEAN, False, boolean=True),
+             Filter("domains", OVERVIEW_DOMAINS, False)),
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
