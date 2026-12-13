@@ -132,8 +132,10 @@ with a fresh signed registry:
 
 `tests/test_core_capability_admission.py` (`FourOperationalWritesTests`) records
 this. Whether these four need a Core version pin at all, and how (a signed-entry
-requirement per Core release against capability checks), is HAMCP-630, a 2.16
-row, Medium.
+requirement per Core release against capability checks), was HAMCP-630. It was
+settled in 2.16: no Core version pin, capability checks (Josh, 2.16 decision
+D20, build sheet S3 "A"). `tests/test_hamcp630_no_core_pin.py` guards it (#665),
+released in 2.4.2-beta.20.
 
 ## What the checks prove
 
