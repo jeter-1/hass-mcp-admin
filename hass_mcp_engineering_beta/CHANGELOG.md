@@ -4,7 +4,8 @@
 
 Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). Every item pull
 request into `release/2.17.0` has merged (#694-#722) except B11 (HAMCP-711,
-#713), which moved to 2.18 under D26. Nothing is published or deployed. The
+#713), which moved to 2.18 under D26. #698 merged to `main` and reached
+`release/2.17.0` through the main-sync pull request #707. Nothing is published or deployed. The
 final head's integration review, Evidence tier and release CI are pending;
 the final release pull request completes this entry and binds them.
 

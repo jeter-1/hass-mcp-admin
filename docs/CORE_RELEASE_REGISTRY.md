@@ -79,10 +79,14 @@ On that Core, integration reload, add-on restart and HA restart are admitted on
 capability checks (each still needs an approved plan). Backup creation gets the
 same Core lease and stops only because ha-mcp 9.2.0 holds the backup provider.
 Notify has no Core version pin; it never had one. A held or revoked Core gets no
-admission. This accepts the landed behaviour for 2.15. HAMCP-630 settled it in
-2.16: no Core version pin, capability checks (Josh, 2.16 decision D20, build
-sheet S3 "A"); `tests/test_hamcp630_no_core_pin.py` guards it (#665), released
-in 2.4.2-beta.20. See
+admission. This accepts the landed behaviour for 2.15. HAMCP-630 was settled in
+2.16 by Josh's answer S3 "A" on the 2.16 build sheet (2.16 decision D20). The
+sheet's S3 question was "pins for native reload/restart/backup/controls
+(630)", and its option (a) was "no new pin; capability checks as in 2.15". The
+2.16 decision record states the result as "S3 no new pin, capability checks".
+`tests/test_hamcp630_no_core_pin.py` (commit `cb9f6779`, released in
+2.4.2-beta.20) guards the current behaviour; it is a guard, not the decision.
+See
 [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).
 
 Governed helper planning also consumes this exact semantic applicability.

@@ -3,7 +3,9 @@
 **Status: items landed, not published.** Engineering 2.4.2-beta.21 is the
 2.17.0 build. It builds on 2.4.2-beta.20 (the 2.16.0 build, HAMCP-637, #691).
 Its content landed through item pull requests #694-#722 into the
-`release/2.17.0` integration branch. Nothing is published or deployed. The
+`release/2.17.0` integration branch, except #713 (B11, moved to 2.18) and
+#698, which merged to `main` and reached the branch through the main-sync
+pull request #707. Nothing is published or deployed. The
 final release pull request into `main` binds the final head's integration
 review, Evidence tier and release CI (see Evidence).
 

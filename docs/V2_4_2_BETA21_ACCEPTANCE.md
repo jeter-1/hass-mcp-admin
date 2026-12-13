@@ -3,7 +3,9 @@
 **Status: items landed; stages 2-4 pending.** This contract covers the
 2.17.0 build, released as 2.4.2-beta.21. It follows 2.4.2-beta.20 (the 2.16.0
 build, HAMCP-637, #691). Its content landed through item pull requests
-#694-#722 into the `release/2.17.0` integration branch. The final release
+#694-#722 into the `release/2.17.0` integration branch, except #713 (B11,
+moved to 2.18 under D26) and #698, which merged to `main` and reached the
+branch through the main-sync pull request #707. The final release
 pull request into `main` completes every section marked **pending** before
 it is offered for review.
 
@@ -138,7 +140,7 @@ reviewer of record for #720; its closure is in the exceptions below.
 | #709 | Cursor | r1 RWFU | `0039b98f` | none (the follow-up was green CI on this head) | architect, self-family; train #715 |
 | #710 | Cursor (Codex additionally on D22's scope) | Cursor r1 RWFU; Codex r1 CR, r2 BLOCKED on execution evidence | `4effaefb` (Cursor) | docs only (3866d2b2, r1 finding R1-02); tip merge 02262cf3 hand-resolved in the fingerprint, matrix docs and a `service.py` import block | architect, self-family; the architect cleared the hand merge |
 | #711 | Cursor (Codex additionally on D22's scope) | Cursor r1 CR, r2 READY; Codex as #710 | `2cae0dba` | none | n/a; train #715 |
-| #712 | Cursor | r1 CR, r2 READY | `878087d9` | tip merges only; 51a9ff5e hand-resolved in the two fingerprint hunks | architect verified 81049557; orchestrator verified 51a9ff5e; self-family |
+| #712 | Cursor | r1 CR, r2 READY | `878087d9` | tip merges only; 51a9ff5e hand-resolved in the two fingerprint hunks | architect verified 81049557; architect and orchestrator verified 51a9ff5e; self-family |
 | #714 | Cursor | r1 CR, r2 READY | `8bf6c9e4` | tests only (dda38741, 92684f0f; mutant kills) | architect, self-family; no r3; train #715 |
 | #715 | none (train) | none | n/a | n/a | architect accepted the train build; per-merge remerge-diffs in the review store |
 | #716 | Cursor | r1 RWFU, r2 RWFU | `879a443d` | README only (138b8398, r2 finding HAMCP690-DOC-2) | architect, self-family; no r3 |
