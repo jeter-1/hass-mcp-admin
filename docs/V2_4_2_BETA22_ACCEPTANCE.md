@@ -24,6 +24,10 @@ newer than `main`. So 2.4.2-beta.22 is materialized once on
 `release/2.17.1`, created from `main` at 284d0ea1, and item pull requests
 carry no version change of their own.
 
+The version is materialized in all three version authorities
+(`config.yaml`, `version.py` and `scripts/validate_addon_metadata.py`), with
+no staged declaration left.
+
 The contract has four stages:
 1. source and offline acceptance;
 2. release CI;
