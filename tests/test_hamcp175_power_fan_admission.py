@@ -277,7 +277,7 @@ class DependencyScopedAdmission(Harness):
         # 28, the other retired reads are.
         retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml'}
         self.assertEqual(len(tools), 28 - len(retired_in_base) - INTERNAL_COUNT)
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 6)  # HAMCP-730: 17 -> 6, the 11 reads retired in 2.17
         self.assertFalse(RETIRED_DELEGATED_READS & set(tools))
         self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & set(tools))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))

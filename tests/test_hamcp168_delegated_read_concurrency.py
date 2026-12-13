@@ -41,6 +41,8 @@ _BURST = 5
 _WAIT_TIMEOUT_SECONDS = 30
 # HAMCP-501 W6: a synthetic published delegated read; ha_search is internal-only.
 _HELD = "ha_hamcp168_held_read"
+# HAMCP-730: the unrelated read is synthetic too; ha_get_state is retired (D10).
+_UNRELATED = "ha_hamcp168_unrelated_read"
 
 
 class _HeldSearchTransport(FakeTransport):
@@ -112,7 +114,7 @@ class ConcurrentDelegatedReadTests(unittest.IsolatedAsyncioTestCase):
         self.partial_by_key = {
             key: index % 2 == 0 for index, key in enumerate(self.keys)
         }
-        entries = [policy_entry(_HELD), policy_entry("ha_get_state"), policy_entry("ha_search")]
+        entries = [policy_entry(_HELD), policy_entry(_UNRELATED), policy_entry("ha_search")]
         tools = [catalog_tool(entry.upstream_name) for entry in entries]
         self.transport = _HeldSearchTransport(
             tools, partial_by_key=self.partial_by_key
@@ -122,7 +124,7 @@ class ConcurrentDelegatedReadTests(unittest.IsolatedAsyncioTestCase):
         )
         self.tools = registered_tools(server)
         self.search = self.tools.get(_HELD)
-        self.get_state = self.tools.get("ha_get_state")
+        self.unrelated = self.tools.get(_UNRELATED)
 
     async def test_burst_is_fully_concurrent_and_completes_individually(self):
         tasks = {
@@ -140,7 +142,7 @@ class ConcurrentDelegatedReadTests(unittest.IsolatedAsyncioTestCase):
         # An unrelated delegated read is not queued behind the held burst.
         state = json.loads(
             await asyncio.wait_for(
-                self.get_state.run({"entity_id": "sun.sun"}),
+                self.unrelated.run({"entity_id": "sun.sun"}),
                 timeout=_WAIT_TIMEOUT_SECONDS,
             )
         )
