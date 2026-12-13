@@ -550,6 +550,17 @@ PLAN_PROJECTION_FAILURE_CODES = frozenset(
         ErrorCode.APPROVAL_SEQUENCE_FAILURE,
     }
 )
+
+
+class UnsafePersistedPlanError(GovernanceError):
+    """HAMCP-736: the load-time safety re-scan rejected a stored plan.
+
+    Same code and details as before, so every existing caller behaves as it
+    did. Only the type is new: a read-only projection can count the record as
+    withheld instead of mistaking an integrity signal for an I/O error.
+    """
+
+
 PROVIDER_RESPONSE_EVIDENCE_INCONSISTENT = (
     "provider_response_evidence_inconsistent"
 )
@@ -3166,7 +3177,12 @@ class ChangeGovernanceService:
         Contract-v1 behavior is intentionally unchanged.
         """
 
-        _require_safe_persisted_plan(plan, self.sensitive_values)
+        try:
+            _require_safe_persisted_plan(plan, self.sensitive_values)
+        except GovernanceError as exc:
+            raise UnsafePersistedPlanError(
+                exc.code, details=exc.details
+            ) from None
 
     def _project_plan_event_to_task(
         self,

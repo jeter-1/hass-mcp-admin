@@ -5,11 +5,15 @@ resolved every persisted plan on each fetch. It now loads requested ids
 directly, takes the newest plans from the navigation index only while that
 index is current, and reads the projection index through a public accessor
 that never rebuilds it. An unknown or unreadable plan is omitted and disclosed
-on the coverage row (F1) instead of failing the section.
+on the coverage row (F1) instead of failing the section. A stored plan that
+fails the safety re-scan is withheld and counted under its own reason,
+``withheld_unsafe_record``, never as an I/O error (Addendum 3 C1).
 
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
-All plans are synthetic.
+``test_unknown_requested_id_keeps_the_not_found_metric`` and
+``test_safety_detector_and_caller_error_are_unchanged`` have no mutant: they
+pin existing behaviour and are not guards. All plans are synthetic.
 """
 
 from __future__ import annotations
@@ -22,7 +26,9 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from ha_mcp_engineering.governance import service as service_module
 from ha_mcp_engineering.governance import storage as storage_module
@@ -30,8 +36,11 @@ from ha_mcp_engineering.governance.service import ChangeGovernanceService
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.handoff import provider as provider_module
 from ha_mcp_engineering.handoff.provider import EngineeringHandoffProvider
+from ha_mcp_engineering.audit import AuditLogger
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.observability import capture_classified_outcomes
 
+from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
 from tests.test_governance import Clock, FakeGateway
 
 PLAN_COUNT = 45
@@ -193,6 +202,10 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         )
         self.assertTrue(repository._navigation_stale())
 
+    def reset_store(self):
+        shutil.rmtree(self.root)
+        shutil.copytree(self.template, self.root)
+
     def corrupt(self, plan_id):
         (self.root / f"{plan_id}.json").write_text("{", encoding="utf-8")
 
@@ -263,7 +276,7 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         plans, _coverage = self.run_section(service, module=mutant)
         self.assertLess(len(plans), NEWEST)
 
-    def test_requested_matches_old_path_including_old_plan(self):
+    def check_requested_matches_old_path(self, module=provider_module):
         # C3: a requested plan older than the newest 20 is still returned.
         requested = [
             self.plan_ids[2],
@@ -276,7 +289,7 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         expected = [p.plan_id for p in old_plans if p.plan_id in set(requested)]
         repository, service = self.fresh()
         before = self.counters(repository, service)
-        plans, coverage = self.run_section(service, requested)
+        plans, coverage = self.run_section(service, requested, module=module)
         after = self.counters(repository, service)
         self.assertEqual([plan.plan_id for plan in plans], expected)
         self.assertEqual(
@@ -291,6 +304,27 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         self.assertEqual(
             after["full_history_scan_count"], before["full_history_scan_count"]
         )
+
+    def test_requested_matches_old_path_including_old_plan(self):
+        self.check_requested_matches_old_path()
+
+    def test_mutant_requested_limited_to_navigation_set_is_detected(self):
+        # C2 (gap 2): requested ids must not be filtered by the newest set.
+        mutant = _load_mutant(
+            provider_module,
+            '            requested_ids = list(dict.fromkeys(query["change_plan_ids"]))\n',
+            '            requested_ids = list(dict.fromkeys(query["change_plan_ids"]))\n'
+            "            navigation = set(\n"
+            "                service.repository.current_navigation_plan_ids(\n"
+            "                    limit=_NEWEST_PLAN_LIMIT\n"
+            "                ) or ()\n"
+            "            )\n"
+            "            requested_ids = [\n"
+            "                plan_id for plan_id in requested_ids if plan_id in navigation\n"
+            "            ]\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_requested_matches_old_path(module=mutant)
 
     def test_mutant_unsorted_requested_plans_is_detected(self):
         mutant = _load_mutant(
@@ -455,9 +489,33 @@ class BoundedGovernanceReadTests(unittest.TestCase):
 
     # -- stale navigation index ----------------------------------------------
 
-    def check_stale_navigation(self, repository_class=ChangePlanRepository):
+    def quarantine_after_start(self, repository):
+        # A record found corrupt after start is quarantined by a read.
+        self.corrupt(self.plan_ids[30])
+        try:
+            repository.get(self.plan_ids[30])
+        except Exception as exc:  # the real or the mutant module's class
+            self.assertEqual(type(exc).__name__, "ChangePlanStorageError")
+        else:
+            self.fail("corrupt record was read")
+        self.assertFalse((self.root / f"{self.plan_ids[30]}.json").exists())
+        self.assertTrue(repository._navigation_stale())
+
+    def damage_index(self, repository):
+        repository._ordered_keys.pop()
+        self.assertTrue(repository._navigation_stale())
+
+    def stale_states(self):
+        return {
+            "quarantine": self.quarantine_after_start,
+            "external_directory_change": self.stale_navigation,
+            "index_damage": self.damage_index,
+        }
+
+    def check_stale_navigation(self, repository_class=ChangePlanRepository,
+                               make_stale=None):
         repository, service = self.fresh(repository_class=repository_class)
-        self.stale_navigation(repository)
+        (make_stale or self.stale_navigation)(repository)
         before = self.counters(repository, service)
         plans, coverage = self.run_section(service)
         after = self.counters(repository, service)
@@ -469,7 +527,21 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_stale_navigation_is_disclosed_never_rebuilt(self):
-        self.check_stale_navigation()
+        for name, make_stale in self.stale_states().items():
+            with self.subTest(name):
+                self.reset_store()
+                self.check_stale_navigation(make_stale=make_stale)
+
+    def test_restart_navigation_is_current_and_lists_newest(self):
+        # The constructor rebuilds the index, so after a restart the handoff
+        # lists the newest plans; it never discloses not-current here.
+        repository, service = self.fresh()
+        self.assertFalse(repository._navigation_stale())
+        plans, coverage = self.run_section(service)
+        self.assertEqual(len(plans), NEWEST)
+        self.assertNotIn(
+            "governance_navigation_not_current", coverage.coverage_limitations
+        )
 
     def test_mutant_rebuilding_navigation_read_is_detected(self):
         mutant = _load_mutant(
@@ -480,16 +552,22 @@ class BoundedGovernanceReadTests(unittest.TestCase):
             "            self._ensure_navigation_index()\n"
             "            keys = self._ordered_keys",
         )
-        with self.assertRaises(AssertionError):
-            self.check_stale_navigation(
-                repository_class=mutant.ChangePlanRepository
-            )
+        for name, make_stale in self.stale_states().items():
+            with self.subTest(name):
+                self.reset_store()
+                with self.assertRaises(AssertionError):
+                    self.check_stale_navigation(
+                        repository_class=mutant.ChangePlanRepository,
+                        make_stale=make_stale,
+                    )
 
-    def test_requested_ids_do_not_need_a_current_navigation_index(self):
+    def check_requested_without_current_navigation(self, module=provider_module):
         repository, service = self.fresh()
         self.stale_navigation(repository)
         before = self.counters(repository, service)
-        plans, coverage = self.run_section(service, [self.plan_ids[3]])
+        plans, coverage = self.run_section(
+            service, [self.plan_ids[3]], module=module
+        )
         after = self.counters(repository, service)
         self.assertEqual([plan.plan_id for plan in plans], [self.plan_ids[3]])
         self.assertNotIn(
@@ -501,6 +579,22 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         self.assertEqual(
             after["full_history_scan_count"], before["full_history_scan_count"]
         )
+
+    def test_requested_ids_do_not_need_a_current_navigation_index(self):
+        self.check_requested_without_current_navigation()
+
+    def test_mutant_requested_skipped_without_navigation_is_detected(self):
+        # C2 (gap 2): requested loading must not depend on the index.
+        mutant = _load_mutant(
+            provider_module,
+            "            if requested_ids:\n",
+            "            if requested_ids and (\n"
+            "                service.repository.current_navigation_plan_ids(limit=1)\n"
+            "                is not None\n"
+            "            ):\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_requested_without_current_navigation(module=mutant)
 
     # -- projection index accessor -------------------------------------------
 
@@ -592,6 +686,232 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         plans, coverage = self.run_section(service)
         self.assertEqual(plans, [])
         self.assertEqual(coverage.completeness, "failed")
+
+
+# -- Addendum 3 C1: an unsafe stored plan is withheld and counted --------------
+
+# Same length (19 bytes) as the synthetic sensitive value the fixture
+# service is configured with (the HAMCP-171 tamper pattern).
+BENIGN = b"Exercise exact post"
+SECRET = "dev14-test-ha-token"
+UNSAFE_REASON = {"reason": "unsafe_persisted_configuration_plan"}
+
+
+class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
+    """Real contract-v2 records; one comes to carry a known secret on disk.
+
+    Service construction already fails closed on an unsafe stored v2 plan
+    (the start-up health build re-scans every record), so the handoff meets
+    one only when a record turns unsafe after start. The tamper is applied
+    after the service is built, which is that reachable case.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.plan_ids = [
+            (await self.create_automation_plan())["plan_id"] for _ in range(3)
+        ]
+        # All three share created_at, so navigation orders the tie by id.
+        self.unsafe_id = self.plan_ids[1]
+        self.unsafe_path = self.repository._path(self.unsafe_id)
+        self.clean_bytes = self.unsafe_path.read_bytes()
+        self.assertEqual(self.clean_bytes.count(BENIGN), 1)
+        self.safe_ids = sorted(set(self.plan_ids) - {self.unsafe_id})
+        self.scanned = []
+        original = service_module._require_safe_persisted_plan
+
+        def counting(plan, sensitive_values, **kwargs):
+            self.scanned.append(plan.plan_id)
+            return original(plan, sensitive_values, **kwargs)
+
+        patcher = patch.object(
+            service_module, "_require_safe_persisted_plan", side_effect=counting
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fresh_service(self, service_class=ChangeGovernanceService):
+        """A new repository and service over the files, as after a restart."""
+
+        return service_class(
+            ChangePlanRepository(self.root / "plans"),
+            self.gateway,
+            AuditLogger(str(self.audit_path), "dev14-test-access-secret"),
+            now=lambda: datetime(2026, 7, 23, 12, 0, tzinfo=timezone.utc),
+            sensitive_values=("dev14-test-access-secret", SECRET),
+        )
+
+    def tamper(self):
+        self.unsafe_path.write_bytes(
+            self.clean_bytes.replace(BENIGN, SECRET.encode("ascii"))
+        )
+
+    def section(self, change_plan_ids=(), *, module=provider_module,
+                service_class=ChangeGovernanceService, after_start=None):
+        self.unsafe_path.write_bytes(self.clean_bytes)
+        service = self.fresh_service(service_class)
+        (after_start or self.tamper)()
+        provider = module.EngineeringHandoffProvider(
+            governance=RuntimeShim(service),
+            incident=None,
+            dependency_index=None,
+            rest_client=None,
+            health=None,
+        )
+        return provider._governance_plans(
+            {"change_plan_ids": list(change_plan_ids)}
+        )
+
+    def check_withheld(self, origin, *, module=provider_module,
+                       service_class=ChangeGovernanceService):
+        self.scanned.clear()
+        requested = (
+            [self.unsafe_id, self.safe_ids[0]] if origin == "requested" else []
+        )
+        plans, coverage = self.section(
+            requested, module=module, service_class=service_class
+        )
+        expected = (
+            [self.safe_ids[0]] if origin == "requested" else self.safe_ids
+        )
+        self.assertEqual([plan.plan_id for plan in plans], expected)
+        self.assertEqual(coverage.completeness, "partial")
+        self.assertEqual(
+            coverage.coverage_limitations, ["withheld_unsafe_record"]
+        )
+        self.assertIn(
+            f"1 {origin} governance plan(s) were withheld: "
+            "they failed the stored-plan safety re-scan.",
+            coverage.warnings,
+        )
+        # An integrity signal, never an I/O failure.
+        self.assertIsNone(coverage.failure_category)
+        self.assertEqual(coverage.failed_items, 0)
+        # The re-scan ran for the unsafe record.
+        self.assertGreaterEqual(self.scanned.count(self.unsafe_id), 1)
+        # Nothing of the record, and no unrequested raw id, in the reply.
+        reply = json.dumps(
+            {
+                "plans": [plan.to_dict() for plan in plans],
+                "coverage": coverage.public(),
+            },
+            sort_keys=True,
+            default=str,
+        )
+        self.assertNotIn(SECRET, reply)
+        self.assertNotIn(self.unsafe_id, reply)
+        self.assertNotIn("persisted-plan-safety", reply)
+
+    async def test_unsafe_newest_plan_is_withheld_and_counted(self):
+        self.check_withheld("newest")
+
+    async def test_unsafe_requested_plan_is_withheld_and_counted(self):
+        self.check_withheld("requested")
+
+    def mutants(self):
+        withheld = (
+            "                        withheld[origin] += 1\n"
+            "                        return None\n"
+        )
+        return {
+            "plan_kept_on_error": (provider_module, withheld, (
+                "                        withheld[origin] += 1\n"
+                "                        return service.repository.get(plan_id)\n"
+            )),
+            "reported_as_unreadable": (provider_module, withheld, (
+                "                        unreadable[origin] += 1\n"
+                "                        return None\n"
+            )),
+            "marker_removed": (service_module, (
+                "            raise UnsafePersistedPlanError(\n"
+                "                exc.code, details=exc.details\n"
+                "            ) from None\n"
+            ), "            raise\n"),
+        }
+
+    async def test_mutants_of_the_withheld_disclosure_are_detected(self):
+        for name, (module, old, new) in self.mutants().items():
+            mutant = _load_mutant(module, old, new)
+            kwargs = (
+                {"service_class": mutant.ChangeGovernanceService}
+                if module is service_module else {"module": mutant}
+            )
+            for origin in ("newest", "requested"):
+                with self.subTest(name, origin=origin):
+                    with self.assertRaises(AssertionError):
+                        self.check_withheld(origin, **kwargs)
+
+    async def test_mutant_skipping_the_safety_call_is_detected(self):
+        mutant = _load_mutant(
+            service_module,
+            "        self._require_v2_persisted_plan_safe(plan)\n"
+            "        if plan.policy_decision is not None:\n"
+            "            self._require_projection_policy_snapshot(plan)\n"
+            "        return plan\n",
+            "        if plan.policy_decision is not None:\n"
+            "            self._require_projection_policy_snapshot(plan)\n"
+            "        return plan\n",
+        )
+        for origin in ("newest", "requested"):
+            with self.subTest(origin=origin):
+                with self.assertRaises(AssertionError):
+                    self.check_withheld(
+                        origin, service_class=mutant.ChangeGovernanceService
+                    )
+
+    def check_storage_error_is_unreadable(self, module=provider_module):
+        corrupt_id = self.safe_ids[1]
+
+        def corrupt():
+            self.repository._path(corrupt_id).write_text("{", encoding="utf-8")
+
+        plans, coverage = self.section(
+            [corrupt_id, self.safe_ids[0]], module=module, after_start=corrupt
+        )
+        self.assertEqual([plan.plan_id for plan in plans], [self.safe_ids[0]])
+        self.assertEqual(
+            coverage.coverage_limitations, ["requested_plan_unreadable"]
+        )
+        self.assertEqual(coverage.failure_category, "item_read_failure")
+        self.assertEqual(coverage.failed_items, 1)
+
+    async def test_storage_error_is_unreadable_not_withheld(self):
+        self.check_storage_error_is_unreadable()
+
+    async def test_mutant_storage_error_labelled_unsafe_is_detected(self):
+        mutant = _load_mutant(
+            provider_module,
+            "                    if isinstance(exc, UnsafePersistedPlanError):\n",
+            "                    if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.check_storage_error_is_unreadable(module=mutant)
+
+    async def test_safety_detector_and_caller_error_are_unchanged(self):
+        # No mutant: pins today's detector and caller-visible error. The
+        # detector records no metric or log, and still raises the base type.
+        service = self.fresh_service()
+        self.tamper()
+        plan = service.repository.get(self.unsafe_id)
+        with self.assertRaises(GovernanceError) as detector:
+            service_module._require_safe_persisted_plan(
+                plan, service.sensitive_values
+            )
+        self.assertIs(type(detector.exception), GovernanceError)
+        self.assertEqual(
+            detector.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
+        )
+        self.assertEqual(detector.exception.details, UNSAFE_REASON)
+        for load in (service._load, service._load_for_projection):
+            with self.assertRaises(GovernanceError) as loaded:
+                load(self.unsafe_id)
+            self.assertEqual(
+                loaded.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
+            )
+            self.assertEqual(loaded.exception.details, UNSAFE_REASON)
+            self.assertEqual(
+                loaded.exception.safe_message, detector.exception.safe_message
+            )
 
 
 if __name__ == "__main__":

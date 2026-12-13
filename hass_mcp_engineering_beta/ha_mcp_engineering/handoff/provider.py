@@ -22,6 +22,7 @@ from ..dependency.global_sources import (
     scoped_partition_findings,
 )
 from ..errors import ErrorCode, GovernanceError
+from ..governance.service import UnsafePersistedPlanError
 from ..incident.models import IncidentSourceCoverage
 from ..observability import METRICS
 from ..providers import (
@@ -401,6 +402,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             failures = set()
             missing = {"requested": 0, "newest": 0}
             unreadable = {"requested": 0, "newest": 0}
+            withheld = {"requested": 0, "newest": 0}
             limitations = []
 
             def resolve(plan_id, origin):
@@ -412,6 +414,10 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                 except GovernanceError as exc:
                     if exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
                         missing[origin] += 1
+                        return None
+                    if isinstance(exc, UnsafePersistedPlanError):
+                        # Integrity signal, not an I/O error: count only.
+                        withheld[origin] += 1
                         return None
                     if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:
                         unreadable[origin] += 1
@@ -452,7 +458,8 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             else:
                 projection_failed = len(failures | known_failures)
             return plans, _governance_coverage(
-                len(plans), projection_failed, missing, unreadable, limitations,
+                len(plans), projection_failed, missing, unreadable, withheld,
+                limitations,
             )
         except Exception:
             return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False)
@@ -705,9 +712,11 @@ def _failed(source, provider, capability, *, upstream):
     return IncidentSourceCoverage(source, provider, capability, "failed", True, True, 0, 1, [f"{source.replace('_', ' ').title()} evidence was unavailable."], 0.0, False, "provider_upstream_error", upstream)
 
 
-def _governance_coverage(examined, projection_failed, missing, unreadable, limitations):
-    # HAMCP-736 F1: an unknown or unreadable plan is omitted and counted here,
-    # never failing the section. Counts only; ids stay with the caller's query.
+def _governance_coverage(examined, projection_failed, missing, unreadable, withheld, limitations):
+    # HAMCP-736 F1: an unknown, unreadable or unsafe plan is omitted and
+    # counted here, never failing the section. Counts only; ids stay with the
+    # caller's query. An unsafe stored plan (C1) has its own reason so it is
+    # never read as an I/O error.
     warnings = []
     reasons = list(limitations)
     if projection_failed:
@@ -720,6 +729,13 @@ def _governance_coverage(examined, projection_failed, missing, unreadable, limit
         if unreadable[origin]:
             reasons.append(f"{origin}_plan_unreadable")
             warnings.append(f"{unreadable[origin]} {origin} governance plan(s) could not be read.")
+        if withheld[origin]:
+            warnings.append(
+                f"{withheld[origin]} {origin} governance plan(s) were withheld: "
+                "they failed the stored-plan safety re-scan."
+            )
+    if withheld["requested"] or withheld["newest"]:
+        reasons.append("withheld_unsafe_record")
     if "governance_navigation_not_current" in limitations:
         warnings.append("The newest governance plans were not listed: the plan index was not current.")
     if "governance_projection_not_current" in limitations:
