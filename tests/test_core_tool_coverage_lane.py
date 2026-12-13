@@ -367,5 +367,110 @@ class Approval(unittest.TestCase):
         self.assertEqual(lane._data("x", {"success": True, "data": {"a": 1}}), {"a": 1})
 
 
+READS = {"registered_tool_reads": "PASS",
+         "results": {"render_template_condition": {"admission": ADMITTED, "result": "admitted"}}}
+
+
+class Diagnostics(unittest.TestCase):
+    """The harness summary drops exception text; the lane prints its own lines."""
+
+    def coverage(self, writes):
+        lines = []
+
+        async def reads(configured, core_runtime):
+            return READS
+
+        async def run_writes(configured, core_runtime):
+            lines.append("writes started")
+            if isinstance(writes, BaseException):
+                raise writes
+            return writes
+
+        with patch.object(lane, "run_reads", reads), patch.object(lane, "run_writes", run_writes):
+            try:
+                asyncio.run(lane.run_coverage(None, None, lines.append))
+            except AssertionError as exc:
+                return lines, exc
+        return lines, None
+
+    def test_reads_and_condition_print_before_any_write(self):
+        lines, error = self.coverage({"applied": 4})
+        self.assertIsNone(error)
+        self.assertEqual(lines[0], "Core tool coverage reads: " + json.dumps(READS, sort_keys=True))
+        self.assertIn('"disposition": "admitted_compatible"', lines[0])
+        self.assertEqual(lines[1], "writes started")
+        self.assertEqual(json.loads(lines[2].split(": ", 1)[1]),
+                         {"reads": READS, "writes": {"applied": 4}})
+
+    def test_failed_write_prints_reads_then_its_label_and_reraises(self):
+        failure = lane.LaneCheckFailed("x", "apply_reached_terminal_state",
+                                       {"task_state": "dispatching", "deadline_seconds": 180})
+        lines, error = self.coverage(failure)
+        self.assertIs(error, failure)
+        self.assertTrue(lines[0].startswith("Core tool coverage reads: "))
+        self.assertEqual(lines[2], "Core tool coverage failure: " + json.dumps(
+            {"check": "apply_reached_terminal_state",
+             "detail": {"deadline_seconds": 180, "task_state": "dispatching"}}, sort_keys=True))
+        self.assertFalse(any(line.startswith("Core tool coverage: ") for line in lines))
+
+    def test_failure_line_keeps_identifiers_and_drops_free_text(self):
+        try:
+            lane._data("create_backup_plan", {
+                "success": False, "error_code": "provider_unavailable",
+                "error": "Core said: password=hunter2 failed", "details": {"reason": "x y"}})
+        except lane.LaneCheckFailed as exc:
+            line = lane.failure_line(exc)
+        self.assertEqual(json.loads(line.split(": ", 1)[1]), {
+            "check": "create_backup_plan_succeeded",
+            "detail": {"details": {"reason": "<text>"}, "error": "<text>",
+                       "error_code": "provider_unavailable"}})
+        self.assertNotIn("hunter2", line)
+        refused = lane.failure_line(lane.ToolCallRefused("render_template", "core_capability_unavailable"))
+        self.assertIn('"check": "tool_call_refused"', refused)
+        self.assertIn('"reason": "core_capability_unavailable"', refused)
+
+    def test_apply_past_its_deadline_reports_the_task_record(self):
+        events = [{"sequence": n, "event_type": "e" + str(n), "occurred_at": "t",
+                   "state_before": "a", "state_after": "b", "changes": {"note": "Core text"}}
+                  for n in range(1, 11)]
+        record = {"state": "dispatching", "terminal_outcome": None, "manual_review_reason": None,
+                  "event_count": 10, "lifecycle_events": events, "plan_text": "hidden"}
+        calls = []
+
+        async def call_tool(core_runtime, name, arguments):
+            calls.append(name)
+            if name == "apply_change_plan":
+                return {"success": True, "data": {"task_state": "dispatching", "task_id": "t1"}}
+            return {"success": True, "data": {"execution_task": record}}
+
+        with patch.object(lane, "call_tool", call_tool):
+            with self.assertRaises(lane.LaneCheckFailed) as caught:
+                asyncio.run(lane._apply_until_terminal(
+                    None, None, {"plan_id": "p", "plan_hash": "h"}, 0))
+        self.assertEqual(calls, ["apply_change_plan", "get_execution_task"])
+        self.assertEqual(caught.exception.label, "apply_reached_terminal_state")
+        task = caught.exception.detail["execution_task"]
+        self.assertEqual(task["state"], "dispatching")
+        self.assertEqual(task["event_count"], 10)
+        self.assertEqual([e["sequence"] for e in task["lifecycle_events"]], list(range(3, 11)))
+        self.assertEqual(set(task["lifecycle_events"][0]), set(lane.LIFECYCLE_EVENT_FIELDS))
+        self.assertNotIn("plan_text", task)
+        self.assertIn('"state": "dispatching"', lane.failure_line(caught.exception))
+
+    def test_unreadable_task_record_still_reports_the_deadline(self):
+        async def call_tool(core_runtime, name, arguments):
+            if name == "apply_change_plan":
+                return {"success": True, "data": {"task_state": "dispatching", "task_id": "t1"}}
+            return {"success": False, "error_code": "not_found"}
+
+        with patch.object(lane, "call_tool", call_tool):
+            with self.assertRaises(lane.LaneCheckFailed) as caught:
+                asyncio.run(lane._apply_until_terminal(
+                    None, None, {"plan_id": "p", "plan_hash": "h"}, 0))
+        self.assertEqual(caught.exception.label, "apply_reached_terminal_state")
+        self.assertEqual(caught.exception.detail["execution_task"],
+                         {"record_unavailable": "LaneCheckFailed"})
+
+
 if __name__ == "__main__":
     unittest.main()

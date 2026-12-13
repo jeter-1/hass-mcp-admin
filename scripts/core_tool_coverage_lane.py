@@ -87,14 +87,55 @@ class ToolCallRefused(AssertionError):
 
 
 class LaneCheckFailed(AssertionError):
-    pass
+    """A lane check failed; ``label`` is lane-authored, ``detail`` its facts."""
+
+    def __init__(self, message: str, label: str = "", detail: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.label = label or message
+        self.detail = dict(detail or {})
 
 
 def _check(condition: bool, label: str, **detail: Any) -> None:
     if not condition:
         raise LaneCheckFailed(
-            label + (" " + json.dumps(detail, sort_keys=True, default=str) if detail else "")
+            label + (" " + json.dumps(detail, sort_keys=True, default=str) if detail else ""),
+            label, detail,
         )
+
+
+# The harness's failure summary drops exception text, so the lane prints its
+# own failure line. Only identifier-shaped strings survive: no Core message,
+# template text or secret reaches the log.
+IDENTIFIER = re.compile(r"[a-z0-9_.:/-]{1,80}")
+DETAIL_DEPTH = 4
+DETAIL_ITEMS = 20
+
+
+def _safe_detail(value: Any, depth: int = 0) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value if IDENTIFIER.fullmatch(value) else "<text>"
+    if depth >= DETAIL_DEPTH:
+        return "<nested>"
+    if isinstance(value, dict):
+        return {(str(key) if IDENTIFIER.fullmatch(str(key)) else "<key>"):
+                _safe_detail(item, depth + 1)
+                for key, item in list(value.items())[:DETAIL_ITEMS]}
+    if isinstance(value, (list, tuple)):
+        return [_safe_detail(item, depth + 1) for item in list(value)[:DETAIL_ITEMS]]
+    return "<" + type(value).__name__ + ">"
+
+
+def failure_line(exc: AssertionError) -> str:
+    if isinstance(exc, ToolCallRefused):
+        failure = {"check": "tool_call_refused", "detail": _safe_detail(
+            {"tool": exc.tool_name, "reason": exc.reason})}
+    elif isinstance(exc, LaneCheckFailed):
+        failure = {"check": _safe_detail(exc.label), "detail": _safe_detail(exc.detail)}
+    else:
+        failure = {"check": "unclassified", "detail": {"type": type(exc).__name__}}
+    return "Core tool coverage failure: " + json.dumps(failure, sort_keys=True)
 
 
 def _registered(name: str):
@@ -278,6 +319,30 @@ APPLY_FAILURE_FIELDS = (
     "state", "terminal_outcome", "manual_review_reason", "f3_children",
     "verification_summary",
 )
+# The last lifecycle events of a task that missed its deadline, by field.
+LIFECYCLE_EVENT_FIELDS = ("sequence", "event_type", "occurred_at", "state_before", "state_after")
+LIFECYCLE_EVENT_COUNT = 8
+
+
+async def _task_record(core_runtime: Any, task_id: Any) -> dict[str, Any]:
+    """The task record's outcome fields and last lifecycle events, through the tool."""
+
+    try:
+        task = _data("get_execution_task", await call_tool(
+            core_runtime, "get_execution_task", {"task_id": task_id},
+        ))
+    except AssertionError as exc:
+        return {"record_unavailable": type(exc).__name__}
+    record = task.get("execution_task") or task
+    events = record.get("lifecycle_events") or []
+    return {
+        **{key: record.get(key) for key in APPLY_FAILURE_FIELDS},
+        "event_count": record.get("event_count"),
+        "lifecycle_events": [
+            {key: event.get(key) for key in LIFECYCLE_EVENT_FIELDS}
+            for event in events[-LIFECYCLE_EVENT_COUNT:] if isinstance(event, dict)
+        ],
+    }
 
 
 async def _apply_until_terminal(
@@ -289,8 +354,11 @@ async def _apply_until_terminal(
     ))
     stop = time.monotonic() + deadline_seconds
     while applied.get("task_state") not in TERMINAL_TASK_STATES:
-        _check(time.monotonic() < stop, "apply_reached_terminal_state",
-               task_state=applied.get("task_state"))
+        if time.monotonic() >= stop:
+            _check(False, "apply_reached_terminal_state",
+                   task_state=applied.get("task_state"),
+                   deadline_seconds=deadline_seconds,
+                   execution_task=await _task_record(core_runtime, applied.get("task_id")))
         await asyncio.sleep(3)
         await recovery_pass(service, "periodic")
         task = _data("get_execution_task", await call_tool(
@@ -658,6 +726,27 @@ async def run_reads(configured: Any, core_runtime: Any) -> dict[str, Any]:
             "get_script_config": await _script_read(core_runtime, rest),
         }
     return {"registered_tool_reads": "PASS", "results": results}
+
+
+async def run_coverage(configured: Any, core_runtime: Any, emit: Any = None) -> dict[str, Any]:
+    """Reads, then writes; each result printed as soon as it exists.
+
+    The reads line carries the ``core.template_condition`` admission proof, so
+    it is printed before any write runs. A failed check prints the lane's own
+    label and facts before it is re-raised (the harness summary drops them).
+    """
+
+    emit = emit or (lambda line: print(line, flush=True))
+    try:
+        reads = await run_reads(configured, core_runtime)
+        emit("Core tool coverage reads: " + json.dumps(reads, sort_keys=True))
+        writes = await run_writes(configured, core_runtime)
+    except AssertionError as exc:
+        emit(failure_line(exc))
+        raise
+    coverage = {"reads": reads, "writes": writes}
+    emit("Core tool coverage: " + json.dumps(coverage, sort_keys=True))
+    return coverage
 
 
 async def run_restart_apply(configured: Any, core_runtime: Any) -> dict[str, Any]:
