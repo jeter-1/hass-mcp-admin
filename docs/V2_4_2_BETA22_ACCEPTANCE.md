@@ -13,9 +13,8 @@ See also the release notes:
 named this version for the 2.17.1 hotfix: decisions D32 (Josh, 2026-12-13,
 "J27 yes") and D33 (Josh, 2026-12-13, "And 2.17.1"), recorded in the owner
 decision record kept outside this repository. The change to `config.yaml`
-and `version.py` is a protected-file edit and waits for the owner's named
-decision; it is not in this commit. "2.17.1" names the build, not the
-version string.
+and `version.py` is a protected-file edit, limited to the version line, and
+D32 names it. "2.17.1" names the build, not the version string.
 
 **Why the version is materialized now.** `main` carries 2.4.2-beta.21
 (#724), and CI validates every pull request against `origin/main`, whatever
