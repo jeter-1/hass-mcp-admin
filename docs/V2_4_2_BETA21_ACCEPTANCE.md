@@ -1,13 +1,16 @@
 # Engineering 2.4.2-beta.21 acceptance
 
-**Status: items landed; stages 2-4 pending.** This contract covers the
+**Status: released and accepted with notes (D30, Josh, 2026-12-13).** This
+contract covers the
 2.17.0 build, released as 2.4.2-beta.21. It follows 2.4.2-beta.20 (the 2.16.0
 build, HAMCP-637, #691). Its content landed through item pull requests
 #694-#722 into the `release/2.17.0` integration branch, except #713 (B11,
 moved to 2.18 under D26) and #698, which merged to `main` and reached the
-branch through the main-sync pull request #707. The final release
-pull request into `main` completes every section marked **pending** before
-it is offered for review.
+branch through the main-sync pull request #707. Release pull request #724
+merged it to `main` as 0b8dd9a4 on 2026-12-13, and it is published (section
+3). The release pull request completed the final-head records; the
+publication and installed-acceptance records were filled in after release
+(post-release documentation pull request #725).
 
 See also the release notes:
 [`V2_4_2_BETA21_RELEASE_NOTES.md`](V2_4_2_BETA21_RELEASE_NOTES.md).
@@ -18,15 +21,16 @@ is a protected-file edit. The owner named it: decision D17 (Josh,
 2026-12-12, "J12 yes"), recorded in the owner decision record kept outside
 this repository. "2.17.0" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.20 (#691),
-and CI validates every pull request against `origin/main` with a
-materialized, unstaged release whatever its base
-(`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`). So
-2.4.2-beta.21 is materialized once on `release/2.17.0`, created from `main`
-at 1732732e, and item pull requests carry no version change of their own.
+**Why the version was materialized up front.** When `release/2.17.0` was
+cut from `main` at 1732732e, `main` carried 2.4.2-beta.20 (#691). CI
+validates every pull request against `origin/main` with a materialized,
+unstaged release whatever its base (`scripts/validate_addon_metadata.py`,
+`.github/workflows/ci.yml`). So 2.4.2-beta.21 was materialized once on
+`release/2.17.0`, and item pull requests carried no version change of their
+own.
 
 The release is materialized in all three version authorities, with no staged
-declaration left. Nothing is published or deployed.
+declaration left. It is published (section 3) and installed (section 4).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -60,13 +64,11 @@ work the release notes list under "Not in this build", including B11 (D26).
 | HAMCP-697 | Real-Core tool lane, first slice | landed (#717) |
 | HAMCP-730 | Retire 14 delegated reads (plan unit B12) | landed (#722) |
 | HAMCP-711 | Config-entry diagnostics read (plan unit B11) | not landed; moved to 2.18 (D26) |
-| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | this pull request |
+| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | landed (#723) |
 
 ## 1. Source and offline acceptance
 
-**Recorded for the item pull requests.** The final-head rows (integration
-review, Evidence tier, readiness sweep) are **pending** for the final release
-pull request into `main`.
+**Recorded.** The final-head rows are under "Final release head" below.
 
 ### Item pull requests
 
@@ -185,25 +187,111 @@ independent review.
 
 ### Final release head
 
-**Pending.** The final release pull request into `main` binds the final head:
-its Cursor integration review over `main..release/2.17.0`, the single Evidence
-tier log, the readiness sweep and `2.4.2-beta.21` materialized with exact
-document resolution.
+Head d232173d (the `release/2.17.0` tip, tree 69ab7b83). Every row below is
+for that head.
+- Integration review over `main..release/2.17.0`: Cursor (grok-4.7-xhigh-fast,
+  hardened launcher), READY_WITH_FOLLOW_UP, round 1. One finding, R724-01
+  (Low, non-blocking): `CAPABILITY_PROVIDER_MATRIX` in `capabilities.py` still
+  lists the retired `ha_get_integration` (release notes, Known limitations).
+  The architect deferred it to 2.18 as HAMCP-735 with the head unchanged.
+  Copy: `cursor-hass-mcp-admin-724-r1.md` in the architect review store.
+- Evidence tier: local Evidence passed 18/18 steps. The unit suite was reused
+  from the release pull request CI run 49122401110 attempt 1 for tree 69ab7b83
+  (HAMCP-365): 19,351 results over 11 shards, 21 skipped, no unit test run
+  locally (validation.json sha256 prefix ad92ffa6). The image build,
+  multi-architecture build, real Home Assistant lanes and exact-image lanes
+  are CI evidence.
+- Release pull request CI, run 49122401110 attempt 1: 21 of 21 jobs
+  succeeded. Core evidence run 49122401154 (19 jobs succeeded, 3 skipped) and
+  Policy locks run 49122401116 succeeded.
+- Full-tier `ci.yml` run 49133070694, dispatched by Josh on
+  `release/2.17.0`: 22 of 22 jobs succeeded, including Real HA ha-2026-12-2
+  (current) and Real HA ha-2026-12-1 (rollback).
+- Readiness sweep (`release-planning`, `release_readiness.py`): 3 of 3. The
+  contract matrix comes from run 49133070694; Core evidence run 49122401154
+  proved coverage on Core 2026.12.2 and ran the fixture over Core 2026.11.3
+  (the HAMCP-701 fix).
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Met.** Release pull request #724 (head d232173d) ran CI
+run 49122401110 attempt 1 (21 of 21 jobs) and the dispatched full-tier run
+49133070694 (22 of 22); it merged to `main` as
+0b8dd9a44327a45e8456df902b5f94560d98a103 on 2026-12-13.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.** Publish run 49135834394 attempt 1 succeeded
+(32 of 32 jobs). It published tag `v2.4.2-beta.21` (tag object
+0c509834671cf173be1fd6089f74e7717d8e00f7) on 0b8dd9a4, the prerelease "HA MCP
+Engineering Server 2.4.2-beta.21" and image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+`sha256:6c5cd7d4d06d65dd79df3a00ec67313d692c74fb25cb068d6b525cb604d4c1a1`
+(image tags `2.4.2-beta.21` and `sha-0b8dd9a44327a45e8456df902b5f94560d98a103`).
+The post-publication watchdog run 49138631220 succeeded.
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** The final release pull request names each read.
+release. **Accepted with notes.** Josh installed 2.4.2-beta.21 (build
+0b8dd9a4) on Core 2026.12.2 and accepted it with notes on 2026-12-13 (D30,
+"j25 yes"): no rollback, and a 2.17.1 hotfix for HAMCP-736. The results below
+come from the architect's record and Home Assistant admin's reports (reads
+only: no plans, approvals, writes, reloads or restarts); this document does
+not re-observe them.
+- Post-release verify (2026-12-13, 11:22-11:31 CST): items 0, 1, 2, 4a-4f,
+  4h, 4j and 6-11 PASS; item 3 FAIL for `handoff_generation` (its batch
+  analysis PASS); 4i PARTIAL; 4g not testable (the house has no Zigbee or
+  Z-Wave radio); item 5 two PASS and two FAIL; item 12 (the HAMCP-713 backup
+  live proof) not run at acceptance, Josh's separate call. Run later the
+  same day, it failed before dispatch (known issue below).
+  - Item 0: the catalog is 118 tools (115 Engineering and 3 delegated:
+    ha_get_app, ha_get_blueprint, ha_get_system_health); ha-mcp 9.2.0
+    `admitted_exact`; Core authority 41 compatible and 0 withheld.
+  - Item 1: no retired delegated read is served, and 14 are listed
+    `retired_delegated_read`; the held-read canary is gone (held-read count 0).
+  - Item 2 (HAMCP-703): the first analysis after a restart, with no
+    `refresh_index`, includes dashboard evidence with no failed dashboard
+    read; the default dashboard reads as no saved configuration.
+  - Item 4i: `used_by` is empty on both of the house's blueprints and
+    `get_blueprint` serves no `used_by` (by design, HAMCP-686).
+  - Item 5: arithmetic rendering and strict-undefined refusal PASS. A list
+    `condition` FAIL: the schema accepts a list but Core tests one condition
+    and refuses it (`condition_invalid`; closed and typed; HAMCP-737, 2.18).
+    An unknown argument was not refused (unresolved whether the client
+    dropped it; a 2.18 question).
+- Read sweep (2026-12-13, 11:47-11:56 CST), 64 reads: 62 PASS, 1 FAIL
+  (`handoff_generation`, `provider_timeout` after 89.9 s), 0 REFUSED,
+  1 SKIPPED.
+- Known issue (HAMCP-736, 2.17.1 hotfix): `handoff_generation` is slow on a
+  large house. In the verify, page 1
+  returned in 46.5 s with correct totals, and Core authority retired the same
+  second the call finished, twice, recovering after 19 s and about 1 minute;
+  other analysis calls were refused `core_authority_recovering` meanwhile.
+  The recovery replaced the index generation, so the page-2 cursor was refused
+  `stale_cursor`. The audit log records no retirement event or reason. The
+  likely cause, inferred and not yet measured, is a synchronous scan of the
+  whole governance plan history in the handoff's fetch, which blocks the
+  event loop; that code is unchanged since 2.4.2-beta.20, so the slowness is
+  not shown to be new in this release. HAMCP-704's page planning was measured
+  and is not the cause. Nothing unsafe is done and no data is lost.
+- Known issue (HAMCP-739, 2.17.1 candidate; found after D30, which stands):
+  item 12, the governed test backup (2026-12-13, 12:08-12:14 CST), was
+  refused at apply preflight with `dispatch_authority_unavailable` (check
+  `dispatch_authority`) about 2 s after the apply started. The task ended
+  `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
+  was created, and the approval was not consumed. A later health read showed
+  Core authority retired at 12:13:05 and restored at 12:13:27 CST, and the
+  apply ran inside that window; the audit log does not record retirements
+  (HA Admin's follow-up, 2026-12-13). HAMCP-713's outcome, a governed
+  backup apply that succeeds on real Core, is therefore not proven live.
+  The refusal came from the dispatch-authority check that every governed
+  write shares, not from anything specific to backups: any governed apply
+  made inside a Core authority retirement window is refused the same way.
+  Which of that check's internal refusal points fired is not recorded on the
+  task.
 
 ## Rollback
 

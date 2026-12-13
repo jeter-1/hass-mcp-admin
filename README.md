@@ -16,20 +16,20 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.21**, the 2.17.0 build. It is in
-progress: its items land through reviewed pull requests into the
-`release/2.17.0` integration branch (HAMCP-709). Read the
-[2.4.2-beta.21 release notes](docs/V2_4_2_BETA21_RELEASE_NOTES.md) and the
-[2.4.2-beta.21 acceptance contract](docs/V2_4_2_BETA21_ACCEPTANCE.md).
-
-The most recent merged release is 2.4.2-beta.20, the 2.16.0 build. Release
-pull request #691 merged it to `main` as 487a5de1, and it was published on
-2026-12-11 with tag `v2.4.2-beta.20`; it was accepted with notes after an
-installed check (HAMCP-637). Its catalog is 133 tools (116 registered by
-Engineering and 17 delegated reads). Read its
-[release notes](docs/V2_4_2_BETA20_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA20_ACCEPTANCE.md). The final
-2.4.2-beta.21 release pull request states this version's catalog and
+The current source version is **2.4.2-beta.22**, the 2.17.1 hotfix. It is
+in progress: its items land through reviewed pull requests into the
+`release/2.17.1` integration branch (HAMCP-736, slow `handoff_generation`
+on a large house; HAMCP-739, slow approval-panel loads). Read the
+[2.4.2-beta.22 release notes](docs/V2_4_2_BETA22_RELEASE_NOTES.md) and the
+[2.4.2-beta.22 acceptance contract](docs/V2_4_2_BETA22_ACCEPTANCE.md).
+The most recent merged release is 2.4.2-beta.21, the 2.17.0 build. Release
+pull request #724 merged it to `main` as 0b8dd9a4, and it was published on
+2026-12-13 with tag `v2.4.2-beta.21` (HAMCP-709). Josh installed it and
+accepted it with notes (D30). Its catalog is 118 tools (115 registered by
+Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA21_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA21_ACCEPTANCE.md). The final
+2.4.2-beta.22 release pull request states this version's catalog and
 rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
