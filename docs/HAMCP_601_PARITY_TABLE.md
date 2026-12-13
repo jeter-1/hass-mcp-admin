@@ -41,7 +41,7 @@ the other rows.
 | 9 | `ha_config_list_groups` | retired | `list_groups` (member cap 1000, #667) |
 | 10 | `ha_config_list_helpers` | retired (2.17, HAMCP-730) | `list_helpers` lists persons, config-flow helpers and YAML helpers (HAMCP-676, #710) |
 | 11 | `ha_eval_template` | retired (2.17, HAMCP-730) | `render_template` with variables, timeout, strict, report_errors and the condition test (HAMCP-710, #714); the eval gate passed on CI Core 2026.12.2 (run 49043544791) |
-| 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.17 |
+| 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.18 |
 | 13 | `ha_get_automation_traces` | retired | `list_automation_traces`, `get_automation_trace` (#672) |
 | 14 | `ha_get_blueprint` | kept delegated | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
 | 15 | `ha_get_device` | retired (2.17, HAMCP-730) | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); `ieee_address` and zwave_js `node_id` are native on every `list_devices` row (HAMCP-677, 2.17.0); Z2M `friendly_name` equals the row's `name`; `bridge` and the hint strings are presentation (D6); the zha and zwave_js radio diagnostics are 2.18 (D3) |
@@ -109,7 +109,7 @@ and fixture evidence only is HAMCP-697 (D82).
 | 9 | `ha_config_list_groups` | `list_groups` | member cap 200 vs uncapped; page 200 vs 500; entity_id vs friendly_name order; cursor vs offset; hidden listed | close or disclose per gap | HAMCP-601 PR |
 | 10 | `ha_config_list_helpers` | `list_helpers` | no type `all`; no helper flows; no person rows; page 200 vs 500; cursor; hidden ids listed | closed by HAMCP-676 (#710): `list_helpers` lists persons, config-flow helpers and YAML helpers; the rest per gap | HAMCP-730 (2.17) |
 | 11 | `ha_eval_template` | `render_template` (HAMCP-646) | secret-class input passes through and the output is redacted with the class named (architect ruling under D26, HANDOFF.md:335, not Josh's words); listeners via `read_template_render` (S4 = A); REST and WebSocket render separately; no `timeout`/`report_errors` inputs (HAMCP-710 in 2.17.0 adds `variables`, `timeout`, `strict`, `report_errors` and the admin-only `condition` test; the template error line stays an accepted loss) | closed in HAMCP-646 (Codex); remaining gaps disclosed | HAMCP-730 (2.17) |
-| 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.17 | not in 2.16 |
+| 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.18 | not in 2.16 |
 | 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; list hint (see hints below) | close or disclose per gap | HAMCP-601 PR |
 | 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 5 more matrix data gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config) | close `used_by`; raw YAML [JOSH] | HAMCP-601 PR |
 | 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool. HAMCP-677 (2.17.0) adds `ieee_address` and zwave_js `node_id` to every `list_devices` row (summary, full and lookup), derived from ha-mcp 9.2.0 `_get_device_info` but only from reviewed-format pairs (null otherwise), with a fixed zha, Z2M, connection precedence and null for conflicting zwave_js nodes (accepted B2 choices 3-4) | HAMCP-730 (2.17) |
@@ -165,7 +165,7 @@ should have a row here (HAMCP601-R3).
   is retired (#689) and the native skill guide carries the full library.
 - Parity is judged on data (fields, caps, filters, timestamps, completeness). ha-mcp's envelope and prose hints are
   "presentation, not carried"; hints that carried real information are named in this table and kept as native fields.
-- Counts in docs derive from `python scripts/codex-context.py --format json` at the release head (133 = 116 registered + 17
+- Counts in docs derive from `python scripts/codex-context.py --format json` at the release head (118 = 115 registered + 3
   delegated reads), not from this table or remembered values.
 
 ## Not checked

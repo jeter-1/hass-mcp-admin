@@ -443,10 +443,12 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
             # Real 9.2.0 arithmetic: 27 policy reads - 1 internal-only (ha_search)
             # - 23 retired reads = 3 exposed; 23 core-withheld (9 retired in 2.16,
             # HAMCP-652, and 14 in 2.17, HAMCP-730: the 11 gap-row reads,
-            # ha_eval_template, ha_get_overview and ha_get_integration). The other two retired
-            # names (ha_config_get_yaml, ha_get_hacs_info) are not policy read
-            # routes: the YAML reader is the optional tool checked above, and the
-            # HACS read is classified unsupported.
+            # ha_eval_template, ha_get_overview and ha_get_integration). The other three
+            # retired names (ha_config_get_yaml, ha_get_hacs_info,
+            # ha_get_operation_status) are not matched automatic reads: the YAML
+            # reader is the optional tool checked above, the HACS read is
+            # classified unsupported, and ha_get_operation_status was held for the
+            # canary that HAMCP-690 retired.
             retired_matched = retired_matched_reads(retired)
             exposed = reads - len(internal) - len(retired_matched)
             observed["retired_delegated_read_counts"] = {
