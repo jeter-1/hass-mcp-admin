@@ -2,6 +2,46 @@
 
 Date: 2026-07-10
 
+## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
+
+2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens
+the native `get_overview`; the delegated `ha_get_overview` still stays until
+the release's retirement row. It reads nothing new: the same sends under the
+same lease row. Added:
+- `system_info.state`, Core's run state from `get_config` (for example
+  `RUNNING`); unreadable or absent is `null`, named `core_config.state`.
+- `area_analysis[].name`, the area registry name, sanitized; unreadable is
+  `null`, named `area_registry.name`, and the area is kept.
+- `repairs[].learn_more_url`, Core's link for the issue (an optional row
+  field: an issue without it is not drift, and `list_repairs` still never
+  returns it).
+- `repairs[].translation_placeholders`, the values Core fills into the
+  issue's text, sanitized. It is the one field of the new `mapping|None`
+  row kind (test-bound), optional like `learn_more_url`. It is returned only
+  as null or at most 16 text-to-text entries within 512 characters of
+  compact JSON; anything else is omitted and named
+  `repairs[i].translation_placeholders`, and the issue is kept. The returned
+  repairs' mappings share 4,096 characters in Core's order; from the first
+  past it on, each is omitted and counted in `truncated_field_count`
+  (`truncated_text`). At every cap with the largest mappings the reply is
+  53,090 of 55,904 characters instead of a refusal.
+- `include_entities` (a JSON boolean, opt-in, default false): one page of
+  `entities` rows (`entity_id`, `friendly_name`, null when the entity has
+  none, and `state`) in entity_id order, with `limit` and `cursor`, the
+  overview repeated above each page. `domains` (comma-separated, at most
+  100) keeps only those domains' entity rows; the counts still cover every
+  domain. A cursor is bound to the `domains` and the entity set: another
+  `domains` is `query_mismatch`, a changed set `list_continuity_broken`.
+  `domains` or a `cursor` without `include_entities` is refused as
+  `invalid_arguments` before any read. No other attribute is returned, and
+  the registry `name` ha-mcp adds when it differs stays withheld
+  (`domain_stats.entities.name`).
+
+A call without the new arguments returns the old reply plus the four
+fields above; at every cap (100 domains, 100 areas, 50 repairs, 64 update
+ids) the measured reply is 52,778 of 55,904 characters with a
+placeholder on each repair (49,163 without).
+
 ## Blueprint used_by and the confined blueprint reader (2.17.0 build, HAMCP-686)
 
 2.17.0 (plan D2 "nothing lost", ruling 5, the cautious option) widens the
@@ -190,7 +230,8 @@ sanitizer, so secret-bearing text is redacted and a long value shortened;
 a value of the wrong kind or an absent one is `null` and named in
 `invalid_fields` as `core_config.<field>`). No coordinate, base URL,
 internal or external URL, path, component list, entity name, state text,
-attribute or translation placeholder is returned (sheet B1). The first 100
+attribute or translation placeholder is returned (sheet B1; 2.17.0 HAMCP-684 returns the
+area name, a repair's learn_more_url and translation_placeholders, and opt-in entity rows). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
 opt-in visibility filter (HAMCP-499), so in a house with that filter on,
@@ -754,7 +795,8 @@ sections above.
 - **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
   after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
   `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
-  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601;
+  null with the `blueprint_source_unsanitized` warning and omits `inputs`
+  and `config`. `used_by` is not served (HAMCP-601;
   2.17.0 serves it on `list_blueprints include_used_by=true`, HAMCP-686).
   The description still says raw YAML (a pinned public descriptor).
 - **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",

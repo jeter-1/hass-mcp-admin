@@ -46,6 +46,7 @@ PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
 THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
+OVERVIEW_CURSORS = CursorCodec(contracts.OVERVIEW.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 # list_helpers also reads YAML helpers (HAMCP-676), get_scene_config YAML
 # scenes (HAMCP-681) and list_config_entries stored options (HAMCP-669), from
@@ -682,26 +683,42 @@ async def get_system_health() -> str:
                       service.get_system_health)
 
 
-async def get_overview() -> str:
+async def get_overview(
+    include_entities: Annotated[bool | None, Field(strict=True)] = None,
+    domains: Annotated[str | None, Field(strict=True, max_length=contracts.MAX_OVERVIEW_DOMAINS * 65 - 1,
+                                         pattern=r"^[a-z0-9_]+(,[a-z0-9_]+)*$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
     """Summarize the Home Assistant system. Read-only.
 
-    system_info has the Core version, location_name, time_zone and
-    language. system_summary has total_entities, total_domains and
-    total_areas. domain_stats lists each
+    system_info has the Core version, location_name, time_zone, language
+    and state (Core's run state, for example running). system_summary has
+    total_entities, total_domains and total_areas. domain_stats lists each
     entity domain's count, unavailable_count and unknown_count (most
     entities first, first 100). area_analysis lists each registry area's
-    area_id and entity count (first 100 by area_id), with
+    area_id, name and entity count (first 100 by area_id), with
     unassigned_entity_count. repairs lists the repair issues that are not
-    ignored (first 50), with repair_count and dismissed_repair_count.
-    updates counts the update entities that are on, with their entity_ids
-    (first 64). No base URL, entity name, state text or attribute is
-    returned; withheld names the fields ha_get_overview returns that this
-    tool does not. A part Home Assistant could not read is null and the
-    result is partial. Changes nothing.
+    ignored (first 50), with learn_more_url and translation_placeholders
+    (at most 16 text entries; an oversized one is omitted and named in
+    invalid_fields, or past 4096 characters in all counted as truncated),
+    repair_count and dismissed_repair_count. updates counts the update entities that are on,
+    with their entity_ids (first 64). include_entities adds entities: each
+    entity's entity_id, friendly_name (null when it has none) and state, in
+    entity_id order; domains (comma separated, e.g. "light,sensor", up to
+    100; requires include_entities) keeps only those domains' entities.
+    The entities page: pass next_cursor back as cursor while has_more is
+    true, with the same domains; a changed entity set refuses the cursor.
+    The overview is repeated above each page. No base URL and no attribute
+    other than friendly_name is returned; withheld names the fields
+    ha_get_overview returns that this tool does not. A part Home Assistant
+    could not read is null and the result is partial. Changes nothing.
     """
 
-    return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL, {},
-                      service.get_overview)
+    return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL,
+                      {"limit": limit, "cursor": cursor,
+                       **_present(include_entities=include_entities, domains=domains)},
+                      lambda request, **kwargs: service.get_overview(request, codec=OVERVIEW_CURSORS, **kwargs))
 
 
 class NativeListTool(Tool):
