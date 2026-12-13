@@ -517,6 +517,14 @@ sha256 prefix e5deee27).
   generation, so an open page cursor is refused `stale_cursor`. The audit log
   records no retirement event or reason. Nothing unsafe is done and no data
   is lost. Josh authorized a 2.17.1 hotfix (D30).
+- **Governed backup refused before dispatch (HAMCP-739, 2.17.1 candidate).**
+  On the installed release, a governed `create_backup_plan` apply was refused
+  at preflight with `dispatch_authority_unavailable` and ended
+  `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
+  was created, and the approval was not consumed. So HAMCP-713 (#708) is not
+  proven live, although the CI lane's backup apply reached
+  `succeeded_verified` (Evidence). The refusal point, and whether other
+  governed writes are refused the same way, are under investigation.
 - **Governed Home Assistant restart (HAMCP-732).** A governed HA restart is
   sent but its verification ends `manual_review_required`; confirm HA came
   back. The architect placed the fix at the front of 2.18.
@@ -625,7 +633,8 @@ Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it
 with notes (D30, 2026-12-13): post-release verify items 0-2, 4 (except 4g
 not testable and 4i partial) and 6-11 PASS, item 3 `handoff_generation` FAIL
 (HAMCP-736), item 5 two FAIL (HAMCP-737 and a 2.18 question), item 12 not
-run; read sweep 62 of 64 PASS, 1 FAIL, 1 SKIPPED. See the acceptance,
+run at acceptance (run later, it failed before dispatch: HAMCP-739, see Known
+limitations); read sweep 62 of 64 PASS, 1 FAIL, 1 SKIPPED. See the acceptance,
 section 4.
 
 Item evidence carried from the item pull requests:

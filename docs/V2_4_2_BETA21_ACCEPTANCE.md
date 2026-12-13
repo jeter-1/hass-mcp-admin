@@ -245,7 +245,8 @@ not re-observe them.
   4h, 4j and 6-11 PASS; item 3 FAIL for `handoff_generation` (its batch
   analysis PASS); 4i PARTIAL; 4g not testable (the house has no Zigbee or
   Z-Wave radio); item 5 two PASS and two FAIL; item 12 (the HAMCP-713 backup
-  live proof) not run, Josh's separate call.
+  live proof) not run at acceptance, Josh's separate call. Run later the
+  same day, it failed before dispatch (known issue below).
   - Item 0: the catalog is 118 tools (115 Engineering and 3 delegated:
     ha_get_app, ha_get_blueprint, ha_get_system_health); ha-mcp 9.2.0
     `admitted_exact`; Core authority 41 compatible and 0 withheld.
@@ -276,6 +277,16 @@ not re-observe them.
   event loop; that code is unchanged since 2.4.2-beta.20, so the slowness is
   not shown to be new in this release. HAMCP-704's page planning was measured
   and is not the cause. Nothing unsafe is done and no data is lost.
+- Known issue (HAMCP-739, 2.17.1 candidate; found after D30, which stands):
+  item 12, the governed test backup (2026-12-13, 12:08-12:14 CST), was
+  refused at apply preflight with `dispatch_authority_unavailable` (check
+  `dispatch_authority`) about 2 s after the apply started. The task ended
+  `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
+  was created, and the approval was not consumed. No Core authority
+  retirement was recorded around the apply. HAMCP-713's outcome, a governed
+  backup apply that succeeds on real Core, is therefore not proven live.
+  Which of the preflight's refusal points fired, and whether other governed
+  writes are refused the same way, is not yet known.
 
 ## Rollback
 
