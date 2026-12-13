@@ -523,8 +523,15 @@ sha256 prefix e5deee27).
   `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
   was created, and the approval was not consumed. So HAMCP-713 (#708) is not
   proven live, although the CI lane's backup apply reached
-  `succeeded_verified` (Evidence). The refusal point, and whether other
-  governed writes are refused the same way, are under investigation.
+  `succeeded_verified` (Evidence). The refusal was recorded as
+  `dispatch_authority_unavailable` on the `dispatch_authority` check that
+  every governed write shares; nothing about it is specific to backups. A
+  later health read showed Core authority retired at 12:13:05 and restored
+  at 12:13:27 CST, with the apply inside that window. Which internal point of
+  that check refused it is not recorded. The cause of the retirement, a
+  projection rebuild while the approval page loaded that made the connection
+  miss its heartbeat (HAMCP-739, planned for 2.17.1), is inferred from the
+  code and the owner's report of a 40+ s page load; it was not measured.
 - **Governed Home Assistant restart (HAMCP-732).** A governed HA restart is
   sent but its verification ends `manual_review_required`; confirm HA came
   back. The architect placed the fix at the front of 2.18.
