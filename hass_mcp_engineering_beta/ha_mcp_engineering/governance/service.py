@@ -1404,6 +1404,24 @@ class ChangeGovernanceService:
         # A projection-only rebuild cannot certify the health aggregate:
         # it may have discovered changed records. Never retag old health data.
 
+    def projection_index_status(self) -> dict[str, Any]:
+        """HAMCP-736: read the projection index state without rebuilding it.
+
+        The failed plan ids are reported only while the index is current; a
+        stale index returns None so callers disclose it instead of scanning.
+        """
+
+        current = (
+            self._observed_plan_index_rebuild_count
+            == self.repository.index_rebuild_count
+        )
+        return {
+            "current": current,
+            "failure_plan_ids": (
+                frozenset(self._projection_failure_index) if current else None
+            ),
+        }
+
     def _ensure_projection_index_current(
         self, *, invalidate_health: bool = True
     ) -> None:

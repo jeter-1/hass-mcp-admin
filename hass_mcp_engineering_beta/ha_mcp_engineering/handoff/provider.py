@@ -21,6 +21,7 @@ from ..dependency.global_sources import (
     partition_summary,
     scoped_partition_findings,
 )
+from ..errors import ErrorCode, GovernanceError
 from ..incident.models import IncidentSourceCoverage
 from ..observability import METRICS
 from ..providers import (
@@ -35,6 +36,8 @@ from .models import HandoffEvidenceBundle, HandoffEvidenceReference, HandoffItem
 MAX_ITEMS = 500
 MAX_EVIDENCE = 500
 MAX_CONCURRENT_HA_REQUESTS = 5
+# HAMCP-736: newest governance plans a handoff lists without requested ids.
+_NEWEST_PLAN_LIMIT = 20
 
 
 class EngineeringHandoffProvider(EngineeringEvidenceProvider):
@@ -387,35 +390,70 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         )
 
     def _governance_plans(self, query):
+        # HAMCP-736: this runs on the event loop, so it never scans the plan
+        # history. Requested ids load directly; otherwise the newest plans
+        # come from the navigation index only while it is current. A stale
+        # index is disclosed, never rebuilt here.
         try:
             service = self.governance.require()
-            requested_ids = set(query["change_plan_ids"])
-            plans, projection_failures = (
-                service._resolved_plans_with_projection_failures()
-            )
+            projection = service.projection_index_status()
+            known_failures = projection["failure_plan_ids"]
+            failures = set()
+            missing = {"requested": 0, "newest": 0}
+            unreadable = {"requested": 0, "newest": 0}
+            limitations = []
+
+            def resolve(plan_id, origin):
+                if known_failures is not None and plan_id in known_failures:
+                    # Counted from the current projection index; no reload.
+                    return None
+                try:
+                    resolved, failed = service._resolved_plan_ids((plan_id,))
+                except GovernanceError as exc:
+                    if exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
+                        missing[origin] += 1
+                        return None
+                    if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:
+                        unreadable[origin] += 1
+                        return None
+                    raise
+                failures.update(plan.plan_id for plan, _code in failed)
+                return resolved[0] if resolved else None
+
+            plans = []
+            requested_ids = list(dict.fromkeys(query["change_plan_ids"]))
             if requested_ids:
-                plans = [plan for plan in plans if plan.plan_id in requested_ids]
+                for plan_id in requested_ids:
+                    plan = resolve(plan_id, "requested")
+                    if plan is not None:
+                        plans.append(plan)
+                # Navigation order: newest first, then plan id.
+                plans.sort(key=lambda plan: plan.plan_id)
+                plans.sort(key=lambda plan: plan.created_at, reverse=True)
             else:
-                plans = plans[:20]
-            coverage = (
-                _projection_partial(
-                    "governance_plans",
-                    "engineering",
-                    "governance_persistence",
-                    len(plans),
-                    len(projection_failures),
+                extra = (
+                    len(known_failures) if known_failures is not None
+                    else _NEWEST_PLAN_LIMIT
                 )
-                if projection_failures
-                else _complete(
-                    "governance_plans",
-                    "engineering",
-                    "governance_persistence",
-                    len(plans),
-                    cached=False,
-                    upstream=False,
+                candidates = service.repository.current_navigation_plan_ids(
+                    limit=_NEWEST_PLAN_LIMIT + extra
                 )
+                if candidates is None:
+                    limitations.append("governance_navigation_not_current")
+                for plan_id in candidates or ():
+                    if len(plans) >= _NEWEST_PLAN_LIMIT:
+                        break
+                    plan = resolve(plan_id, "newest")
+                    if plan is not None:
+                        plans.append(plan)
+            if known_failures is None:
+                limitations.append("governance_projection_not_current")
+                projection_failed = len(failures)
+            else:
+                projection_failed = len(failures | known_failures)
+            return plans, _governance_coverage(
+                len(plans), projection_failed, missing, unreadable, limitations,
             )
-            return plans, coverage
         except Exception:
             return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False)
 
@@ -667,22 +705,51 @@ def _failed(source, provider, capability, *, upstream):
     return IncidentSourceCoverage(source, provider, capability, "failed", True, True, 0, 1, [f"{source.replace('_', ' ').title()} evidence was unavailable."], 0.0, False, "provider_upstream_error", upstream)
 
 
-def _projection_partial(source, provider, capability, examined, failed):
+def _governance_coverage(examined, projection_failed, missing, unreadable, limitations):
+    # HAMCP-736 F1: an unknown or unreadable plan is omitted and counted here,
+    # never failing the section. Counts only; ids stay with the caller's query.
+    warnings = []
+    reasons = list(limitations)
+    if projection_failed:
+        reasons.append("governance_projection_failure")
+        warnings.append("Some governance plans could not be projected safely.")
+    for origin in ("requested", "newest"):
+        if missing[origin]:
+            reasons.append(f"{origin}_plan_not_found")
+            warnings.append(f"{missing[origin]} {origin} governance plan(s) were not found.")
+        if unreadable[origin]:
+            reasons.append(f"{origin}_plan_unreadable")
+            warnings.append(f"{unreadable[origin]} {origin} governance plan(s) could not be read.")
+    if "governance_navigation_not_current" in limitations:
+        warnings.append("The newest governance plans were not listed: the plan index was not current.")
+    if "governance_projection_not_current" in limitations:
+        warnings.append("Governance projection failures were counted only for the plans listed.")
+    if not reasons:
+        return _complete(
+            "governance_plans", "engineering", "governance_persistence", examined,
+            cached=False, upstream=False,
+        )
+    unreadable_count = unreadable["requested"] + unreadable["newest"]
+    failure_category = (
+        "governance_projection_failure" if projection_failed
+        else "item_read_failure" if unreadable_count
+        else None
+    )
     return IncidentSourceCoverage(
-        source,
-        provider,
-        capability,
+        "governance_plans",
+        "engineering",
+        "governance_persistence",
         "partial",
         True,
         True,
         examined,
-        failed,
-        ["Some governance plans could not be projected safely."],
+        projection_failed + unreadable_count,
+        warnings,
         0.0,
         False,
-        "governance_projection_failure",
+        failure_category,
         False,
-        ["governance_projection_failure"],
+        reasons,
     )
 
 
