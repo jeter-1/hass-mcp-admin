@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -463,6 +464,18 @@ class HeadroomTests(Base):
             with self.subTest(budget=budget):
                 await self.refused("sources_unavailable", budget=budget)
                 await self.refused("sources_unavailable", budget=budget, arguments={"include_entities": True})
+
+    async def test_only_the_page_size_error_becomes_the_refusal(self):
+        # Today the lister raises no other GovernanceError once the cursor is
+        # checked; one it might raise later passes through unchanged.
+        other = GovernanceError(ErrorCode.INVALID_CURSOR, details={"reason": "synthetic_other_reason"})
+        with mock.patch.object(service, "_list", side_effect=other):
+            with self.assertRaises(GovernanceError) as error:
+                await self.read_entities()
+        self.assertIs(error.exception, other)
+        size = GovernanceError(ErrorCode.INTERNAL_SERVER_ERROR, details={"reason": "page_exceeds_response_limit"})
+        with mock.patch.object(service, "_list", side_effect=size):
+            await self.refused("sources_unavailable", arguments={"include_entities": True})
 
 
 class SecurityDocTests(unittest.TestCase):
