@@ -964,7 +964,7 @@
    "name": "Blueprints",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Source and inventory readable for automation/script domains; no write path (no governed blueprint file operation); dependency index resolves automation blueprints only.",
+   "completeness_reason": "Source and inventory readable for automation/script domains, and with list_blueprints include_used_by=true the automations or scripts that use each blueprint; no write path (no governed blueprint file operation); dependency index resolves automation blueprints only.",
    "read_paths": [
     {
      "tool": "get_blueprint",
@@ -972,7 +972,7 @@
      "purpose_binding": "bounded_blueprint_source_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native; CORE_INDEPENDENT_STATIC_TOOLS basis mounted_read_only_source (no Core API call)",
      "completeness": "partial",
-     "detail": "YAML of one blueprint from mounted /homeassistant/blueprints or /config/blueprints; realpath-confined, .yaml/.yml only. HAMCP-592 PR-6: data is the file text after sanitize_untrusted_data with the request's known secrets and no string bound (Josh, Q-N: \"QN 1\"); a clean file is byte-identical. Metadata adds path, domain, name, blueprint_metadata, inputs and config, parsed file-only with a private SafeLoader (!input named, other tags None, alias-expanded node and depth bounds) and sanitized (max_string 2,048). The whole file is sanitized, then cut at MAX_CHARS (60,000) characters with a marker appended, and there is no continuation argument, so the read is complete only below that bound; a truncated source is not parsed. used_by is not served (RCG-095).",
+     "detail": "YAML of one blueprint under blueprints/<domain> of the mount root that holds configuration.yaml (/homeassistant or /config). HAMCP-686 (2.17.0): read through config_files.read_blueprint_source, the confined reader of the YAML tools: realpath inside blueprints/<domain>, the resolved file opened with O_NOFOLLOW and checked as a regular file, the deny floor and the secrets names refused before any open, at most 4 MiB (MAX_FILE_BYTES), .yaml/.yml only, UTF-8 only; refusals carry the reader's cause. HAMCP-592 PR-6: data is the file text after sanitize_untrusted_data with the request's known secrets and no string bound (Josh, Q-N: \"QN 1\"); a clean file is byte-identical. Metadata adds path, domain, name, blueprint_metadata, inputs and config, parsed file-only with a private SafeLoader (!input named, other tags None, alias-expanded node and depth bounds) and sanitized (max_string 2,048). The whole file is sanitized, then cut at MAX_CHARS (60,000) characters with a marker appended, and there is no continuation argument, so the read is complete only below that bound; a truncated source is not parsed. The parse reads the sanitized text with each redaction marker held as a per-read token, so a redacted scalar keeps its type and its surrounding text. used_by is not served here; its warning names list_blueprints include_used_by=true.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -993,6 +993,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "def _blueprint_reply("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/config_files.py",
+       "anchor": "def read_blueprint_source("
       }
      ]
     },
@@ -1002,7 +1006,7 @@
      "purpose_binding": "bounded_blueprint_inventory_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native (TRANSITIONAL_DIRECT); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "WebSocket blueprint/list for domain automation or script (inventory metadata, no source). Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "WebSocket blueprint/list for domain automation or script (inventory metadata, no source). HAMCP-686 (2.17.0): include_used_by=true (opt-in) adds used_by to each blueprint: the sorted automation (or script) entity ids in the <domain> bucket of one search/related read per blueprint (item_type <domain>_blueprint, item_id its path; the declared search_related read under the same core.basic_websocket_read lease), at most 100 reads; a read not answered gives used_by null and used_by_unavailable_reason from a closed set (command_failed, permission_failure, timeout, home_assistant_unavailable, invalid_response, invalid_path, not_attempted, read_limit_exceeded). Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1019,6 +1023,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "def dump(data: Any) -> str:"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "async def _blueprint_used_by("
       }
      ]
     },
@@ -1107,21 +1115,6 @@
      "requirement": "No blueprint write path exists or is planned in source; decide if required",
      "register": [],
      "refs": []
-    },
-    {
-     "id": "RCG-095",
-     "missing": "get_blueprint used_by (the automations and scripts that use a blueprint)",
-     "requirement_type": "feature_work",
-     "requirement": "get_blueprint reads the file only, without Home Assistant Core, and names the gap in a warning; serving used_by needs a Core-backed read.",
-     "register": [
-      "HAMCP-601"
-     ],
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "BLUEPRINT_USED_BY_WARNING = ("
-      }
-     ]
     }
    ]
   },
@@ -3959,7 +3952,7 @@
    "name": "Config entries and integrations",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list.",
+   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list. HAMCP-685 and HAMCP-669 (2.17.0): list_config_entries adds a domain/title query and opt-in stored options (D29 reader, credential-like values withheld).",
    "read_paths": [
     {
      "tool": "get_integration_inspection",
@@ -4119,7 +4112,7 @@
      "purpose_binding": "config_entry_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data and unique_id are never returned. HAMCP-685 (2.17.0, config-entry-list-v2): query (1 to 200 characters, no control characters) keeps the entries whose domain or title contains it, case-insensitive after trimming, as ha-mcp 9.2.0 ha_get_integration query with exact_match (ruling 8b: domain and title only; a blank query filters nothing). HAMCP-669 (2.17.0): include_options (opt-in, ruling 8a; ha-mcp turns options on whenever a domain is named, this tool does not) adds each entry's stored options through the D29 stored-options reader (native_reads/options_reader.read_entry_options, on the read-only mount; the stored_options source), credential-like values withheld, with options, options_redacted, options_truncated and options_status (read, omitted, not_stored or not_read); an unread file names options_unavailable. No Core command is added. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels, subentries or stored options are unreadable (log_level, subentries or options null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4193,7 +4186,7 @@
    "name": "Entity states, search, overview and templates",
    "group": "Integrations, states and services",
    "completeness": "complete",
-   "completeness_reason": "Current state of any entity is exactly readable (get_entity; the delegated ha_get_state is retired (HAMCP-730); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld). The delegated ha_eval_template is retired (HAMCP-730; render_template, its condition test included, passed on CI Core 2026.12.2).",
+   "completeness_reason": "Current state of any entity is exactly readable (get_entity; the delegated ha_get_state is retired (HAMCP-730); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version; HAMCP-684 adds Core's state, area names, a repair's learn_more_url and translation_placeholders and opt-in entity rows), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8). HAMCP-645: list_persons reads the person records natively (linked user id and picture path withheld). The delegated ha_eval_template is retired (HAMCP-730; render_template, its condition test included, passed on CI Core 2026.12.2).",
    "read_paths": [
     {
      "tool": "get_entity",
@@ -4289,7 +4282,7 @@
      "purpose_binding": "overview_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read + core.non_device_registry_read + core.direct_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 6: Engineering-native overview under the request's Core lease from GET /api/states, get_config (version, location_name, time_zone and language), the area, entity and device registries and repairs/list_issues (native_reads.contracts.OVERVIEW). Decision C8, the cautious option: Core version, entity, domain and area totals, per-domain counts with unavailable and unknown counts (first 100 domains by count), entity counts by effective registry area (first 100 areas) and the unassigned count, the repairs that are not ignored (first 50, twin field order, Core's learn_more_url and translation_placeholders withheld) with the ignored count, and the update entity ids whose state is on (first 64). HAMCP-599 (Josh, D19 \"599 a\") adds system_info.location_name, time_zone and language, sanitized, a wrong-kind or absent value named core_config.field in invalid_fields. No attribute, entity name, coordinate, base URL, unit, component list or entity sample is returned. Only the states are required: an unreadable config, registry or repair list leaves its part null with a partial reason; a later read error refuses as authority_unavailable. Drifted fields are named in invalid_fields. Counts cover every entity in the states; the twin's visibility filter is not applied. No write is reachable. The delegated ha_get_overview stays until 2.15 (decision B8).",
+     "detail": "HAMCP-591 PR 6: Engineering-native overview under the request's Core lease from GET /api/states, get_config (version, location_name, time_zone, language and state), the area, entity and device registries and repairs/list_issues (native_reads.contracts.OVERVIEW). Decision C8, the cautious option: Core version, entity, domain and area totals, per-domain counts with unavailable and unknown counts (first 100 domains by count), entity counts by effective registry area with the area name (first 100 areas) and the unassigned count, the repairs that are not ignored (first 50, twin field order with Core's learn_more_url and translation_placeholders) with the ignored count, and the update entity ids whose state is on (first 64). HAMCP-599 (Josh, D19 \"599 a\") adds system_info.location_name, time_zone and language, sanitized, a wrong-kind or absent value named core_config.field in invalid_fields. HAMCP-684 (2.17.0) adds system_info.state, each area's name (sanitized; unreadable is null, named area_registry.name), a repair's learn_more_url and its translation_placeholders (at most 16 text entries within 512 characters, else omitted and named; past 4,096 characters in all, omitted and counted as truncated text); include_entities=true (opt-in) adds one page of entity rows (entity_id, friendly_name, state) in entity_id order, of the comma-separated domains given (at most 100; domains or a cursor without include_entities is refused before any read) else all, with the overview repeated above each page; a cursor is bound to the domains and the entity set. The registry entity name stays withheld. No other attribute, coordinate, base URL, unit or component list is returned. Only the states are required: an unreadable config, registry or repair list leaves its part null with a partial reason; a later read error refuses as authority_unavailable. Drifted fields are named in invalid_fields. Counts cover every entity in the states; the twin's visibility filter is not applied. No write is reachable. The delegated ha_get_overview stays until 2.15 (decision B8).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7196,7 +7189,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "3e092b9d18d6905a26bcc4cc984337d0144be5cce8539803c24ed2dc00cf5629",
+   "fingerprint": "2ad584b1ca42a5c06a8f7a74e6bce55b44d691e19d2dc96a23f0efdd811bf8f9",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7387,7 +7380,7 @@
     "native:list_capabilities": "cc6257881ccd303d",
     "native:list_categories": "8331dab7c57a8a4d",
     "native:list_change_plans": "9aeb83607b2444d3",
-    "native:list_config_entries": "bc8970a95f695794",
+    "native:list_config_entries": "22e1320556bd860f",
     "native:list_config_flows": "de6542186052bfa6",
     "native:list_dashboard_resources": "4d4f19b29361f3db",
     "native:list_dashboards": "289c04912eb31609",
@@ -7476,7 +7469,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "7b4a5680dc5a0a3e80ddb618075e29328282ccaab00eeb585e1ccd7a5ed16573",
+   "fingerprint": "ce165362fefd5cb0b8eb8c8ad46b154c10dc26ed959a86c60d9937569815992d",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7589,7 +7582,7 @@
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_assistant_exposure": "8c8c4a3626ee6f4f",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
-    "provider_matrix:list_config_entries": "25b1881a7d6c1198",
+    "provider_matrix:list_config_entries": "5abcd17958fd0877",
     "provider_matrix:list_config_flows": "d310f5dd8a70b58f",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "7b99c8276b65fdff",

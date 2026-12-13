@@ -40,6 +40,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as twin_keys  #
 from ha_mcp_engineering.search import configs, engine  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
+from ha_mcp_engineering.tools.native_reads import OVERVIEW_CURSORS  # noqa: E402
 from ha_mcp_engineering.helper_settings import contracts as helper_contracts  # noqa: E402
 from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
 from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
@@ -76,7 +77,12 @@ NEEDLES = {
     "placeholder": "Synthetic-Placeholder-Needle",
     "error": "Synthetic-Error-Needle",
 }
-RETURNED_NEEDLES = ("location_name", "time_zone", "language")
+# HAMCP-684: Core's state, the area name and a repair's learn_more_url and
+# translation_placeholders are returned too.
+RETURNED_NEEDLES = ("location_name", "time_zone", "language", "core_state", "area_name", "learn_more_url",
+                    "placeholder")
+# The ``get_config`` keys ``system_info`` returns beside the version.
+CONFIG_KEYS = ("location_name", "time_zone", "language", "state")
 LATITUDE = 12.3456789
 
 
@@ -154,7 +160,8 @@ ISSUE_C = issue("homeassistant", "synthetic_issue_c", severity=None, is_fixable=
                 breaks_in_ha_version="2027.1.0", issue_domain="synthetic_other", translation_key=None)
 EXPECTED = {
     "system_info": {"version": "2026.11.3", "location_name": NEEDLES["location_name"],
-                    "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"]},
+                    "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"],
+                    "state": NEEDLES["core_state"]},
     "system_summary": {"total_entities": 8, "total_domains": 4, "total_areas": 3},
     "domain_stats": [
         {"domain": "update", "count": 3, "unavailable_count": 0, "unknown_count": 0},
@@ -163,8 +170,9 @@ EXPECTED = {
         {"domain": "switch", "count": 1, "unavailable_count": 0, "unknown_count": 0},
     ],
     "domains_truncated": False,
-    "area_analysis": [{"area_id": "synthetic_empty", "count": 0}, {"area_id": "synthetic_kitchen", "count": 3},
-                      {"area_id": "synthetic_office", "count": 2}],
+    "area_analysis": [{"area_id": "synthetic_empty", "name": NEEDLES["area_name"], "count": 0},
+                      {"area_id": "synthetic_kitchen", "name": NEEDLES["area_name"], "count": 3},
+                      {"area_id": "synthetic_office", "name": NEEDLES["area_name"], "count": 2}],
     "areas_truncated": False,
     "unassigned_entity_count": 3,
     "repair_count": 2,
@@ -192,10 +200,13 @@ class OverviewBase(Base):
             ISSUES: {"issues": [ISSUE_A, ISSUE_IGNORED, ISSUE_C]},
         })
 
-    async def read(self, budget=BUDGET, factory=None, known_secrets=(SECRET, ID_SECRET)):
-        request = contracts.validate_list_arguments({}, OVERVIEW)
+    async def read(self, budget=BUDGET, factory=None, known_secrets=(SECRET, ID_SECRET), arguments=None):
+        request = contracts.validate_list_arguments(arguments or {}, OVERVIEW)
         return await service.get_overview(request, session_factory=factory or self.factory,
-                                          known_secrets=known_secrets, budget=budget)
+                                          known_secrets=known_secrets, codec=OVERVIEW_CURSORS, budget=budget)
+
+    async def read_entities(self, **kwargs):
+        return await self.read(arguments={"include_entities": True}, **kwargs)
 
     async def refused(self, reason, **kwargs):
         with self.assertRaises(GovernanceError) as error:
@@ -229,12 +240,13 @@ class ReplyTests(OverviewBase):
         reply = await self.read()
         self.assertEqual(reply["system_info"], {"version": "2026.11.3", "location_name": NEEDLES["location_name"],
                                                 "time_zone": NEEDLES["time_zone"],
-                                                "language": NEEDLES["language"]})
+                                                "language": NEEDLES["language"], "state": NEEDLES["core_state"]})
         self.assertPartial(reply, set())
         self.assertEqual(reply["invalid_fields"], [])
         self.assertNotIn("system_info.location_name", reply["withheld"])
         self.assertNotIn("system_info.time_zone", reply["withheld"])
         self.assertNotIn("system_info.language", reply["withheld"])
+        self.assertNotIn("system_info.state", reply["withheld"])
 
     async def test_no_other_personal_or_free_text_value_is_returned(self):
         rendered = json.dumps(await self.read())
@@ -243,8 +255,8 @@ class ReplyTests(OverviewBase):
                 continue
             with self.subTest(needle=label):
                 self.assertNotIn(needle, rendered)
-        for key in ("latitude", "longitude", "internal_url", "external_url", "learn_more_url",
-                    "translation_placeholders", "components", "friendly_name", "states_summary",
+        for key in ("latitude", "longitude", "internal_url", "external_url",
+                    "components", "friendly_name", "states_summary",
                     "base_url", "config_dir", "country", "currency", "elevation", "unit_system"):
             with self.subTest(key=key):
                 self.assertNotIn(f'"{key}"', rendered)
@@ -385,7 +397,7 @@ class ReplyTests(OverviewBase):
                          ({**EXPECTED["system_info"], "version": None}, ["core_config.version"]))
 
     async def test_location_time_zone_and_language_drift_is_named(self):
-        for key in RETURNED_NEEDLES:
+        for key in CONFIG_KEYS:
             for value in (123, None, ["synthetic"], {"synthetic": 1}, True):
                 with self.subTest(key=key, value=value):
                     self.values[CONFIG] = {**config(), key: value}
@@ -401,12 +413,14 @@ class ReplyTests(OverviewBase):
                 self.assertEqual(reply["invalid_fields"], [f"core_config.{key}"])
 
     async def test_every_system_info_field_can_drift_together(self):
-        self.values[CONFIG] = {**config(), "version": 1, "location_name": 2, "time_zone": 3, "language": 4}
+        self.values[CONFIG] = {**config(), "version": 1, "location_name": 2, "time_zone": 3, "language": 4,
+                               "state": 5}
         reply = await self.read()
         self.assertEqual(reply["system_info"], {"version": None, "location_name": None, "time_zone": None,
-                                                "language": None})
+                                                "language": None, "state": None})
         self.assertEqual(reply["invalid_fields"], ["core_config.language", "core_config.location_name",
-                                                   "core_config.time_zone", "core_config.version"])
+                                                   "core_config.state", "core_config.time_zone",
+                                                   "core_config.version"])
 
     async def test_state_drift_is_counted_and_named(self):
         rows = overview_states()
@@ -436,9 +450,10 @@ class ReplyTests(OverviewBase):
         self.assertPartial(reply, {"field_drift"})
         self.assertEqual(reply["invalid_fields"], ["device_registry.parent_device_id", "entity_registry.area_id",
                                                    "entity_registry.device_id"])
-        self.assertEqual(reply["area_analysis"], [{"area_id": "synthetic_empty", "count": 0},
-                                                  {"area_id": "synthetic_kitchen", "count": 0},
-                                                  {"area_id": "synthetic_office", "count": 2}])
+        name = NEEDLES["area_name"]
+        self.assertEqual(reply["area_analysis"], [{"area_id": "synthetic_empty", "name": name, "count": 0},
+                                                  {"area_id": "synthetic_kitchen", "name": name, "count": 0},
+                                                  {"area_id": "synthetic_office", "name": name, "count": 2}])
         self.assertEqual(reply["unassigned_entity_count"], 6)
 
     async def test_an_area_outside_the_registry_is_unassigned(self):
@@ -447,7 +462,8 @@ class ReplyTests(OverviewBase):
         self.values[ENTITIES] = registry
         reply = await self.read()
         self.assertPartial(reply, set())
-        self.assertEqual(reply["area_analysis"][2], {"area_id": "synthetic_office", "count": 1})
+        self.assertEqual(reply["area_analysis"][2], {"area_id": "synthetic_office", "name": NEEDLES["area_name"],
+                                                     "count": 1})
         self.assertEqual(reply["unassigned_entity_count"], 4)
 
     async def test_a_grandchild_device_takes_no_area(self):
@@ -457,7 +473,8 @@ class ReplyTests(OverviewBase):
         registry[2]["device_id"] = "synthetic_device_grandchild"
         self.values[ENTITIES] = registry
         reply = await self.read()
-        self.assertEqual(reply["area_analysis"][1], {"area_id": "synthetic_kitchen", "count": 2})
+        self.assertEqual(reply["area_analysis"][1], {"area_id": "synthetic_kitchen", "name": NEEDLES["area_name"],
+                                                     "count": 2})
 
     async def test_a_known_secret_is_redacted(self):
         self.values[ISSUES] = {"issues": [issue("synthetic_integration", "synthetic_issue_a",
@@ -540,26 +557,39 @@ class CapTests(OverviewBase):
         rows += [state(f"update.synthetic_long_update_entity_object_id_{index:03d}", "on") for index in range(65)]
         self.values["/states"] = rows
         self.values[ENTITIES] = []
-        self.values[AREAS] = [area(f"synthetic_long_area_identifier_{index:03d}") for index in range(101)]
+        self.values[AREAS] = [{**area(f"synthetic_long_area_identifier_{index:03d}"),
+                               "name": f"Synthetic Long Area Display Name {index:03d}"} for index in range(101)]
         self.values[ISSUES] = {"issues": [
             issue("synthetic_integration_domain", f"synthetic_long_repair_issue_identifier_{index:03d}",
                   translation_key="synthetic_long_translation_key_for_a_repair", breaks_in_ha_version="2027.12.0",
-                  dismissed_version=None, issue_domain="synthetic_integration_domain", is_fixable=True)
+                  dismissed_version=None, issue_domain="synthetic_integration_domain", is_fixable=True,
+                  learn_more_url="https://synthetic.invalid/integrations/synthetic_integration_domain/"
+                                 "#synthetic-long-repair-anchor",
+                  translation_placeholders={"name": "Synthetic Integration Display Name"})
             for index in range(51)]}
         reply = await self.read()
         self.assertEqual(set(reply["partial_reasons"]), {"domains_truncated", "areas_truncated",
                                                          "repairs_truncated", "updates_truncated"})
+        page = await self.read_entities()
+        # HAMCP-684: the overview is repeated above each entity page, and a
+        # page at every cap still holds rows (54 measured, 23 with a
+        # placeholder on each repair).
+        self.assertGreaterEqual(len(page["entities"]), 20)
+        self.assertTrue(page["has_more"])
         size = len(service._compact(reply))
         self.assertLess(size, BUDGET)
-        # About a third of the budget stays free for longer ids (38,671 of
-        # 55,904 measured).
-        self.assertLess(size, BUDGET * 0.75, size)
+        # HAMCP-684 added area names, learn_more_url and a placeholder on
+        # each repair (38,671 of 55,904 measured before, 52,778 after). The
+        # placeholders' shared total bounds the rest (test_hamcp684_overview).
+        self.assertLess(size, BUDGET * 0.95, size)
 
 
 class ParityTests(unittest.TestCase):
     """Every key the twin admits maps to a native place (design 14.4)."""
 
     # twin key -> ("field", native reply key or row field) | ("withheld", name) | ("envelope", key)
+    # | ("entities", the include_entities reply key or entity row field), or
+    # a list of these for a key the twin uses in two places (HAMCP-684).
     PLACES = {
         "ai_insights": ("withheld", "ai_insights"),
         "area_analysis": ("field", "area_analysis"),
@@ -574,11 +604,11 @@ class ParityTests(unittest.TestCase):
         "domain": ("field", "repairs.domain"),
         "domain_stats": ("field", "domain_stats"),
         "domains": ("withheld", "area_analysis.domains"),
-        "entities": ("withheld", "domain_stats.entities"),
+        "entities": ("entities", "entities"),
         "entities_returned": ("withheld", "pagination"),
-        "entity_id": ("withheld", "domain_stats.entities"),
+        "entity_id": ("entities", "entities.entity_id"),
         "filtered_domains": ("withheld", "system_summary.filtered_domains"),
-        "friendly_name": ("withheld", "domain_stats.entities"),
+        "friendly_name": ("entities", "entities.friendly_name"),
         "ha_mcp_update": ("withheld", "ha_mcp_update"),
         "has_more": ("withheld", "pagination"),
         "ignored": ("field", "repairs.ignored"),
@@ -594,7 +624,7 @@ class ParityTests(unittest.TestCase):
         "location_name": ("field", "system_info.location_name"),
         "monitoring_sensors": ("withheld", "ai_insights"),
         "most_common_domains": ("withheld", "ai_insights"),
-        "name": ("withheld", "area_analysis.name"),
+        "name": [("field", "area_analysis.name"), ("withheld", "domain_stats.entities.name")],
         "next_offset": ("withheld", "pagination"),
         "offset": ("withheld", "pagination"),
         "pagination": ("withheld", "pagination"),
@@ -602,7 +632,7 @@ class ParityTests(unittest.TestCase):
         "repair_count": ("field", "repair_count"),
         "repairs": ("field", "repairs"),
         "severity": ("field", "repairs.severity"),
-        "state": ("withheld", "system_info.state"),
+        "state": [("field", "system_info.state"), ("entities", "entities.state")],
         "states_summary": ("withheld", "domain_stats.states_summary"),
         "success": ("envelope", "success"),
         "system_info": ("field", "system_info"),
@@ -614,7 +644,8 @@ class ParityTests(unittest.TestCase):
         "total_entity_results": ("withheld", "pagination"),
         "total_services": ("withheld", "system_summary.total_services"),
         "translation_key": ("field", "repairs.translation_key"),
-        "truncated": ("withheld", "domain_stats.truncated"),
+        # A domain's entity list is never cut; the pages say whether more follow.
+        "truncated": ("entities", "has_more"),
         "version": ("field", "system_info.version"),
         "warnings": ("envelope", "warnings"),
     }
@@ -622,16 +653,23 @@ class ParityTests(unittest.TestCase):
     def test_every_admitted_key_has_a_place(self):
         self.assertEqual(set(self.PLACES), twin_keys.ROWS["ha_get_overview"].admitted)
 
+    @classmethod
+    def places(cls):
+        for key, places in cls.PLACES.items():
+            for kind, place in places if isinstance(places, list) else [places]:
+                yield key, kind, place
+
     def test_each_place_exists(self):
-        reply = OverviewBaseRunner.reply()
+        replies = {"field": OverviewBaseRunner.reply(), "entities": OverviewBaseRunner.entities_reply()}
         envelope = OverviewBaseRunner.envelope()
-        for key, (kind, place) in self.PLACES.items():
-            with self.subTest(key=key):
+        for key, kind, place in self.places():
+            with self.subTest(key=key, place=place):
                 if kind == "withheld":
                     self.assertIn(place, contracts.OVERVIEW_WITHHELD)
                 elif kind == "envelope":
                     self.assertIn(place, envelope)
                 else:
+                    reply = replies[kind]
                     head, _, tail = place.partition(".")
                     self.assertIn(head, reply)
                     if tail:
@@ -640,11 +678,10 @@ class ParityTests(unittest.TestCase):
                         self.assertIn(tail, row)
 
     def test_every_withheld_name_is_used(self):
-        used = {place for kind, place in self.PLACES.values() if kind == "withheld"}
-        # Core sends these two repair fields; the twin does not admit them either.
-        self.assertEqual(set(contracts.OVERVIEW_WITHHELD) - used,
-                         {"repairs.learn_more_url", "repairs.translation_placeholders"})
-        self.assertLessEqual(used, set(contracts.OVERVIEW_WITHHELD))
+        used = {place for _key, kind, place in self.places() if kind == "withheld"}
+        # HAMCP-684 returns translation_placeholders, the one name that was
+        # not the twin's.
+        self.assertEqual(used, set(contracts.OVERVIEW_WITHHELD))
 
 
 class OverviewBaseRunner(OverviewBase):
@@ -667,6 +704,10 @@ class OverviewBaseRunner(OverviewBase):
     @classmethod
     def reply(cls):
         return cls._run("read")
+
+    @classmethod
+    def entities_reply(cls):
+        return cls._run("read_entities")
 
     @classmethod
     def envelope(cls):
@@ -726,18 +767,19 @@ class AuthorityTests(OverviewBase):
 
 
 class ArgumentTests(unittest.TestCase):
-    def test_no_argument_is_accepted(self):
+    def test_only_the_entity_page_arguments_are_accepted(self):
+        # HAMCP-684: include_entities, domains, limit and cursor; nothing else.
         self.assertEqual(contracts.validate_list_arguments({}, OVERVIEW).filters, ())
-        for arguments in ({"limit": 5}, {"cursor": ""}, {"detail_level": "full"}, {"domains": ["light"]},
-                          {"include_notifications": True}, None, []):
+        for arguments in ({"detail_level": "full"}, {"domains": ["light"]}, {"include_entities": "true"},
+                          {"domains": "Light"}, {"include_notifications": True}, None, []):
             with self.subTest(arguments=arguments), self.assertRaises(GovernanceError) as error:
                 contracts.validate_list_arguments(arguments, OVERVIEW)
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        self.assertEqual((OVERVIEW.reads, OVERVIEW.filters, OVERVIEW.paged),
+        self.assertEqual((OVERVIEW.reads, [rule.name for rule in OVERVIEW.filters], OVERVIEW.paged),
                          (("states", "core_config", "area_registry", "entity_registry", "device_registry",
-                           "repair_issues"), (), False))
+                           "repair_issues"), ["include_entities", "domains"], True))
         self.assertEqual(set(OVERVIEW.requirements), {core.BASIC_REST, core.BASIC_WEBSOCKET,
                                                       core.NON_DEVICE_REGISTRY, core.DEVICE_REGISTRY})
         self.assertEqual(OVERVIEW.partial_reasons, {
@@ -789,7 +831,11 @@ class ToolTests(OverviewBase):
 
     async def test_invalid_arguments_are_not_reflected_and_dispatch_nothing(self):
         needle = "Synthetic-Argument-Needle"
-        for arguments in ({needle: 1}, {"limit": 1}, {"detail_level": needle}):
+        # HAMCP-684: limit and cursor are the entity page's; a cursor or
+        # domains without include_entities still dispatches nothing.
+        for arguments in ({needle: 1}, {"detail_level": needle}, {"include_entities": needle},
+                          {"include_entities": "true"}, {"domains": needle}, {"domains": "light"},
+                          {"include_entities": False, "domains": "light"}, {"cursor": needle}):
             with self.subTest(arguments=list(arguments)):
                 rendered = await tool_module.registered_overview_tool().run(arguments)
                 response = json.loads(rendered)
@@ -821,7 +867,12 @@ class RegistrationTests(unittest.TestCase):
     def test_schema_and_annotations(self):
         tool = tool_module.registered_overview_tool()
         self.assertEqual(tool.name, OVERVIEW.name)
-        self.assertEqual(tool.parameters["properties"], {})
+        # HAMCP-684: the opt-in entity page arguments, none required.
+        properties = tool.parameters["properties"]
+        self.assertEqual(list(properties), ["include_entities", "domains", "limit", "cursor"])
+        self.assertEqual(properties["include_entities"]["anyOf"], [{"type": "boolean"}, {"type": "null"}])
+        self.assertEqual(properties["domains"]["anyOf"][0]["pattern"], "^[a-z0-9_]+(,[a-z0-9_]+)*$")
+        self.assertEqual((properties["limit"]["minimum"], properties["limit"]["maximum"]), (1, contracts.MAX_LIMIT))
         self.assertNotIn("required", tool.parameters)
         self.assertFalse(tool.parameters["additionalProperties"])
         annotations = tool.annotations
@@ -830,8 +881,9 @@ class RegistrationTests(unittest.TestCase):
         description = " ".join(tool.description.split())
         self.assertIn("Read-only", description)
         self.assertIn("Changes nothing", description)
-        self.assertIn("location_name, time_zone and language", description)
-        self.assertIn("No base URL, entity name, state text or attribute", description)
+        self.assertIn("location_name, time_zone, language and state", description)
+        self.assertIn("No base URL and no attribute other than friendly_name", description)
+        self.assertIn("requires include_entities", description)
         self.assertNotIn("No location, time zone, language, URL", description)
 
     def test_registered_routed_and_cataloged(self):
@@ -872,9 +924,11 @@ class RegistrationTests(unittest.TestCase):
         for phrase in ("no location", "update entity ids only"):
             self.assertNotIn(phrase, scope)
 
-    def test_no_cursor_audit_entry(self):
-        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
-        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_MAX_CHARS)
+    def test_the_entity_page_cursor_is_audited_and_capped(self):
+        # HAMCP-684: the entity page's cursor is audited by presence and capped
+        # like every list cursor.
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_ARGUMENTS[OVERVIEW.name], ("cursor",))
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_MAX_CHARS[OVERVIEW.name], 2048)
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         allowed = routing.routing_for_tool(OVERVIEW.name)
@@ -909,12 +963,16 @@ class CoreRowTests(unittest.TestCase):
             self.assertEqual((read.transport, read.command, read.requirement, read.attested, read.shape), row)
             self.assertNotIn(name, core.WHOLE_ROWS)
         self.assertEqual(dict(core.ROW_FIELDS["core_config"]), {
-            "version": core.STR, "location_name": core.STR, "time_zone": core.STR, "language": core.STR})
+            "version": core.STR, "location_name": core.STR, "time_zone": core.STR, "language": core.STR,
+            "state": core.STR})
         self.assertEqual(dict(core.ROW_FIELDS["repair_issues"]), {
             "issue_id": core.STR, "domain": core.STR, "severity": core.OPTIONAL_STR,
             "translation_key": core.OPTIONAL_STR, "ignored": core.BOOL, "dismissed_version": core.OPTIONAL_STR,
             "is_fixable": core.OPTIONAL_BOOL, "breaks_in_ha_version": core.OPTIONAL_STR, "created": core.STR,
-            "issue_domain": core.OPTIONAL_STR})
+            "issue_domain": core.OPTIONAL_STR, "learn_more_url": core.OPTIONAL_STR,
+            "translation_placeholders": core.OPTIONAL_MAPPING})
+        self.assertEqual(core.OPTIONAL_FIELDS["repair_issues"],
+                         frozenset({"learn_more_url", "translation_placeholders"}))
         self.assertEqual([name for name, row in core.READS.items() if row.shape == "issues"], ["repair_issues"])
 
     def test_native_search_and_helper_settings_never_declare_the_rows(self):
@@ -935,19 +993,19 @@ class CoreRowTests(unittest.TestCase):
                 with self.subTest(path=path.name, name=name):
                     self.assertNotIn(name, path.read_text(encoding="utf-8"))
 
-    def test_the_config_is_reduced_to_the_version_location_time_zone_and_language(self):
+    def test_the_config_is_reduced_to_the_version_location_time_zone_language_and_state(self):
         result = core_reads.project_info("core_config", config())
         self.assertEqual((result.status, dict(result.value)), (core.COMPLETE, {
             "version": "2026.11.3", "location_name": NEEDLES["location_name"],
-            "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"]}))
+            "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"], "state": NEEDLES["core_state"]}))
 
     def test_the_repair_projection(self):
         result = core_reads.project_repair_issues({"issues": [ISSUE_A, ISSUE_IGNORED]})
         self.assertEqual(result.status, core.COMPLETE)
         self.assertEqual([dict(row) for row in result.value], [projected(ISSUE_A), projected(ISSUE_IGNORED)])
         for row in result.value:
-            self.assertNotIn("learn_more_url", row)
-            self.assertNotIn("translation_placeholders", row)
+            self.assertEqual(row["learn_more_url"], NEEDLES["learn_more_url"])
+            self.assertEqual(row["translation_placeholders"], {"name": NEEDLES["placeholder"]})
             with self.assertRaises(TypeError):
                 row["issue_id"] = "synthetic"
 
