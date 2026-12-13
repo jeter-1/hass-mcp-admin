@@ -107,7 +107,7 @@ ha-mcp 9.4.0 and the `ha_mcp_tools` component stay held.
 | HAMCP-697 | Real-Core tool lane, first slice | landed (#717) |
 | HAMCP-730 | Retire 14 delegated reads (plan unit B12) | landed (#722) |
 | HAMCP-711 | Config-entry diagnostics read (plan unit B11) | not landed; moved to 2.18 (D26) |
-| HAMCP-699 | These release notes and the acceptance | landed (#724) |
+| HAMCP-699 | These release notes and the acceptance | landed (#723) |
 
 Not in this build (planned for 2.18 unless stated):
 - add-on inventory and management, radio health, and the ha-mcp uninstall
@@ -482,7 +482,8 @@ Carried from the 2.16.0 record (`release-2160-named-oks`):
   notes the check passed on 2026-12-11.
 - D85, "Both in 2.17. No need to run ci and evidence again for a doc change
   and this is a \"beta\"": the `ha_config_get_script` retirement (#722) and
-  the 2.16 doc corrections (release pull request #724).
+  the 2.16 doc corrections (#723, merged to `main` by release pull request
+  #724).
 - D89, "Let's wrap it up. And agreed": 2.17 is nothing lost; 2.18 is add-ons,
   radio health and the ha-mcp uninstall.
 
@@ -530,9 +531,11 @@ sha256 prefix e5deee27).
 - **Retired `ha_get_integration` still in the provider matrix (R724-01,
   HAMCP-735).** The integration review of the release head found that
   `CAPABILITY_PROVIDER_MATRIX` in `capabilities.py` still has a row for
-  `ha_get_integration`, retired by HAMCP-730 (#722). Unfiltered
-  `list_capabilities` publishes that row with `selected_provider`
-  `upstream_platform_reads` and the old delegated semantics. The tool is not
+  `ha_get_integration`, retired by HAMCP-730 (#722). The no-argument
+  `list_capabilities` summary omits the provider matrix, but
+  `list_capabilities detail_section=provider_matrix` with no other filter
+  returns that row with `selected_provider` `upstream_platform_reads` and the
+  old delegated semantics. The tool is not
   in the catalog and the gateway does not register it, so it cannot be
   called; the row is wrong reporting only, and it disagrees with the
   read-coverage matrix, which says the delegated tool is retired. The

@@ -21,12 +21,13 @@ is a protected-file edit. The owner named it: decision D17 (Josh,
 2026-12-12, "J12 yes"), recorded in the owner decision record kept outside
 this repository. "2.17.0" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.20 (#691),
-and CI validates every pull request against `origin/main` with a
-materialized, unstaged release whatever its base
-(`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`). So
-2.4.2-beta.21 is materialized once on `release/2.17.0`, created from `main`
-at 1732732e, and item pull requests carry no version change of their own.
+**Why the version was materialized up front.** When `release/2.17.0` was
+cut from `main` at 1732732e, `main` carried 2.4.2-beta.20 (#691). CI
+validates every pull request against `origin/main` with a materialized,
+unstaged release whatever its base (`scripts/validate_addon_metadata.py`,
+`.github/workflows/ci.yml`). So 2.4.2-beta.21 was materialized once on
+`release/2.17.0`, and item pull requests carried no version change of their
+own.
 
 The release is materialized in all three version authorities, with no staged
 declaration left. It is published (section 3) and installed (section 4).
@@ -63,7 +64,7 @@ work the release notes list under "Not in this build", including B11 (D26).
 | HAMCP-697 | Real-Core tool lane, first slice | landed (#717) |
 | HAMCP-730 | Retire 14 delegated reads (plan unit B12) | landed (#722) |
 | HAMCP-711 | Config-entry diagnostics read (plan unit B11) | not landed; moved to 2.18 (D26) |
-| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | landed (#724) |
+| HAMCP-699 | Release notes, this acceptance and the 2.16 doc corrections | landed (#723) |
 
 ## 1. Source and offline acceptance
 
