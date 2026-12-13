@@ -31,9 +31,23 @@ joined to ``config/entity_registry/list`` as ha-mcp 9.2.0 does
 (``tools/config_helpers/registry.py`` ``_enrich_helpers_with_current_registry``):
 a registry row matches when its ``platform`` is the helper type and its
 ``unique_id`` is the stored id. Only the id, the names and the entity id are
-returned; every stored setting is withheld. ``person`` is not a type: the
-delegated ``ha_config_list_helpers`` stays routed for it and for flow
-helpers (named-OKs record).
+returned; every stored setting is withheld.
+
+HAMCP-676 (release 2.17.0, row B1; goal D2: nothing lost) adds the helpers
+ha-mcp's ``ha_config_list_helpers`` lists beside the storage collections, and
+the YAML ones it does not: ``person`` (``person/list``, storage and YAML
+people), each config-flow helper domain (``config_entries/get`` with
+``type_filter: ["helper"]``, joined to the registry by ``config_entry_id``,
+options opt-in through the D29 stored-options reader) and ``all``. YAML
+helpers of the storage types come from ``configuration.yaml`` (includes
+followed, packages merged) on the add-on's existing read-only mount
+(``search.config_files.read_native_yaml_path``, the reviewed native YAML
+reader, one domain after another within ``YAML_PHASE_SECONDS``, a read
+still running when it ends abandoned): only their
+ids and names, never a setting. Home Assistant loads a YAML collection
+before the storage one and keeps both items when they share an id (Core
+2026.12.0 ``helpers/collection.py``), so both rows are listed, each with
+its ``source``, and neither is joined to an entity (never a guess).
 
 ``list_dashboard_resources`` lists ``lovelace/resources`` with the resource
 mode from ``lovelace/info`` (Core 2026.11.3 ``components/lovelace``
@@ -42,13 +56,20 @@ resource has none and is named by its 1-based position. A URL's query,
 fragment and user information are withheld (sheet B2: "query string
 stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
 entity's registry entry and returns each known assistant's stored
-``should_expose`` (sheet B3: "per-entity reads only now"); it is one
-reply, not a paged list. ``list_assistant_exposure`` (HAMCP-600, sheet F1)
-pages ``config/entity_registry/list`` and, for the page's entities only,
-reads each one's stored exposure with the same ``get_entries`` read; it
-never sends ``homeassistant/expose_entity/list`` and so does not see an
-exposure kept outside the registry (legacy YAML-only exposure), which every
-reply discloses in ``coverage``.
+``should_expose``; it is one reply, not a paged list.
+``list_assistant_exposure`` (HAMCP-600, sheet F1) pages
+``config/entity_registry/list`` and, for the page's entities only, reads
+each one's stored exposure with the same ``get_entries`` read (one request
+per 50 entities, HAMCP-634). HAMCP-683 (release 2.17.0, D5) supersedes the
+2.14 sheet B3 "per-entity reads only" rule (ADR-022): the admin-only
+``homeassistant/expose_entity/list`` is read (the single tool only for an
+entity without a registry entry, the list once per call), so an exposure
+Core keeps outside the registry (legacy YAML) is found, and an entity
+without a registry entry that Core reports exposed is a list row. Core
+lists true values only, so a stored false outside the registry is not read
+(an accepted loss, disclosed in ``coverage``). Both tools add the entity's
+``friendly_name`` and ``state`` (one ``GET /api/states``) and its
+effective area, floor and labels (one read of each registry).
 
 ``list_zones`` lists ``zone.*`` rows of ``GET /api/states`` (Core 2026.11.3
 ``components/zone/__init__.py`` ``Zone``: ``latitude``, ``longitude``,
@@ -70,8 +91,12 @@ from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
 your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
 the items past the cap, and the trailing ones whose JSON size passes
 ``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
-(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
-``uid`` are withheld.
+(``items_truncated``, ``todo_items_truncated``). HAMCP-679 (release 2.17.0
+B3, D2 "nothing lost") supersedes the withheld ``state`` and item ``uid``:
+each kept item also returns its ``uid`` and ``completed`` time, and each list
+its ``state`` as the int open item count; Core's ``unknown`` or
+``unavailable`` is null with ``state_reason`` ``state_unknown`` or
+``state_unavailable``, any other text is withheld and named.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
 bounded subscription in ``clients/websocket.py`` (``read_system_health``,
@@ -90,8 +115,11 @@ counts, repairs, update_available only"; ``ha_get_overview`` stays until
 sheet B1), entity counts by domain
 (with the ``unavailable`` and ``unknown`` counts), entity counts by registry
 area, the active repair issues and the ``update.*`` entities that are
-``on``. No URL, entity name, state text or attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
-does not return. It is one reply, not a paged list.
+``on``. HAMCP-684 adds the area name, Core's ``state``, a repair's
+``learn_more_url`` and, opt-in (``include_entities``), each entity's id,
+friendly name and state as paged rows. No base URL is returned;
+``OVERVIEW_WITHHELD`` names the twin's fields it does not return. Without
+``include_entities`` it is one reply, not a paged list.
 """
 
 from __future__ import annotations
@@ -123,32 +151,79 @@ MAX_MEMBERS = 1000
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
 # ``get_overview`` keeps the first domains, areas, repairs and update entity
-# ids; the rest are counted. At these caps a reply with realistic id lengths
-# keeps about a third of the reply budget free (test-bound).
+# ids; the rest are counted. At these caps a reply with realistic lengths
+# fits the reply budget (test-bound; HAMCP-684 measured 52,778 of 55,904).
 MAX_OVERVIEW_DOMAINS = 100
 MAX_OVERVIEW_AREAS = 100
 MAX_REPAIRS = 50
+# HAMCP-684: a repair's ``translation_placeholders`` is returned only as at
+# most this many text-to-text entries within this many characters of
+# compact JSON; otherwise it is withheld and named. The returned repairs'
+# mappings share the total, in Core's order; a later one past it is omitted
+# and counted as truncated text, so a reply at every cap still fits.
+MAX_REPAIR_PLACEHOLDERS = 16
+MAX_REPAIR_PLACEHOLDER_CHARS = 512
+MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS = 4096
+# HAMCP-684 (B7-HEADROOM-01): the returned areas' names, in area_id order,
+# and the returned repairs' ``learn_more_url``, in Core's order, each share a
+# total of compact JSON characters; from the first past it on, each is
+# omitted and counted as truncated text. With every total full, a reply at
+# every cap still leaves room for an entity page (test-bound).
+MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS = 4000
+MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS = 5000
 MAX_UPDATE_IDS = 64
 # Core 2026.11.3 ``helpers/issue_registry.py`` ``IssueSeverity``.
 REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})
 # The twin's ``ha_get_overview`` fields ``get_overview`` does not return
 # (sheet B1 and C8; design section 14.5).
+# HAMCP-684: the area name, the system state, a repair's learn_more_url and
+# translation_placeholders, and the entities of each domain (opt-in
+# ``include_entities``, paged, without the registry ``name`` the twin adds
+# when it differs) are returned.
 OVERVIEW_WITHHELD = (
-    "ai_insights", "area_analysis.domains", "area_analysis.name", "domain_stats.entities",
-    "domain_stats.states_summary", "domain_stats.truncated", "ha_mcp_update", "pagination",
-    "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",
-    "system_info.state",
+    "ai_insights", "area_analysis.domains", "domain_stats.entities.name", "domain_stats.states_summary",
+    "ha_mcp_update", "pagination", "system_info.base_url",
     "system_summary.filtered_domains", "system_summary.total_services",
 )
+# HAMCP-684: ``domains`` selects the entity rows by domain, comma separated
+# (ha-mcp 9.2.0 ``ha_get_overview`` ``domains``, "light,sensor"), at most
+# ``MAX_OVERVIEW_DOMAINS``.
+OVERVIEW_DOMAINS = re.compile(r"[a-z0-9_]{1,64}(?:,[a-z0-9_]{1,64}){0,%d}\Z" % (MAX_OVERVIEW_DOMAINS - 1))
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # A label id is Core ``slugify`` output; a category id is a ULID. A stored id
 # outside the pattern is still listed, only not selectable by filter.
 LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\Z")
 CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
-# ha-mcp 9.2.0 ``StorageHelperType`` without ``person`` (a never-sent command).
-HELPER_TYPES = core.HELPER_LIST_DOMAINS
+# ha-mcp 9.2.0 ``StorageHelperType`` without ``person`` (listed from ``person/list``).
+STORAGE_HELPER_TYPES = core.HELPER_LIST_DOMAINS
+# HAMCP-676: ``search.flow_helpers.FLOW_HELPER_DOMAINS`` (ha-mcp 9.2.0's config
+# flow helper types), sorted. A literal: that module imports this one
+# (test-bound equal).
+FLOW_HELPER_TYPES = (
+    "derivative", "filter", "generic_hygrostat", "generic_thermostat", "group", "history_stats",
+    "integration", "min_max", "mold_indicator", "random", "statistics", "switch_as_x", "template",
+    "threshold", "tod", "trend", "utility_meter",
+)
+# The storage types Home Assistant also loads from ``configuration.yaml``
+# (a tag has no YAML form; YAML people come from ``person/list``).
+YAML_HELPER_TYPES = (*core.HELPER_SETTINGS_DOMAINS, "schedule", "zone")
+ALL_HELPERS = "all"
+HELPER_TYPES = (*STORAGE_HELPER_TYPES, "person", *FLOW_HELPER_TYPES, ALL_HELPERS)
 HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
+# A YAML helper's id: Home Assistant's ``cv.slug`` key.
+YAML_HELPER_ID = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
+# The YAML domains' total time: no domain read starts after it, and a read
+# still running when it ends is abandoned and its late result discarded (the
+# reader's own ``search.config_files.DEADLINE_SECONDS`` is checked
+# cooperatively in its worker thread, so it alone does not bound the wait).
+YAML_PHASE_SECONDS = 10.0
+# The closed reasons of a YAML domain that was not read: the native
+# reader's failure codes, and the phase deadline.
+YAML_READ_FAILURE = re.compile(r"(?:yaml_file_not_found|yaml_parse_error|yaml_read_failed|yaml_phase_deadline)\Z")
+# ``options_status`` of a ``list_helpers`` row with ``include_options``.
+OPTIONS_STATUSES = frozenset({"read", "not_stored", "omitted", "not_read", "not_applicable"})
+BOOLEAN = re.compile(r"(?:true|false)\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,17 +320,26 @@ GROUPS = ListContract(
     identity="entity_id",
     partial_reasons=_ROW_REASONS | {"member_list_truncated"},  # a group listed more than MAX_MEMBERS
 )
-_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry")
+_HELPER_READS = (*(f"{helper_type}_list" for helper_type in STORAGE_HELPER_TYPES), "persons",
+                 "helper_config_entries", "entity_registry", "entity_registry_rows")
 HELPERS = ListContract(
     name="list_helpers",
-    schema="helper-list-v1",
+    schema="helper-list-v2",
     profile="helper-list-read-v1",
     reads=_HELPER_READS,
     requirements=core.requirements_for(_HELPER_READS),
     row_key="helpers",
-    identity="id",
-    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # entities could not be resolved
-    filters=(Filter("helper_type", HELPER_TYPE, True),),
+    identity="helper_key",
+    partial_reasons=_ROW_REASONS | {
+        "entity_registry_unavailable",      # entities could not be resolved
+        "helper_source_unavailable",        # "all": a collection, person/list or the flow helper read failed
+        "configuration_files_unavailable",  # a configuration.yaml domain could not be read
+        "configuration_files_partial",      # a file or include behind a domain was not read
+        "options_unavailable",              # include_options: the stored options file was not read
+        "member_list_truncated",            # a flow helper had more than MAX_MEMBERS entities
+    },
+    filters=(Filter("helper_type", HELPER_TYPE, True),
+             Filter("include_options", BOOLEAN, False, boolean=True)),
 )
 DASHBOARD_RESOURCES = ListContract(
     name="list_dashboard_resources",
@@ -267,40 +351,60 @@ DASHBOARD_RESOURCES = ListContract(
     identity="resource_id",
     partial_reasons=_ROW_REASONS | {"resource_mode_unavailable"},  # lovelace/info unreadable or drifted
 )
+# HAMCP-683: the exposure tools' reads. ``exposed_entities`` is admin only
+# in Core; a refusal is ``legacy_exposure_admin_required`` and never fails the
+# registry part. The enrichment sources each null only the fields they feed.
+_EXPOSURE_ENRICHMENT = ("states", "area_registry", "floor_registry", "label_registry", "device_registry")
+_EXPOSURE_REASONS = frozenset({
+    "legacy_exposure_admin_required",  # Core refused the admin-only legacy list
+    "legacy_exposure_unavailable",     # the legacy list failed otherwise or was malformed
+    "enrichment_unavailable",          # a name, state, area, floor or label source was unreadable
+})
+_EXPOSURE_READS = ("entity_exposure_entries", "exposed_entities", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE = ListContract(
     name="get_assistant_exposure",
-    schema="assistant-exposure-v1",
-    profile="assistant-exposure-read-v1",
-    reads=("entity_exposure_entries",),
-    requirements=core.requirements_for(("entity_exposure_entries",)),
+    schema="assistant-exposure-v2",
+    profile="assistant-exposure-read-v2",
+    reads=_EXPOSURE_READS,
+    requirements=core.requirements_for(_EXPOSURE_READS),
     row_key="",
     identity="entity_id",
-    partial_reasons=frozenset({
+    partial_reasons=_EXPOSURE_REASONS | {
         "field_drift",               # a stored setting had an unexpected kind
         "not_in_entity_registry",    # Core keeps this entity's exposure outside the registry
         "redacted_by_policy",
         "truncated_text",
-    }),
+    },
     filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
     paged=False,
 )
-# Disclosed in every list_assistant_exposure reply (sheet F1): the list reads
-# each registry entity's stored settings, so an exposure Core keeps outside
-# the registry (legacy YAML-only) is not in it.
+# Disclosed in every list_assistant_exposure reply (sheet F1; HAMCP-683, D5
+# item 6): the legacy list is read, an entity without a registry entry is
+# listed when Core reports it exposed, and a stored false outside the
+# registry is not read (Core's list carries true values only).
 EXPOSURE_COVERAGE = {
     "source": "entity_registry",
+    "legacy_yaml_exposure": "read",
+    "entities_without_registry_entry": "listed_when_exposed",
+    "should_expose_false_outside_registry": "not_read",
+}
+# The same reply when this call's legacy read was refused or failed (Cursor
+# #712 r1 R712-01): neither part was read, in the values 2.15 disclosed.
+EXPOSURE_COVERAGE_LEGACY_UNREAD = {
+    **EXPOSURE_COVERAGE,
     "legacy_yaml_exposure": "not_read",
     "entities_without_registry_entry": "not_listed",
 }
+_EXPOSURE_LIST_READS = ("entity_registry", "exposed_entities", "entity_exposure_entries", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE_LIST = ListContract(
     name="list_assistant_exposure",
-    schema="assistant-exposure-list-v1",
-    profile="assistant-exposure-list-read-v1",
-    reads=("entity_registry", "entity_exposure_entries"),
-    requirements=core.requirements_for(("entity_registry", "entity_exposure_entries")),
+    schema="assistant-exposure-list-v2",
+    profile="assistant-exposure-list-read-v2",
+    reads=_EXPOSURE_LIST_READS,
+    requirements=core.requirements_for(_EXPOSURE_LIST_READS),
     row_key="entities",
     identity="entity_id",
-    partial_reasons=_ROW_REASONS | {
+    partial_reasons=_ROW_REASONS | _EXPOSURE_REASONS | {
         "exposure_unavailable",  # an entity's get_entries read failed or returned no entry
     },
 )
@@ -320,7 +424,7 @@ ZONES = ListContract(
 TODO_LISTS = ListContract(
     name="list_todo_lists",
     schema="todo-list-v1",
-    profile="todo-list-read-v2",
+    profile="todo-list-read-v3",
     reads=("states", "todo_items"),
     requirements=core.requirements_for(("states", "todo_items")),
     row_key="todo_lists",
@@ -348,16 +452,19 @@ MAX_SUBENTRIES = 100
 MAX_SUBENTRY_ID = 64
 MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
+# HAMCP-685: ``list_config_entries``' text query (ha-mcp 9.2.0
+# ``ha_get_integration`` ``query``): any text without control characters.
+MAX_CONFIG_ENTRY_QUERY = 200
+CONFIG_ENTRY_QUERY = re.compile(r"[^\x00-\x1f\x7f]{1,%d}\Z" % MAX_CONFIG_ENTRY_QUERY)
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
-BOOLEAN = re.compile(r"(?:true|false)\Z")
 # The two kinds ``list_dead_entities`` returns: a restored state Core marked
 # unavailable, and a registered entity with no state that is not disabled.
 DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
 
 CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
-    schema="config-entry-list-v1",
+    schema="config-entry-list-v2",
     profile="config-entry-list-read-v1",
     reads=("config_entries", "log_levels", "config_entry_subentries"),
     requirements=core.requirements_for(("config_entries", "log_levels", "config_entry_subentries")),
@@ -367,9 +474,11 @@ CONFIG_ENTRIES = ListContract(
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
         "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
         "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
+        "options_unavailable",     # include_options (HAMCP-669): the stored options file was not read
     },
     filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
-             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True),
+             Filter("query", CONFIG_ENTRY_QUERY, False), Filter("include_options", BOOLEAN, False, boolean=True)),
 )
 REPAIRS = ListContract(
     name="list_repairs",
@@ -435,7 +544,7 @@ TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
 TODO_ITEMS = ListContract(
     name="get_todo_items",
     schema="todo-item-list-v1",
-    profile="todo-item-list-read-v1",
+    profile="todo-item-list-read-v2",
     reads=("todo_item_rows",),
     requirements=core.requirements_for(("todo_item_rows",)),
     row_key="items",
@@ -448,7 +557,7 @@ TODO_ITEMS = ListContract(
 CALENDAR_EVENTS = ListContract(
     name="get_calendar_events",
     schema="calendar-event-list-v1",
-    profile="calendar-event-list-read-v1",
+    profile="calendar-event-list-read-v2",
     reads=("calendar_events",),
     requirements=core.requirements_for(("calendar_events",)),
     row_key="events",
@@ -479,7 +588,7 @@ SYSTEM_HEALTH = ListContract(
 )
 SCENE_CONFIG = ListContract(
     name="get_scene_config",
-    schema="scene-config-v1",
+    schema="scene-config-v2",
     profile="scene-config-read-v1",
     reads=("scene_config",),
     requirements=core.requirements_for(("scene_config",)),
@@ -490,6 +599,12 @@ SCENE_CONFIG = ListContract(
         "field_drift",          # a value or a key had an unexpected kind
         "redacted_by_policy",
         "truncated_text",
+        # HAMCP-681: a YAML scene was found, but Core refused the stored
+        # read (admin only), so a stored scene of that id was not checked.
+        "stored_config_admin_required",
+        # HAMCP-681: a YAML scene was found, but a file, include or package
+        # was not read, so another item of that id may be hidden.
+        "configuration_files_partial",
     }),
     filters=(Filter("config_id", core.SCENE_CONFIG_ID, True),),
     paged=False,
@@ -502,8 +617,10 @@ OVERVIEW = ListContract(
     profile="overview-read-v2",
     reads=_OVERVIEW_READS,
     requirements=core.requirements_for(_OVERVIEW_READS),
-    row_key="",
-    identity="",
+    # HAMCP-684: the opt-in entity rows; without ``include_entities`` the
+    # reply has no row list.
+    row_key="entities",
+    identity="entity_id",
     partial_reasons=frozenset({
         "malformed_rows",           # Core rows or issues without a usable id were dropped
         "duplicate_rows",           # rows or issues claiming one identity were dropped
@@ -518,7 +635,8 @@ OVERVIEW = ListContract(
         "redacted_by_policy",
         "truncated_text",
     }),
-    paged=False,
+    filters=(Filter("include_entities", BOOLEAN, False, boolean=True),
+             Filter("domains", OVERVIEW_DOMAINS, False)),
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
@@ -529,10 +647,25 @@ RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})
 
 
-def helper_reads(helper_type: str) -> tuple[str, str]:
-    """The two reads one ``list_helpers`` request declares, in dispatch order."""
+def helper_reads(helper_type: str) -> tuple[str, ...]:
+    """The reads one ``list_helpers`` request declares, in dispatch order.
 
-    return f"{helper_type}_list", "entity_registry"
+    A storage type or ``person`` reads its one list and the registry rows a
+    unique id join needs; a flow helper domain reads the helper config
+    entries and the whole registry rows (their ``config_entry_id``);
+    ``all`` reads every list once and the whole registry rows once.
+    """
+
+    if helper_type in STORAGE_HELPER_TYPES:
+        return f"{helper_type}_list", "entity_registry"
+    if helper_type == "person":
+        return "persons", "entity_registry"
+    if helper_type in FLOW_HELPER_TYPES:
+        return "helper_config_entries", "entity_registry_rows"
+    if helper_type == ALL_HELPERS:
+        return (*(f"{name}_list" for name in STORAGE_HELPER_TYPES), "persons", "helper_config_entries",
+                "entity_registry_rows")
+    raise ValueError(helper_type)
 
 
 # ``unresolved``: the registry was unreadable, dropped rows or drifted, so
@@ -542,6 +675,10 @@ PLATFORM_STATUSES = frozenset({"resolved", "not_registered", "unresolved"})
 
 REFUSAL_REASONS = frozenset({
     "authority_unavailable", "sources_unavailable", "invalid_arguments", "sanitization_failed",
+    # HAMCP-681 (``get_scene_config``): Core refused the admin-only stored
+    # read and the configuration files hold no scene of that id; no stored
+    # scene and no YAML scene has that id.
+    "admin_required", "not_found",
 })
 
 
@@ -557,6 +694,10 @@ def refusal(reason: str) -> GovernanceError:
     code = {
         "authority_unavailable": ErrorCode.PROVIDER_UNAVAILABLE,
         "invalid_arguments": ErrorCode.INVALID_REQUEST,
+        "not_found": ErrorCode.RESOURCE_NOT_FOUND,
+        # Not retryable, and its ``reason`` reaches the client (the
+        # authorization code's safe details carry no ``reason``).
+        "admin_required": ErrorCode.UNSUPPORTED_OPERATION,
     }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
     return GovernanceError(code, details={"reason": reason})
 

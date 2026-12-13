@@ -79,8 +79,14 @@ On that Core, integration reload, add-on restart and HA restart are admitted on
 capability checks (each still needs an approved plan). Backup creation gets the
 same Core lease and stops only because ha-mcp 9.2.0 holds the backup provider.
 Notify has no Core version pin; it never had one. A held or revoked Core gets no
-admission. This accepts the landed behaviour for 2.15; whether these four need a
-Core version pin, and how, is HAMCP-630 (2.16, Medium). See
+admission. This accepts the landed behaviour for 2.15. HAMCP-630 was settled in
+2.16 by Josh's answer S3 "A" on the 2.16 build sheet (2.16 decision D20). The
+sheet's S3 question was "pins for native reload/restart/backup/controls
+(630)", and its option (a) was "no new pin; capability checks as in 2.15". The
+2.16 decision record states the result as "S3 no new pin, capability checks".
+`tests/test_hamcp630_no_core_pin.py` (commit `cb9f6779`, released in
+2.4.2-beta.20) guards the current behaviour; it is a guard, not the decision.
+See
 [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).
 
 Governed helper planning also consumes this exact semantic applicability.
@@ -796,7 +802,7 @@ still enforces `surface_denied`, which is runtime-only process state with no
 journal field, so CI cannot see it. The signed registry still gates runtime
 admission. Local mode limit: `LANE_CORES` and `PREDECESSORS` in the
 `scripts/core_*_local.py` lanes do not name a Core until the registry signs it, so
-a rotated-but-unsigned current such as 2026.12.1 is not a local-mode Core there.
+a rotated-but-unsigned current such as 2026.12.2 is not a local-mode Core there.
 
 Disable **Automated Core release evidence** in Actions to stop detection. Manual
 binding PRs and the existing signing runbook remain available. Preparation no

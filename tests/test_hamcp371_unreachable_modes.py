@@ -54,6 +54,13 @@ def _all_keys(value):
     return replay_case.all_keys(value, set())
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class DispatchNeverSendsTheModes(unittest.TestCase):
 
     def test_helpers_describe_is_pinned_off(self):

@@ -306,7 +306,7 @@ class PowerBoundaryTests(unittest.TestCase):
         self.assertEqual(set(tool.parameters['properties']), {'entity_id','action','operation_id'})
         self.assertEqual(tool.parameters['properties']['action']['enum'], ['turn_on','turn_off'])
         self.assertFalse(tool.annotations.readOnlyHint)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 116)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         self.assertEqual(capability_for_tool('control_power')['provider'], 'upstream_typed_power')
         self.assertEqual(routing_for_tool('control_power').fallback_providers, ())
         matrix = next(x for x in CAPABILITY_PROVIDER_MATRIX if x['tool']=='control_power')
@@ -418,13 +418,15 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.health_snapshot()['fallback_count'],0)
 
     async def test_unsigned_core_9_2_never_grants_a_new_power_request(self):
-        # S2 A: the 17-profile runtime has no signed typed-operation reference.
+        # S2 A: the base runtime (17 signed profiles plus HAMCP-710's
+        # capability-checked template condition) has no signed typed-operation
+        # reference.
         runtime, _ = await self.fixture.runtime()
         guard = PowerCoreAuthority(runtime)
         for domain in ['light','switch']:
             self.assertIsNone(await guard.acquire(SimpleNamespace(target=SimpleNamespace(target_type=domain,target_id=domain+'.synthetic'))))
         self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
-        self.fixture.assert_admitted(runtime,17)
+        self.fixture.assert_capability_check_base(runtime)
 
     async def test_real_retained_revocation_retires_power_authority(self):
         from core_registry_fixtures import core_revocation

@@ -784,12 +784,12 @@ CI blocks only on signed revocations, and runtime still enforces `surface_denied
 The handoff job only pushes `registry-candidates/<version>` as a record and
 dispatches no signing. The `LANE_CORES` and `PREDECESSORS` tables in the
 `scripts/core_*_local.py` lanes do not name a Core until it is signed, so local mode
-does not cover a rotated-but-unsigned current such as 2026.12.1.
+does not cover a rotated-but-unsigned current such as 2026.12.2.
 
-Window as of HAMCP-663 (release 2.16.0): Core current 2026.12.1, rollback 2026.12.0,
-no Core candidate. HAMCP-663 rotated it with the reviewed binding and lane fixture only
+Window as of HAMCP-698 (release 2.17.0): Core current 2026.12.2, rollback 2026.12.1,
+no Core candidate. HAMCP-698 rotated it with the reviewed binding and lane fixture only
 (no per-Core signing), so the Core evidence groups run from `main` once the release
-reaches it; until then main's scheduled run refuses 2026.12.1 with
+reaches it; until then main's scheduled run refuses 2026.12.2 with
 `core-release-refused`, which is expected.
 
 Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
@@ -1397,7 +1397,12 @@ ha-mcp pair; the head's newest full-tier `ci.yml` run, which is a scheduled or
 dispatched run, or the newest pull-request run only when there is none
 (`validate` and every full-tier `Real HA` lane; HAMCP-588); and the head's
 newest `core-release-evidence.yml` pull-request run (each lane-group and lanes
-job of the `coverage` and `fixture` cases). `--contract-run <id>` names another
+job of the `coverage` and `fixture` cases). The `fixture` case runs over the
+Core that `core_evidence_workflow.acceptance_target` derives from the signed
+journal: the current Core when it is signed, otherwise the newest signed entry
+below it (HAMCP-701). That derivation imports the Engineering runtime, so run
+the command with the repository's test environment; a refused or unimportable
+derivation, or a journal that does not verify, is not ready. `--contract-run <id>` names another
 `ci.yml` run of the same head, and `--core-run <id>` another Core evidence run;
 a run of any other commit is not ready, and a scheduled or dispatched Core run
 counts only when it selected the window's current Core. A part

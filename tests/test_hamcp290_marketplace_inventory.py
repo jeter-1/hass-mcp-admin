@@ -239,7 +239,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(default.contract_fingerprint, explicit.contract_fingerprint)
         self.assertNotEqual(default.contract_fingerprint, declared.contract_fingerprint)
         others = [p for p in CORE_RUNTIME_CAPABILITY_PROFILES if p.capability_id != PROFILE]
-        self.assertEqual(len(others), 39)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
+        self.assertEqual(len(others), 40)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
 
     def test_tool_is_registered_read_only_and_policy_bound_under_its_own_name(self):
         self.assertIn(TOOL, ENGINEERING_STATIC_TOOL_NAMES)
@@ -1447,15 +1447,17 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reviewed=reviewed):
                 server = _native_server("hamcp290-impostor")
                 original = registered_tools(server).get(TOOL)
-                entries = [policy_entry("ha_get_state")]
+                # HAMCP-730: ha_get_state is a retired delegated read, so the
+                # kept sibling read is ha_get_system_health (listed into 2.18).
+                entries = [policy_entry("ha_get_system_health")]
                 if reviewed:
                     # Even a reviewed upstream entry under the native name is
                     # aliased, never published in the native tool's place.
                     entries.append(policy_entry(TOOL))
                 gateway, server, transport = await initialize(
-                    entries, [catalog_tool("ha_get_state"), catalog_tool(TOOL)], server=server)
+                    entries, [catalog_tool("ha_get_system_health"), catalog_tool(TOOL)], server=server)
                 self.assertIs(registered_tools(server).get(TOOL), original)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_state"))
+                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
                 self.assertEqual(transport.calls, [])
 
     def assert_blocked_920(self, gateway, server):
@@ -1511,10 +1513,11 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                     # ha_get_hacs_info is unsupported, ha_get_operation_status is
                     # held_for_canary and the optional ha_config_get_yaml reader is
                     # not a policy row, so none is a matched read to withhold; the
-                    # other nine are.
+                    # other nine are. HAMCP-730: with the 14 retired in 2.17 (the 11 gap-row
+                    # reads, ha_eval_template, ha_get_overview and ha_get_integration), 23.
                     retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
                     withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 9)
+                    self.assertEqual(len(withheld), 23)
                     self.assertEqual(health["core_withheld_read_count"], len(withheld))
                     self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
                                      withheld)
@@ -1525,30 +1528,6 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(registered_tools(server).get(TOOL))
                     self.assertEqual(transport.sent, [])
 
-    async def test_held_read_canary_never_dispatches_the_retired_read(self):
-        """The evidence-only canary path does not pass the dispatch guard, so
-        prove it refuses the retired read on the exact reviewed captures
-        (HAMCP-437: the 9.2.0 stock capture; 8.4.3 and 8.5.0 before)."""
-
-        from support import ha_mcp_920_yaml as yaml920
-
-        harness = _yaml_920_harness(self)
-        version = yaml920.VERSION
-        with self.subTest(version=version):
-            gateway, transport = await harness.gateway(version, yaml920.stock_catalog())
-            health = gateway.health_snapshot()
-            self.assertEqual(health["admission_status"], "admitted_exact")
-            value = json.loads(await gateway.run_held_read_canary(
-                upstream_tool_name=RETIRED,
-                expected_compatibility_entry_id=health["selected_compatibility_entry_id"],
-                arguments={},
-            ))
-            self.assertFalse(value["success"])
-            self.assertEqual(value["details"]["reason"], "tool_not_held_for_canary")
-            self.assertFalse(value["details"]["canary_evidence"]["dispatch_occurred"])
-            self.assertEqual(transport.sent, [])
-            self.assertNotIn(RETIRED, gateway.health_snapshot()["held_tools"])
-
     async def test_retired_read_is_withheld_on_the_9_2_0_capture(self):
         # HAMCP-437: re-pinned from the 9.1.0 catalog evidence to the exact
         # 9.2.0 stock capture; 9.2.0 also uses per-used-tool admission.
@@ -1558,7 +1537,8 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
 
         tools = capture("9.2.0")["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        names = (RETIRED, "ha_get_state")
+        # HAMCP-730: ha_get_state is retired, so the kept read is ha_get_system_health.
+        names = (RETIRED, "ha_get_system_health")
 
         def entries():
             return [policy_entry(name, reviewed_schema=by_name[name]["inputSchema"],
@@ -1590,7 +1570,7 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                 gateway, server, transport = await initialize(entries(), tools, server=server, **reviewed)
                 self.assertEqual(gateway.health_snapshot()["quarantine_reason_counts"], {})
                 self.assert_retired(gateway, server, matched=2)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_state"))
+                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
                 self.assertEqual(transport.calls, [])
         # Non-vacuous: without the retirement this exact descriptor is admitted.
         with mock.patch.object(gw, "RETIRED_DELEGATED_READS", frozenset()):
@@ -1662,11 +1642,10 @@ class YamlHarnessCleanupTests(unittest.TestCase):
 
         before = yaml_admission.yaml_response
         self.assertIsNot(before, yaml920.yaml_response)
-        names = ("test_retired_read_is_withheld_on_the_exact_reviewed_captures",
-                 "test_held_read_canary_never_dispatches_the_retired_read")
+        names = ("test_retired_read_is_withheld_on_the_exact_reviewed_captures",)
         result = unittest.TestResult()
         unittest.TestSuite(GatewayRetirementTests(name) for name in names).run(result)
-        self.assertEqual(result.testsRun, 2)
+        self.assertEqual(result.testsRun, 1)
         self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
         self.assertIs(yaml_admission.yaml_response, before)
 

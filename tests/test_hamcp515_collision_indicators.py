@@ -34,7 +34,7 @@ from tests.support.process_isolation import Guard  # noqa: E402
 VERSION = "9.2.0"
 RENAMED = "ha_get_blueprint"
 UPSTREAM = "ha_manage_blueprints"
-SAME_NAME = "ha_config_get_automation"  # reviewed name equals upstream name
+SAME_NAME = "ha_get_system_health"  # reviewed name equals upstream name; HAMCP-730: ha_config_get_automation is retired (D10)
 OPTIONAL = upstream_yaml_reader.TOOL_NAME
 
 _BEFORE = None

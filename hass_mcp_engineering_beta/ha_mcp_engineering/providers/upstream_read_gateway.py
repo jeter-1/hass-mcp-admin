@@ -197,9 +197,26 @@ def _readmission_withheld_state(
             for tool, reason in withheld[:MAX_QUARANTINE_RECORDS]
         ],
     }
+
+
+def _held_tool_names(policy: Any) -> list[str]:
+    """Names the signed policy holds for a canary, less the retired reads.
+
+    HAMCP-690 (D77) retired the held read canary and its only read; the signed
+    policy still classifies ha_get_operation_status held_for_canary, but
+    Engineering neither dispatches nor advertises it as held.
+    """
+
+    return sorted(
+        entry.upstream_name
+        for entry in policy.tools
+        if entry.classification == "held_for_canary"
+        and entry.upstream_name not in RETIRED_DELEGATED_READS
+    )
+
+
 MAX_RUNTIME_CONTRACT_DIFF_FIELDS = 16
 MAX_STRUCTURED_UPSTREAM_ERROR_BYTES = 16_384
-MAX_HELD_READ_CANARY_BATCH_ITEMS = 64
 OPERATIONAL_CATALOG_FINGERPRINT_MODEL = "mcp-sorted-full-tool-catalog-v1"
 _TRANSIENT_DISCOVERY_FAILURES = frozenset({"connection_failed", "timeout"})
 _STARTUP_ORDERING_FAILURES = frozenset({"endpoint_rejected"})
@@ -346,7 +363,6 @@ _UPSTREAM_DOMAIN_OUTCOMES = {
     ("ha_get_device", "ENTITY_NOT_FOUND"): "entity_not_found",
     ("ha_get_device", "RESOURCE_NOT_FOUND"): "resource_not_found",
     ("ha_get_entity", "ENTITY_NOT_FOUND"): "entity_not_found",
-    ("ha_get_operation_status", "RESOURCE_NOT_FOUND"): "resource_not_found",
     ("ha_get_skill_guide", "RESOURCE_NOT_FOUND"): "resource_not_found",
     ("ha_get_state", "ENTITY_NOT_FOUND"): "entity_not_found",
     ("ha_get_zone", "RESOURCE_NOT_FOUND"): "resource_not_found",
@@ -392,9 +408,6 @@ _UPSTREAM_DOMAIN_MESSAGES = {
     ),
     ("ha_get_integration", "resource_not_found"): (
         "The requested config entry was not found in the reviewed listing."
-    ),
-    ("ha_get_operation_status", "resource_not_found"): (
-        "The requested operation was not found or is no longer retained."
     ),
     ("ha_get_skill_guide", "resource_not_found"): (
         "The requested skill guide resource was not found."
@@ -1036,27 +1049,6 @@ def _search_page_result(
     )
 
 
-@dataclass(frozen=True)
-class _HeldCanaryRoute:
-    """Reviewed held-tool evidence captured by the active exact admission."""
-
-    entry: UpstreamToolPolicyEntry
-    observed_tool: dict[str, Any] | None
-    generation: int
-    compatibility_entry_id: str
-    decision: _ContractDecision | None
-    rejection_reason: str | None
-    runtime_description_fingerprint: str
-    runtime_annotation_fingerprint: str
-    runtime_output_schema_fingerprint: str
-    runtime_contract_fingerprint: str
-    runtime_contract_field_fingerprints: tuple[tuple[str, str], ...]
-    runtime_contract_fingerprint_model: str
-    server_name: str
-    server_version: str
-    protocol_version: str
-
-
 @dataclass
 class _RouteLease:
     """One call's immutable route binding and dispatch linearization state."""
@@ -1131,6 +1123,21 @@ def _yaml_response_vocabulary(
         }
     )
 
+
+# HAMCP-707: the per-tool rows _sanitize_registry_enabled_health clears from
+# the signed-mode snapshot that list_capabilities publishes.
+SIGNED_MODE_CLEARED_TOOL_FIELDS = frozenset({
+    "held_tools",
+    "live_canary_required_tools",
+    "quarantined_tools",
+    "missing_tools",
+    "unreviewed_tools",
+    "exposed_tools",
+    "collision_mappings",
+    "blocked_tools",
+})
+
+
 class UpstreamReadGateway:
     """Discover and register exact policy-approved pure reads through one provider."""
 
@@ -1161,7 +1168,6 @@ class UpstreamReadGateway:
         # internally, keyed by upstream name; never listed, aliased or
         # capability-recorded.
         self._internal: dict[str, _AdmittedRoute] = {}
-        self._held_canaries: dict[str, _HeldCanaryRoute] = {}
         self._dynamic_capabilities: tuple[dict[str, Any], ...] = ()
         self._admission_generation = 0
         self._live_observation_epoch = 0
@@ -1431,6 +1437,7 @@ class UpstreamReadGateway:
             if callable(abandon):
                 abandon()
         counts = self._policy.classification_counts
+        held_tools = _held_tool_names(self._policy)
         supported_versions = (
             list(self._release_registry.supported_versions)
             if self._release_registry is not None
@@ -1445,17 +1452,9 @@ class UpstreamReadGateway:
                 "reviewed_release_count": len(supported_versions),
                 "reviewed_policy_entry_count": len(self._policy.tools),
                 "automatic_read_count": counts["automatic_read"],
-                "held_read_count": counts.get("held_for_canary", 0),
-                "held_tools": sorted(
-                    entry.upstream_name
-                    for entry in self._policy.tools
-                    if entry.classification == "held_for_canary"
-                ),
-                "live_canary_required_tools": sorted(
-                    entry.upstream_name
-                    for entry in self._policy.tools
-                    if entry.classification == "held_for_canary"
-                ),
+                "held_read_count": len(held_tools),
+                "held_tools": list(held_tools),
+                "live_canary_required_tools": list(held_tools),
                 "static_review_completed": True,
                 "reviewed_automatic_read_count": counts["automatic_read"],
                 "blocked_mixed_tool_count": counts["mixed_or_requires_wrapper"],
@@ -1466,7 +1465,11 @@ class UpstreamReadGateway:
                 "prohibited_count": counts["prohibited"],
                 "unsupported_count": counts["unsupported"],
                 "blocked_classification_counts": {
-                    name: counts.get(name, 0)
+                    name: (
+                        len(held_tools)
+                        if name == "held_for_canary"
+                        else counts.get(name, 0)
+                    )
                     for name in (
                         "mixed_or_requires_wrapper",
                         "persistent_write",
@@ -1475,8 +1478,7 @@ class UpstreamReadGateway:
                         "unsupported",
                         "held_for_canary",
                     )
-                    if name != "held_for_canary"
-                    or counts.get(name, 0)
+                    if name != "held_for_canary" or held_tools
                 },
                 "reviewed_stock_catalog_tool_count": (
                     self._policy.reviewed_stock_catalog_tool_count
@@ -1718,7 +1720,6 @@ class UpstreamReadGateway:
             with self._lock:
                 previous_exposed = dict(self._exposed)
                 previous_internal = dict(self._internal)
-                previous_held_canaries = dict(self._held_canaries)
                 if (
                     readmission_selection is None
                     and self._admission_generation > 0
@@ -2093,26 +2094,6 @@ class UpstreamReadGateway:
                         "optional": True,
                     }
                 )
-            held_canaries = self._build_held_canary_routes(
-                catalog=catalog,
-                policy=selected_policy,
-                release=(
-                    selected_release
-                    if readmission_selection is None
-                    or readmission_selection.authority_source.value
-                    == "compiled_exact"
-                    else None
-                ),
-                generation=generation,
-            )
-            held_canaries = {
-                name: (
-                    previous_held_canaries[name]
-                    if previous_held_canaries.get(name) == route
-                    else route
-                )
-                for name, route in held_canaries.items()
-            }
             # Upstream contract admission and Core route availability are
             # independent authorities.  A Core hold withdraws only the
             # affected client-visible routes; it must not misreport an exact
@@ -2209,7 +2190,6 @@ class UpstreamReadGateway:
                     dynamic_tools=dynamic_tools,
                     exposed=exposed,
                     internal=internal,
-                    held_canaries=held_canaries,
                     capabilities=tuple(capabilities),
                     generation=generation,
                     catalog=catalog,
@@ -2302,7 +2282,6 @@ class UpstreamReadGateway:
         server: Any,
         dynamic_tools: dict[str, ReviewedUpstreamReadTool],
         exposed: dict[str, _AdmittedRoute],
-        held_canaries: dict[str, _HeldCanaryRoute],
         capabilities: tuple[dict[str, Any], ...],
         generation: int,
         internal: dict[str, _AdmittedRoute] | None = None,
@@ -2338,6 +2317,7 @@ class UpstreamReadGateway:
         automatic_count = policy.classification_counts[
             "automatic_read"
         ]
+        held_tools = _held_tool_names(policy)
         accounted = (
             len(evaluation.matched)
             + len(evaluation.missing)
@@ -2355,7 +2335,6 @@ class UpstreamReadGateway:
         self._registered_names = set(dynamic_tools)
         self._exposed = dict(exposed)
         self._internal = dict(internal or {})
-        self._held_canaries = dict(held_canaries)
         self._dynamic_capabilities = capabilities
         self._admission_generation = generation
         self._policy = policy
@@ -2553,9 +2532,7 @@ class UpstreamReadGateway:
                         {"tool": tool, "reason": reason}
                         for tool, reason in optional_sibling_drift_records
                     ],
-                    "held_read_count": policy.classification_counts.get(
-                        "held_for_canary", 0
-                    ),
+                    "held_read_count": len(held_tools),
                     "automatic_read_count": policy.classification_counts[
                         "automatic_read"
                     ],
@@ -2582,7 +2559,11 @@ class UpstreamReadGateway:
                         "unsupported"
                     ],
                     "blocked_classification_counts": {
-                        name: policy.classification_counts.get(name, 0)
+                        name: (
+                            len(held_tools)
+                            if name == "held_for_canary"
+                            else policy.classification_counts.get(name, 0)
+                        )
                         for name in (
                             "held_for_canary",
                             "mixed_or_requires_wrapper",
@@ -2591,14 +2572,9 @@ class UpstreamReadGateway:
                             "prohibited",
                             "unsupported",
                         )
-                        if name != "held_for_canary"
-                        or policy.classification_counts.get(name, 0)
+                        if name != "held_for_canary" or held_tools
                     },
-                    "held_tools": sorted(
-                        entry.upstream_name
-                        for entry in policy.tools
-                        if entry.classification == "held_for_canary"
-                    ),
+                    "held_tools": list(held_tools),
                     "core_withheld_read_count": len(core_withheld),
                     "core_withheld_tools": [
                         dict(item) for item in core_withheld[:MAX_QUARANTINE_RECORDS]
@@ -2606,11 +2582,7 @@ class UpstreamReadGateway:
                     "core_withheld_truncated": (
                         len(core_withheld) > MAX_QUARANTINE_RECORDS
                     ),
-                    "live_canary_required_tools": sorted(
-                        entry.upstream_name
-                        for entry in policy.tools
-                        if entry.classification == "held_for_canary"
-                    ),
+                    "live_canary_required_tools": list(held_tools),
                     "static_review_completed": True,
                     "observed_advertised_tool_count": len(catalog.tools),
                     "exact_matched_automatic_read_count": len(
@@ -3465,81 +3437,6 @@ class UpstreamReadGateway:
         if not _OBSERVED_TOOL_NAME.fullmatch(sanitation.value):
             return "[INVALID_NAME]"
         return sanitation.value
-
-    def _build_held_canary_routes(
-        self,
-        *,
-        catalog: McpReadCatalog,
-        policy: UpstreamToolPolicy,
-        release: ReviewedUpstreamRelease | None,
-        generation: int,
-    ) -> dict[str, _HeldCanaryRoute]:
-        """Capture held-tool contracts without registering callable routes."""
-
-        if release is None:
-            return {}
-        observed_by_name: dict[str, list[dict[str, Any]]] = {}
-        for tool in catalog.tools:
-            name = tool.get("name") if isinstance(tool, dict) else None
-            if isinstance(name, str):
-                observed_by_name.setdefault(name, []).append(tool)
-        reviewed_contracts = release.tool_contracts_by_name
-        routes: dict[str, _HeldCanaryRoute] = {}
-        for entry in policy.tools:
-            if entry.classification != "held_for_canary":
-                continue
-            observed = observed_by_name.get(entry.upstream_name, [])
-            contract = reviewed_contracts[entry.upstream_name]
-            decision = None
-            rejection_reason = None
-            observed_tool = observed[0] if len(observed) == 1 else None
-            if len(observed) != 1:
-                rejection_reason = (
-                    "live_target_missing"
-                    if not observed
-                    else "live_target_duplicate"
-                )
-            else:
-                decision = _compare_held_tool_contract(
-                    entry,
-                    observed[0],
-                    protocol_version=catalog.protocol_version,
-                    reviewed_contract=contract,
-                    runtime_contract_fingerprint_model=(
-                        release.runtime_contract_fingerprint_model
-                    ),
-                )
-                rejection_reason = decision.reason
-            routes[entry.upstream_name] = _HeldCanaryRoute(
-                entry=entry,
-                observed_tool=deepcopy(observed_tool),
-                generation=generation,
-                compatibility_entry_id=release.entry_id,
-                decision=decision,
-                rejection_reason=rejection_reason,
-                runtime_description_fingerprint=(
-                    contract.description_fingerprint
-                ),
-                runtime_annotation_fingerprint=(
-                    contract.annotation_fingerprint
-                ),
-                runtime_output_schema_fingerprint=(
-                    contract.output_contract_fingerprint
-                ),
-                runtime_contract_fingerprint=(
-                    contract.runtime_contract_fingerprint
-                ),
-                runtime_contract_field_fingerprints=(
-                    contract.runtime_contract_field_fingerprints
-                ),
-                runtime_contract_fingerprint_model=(
-                    release.runtime_contract_fingerprint_model
-                ),
-                server_name=catalog.server_name,
-                server_version=catalog.server_version,
-                protocol_version=catalog.protocol_version,
-            )
-        return routes
 
     async def _dispatch_current_route(
         self,
@@ -5024,641 +4921,6 @@ class UpstreamReadGateway:
                 if telemetry_token is not None:
                     end_request(telemetry_token)
 
-    async def run_held_read_canary(
-        self,
-        *,
-        upstream_tool_name: str,
-        expected_compatibility_entry_id: str,
-        arguments: dict[str, Any] | None,
-    ) -> str:
-        """Execute one evidence-only call for an exactly reviewed held read."""
-
-        started = time.perf_counter()
-        arguments = {} if arguments is None else arguments
-        telemetry = current_telemetry()
-        route: _HeldCanaryRoute | None = None
-        dispatched = False
-        core_authority = None
-        core_commits = None
-        batch_item_outcomes: list[dict[str, Any]] | None = None
-        observed_identity: dict[str, str | None] = {
-            "server": None,
-            "version": None,
-            "protocol": None,
-        }
-
-        def evidence(
-            *,
-            outcome: str,
-            failure_category: str | None = None,
-            completeness: str = "failed",
-            truncation: bool = False,
-            output_contract_match: bool | None = None,
-            error_contract: dict[str, Any] | None = None,
-        ) -> dict[str, Any]:
-            observed_tool = (
-                route.observed_tool if route is not None else None
-            )
-            active_id = (
-                route.compatibility_entry_id
-                if route is not None
-                else self.health_snapshot().get(
-                    "selected_compatibility_entry_id"
-                )
-            )
-            observed_input_fingerprint = _safe_schema_component_fingerprint(
-                observed_tool.get("inputSchema")
-                if observed_tool is not None
-                else None
-            )
-            observed_annotation_fingerprint = (
-                _safe_schema_component_fingerprint(
-                    {
-                        "present": "annotations" in observed_tool,
-                        "value": observed_tool.get("annotations"),
-                    }
-                )
-                if observed_tool is not None
-                else None
-            )
-            observed_output_fingerprint = (
-                _safe_schema_component_fingerprint(
-                    {
-                        "present": "outputSchema" in observed_tool,
-                        "value": observed_tool.get("outputSchema"),
-                    }
-                )
-                if observed_tool is not None
-                else None
-            )
-            observed_runtime_fingerprint = None
-            if observed_tool is not None and route is not None:
-                try:
-                    observed_runtime_fingerprint = runtime_contract_fingerprint(
-                        observed_tool,
-                        model=route.runtime_contract_fingerprint_model,
-                    )
-                except (TypeError, ValueError, OverflowError):
-                    pass
-            annotation_match = bool(
-                route is not None
-                and observed_annotation_fingerprint
-                == route.runtime_annotation_fingerprint
-            )
-            security_match = bool(
-                route is not None
-                and route.entry.classification == "held_for_canary"
-                and route.entry.reviewed_annotations.read_only
-                and not route.entry.reviewed_annotations.destructive
-                and not route.entry.reviewed_annotations.open_world
-            )
-            runtime_match = bool(
-                route is not None
-                and observed_runtime_fingerprint
-                == route.runtime_contract_fingerprint
-            )
-            reviewed_output_match = bool(
-                route is not None
-                and observed_output_fingerprint
-                == route.runtime_output_schema_fingerprint
-            )
-            report = {
-                "upstream_tool": upstream_tool_name[:128],
-                "expected_compatibility_entry_id": (
-                    expected_compatibility_entry_id[:160]
-                    if isinstance(expected_compatibility_entry_id, str)
-                    else "invalid"
-                ),
-                "active_compatibility_entry_id": active_id,
-                "observed_upstream_server": observed_identity["server"],
-                "observed_upstream_version": observed_identity["version"],
-                "observed_upstream_protocol": observed_identity["protocol"],
-                "reviewed_classification_before": (
-                    route.entry.classification if route is not None else None
-                ),
-                "reviewed_classification_after": (
-                    route.entry.classification if route is not None else None
-                ),
-                "reviewed_input_schema_fingerprint": (
-                    route.entry.input_schema_fingerprint
-                    if route is not None
-                    else None
-                ),
-                "observed_input_schema_fingerprint": (
-                    observed_input_fingerprint
-                ),
-                "input_schema_match": bool(
-                    route is not None
-                    and observed_input_fingerprint
-                    == route.entry.input_schema_fingerprint
-                ),
-                "annotation_match": annotation_match,
-                "security_match": security_match,
-                "annotation_security_match": (
-                    annotation_match and security_match
-                ),
-                "runtime_contract_match": runtime_match,
-                "output_contract_match": (
-                    output_contract_match
-                    if output_contract_match is not None
-                    else reviewed_output_match
-                ),
-                "error_contract": error_contract,
-                "dispatch_occurred": dispatched,
-                "provider": PROVIDER_ID,
-                "fallback": "none",
-                "fallback_occurred": False,
-                "outcome": outcome,
-                "failure_category": failure_category,
-                "completeness": completeness,
-                "truncated": truncation,
-                "promotion_performed": False,
-            }
-            if batch_item_outcomes is not None:
-                report["batch_item_count"] = len(batch_item_outcomes)
-                report["batch_item_outcomes"] = batch_item_outcomes
-            return report
-
-        def set_audit_context(value: dict[str, Any]) -> None:
-            if telemetry is None:
-                return
-            telemetry.audit_context.update(
-                {
-                    key: _own_evidence(telemetry, value[key])
-                    for key in (
-                        "upstream_tool",
-                        "expected_compatibility_entry_id",
-                        "active_compatibility_entry_id",
-                        "observed_upstream_server",
-                        "observed_upstream_version",
-                        "observed_upstream_protocol",
-                        "reviewed_classification_before",
-                        "reviewed_classification_after",
-                        "dispatch_occurred",
-                        "provider",
-                        "fallback_occurred",
-                        "outcome",
-                        "failure_category",
-                        "completeness",
-                        "truncated",
-                        "promotion_performed",
-                    )
-                }
-            )
-
-        async def fail(
-            category: str,
-            *,
-            reason: str | None = None,
-            error_contract: dict[str, Any] | None = None,
-        ) -> str:
-            normalized = _normalize_category(category)
-            code, retryable = _public_failure(normalized)
-            report = evidence(
-                outcome="error",
-                failure_category=normalized,
-                error_contract=error_contract,
-            )
-            set_audit_context(report)
-            if telemetry is not None:
-                telemetry.error_code = code
-                telemetry.result_status = "failure"
-                telemetry.completeness = "failed"
-            if dispatched:
-                classified_outcome = _EXPECTED_PROVIDER_OUTCOMES.get(normalized)
-                if classified_outcome is not None:
-                    METRICS.record_classified_outcome(classified_outcome)
-                    METRICS.record_provider_result(
-                        PROVIDER_ID,
-                        "complete",
-                        dispatched=True,
-                        consumer="held_read_canary",
-                    )
-                else:
-                    METRICS.record_provider_result(
-                        PROVIDER_ID,
-                        "failed",
-                        dispatched=True,
-                        consumer="held_read_canary",
-                    )
-            response_limit = min(
-                route.entry.response_limit_bytes
-                if route is not None
-                else 60_000,
-                self._settings.response_size_limit
-                if self._settings is not None
-                else 60_000,
-            )
-            return FailureResponse(
-                operation="run_held_read_canary",
-                error="HeldReadCanaryError",
-                error_code=code,
-                message=_safe_failure_message(
-                    normalized,
-                    upstream_tool_name if route is not None else None,
-                ),
-                details={
-                    "failure_category": normalized,
-                    **({"reason": reason[:128]} if reason else {}),
-                    "canary_evidence": report,
-                },
-                retryable=retryable,
-                metadata={
-                    "provider": PROVIDER_ID,
-                    "fallback": "none",
-                    "fallback_occurred": False,
-                    "promotion_performed": False,
-                },
-                timing=timing_since(started),
-                request_id=current_request_id(),
-            ).to_json(response_limit)
-
-        with self._lock:
-            active_release = self._active_release
-            active_entry_id = self._state.get(
-                "selected_compatibility_entry_id"
-            )
-            exact = (
-                self._state.get("compatibility_status") == "exact"
-                and self._state.get("admission_status") == "admitted_exact"
-                and active_release is not None
-            )
-            policy_entry = (
-                self._policy.by_name.get(upstream_tool_name)
-                if self._policy is not None
-                and isinstance(upstream_tool_name, str)
-                else None
-            )
-            route = self._held_canaries.get(upstream_tool_name)
-            transport = self._transport
-        if route is not None:
-            observed_identity.update(
-                {
-                    "server": self._safe_identity_evidence(route.server_name),
-                    "version": self._safe_version_evidence(route.server_version),
-                    "protocol": self._safe_identity_evidence(
-                        route.protocol_version
-                    ),
-                }
-            )
-        if not exact:
-            return await fail("not_initialized", reason="exact_admission_required")
-        if (
-            not isinstance(expected_compatibility_entry_id, str)
-            or expected_compatibility_entry_id != active_entry_id
-        ):
-            return await fail(
-                "prohibited_delegation",
-                reason="compatibility_entry_mismatch",
-            )
-        if policy_entry is None or policy_entry.classification != "held_for_canary":
-            return await fail(
-                "prohibited_delegation",
-                reason="tool_not_held_for_canary",
-            )
-        if route is None or route.compatibility_entry_id != active_entry_id:
-            return await fail(
-                "schema_mismatch",
-                reason="held_contract_evidence_unavailable",
-            )
-        if route.rejection_reason is not None or route.decision is None:
-            return await fail(
-                "schema_mismatch",
-                reason=route.rejection_reason or "held_contract_mismatch",
-            )
-        if not isinstance(arguments, dict):
-            return await fail("argument_validation")
-        errors = list(
-            Draft202012Validator(
-                route.observed_tool["inputSchema"]
-            ).iter_errors(arguments)
-        )
-        if errors:
-            return await fail("argument_validation")
-        operation_ids = arguments.get("operation_id")
-        if (
-            isinstance(operation_ids, list)
-            and len(operation_ids) > MAX_HELD_READ_CANARY_BATCH_ITEMS
-        ):
-            return await fail(
-                "argument_validation",
-                reason="held_canary_batch_limit_exceeded",
-            )
-        if transport is None:
-            return await fail("not_configured")
-
-        core_requirements = delegated_requirements(upstream_tool_name)
-        core_runtime = self._core_runtime
-        owner_task = asyncio.current_task()
-        authority_closed = False
-
-        def require_active_owner() -> None:
-            # A retained worker may resume before the cancelled caller unwinds.
-            if authority_closed or (
-                owner_task is not None and owner_task.cancelling()
-            ):
-                raise DashboardTransportError("prohibited_delegation")
-
-        def finish_core_authority() -> None:
-            nonlocal authority_closed
-            nonlocal core_authority
-            nonlocal core_commits
-            # Retained transport work can outlive its cancelled caller. Close
-            # callback ownership before dropping authority, under the same lock
-            # as consumption, so late work cannot dispatch without that lease.
-            with self._lock:
-                if authority_closed:
-                    return
-                authority_closed = True
-                authority, commits = core_authority, core_commits
-                core_authority = None
-                core_commits = None
-                if core_runtime is not None:
-                    if commits is not None:
-                        core_runtime.finish(commits)
-                    elif authority is not None:
-                        core_runtime.release(authority)
-
-        validator_ran = False
-
-        def validate_live_catalog(catalog: McpReadCatalog) -> None:
-            nonlocal validator_ran
-            with self._lock:
-                require_active_owner()
-                validator_ran = True
-            observed_identity.update(
-                {
-                    "server": self._safe_identity_evidence(catalog.server_name),
-                    "version": self._safe_version_evidence(catalog.server_version),
-                    "protocol": self._safe_identity_evidence(catalog.protocol_version),
-                }
-            )
-            live_policy, live_release, live_selection = self._validate_identity(
-                catalog.server_name,
-                catalog.server_version,
-                catalog.protocol_version,
-            )
-            if (
-                (
-                    live_selection is not None
-                    and live_selection.authority_source.value
-                    != "compiled_exact"
-                )
-                or live_release is None
-                or live_release.entry_id != expected_compatibility_entry_id
-                or live_release.entry_id != route.compatibility_entry_id
-                or live_release.version != route.server_version
-                or catalog.protocol_version != route.protocol_version
-            ):
-                raise DashboardTransportError("upstream_version_mismatch")
-            with self._lock:
-                if (
-                    self._active_release is not active_release
-                    or self._held_canaries.get(upstream_tool_name) is not route
-                    or self._admission_generation != route.generation
-                ):
-                    raise DashboardTransportError("prohibited_delegation")
-            live_entry = live_policy.by_name.get(upstream_tool_name)
-            if (
-                live_entry is None
-                or live_entry.classification != "held_for_canary"
-            ):
-                raise DashboardTransportError("prohibited_delegation")
-            targets = [
-                item
-                for item in catalog.tools
-                if isinstance(item, dict)
-                and item.get("name") == upstream_tool_name
-            ]
-            if len(targets) != 1:
-                raise DashboardTransportError("schema_mismatch")
-            live_contract = live_release.tool_contracts_by_name[
-                upstream_tool_name
-            ]
-            decision = _compare_held_tool_contract(
-                live_entry,
-                targets[0],
-                protocol_version=catalog.protocol_version,
-                reviewed_contract=live_contract,
-                runtime_contract_fingerprint_model=(
-                    route.runtime_contract_fingerprint_model
-                ),
-            )
-            if not decision.accepted:
-                raise DashboardTransportError("schema_mismatch")
-
-        def before_dispatch() -> None:
-            nonlocal dispatched
-            nonlocal core_commits
-            with self._lock:
-                require_active_owner()
-                if (
-                    dispatched
-                    or self._active_release is not active_release
-                    or self._held_canaries.get(upstream_tool_name) is not route
-                    or self._admission_generation != route.generation
-                    or self._state.get("compatibility_status") != "exact"
-                    or self._state.get("admission_status") != "admitted_exact"
-                ):
-                    raise DashboardTransportError("prohibited_delegation")
-                if core_authority is not None:
-                    core_commits = core_runtime.consume(core_authority)
-                    if core_commits is None:
-                        raise DashboardTransportError("prohibited_delegation")
-                dispatched = True
-
-        try:
-            if core_runtime is not None and core_requirements:
-                core_authority = core_runtime.acquire(core_requirements)
-                if core_authority is None:
-                    return await fail(
-                        "prohibited_delegation",
-                        reason="core_capability_unavailable",
-                    )
-            try:
-                attempt_started = time.perf_counter()
-                if telemetry is not None:
-                    telemetry.begin_upstream_attempt(attempt_started)
-                try:
-                    exchange = await transport.execute_read(
-                        upstream_tool_name,
-                        dict(arguments),
-                        timeout_seconds=route.entry.timeout_seconds,
-                        catalog_validator=validate_live_catalog,
-                        before_dispatch=before_dispatch,
-                    )
-                finally:
-                    # Finalize timing before any response is serialized, also
-                    # on cancellation. Entering transport is not dispatch proof.
-                    if telemetry is not None:
-                        attempt_finished = time.perf_counter()
-                        telemetry.finish_upstream_attempt(
-                            attempt_finished,
-                            (attempt_finished - attempt_started) * 1000,
-                        )
-            except DashboardTransportError as exc:
-                return await fail(exc.category)
-            except Exception as exc:
-                category = getattr(getattr(exc, "cause", None), "category", None)
-                return await fail(category or "internal_error")
-            if not validator_ran or not dispatched:
-                return await fail("prohibited_delegation")
-            if exchange.call_result.get("isError") is True:
-                error_contract = _upstream_error_evidence(exchange.call_result)
-                return await fail(
-                    _classify_upstream_tool_error(
-                        upstream_tool_name,
-                        exchange.call_result,
-                        arguments,
-                    ),
-                    error_contract=error_contract,
-                )
-            payload = _normalize_upstream_payload(
-                exchange.call_result
-            )
-            output_schema = route.observed_tool.get("outputSchema")
-            output_match = True
-            if isinstance(output_schema, dict):
-                output_match = not any(
-                    Draft202012Validator(output_schema).iter_errors(payload)
-                )
-            if not output_match:
-                return await fail(
-                    "invalid_response",
-                    reason="output_contract_validation_failed",
-                )
-            batch_item_outcomes, batch_partial = (
-                _held_operation_status_batch_outcomes(payload, arguments)
-            )
-            response_limit = min(
-                route.entry.response_limit_bytes,
-                self._settings.response_size_limit
-                if self._settings is not None
-                else 60_000,
-            )
-            sanitation = sanitize_untrusted_data(
-                payload,
-                known_secrets=self._known_secrets,
-                max_string=max(2_000, min(response_limit // 2, 20_000)),
-            )
-            if sanitation.failed_closed:
-                return await fail("sanitization_failed")
-            result = sanitation.value
-            upstream_partial, warnings = _upstream_completeness(
-                route.entry, sanitation.value
-            )
-            if batch_partial:
-                upstream_partial = True
-                warnings.append(
-                    "The held operation-status batch contains incomplete or "
-                    "non-success application outcomes."
-                )
-            truncated = bool(sanitation.truncated_field_count)
-            redacted = sanitation.redaction_applied
-            # HAMCP-191 Finding 11 (M1): the canary carries the same bounded
-            # redaction summary as every other delegated read.
-            redaction = redaction_summary(sanitation)
-            if redacted:
-                warnings.append(REDACTION_WARNING)
-            completeness = (
-                "partial"
-                if truncated or upstream_partial or redacted
-                else "complete"
-            )
-            report = evidence(
-                outcome="partial" if completeness == "partial" else "success",
-                completeness=completeness,
-                truncation=truncated,
-                output_contract_match=True,
-            )
-            response_warnings = (
-                (
-                    ["The untrusted upstream result was safely bounded."]
-                    if truncated
-                    else []
-                )
-                + warnings
-                + ["A passing canary does not authorize promotion."]
-            )
-
-            def bounded_success_response() -> str | None:
-                metadata = {
-                    "provider": PROVIDER_ID,
-                    "untrusted_upstream_content": True,
-                    "fallback": "none",
-                    "fallback_occurred": False,
-                    "promotion_performed": False,
-                }
-                if redaction is not None:
-                    metadata["redaction"] = redaction
-                response = SuccessResponse(
-                    operation="run_held_read_canary",
-                    summary=(
-                        "Executed one reviewed held read as evidence only; no "
-                        "promotion was performed."
-                    ),
-                    data={"canary_evidence": report, "result": result},
-                    warnings=response_warnings,
-                    metadata=metadata,
-                    timing=timing_since(started),
-                    request_id=current_request_id(),
-                )
-                serialized = json.dumps(
-                    response.as_dict(), indent=2, default=str
-                )
-                if len(serialized.encode("utf-8")) > response_limit:
-                    return None
-                return serialized
-
-            serialized = bounded_success_response()
-            if serialized is None:
-                result = {
-                    "result_omitted": True,
-                    "reason": "bounded_result_summary",
-                    "sanitized_result_type": type(sanitation.value).__name__,
-                }
-                truncated = True
-                completeness = "partial"
-                report = evidence(
-                    outcome="partial",
-                    completeness=completeness,
-                    truncation=True,
-                    output_contract_match=True,
-                )
-                response_warnings = (
-                    ["The untrusted upstream result was safely bounded."]
-                    + warnings
-                    + ["A passing canary does not authorize promotion."]
-                )
-                serialized = bounded_success_response()
-            if serialized is None:
-                # The individual outcome projection is useful evidence, but it
-                # must never make the public response syntactically invalid.
-                # A configured bound too small for the complete report fails
-                # closed with a bounded response instead.
-                batch_item_outcomes = None
-                return await fail(
-                    "response_too_large",
-                    reason="bounded_canary_response_exceeded",
-                )
-            set_audit_context(report)
-            if telemetry is not None:
-                telemetry.result_status = report["outcome"]
-                telemetry.completeness = completeness
-            METRICS.record_provider_result(
-                PROVIDER_ID,
-                completeness,
-                dispatched=True,
-                consumer="held_read_canary",
-            )
-            return serialized
-        except _GatewayFailure as exc:
-            return await fail(exc.category)
-        except (SchemaError, TypeError, ValueError, OverflowError):
-            return await fail("invalid_response")
-        finally:
-            finish_core_authority()
-
     def _remove_registered_tools(self) -> None:
         with self._lock:
             if self._registered_server is not None:
@@ -5666,7 +4928,6 @@ class UpstreamReadGateway:
             self._registered_names = set()
             self._exposed = {}
             self._internal = {}
-            self._held_canaries = {}
             self._dynamic_capabilities = ()
 
     def _reset_contract_accounting_locked(self) -> None:
@@ -6343,6 +5604,30 @@ class UpstreamReadGateway:
         except Exception:
             value["catalog_name_projection_fingerprint"] = None
         value["catalog_name_projection_bounded"] = True
+        # HAMCP-707: say why the lists are empty here and where they are; the
+        # counts beside them (core_withheld_read_count and the rest) stay.
+        # list_capabilities publishes this same snapshot. In signed mode it
+        # has already cleared some rows (_sanitize_registry_enabled_health,
+        # in the same branch that adds automatic_readmission_registry), so
+        # those fields are named as withheld from the public catalog, not as
+        # listed there.
+        signed = "automatic_readmission_registry" in value
+        withheld = [
+            field for field in tool_fields
+            if signed and field in SIGNED_MODE_CLEARED_TOOL_FIELDS
+        ]
+        value["catalog_name_projection_reason"] = {
+            "reason": "per_tool_rows_bounded_out_of_health",
+            "emptied_fields": list(tool_fields),
+            "full_lists": {
+                "tool": "list_capabilities",
+                "arguments": {"detail_section": "upstream_read_gateway"},
+                "fields": [
+                    field for field in tool_fields if field not in withheld
+                ],
+            },
+            "withheld_from_public_catalog": withheld,
+        }
         for field in tool_fields:
             value[field] = []
         # HAMCP-319 section 3.3: fixed operator remediation for the closed
@@ -6779,162 +6064,6 @@ def _compare_tool_contract(
     )
 
 
-def _compare_held_tool_contract(
-    entry: UpstreamToolPolicyEntry,
-    observed_tool: dict[str, Any],
-    *,
-    protocol_version: str,
-    reviewed_contract: Any,
-    runtime_contract_fingerprint_model: str,
-) -> _ContractDecision:
-    """Compare a held read to release evidence without admitting it."""
-
-    try:
-        observed_components = {
-            "input_schema_fingerprint": schema_fingerprint(
-                observed_tool.get("inputSchema")
-            ),
-            "description_fingerprint": (
-                runtime_description_fingerprint(
-                    observed_tool.get("description")
-                )
-                or schema_fingerprint({"invalid_description": True})
-            ),
-            "annotation_fingerprint": schema_fingerprint(
-                {
-                    "present": "annotations" in observed_tool,
-                    "value": observed_tool.get("annotations"),
-                }
-            ),
-            "output_contract_fingerprint": schema_fingerprint(
-                {
-                    "present": "outputSchema" in observed_tool,
-                    "value": observed_tool.get("outputSchema"),
-                }
-            ),
-            "runtime_contract_fingerprint": runtime_contract_fingerprint(
-                observed_tool,
-                model=runtime_contract_fingerprint_model,
-            ),
-        }
-        observed_runtime_fields = runtime_contract_field_fingerprints(
-            observed_tool
-        )
-        Draft202012Validator.check_schema(observed_tool.get("inputSchema"))
-        if "outputSchema" in observed_tool:
-            Draft202012Validator.check_schema(
-                observed_tool.get("outputSchema")
-            )
-    except (SchemaError, TypeError, ValueError, OverflowError):
-        observed_components = {
-            "input_schema_fingerprint": schema_fingerprint(
-                {"invalid_input_schema": True}
-            ),
-            "description_fingerprint": schema_fingerprint(
-                {"invalid_description": True}
-            ),
-            "annotation_fingerprint": schema_fingerprint(
-                {"invalid_annotations": True}
-            ),
-            "output_contract_fingerprint": schema_fingerprint(
-                {"invalid_output_schema": True}
-            ),
-            "runtime_contract_fingerprint": schema_fingerprint(
-                {"invalid_runtime_contract": True}
-            ),
-        }
-        observed_runtime_fields = {}
-    expected_components = {
-        "input_schema_fingerprint": reviewed_contract.input_schema_fingerprint,
-        "description_fingerprint": reviewed_contract.description_fingerprint,
-        "annotation_fingerprint": reviewed_contract.annotation_fingerprint,
-        "output_contract_fingerprint": (
-            reviewed_contract.output_contract_fingerprint
-        ),
-        "runtime_contract_fingerprint": (
-            reviewed_contract.runtime_contract_fingerprint
-        ),
-    }
-    reviewed_fields = dict(
-        reviewed_contract.runtime_contract_field_fingerprints
-    )
-    raw_runtime_diff_fields = tuple(
-        sorted(
-            pointer
-            for pointer in set(reviewed_fields) | set(observed_runtime_fields)
-            if reviewed_fields.get(pointer)
-            != observed_runtime_fields.get(pointer)
-        )
-    )
-    annotations = entry.reviewed_annotations
-    reason = None
-    if observed_tool.get("name") != entry.upstream_name:
-        reason = "tool_name_mismatch"
-    elif observed_components["input_schema_fingerprint"] != expected_components[
-        "input_schema_fingerprint"
-    ]:
-        reason = "input_schema_mismatch"
-    elif observed_components["description_fingerprint"] != expected_components[
-        "description_fingerprint"
-    ]:
-        reason = "description_semantics_mismatch"
-    elif observed_components["annotation_fingerprint"] != expected_components[
-        "annotation_fingerprint"
-    ]:
-        reason = "annotation_mismatch"
-    elif (
-        not annotations.read_only
-        or annotations.destructive
-        or annotations.open_world
-        or entry.classification != "held_for_canary"
-        or reviewed_contract.policy_classification != "held_for_canary"
-        or reviewed_contract.reviewed_automatic_read
-        or reviewed_contract.quarantine_reason != "policy:held_for_canary"
-    ):
-        reason = "security_classification_mismatch"
-    elif observed_components["output_contract_fingerprint"] != expected_components[
-        "output_contract_fingerprint"
-    ]:
-        reason = "output_contract_mismatch"
-    elif (
-        not _runtime_descriptor_fields_valid(observed_tool)
-        or observed_components["runtime_contract_fingerprint"]
-        != expected_components["runtime_contract_fingerprint"]
-    ):
-        reason = "runtime_contract_mismatch"
-    elif protocol_version not in SUPPORTED_PROTOCOLS:
-        reason = "unsupported_protocol_version"
-    runtime_diff_fields = raw_runtime_diff_fields[
-        :MAX_RUNTIME_CONTRACT_DIFF_FIELDS
-    ]
-    if reason == "runtime_contract_mismatch" and not runtime_diff_fields:
-        runtime_diff_fields = ("/",)
-    return _ContractDecision(
-        entry=entry,
-        observed_tool=observed_tool,
-        accepted=reason is None,
-        reason=reason,
-        expected_fingerprint=schema_fingerprint(expected_components),
-        observed_fingerprint=schema_fingerprint(observed_components),
-        expected_runtime_contract_fingerprint=(
-            reviewed_contract.runtime_contract_fingerprint
-        ),
-        observed_runtime_contract_fingerprint=observed_components[
-            "runtime_contract_fingerprint"
-        ],
-        runtime_contract_fingerprint_model=runtime_contract_fingerprint_model,
-        runtime_contract_diff_fields=runtime_diff_fields,
-        runtime_contract_diff_summary=_runtime_contract_diff_summary(
-            runtime_diff_fields,
-            truncated=(
-                len(raw_runtime_diff_fields)
-                > MAX_RUNTIME_CONTRACT_DIFF_FIELDS
-            ),
-        ),
-        raw_runtime_contract_diff_fields=raw_runtime_diff_fields,
-    )
-
-
 def _runtime_contract_diff_summary(
     fields: tuple[str, ...],
     *,
@@ -7309,136 +6438,6 @@ def _shape_projection(value: Any) -> Any:
     if isinstance(value, str):
         return "string"
     return "unsupported"
-
-
-def _upstream_error_evidence(call_result: dict[str, Any]) -> dict[str, Any]:
-    """Return code-and-shape evidence without reflecting error payload data."""
-
-    payload = _reviewed_upstream_error_payload(call_result)
-    if payload is None:
-        return {
-            "is_error": True,
-            "structured_code": None,
-            "shape_fingerprint": schema_fingerprint(
-                {"unparseable_bounded_error": True}
-            ),
-        }
-    error = payload.get("error")
-    code = error.get("code") if isinstance(error, dict) else None
-    return {
-        "is_error": True,
-        "structured_code": (
-            code if isinstance(code, str) and len(code) <= 128 else None
-        ),
-        "shape_fingerprint": schema_fingerprint(_shape_projection(payload)),
-    }
-
-
-def _held_operation_status_batch_outcomes(
-    payload: Any,
-    arguments: dict[str, Any],
-) -> tuple[list[dict[str, Any]] | None, bool]:
-    """Validate and classify the reviewed operation-status batch envelope.
-
-    This projection deliberately omits operation identifiers and error messages.
-    The raw sanitized result remains available only in the authenticated canary
-    response; health and audit consume the bounded canary evidence instead.
-    """
-
-    operation_ids = arguments.get("operation_id")
-    if not isinstance(operation_ids, list):
-        return None, False
-    if not operation_ids or len(operation_ids) > MAX_HELD_READ_CANARY_BATCH_ITEMS:
-        raise _GatewayFailure("invalid_response", dispatched=True)
-    if not isinstance(payload, dict) or payload.get("success") is not True:
-        raise _GatewayFailure("invalid_response", dispatched=True)
-    detailed = payload.get("detailed_results")
-    if (
-        payload.get("total_operations") != len(operation_ids)
-        or not isinstance(detailed, list)
-        or len(detailed) != len(operation_ids)
-    ):
-        raise _GatewayFailure("invalid_response", dispatched=True)
-
-    counts = {
-        name: 0
-        for name in ("completed", "failed", "timeout", "not_found", "pending")
-    }
-    outcomes: list[dict[str, Any]] = []
-    for index, (expected_id, item) in enumerate(
-        zip(operation_ids, detailed, strict=True)
-    ):
-        if (
-            not isinstance(expected_id, str)
-            or not isinstance(item, dict)
-            or item.get("operation_id") != expected_id
-        ):
-            raise _GatewayFailure("invalid_response", dispatched=True)
-        status = item.get("status")
-        if status not in counts:
-            raise _GatewayFailure("invalid_response", dispatched=True)
-        counts[status] += 1
-        projection: dict[str, Any] = {
-            "item_index": index,
-            "status": status,
-            "structured_code": None,
-            "error_code": None,
-            "failure_category": None,
-            "retryable": False,
-        }
-        if status == "completed":
-            if item.get("success") is not True or "error" in item:
-                raise _GatewayFailure("invalid_response", dispatched=True)
-        elif status == "pending":
-            if "error" in item or item.get("success") is False:
-                raise _GatewayFailure("invalid_response", dispatched=True)
-        else:
-            if item.get("success") is not False or not isinstance(
-                item.get("error"), dict
-            ):
-                raise _GatewayFailure("invalid_response", dispatched=True)
-            code = item["error"].get("code")
-            if not isinstance(code, str) or len(code) > 128:
-                raise _GatewayFailure("invalid_response", dispatched=True)
-            expected_status = {
-                "RESOURCE_NOT_FOUND": "not_found",
-                "TIMEOUT_OPERATION": "timeout",
-                "SERVICE_CALL_FAILED": "failed",
-            }.get(code)
-            if expected_status is not None and status != expected_status:
-                raise _GatewayFailure("invalid_response", dispatched=True)
-            category = _classify_upstream_error_payload(
-                "ha_get_operation_status",
-                item,
-                {"operation_id": expected_id},
-            )
-            public_code, retryable = _public_failure(category)
-            projection.update(
-                {
-                    # Only binary-reviewed fixed discriminators are evidence.
-                    # Unknown upstream text is classified but never reflected.
-                    "structured_code": (
-                        code if expected_status is not None else None
-                    ),
-                    "error_code": public_code,
-                    "failure_category": category,
-                    "retryable": retryable,
-                }
-            )
-        outcomes.append(projection)
-
-    expected_counts = {
-        "completed": counts["completed"],
-        "failed": counts["failed"] + counts["timeout"],
-        "not_found": counts["not_found"],
-        "pending": counts["pending"],
-    }
-    if any(payload.get(name) != value for name, value in expected_counts.items()):
-        raise _GatewayFailure("invalid_response", dispatched=True)
-    if payload.get("all_complete") != (counts["pending"] == 0):
-        raise _GatewayFailure("invalid_response", dispatched=True)
-    partial = any(status != "completed" for status in counts if counts[status])
-    return outcomes, partial
 
 
 def _reviewed_single_entity_registry_lookup(

@@ -183,7 +183,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "configuration_integrity_analysis", "dashboard_integrity_analysis",
             "entity_dependency_analysis", "get_audit_log", "get_automation_trace",
             "get_backup_inventory", "get_calendar_events", "get_change_plan", "get_helper_settings",
-            "get_history_slices", "get_incident_logs", "get_integration_inspection",
+            "get_history_slices", "get_incident_logs", "get_integration_inspection", "get_overview",
             "get_script_trace", "get_statistics", "get_todo_items", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
             "incident_correlation", "list_assistant_exposure", "list_automations", "list_categories",
@@ -211,7 +211,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
         for name in (
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
             "get_calendar_events", "get_change_plan", "get_helper_settings", "get_integration_inspection",
-            "get_script_trace", "get_statistics", "get_todo_items",
+            "get_overview", "get_script_trace", "get_statistics", "get_todo_items",
             "get_unregistered_entities", "list_assistant_exposure", "list_automations",
             "list_categories",
             "list_change_plans", "list_config_entries", "list_config_flows", "list_dashboard_resources",
@@ -2007,30 +2007,6 @@ class AuthenticatedMcpGateway:
                     from .tools.skill_guide import audit_parameters as native_skill_audit
                     audit_parameters = native_skill_audit(parameters)
                     resource_ids = {}
-                elif tool_name == "run_held_read_canary":
-                    # Canary arguments and upstream result content are
-                    # untrusted and may contain sensitive Home Assistant data.
-                    # Retain only bounded routing intent and result evidence.
-                    raw_arguments = parameters.get("arguments")
-                    audit_parameters = {
-                        "upstream_tool_name": str(
-                            parameters.get("upstream_tool_name", "")
-                        )[:128],
-                        "expected_compatibility_entry_id": str(
-                            parameters.get(
-                                "expected_compatibility_entry_id", ""
-                            )
-                        )[:160],
-                        "argument_fields": sorted(
-                            str(key)[:64]
-                            for key in (
-                                raw_arguments
-                                if isinstance(raw_arguments, dict)
-                                else {}
-                            )
-                        )[:64],
-                    }
-                    resource_ids = {}
                 elif capability.get("category") == "upstream_read_gateway":
                     # Generic reads may carry search text, templates, or other
                     # untrusted content.  Audit only the reviewed route,
@@ -2098,7 +2074,6 @@ class AuthenticatedMcpGateway:
                             "configuration_integrity_analysis",
                             "incident_correlation",
                             "handoff_generation",
-                            "run_held_read_canary",
                             "get_core_log_history",
                             "get_incident_logs",
                             "get_history_slices",

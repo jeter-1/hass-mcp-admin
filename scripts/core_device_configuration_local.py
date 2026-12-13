@@ -51,6 +51,7 @@ ANCHOR_SOURCE_HASHES = {
     "2026.11.3": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.11.3.json",
     "2026.12.0": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.0.json",
     "2026.12.1": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.1.json",
+    "2026.12.2": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.2.json",
 }
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 # The profile reference recorded for signing. A build whose compiled profile

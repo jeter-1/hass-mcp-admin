@@ -14,6 +14,10 @@ the same Core record:
 - A8 ``ha_get_device`` against ``list_devices``;
 - A9 ``ha_list_services`` against ``list_services``.
 
+HAMCP-652 retired the A1, A2, A5 and A7 delegated reads and removed their
+delegated tests. HAMCP-730 (D10) retired the A4, A8 and A9 reads; their
+matrices stay and lift the retirement in the test (``lift_retirement``).
+
 The matrices come before any native change or retirement (the same shape as
 HAMCP-541's pairs 1-2). They record, on synthetic fixtures, what each delegated
 tool serves and where the native tool serves the same thing, and every
@@ -62,6 +66,7 @@ from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
 from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
+from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools import script_config  # noqa: E402
@@ -345,19 +350,24 @@ DEVICE_SINGLE = {
     **{key: (f"data.{key}", PARITY) for key in ("queried_by", "queried_entity_id")},
     "success": (None, ENVELOPE),
 }
+# HAMCP-677 (2.17.0 B2): ieee_address and node_id are on every native row;
+# delegated omits both for this Matter device (the derivation is pinned in
+# test_hamcp677_device_identifiers).
 DEVICE_SINGLE_NATIVE_ONLY = {f"data.{key}" for key in (
     "count", "returned", "total", "truncated", "has_more", "next_cursor", "page_limit_reason",
-    "errors")} | {"data.devices[].area_id"}
+    "errors")} | {"data.devices[].area_id", "data.devices[].ieee_address", "data.devices[].node_id"}
 DEVICE_LIST = {
     "devices[].device_id": ("data.devices[].id", PARITY),
     "devices[].area_id": ("data.devices[].effective_area_id", PARITY),
     **{f"devices[].{key}": (f"data.devices[].{key}", PARITY)
        for key in ("name", "manufacturer", "model", "sw_version", "integration_sources",
                    "integration_type", "via_device_id")},
+    # HAMCP-677 (2.17.0 B2): native serves the delegated ieee_address.
+    "devices[].ieee_address": ("data.devices[].ieee_address", PARITY),
     "count": ("data.count", PARITY),
     "has_more": ("data.has_more", PARITY),
     "total_count": ("data.total", PARITY),
-    **rows("integration_diagnostics", "devices[].ieee_address", "devices[].friendly_name",
+    **rows("integration_diagnostics", "devices[].friendly_name",
            "devices[].mqtt_topic_hint", "bridge.device_id", "bridge.ieee_address", "bridge.name"),
     **{key: (f"data.{key}", PARITY)
        for key in ("total_devices", "integration_filter", "filters", "detail_level")},
@@ -367,7 +377,9 @@ DEVICE_LIST = {
 }
 DEVICE_LIST_NATIVE_ONLY = {f"data.{key}" for key in (
     "returned", "truncated", "next_cursor", "page_limit_reason")} | {
-    "data.devices[].disabled_by", "data.devices[].area_id"}
+    "data.devices[].disabled_by", "data.devices[].area_id",
+    # HAMCP-677: zwave_js node_id; the delegated fixture has no zwave_js row.
+    "data.devices[].node_id"}
 DEVICE_INPUTS = {
     **{(key, "any"): (key, PARITY) for key in (
         "device_id", "entity_id", "area_id", "integration", "manufacturer", "detail_level")},
@@ -663,7 +675,27 @@ def blueprint_get_answer():
     return answer
 
 
+def lift_retirement(test, name):
+    """Publish one retired delegated read again, for this test only.
+
+    HAMCP-730 (D10) retired ha_config_get_script, ha_get_device,
+    ha_list_services and ha_eval_template. These matrices still compare the frozen 9.2.0 replies
+    with the native twins; the route is lifted the way ScriptGatewayTests in
+    test_script_dependency_analysis lifts it, before the gateway initializes.
+    """
+    test.assertIn(name, gw.RETIRED_DELEGATED_READS)
+    test.enterContext(patch.object(gw, "RETIRED_DELEGATED_READS",
+                                   gw.RETIRED_DELEGATED_READS - {name}))
+
+
 class DelegatedBase(cfg._Base, Checks):
+    # A retired read whose matrix still runs against the 9.2.0 capture.
+    RETIRED_READ = None
+
+    async def asyncSetUp(self):
+        if self.RETIRED_READ is not None:
+            lift_retirement(self, self.RETIRED_READ)
+        await super().asyncSetUp()
 
     async def delegated(self, name, arguments, payload):
         result = await self.call(name, deepcopy(arguments), cfg.ok(payload))
@@ -732,6 +764,8 @@ def STATISTICS_READER():
 class A3TemplateTests(DelegatedBase):
     """``ha_eval_template`` against ``render_template``."""
 
+    RETIRED_READ = cfg.TEMPLATE  # HAMCP-730: retired at the eval gate
+
     async def delegated_template(self):
         arguments, structured = self.fixture("row_10_template")
         return arguments, await self.delegated(cfg.TEMPLATE, arguments, structured)
@@ -781,6 +815,8 @@ class A3TemplateTests(DelegatedBase):
 class A4ScriptTests(DelegatedBase):
     """``ha_config_get_script`` against ``get_script_config`` (HAMCP-592 PR-5)."""
 
+    RETIRED_READ = cfg.SCRIPT
+
     async def delegated_script(self):
         arguments, structured = self.fixture("row_6_script")
         return arguments, await self.delegated(cfg.SCRIPT, arguments, structured)
@@ -827,11 +863,13 @@ class A4ScriptTests(DelegatedBase):
         self.assertNotIn("action", json.dumps(sorted(reply["metadata"])))
         self.assertNotIn("action", reply["data"])
 
-    async def test_the_gateway_script_reader_still_needs_the_delegated_route(self):
+    async def test_the_gateway_script_reader_needs_the_retired_route(self):
         # HAMCP-592 PR-5 (Q-I): the dependency build now reads stored scripts
         # through get_script_config (test_hamcp592_script_dependency_reader).
-        # The gateway's own script reader, no longer wired, still needs the
-        # ha_config_get_script route; retiring that route retires the reader.
+        # The gateway's own script reader, no longer wired, needs the
+        # ha_config_get_script route; HAMCP-730 retired that route, and with
+        # it the reader (test_hamcp730_retired_delegated_reads). Here the
+        # route is lifted, so the reader exists until the route is removed.
         self.assertIsNotNone(self.gateway.script_dependency_reader())
         kept = {name: route for name, route in self.gateway._exposed.items()
                 if route.entry.upstream_name != cfg.SCRIPT}
@@ -1146,10 +1184,12 @@ class A6BlueprintTests(DelegatedBase):
     async def test_get_parity_rows_serve_equal_values(self):
         data = await self.delegated("ha_get_blueprint", bp.GET_ARGS, blueprint_get_answer())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as base:
-            target = Path(base, "automation", bp.PATH)
+            # HAMCP-686: the confined reader's mount root.
+            Path(base, "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
+            target = Path(base, "blueprints", "automation", bp.PATH)
             target.parent.mkdir(parents=True)
             target.write_text(data["data"]["yaml"], encoding="utf-8")
-            with patch.object(compatibility, "BLUEPRINT_BASES", [base]):
+            with patch.object(compatibility, "BLUEPRINT_SOURCE_BASES", ((base, "mount_synthetic"),)):
                 reply, rest, ws = await native(lambda: compatibility.get_blueprint(bp.PATH, "automation"))
         rest.assert_not_awaited()
         ws.assert_not_awaited()
@@ -1212,6 +1252,7 @@ class A8DeviceTests(unittest.IsolatedAsyncioTestCase, Checks):
     """``ha_get_device`` against ``list_devices``."""
 
     async def asyncSetUp(self):
+        lift_retirement(self, dp.DEVICE)
         self.harness = await dp.Harness(None, "9.2.0").start()
 
     async def delegated(self, arguments, key):
@@ -1284,6 +1325,7 @@ SERVICES_CORE = [
 class A9ServiceTests(DelegatedBase):
     """``ha_list_services`` against ``list_services``."""
 
+    RETIRED_READ = "ha_list_services"
     LIGHT = ent.V92["ha_list_services"]["light"]
 
     async def read(self):

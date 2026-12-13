@@ -59,7 +59,7 @@ SHORT_STRICT = "http://abcdef12-ha-mcp:18086/synthetic-upstream-secret/catalog/f
 LEGACY = "http://abcdef12-ha-mcp:18086/synthetic-upstream-secret/mcp"
 PEER_STRICT = "http://127.0.0.1:18086/synthetic-upstream-secret/mcp/catalog/full"
 PEER_LEGACY = "http://127.0.0.1:18086/synthetic-upstream-secret/mcp"
-LANE_VERSION = "2.4.2-beta.20"
+LANE_VERSION = "2.4.2-beta.21"
 PROTOCOL = "2025-03-26"
 COMMIT = "a" * 40
 
@@ -798,28 +798,39 @@ class StrictCatalogExactnessTests(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT / "scripts")],
                               capture_output=True, text=True, cwd=str(ROOT / "docs"), timeout=120, check=False)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        # The 9 are the registry's 9.2.0 read routes, minus the internal-only route (ha_search),
-        # intersected with the 11 retired names. ha_config_get_yaml (an optional reader) and
-        # ha_get_hacs_info (unsupported) are retired but are not read routes. Written out on
-        # purpose, not computed in-process, so a wrong derivation cannot agree with itself.
+        # The 23 are the registry's 9.2.0 read routes, minus the internal-only route (ha_search),
+        # intersected with the 25 retired names (11 in 2.16, HAMCP-652, and 14 in 2.17,
+        # HAMCP-730). ha_config_get_yaml (an optional reader) and ha_get_hacs_info
+        # (unsupported) are retired but are not read routes. Written out on purpose, not
+        # computed in-process, so a wrong derivation cannot agree with itself.
         self.assertEqual(done.stdout.split(), [
-            "ha_config_get_category", "ha_config_get_label", "ha_config_list_groups",
-            "ha_get_automation_traces", "ha_get_entity", "ha_get_history",
-            "ha_get_skill_guide", "ha_get_zone", "ha_list_floors_areas",
+            "ha_config_get_automation", "ha_config_get_calendar_events",
+            "ha_config_get_category", "ha_config_get_label", "ha_config_get_scene",
+            "ha_config_get_script", "ha_config_list_dashboard_resources",
+            "ha_config_list_groups", "ha_config_list_helpers", "ha_eval_template",
+            "ha_get_automation_traces", "ha_get_device", "ha_get_entity",
+            "ha_get_entity_exposure", "ha_get_history", "ha_get_integration", "ha_get_overview",
+            "ha_get_skill_guide", "ha_get_state",
+            "ha_get_todo", "ha_get_zone", "ha_list_floors_areas", "ha_list_services",
         ])
 
     def test_retired_reads_come_from_engineering_source(self) -> None:
-        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 11 names.
+        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 26
+        # names: 11 in 2.16, ha_get_operation_status (HAMCP-690, held, not matched) and 14 in
+        # 2.17 (HAMCP-730).
         engineering = str(ROOT / "hass_mcp_engineering_beta")
         if engineering not in sys.path:
             sys.path.insert(0, engineering)
         from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
         self.assertEqual(RETIRED, RETIRED_DELEGATED_READS)
-        self.assertEqual(len(RETIRED), 11)
-        self.assertEqual(len(RETIRED_MATCHED), 9)
-        self.assertEqual(set(RETIRED) - set(RETIRED_MATCHED), {runners.YAML_READER, "ha_get_hacs_info"})
-        self.assertEqual(EXPOSED, 17)
+        self.assertEqual(len(RETIRED), 26)
+        self.assertEqual(len(RETIRED_MATCHED), 23)
+        self.assertEqual(
+            set(RETIRED) - set(RETIRED_MATCHED),
+            {runners.YAML_READER, "ha_get_hacs_info", "ha_get_operation_status"},
+        )
+        self.assertEqual(EXPOSED, 3)
         self.assertIn(runners.YAML_READER, RETIRED)
 
     def test_retired_reads_source_fails_closed(self) -> None:

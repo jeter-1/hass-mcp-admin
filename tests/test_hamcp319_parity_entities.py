@@ -132,6 +132,13 @@ def receipt(name, pointer):
     return deepcopy(value)
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class Transport(_GatewayTransport):
     def __init__(self, tools, version):
         super().__init__(tools, version=version)
@@ -560,7 +567,11 @@ class Parity92Tests(ParityBase):
         theirs = {t['name']: t for t in SURFACE_85['tools']}
         # HAMCP-501 W6 (G1): the gateway no longer publishes ha_search; the
         # public ha_search is the native tool, compared below.
-        self.assertEqual(set(ours), set(ENT_TOOLS) - INTERNAL_ONLY_DELEGATED_READS - RETIRED_DELEGATED_READS)  # HAMCP-652
+        # HAMCP-730: setUpModule lifts the 2.17 retirements (D10) for this
+        # module, so only the 2.16 retired reads are withheld here.
+        from support.retired_2_17 import RETIRED_2_17
+        self.assertEqual(set(ours), set(ENT_TOOLS) - INTERNAL_ONLY_DELEGATED_READS
+                         - (RETIRED_DELEGATED_READS - RETIRED_2_17))  # HAMCP-652
         self.assertEqual(set(theirs), set(ENT_TOOLS))
         native = native_search.registered_tool()
         # Kept: the 8.5 schema with one appended search_types sentence, and

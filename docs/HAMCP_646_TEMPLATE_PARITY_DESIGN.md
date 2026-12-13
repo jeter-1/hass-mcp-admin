@@ -44,6 +44,8 @@ The generic `command()` returns at the first `result` frame (null for a subscrip
 - REST and WebSocket render the template separately. A non-deterministic template (`now()`, `random`) can differ
   between `result` (the REST text) and the `listeners` read, and `result` is Core's REST text, not the WebSocket's native value.
 - No `timeout` or `report_errors` inputs: a failing template fails with Core's classified reason (accepted, A3 matrix).
+  HAMCP-710 (2.17.0) adds `variables`, `timeout`, `strict`, `report_errors` and the admin-only `condition` test;
+  Core's template error line stays an accepted loss.
 - Envelope shape and prose hints are presentation and are not carried (parity is judged on data).
 
 ## Open question for the review

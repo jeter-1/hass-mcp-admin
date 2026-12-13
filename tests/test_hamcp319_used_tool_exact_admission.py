@@ -148,7 +148,7 @@ def duplicated(tools, name):
     return tools
 
 
-def with_extra(tools, template='ha_get_state'):
+def with_extra(tools, template='ha_get_system_health'):
     tools = deepcopy(list(tools))
     extra = deepcopy(next(tool for tool in tools if tool['name'] == template))
     extra['name'] = EXTRA
@@ -172,18 +172,14 @@ class Scope(unittest.TestCase):
     def test_used_tool_inventory(self):
         """The complete used set per release (listed in the PR body)."""
         # HAMCP-652: the nine matched reads whose native twin is equal or better
-        # are retired and no longer used; the Group-3 reads, and
-        # ha_config_get_script (ruling A, HAMCP-687), stay until 2.17.
+        # are retired and no longer used. HAMCP-730: the 11 delegated reads
+        # retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview
+        # (HAMCP-684) and ha_get_integration (HAMCP-685/669) are no longer used
+        # either.
         expected_reads = {
-            'ha_config_get_automation', 'ha_config_get_calendar_events',
-            'ha_config_get_scene', 'ha_config_get_script',
-            'ha_config_list_dashboard_resources',
-            'ha_config_list_helpers', 'ha_eval_template',
-            'ha_get_app', 'ha_get_device',
-            'ha_get_entity_exposure', 'ha_get_integration',
-            'ha_get_overview', 'ha_get_state',
-            'ha_get_system_health', 'ha_get_todo',
-            'ha_list_services', 'ha_manage_blueprints', 'ha_search',
+            'ha_get_app',
+            'ha_get_system_health',
+            'ha_manage_blueprints', 'ha_search',
         }
         self.assertEqual(set(used_reads('9.2.0')), expected_reads)
         # HAMCP-290: ha_get_hacs_info is retired (never exposed or
@@ -193,10 +189,18 @@ class Scope(unittest.TestCase):
             'ha_config_get_yaml', 'ha_config_list_groups',
             'ha_get_automation_traces', 'ha_get_entity', 'ha_get_history',
             'ha_get_skill_guide', 'ha_get_zone',
-            'ha_list_floors_areas'}))  # HAMCP-652
+            'ha_list_floors_areas', 'ha_get_operation_status',  # HAMCP-652; HAMCP-690
+            'ha_config_get_automation', 'ha_config_get_calendar_events',
+            'ha_config_get_scene', 'ha_config_list_helpers', 'ha_get_device',
+            'ha_get_entity_exposure', 'ha_get_todo', 'ha_config_get_script',
+            'ha_get_state', 'ha_list_services',
+            'ha_config_list_dashboard_resources',  # HAMCP-730 (D10)
+            'ha_eval_template',  # HAMCP-730 (eval gate)
+            'ha_get_overview',  # HAMCP-730 (HAMCP-684)
+            'ha_get_integration'}))  # HAMCP-730 (HAMCP-685/669)
         # HAMCP-652: the policy still lists the retired reads as routes.
         self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
-        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 9)
+        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 23)  # HAMCP-730: 9 -> 23 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
         self.assertEqual(YAML_TOOL, 'ha_config_get_yaml')
@@ -239,8 +243,8 @@ class ReadGatewayExactAdmission(adm.Harness):
             for field, change in FIELD_CHANGES.items():
                 with self.subTest(version=version, field=field):
                     gateway, transport = await self.gateway(
-                        version, changed(gateway_catalog(version), 'ha_get_state', change))
-                    self.assertEqual(self.routed(gateway), base - {'ha_get_state'})
+                        version, changed(gateway_catalog(version), 'ha_get_system_health', change))
+                    self.assertEqual(self.routed(gateway), base - {'ha_get_system_health'})
                     self.assertEqual(transport.sent, [])
 
     async def test_title_only_change_fails_closed_for_every_used_read(self):
@@ -256,7 +260,7 @@ class ReadGatewayExactAdmission(adm.Harness):
 
     async def test_missing_used_read_fails_closed(self):
         for version in VERSIONS:
-            for name in ('ha_get_state', 'ha_manage_blueprints'):
+            for name in ('ha_get_system_health', 'ha_manage_blueprints'):
                 with self.subTest(version=version, tool=name):
                     gateway, transport = await self.gateway(
                         version, without(gateway_catalog(version), name))
@@ -271,8 +275,8 @@ class ReadGatewayExactAdmission(adm.Harness):
         for version in VERSIONS:
             with self.subTest(version=version):
                 gateway, transport = await self.gateway(
-                    version, duplicated(gateway_catalog(version), 'ha_get_state'))
-                self.assertNotIn('ha_get_state', self.routed(gateway))
+                    version, duplicated(gateway_catalog(version), 'ha_get_system_health'))
+                self.assertNotIn('ha_get_system_health', self.routed(gateway))
                 self.assertEqual(transport.sent, [])
 
     async def test_extra_unused_tool_is_tolerated_and_not_exposed(self):
@@ -306,20 +310,20 @@ class ReadGatewayExactAdmission(adm.Harness):
     def assert_exact_exposure(self, version, exposed, base):
         self.assertEqual(exposed, base)
         self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
+        self.assertEqual(len(exposed - {YAML_TOOL}), 4)  # HAMCP-730: 18 -> 4, the 11 delegated reads retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669); HAMCP-652: retired delegated reads (D74)
         self.assertNotIn(EXTRA, exposed)
 
     async def test_reordered_catalog_is_admitted(self):
         for version in VERSIONS:
             base = await self.baseline(version)
-            self.assertEqual(len(base), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
+            self.assertEqual(len(base), 4)  # HAMCP-730: 18 -> 4, the 11 delegated reads retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669); HAMCP-652: retired delegated reads (D74)
             self.assertNotIn(YAML_TOOL, base)  # HAMCP-652: the delegated YAML reader is retired
             tools = gateway_catalog(version)
             variants = {
                 'reversed': list(reversed(tools)),
                 'name_sorted': sorted(tools, key=lambda tool: tool['name']),
                 'rotated': tools[1:] + tools[:1],
-                'two_used_reads_swapped': _swap(tools, 'ha_get_state', 'ha_search'),
+                'two_used_reads_swapped': _swap(tools, 'ha_get_system_health', 'ha_search'),
             }
             for label, reordered in variants.items():
                 with self.subTest(version=version, variant=label):
@@ -347,7 +351,7 @@ class ReadGatewayExactAdmission(adm.Harness):
             tools = gateway_catalog(version)
             for position in (0, len(tools) // 2, len(tools)):
                 with self.subTest(version=version, position=position):
-                    extra = deepcopy(next(t for t in tools if t['name'] == 'ha_get_state'))
+                    extra = deepcopy(next(t for t in tools if t['name'] == 'ha_get_system_health'))
                     extra['name'] = EXTRA
                     gateway, transport = await self.gateway(
                         version, tools[:position] + [extra] + tools[position:])
@@ -359,22 +363,22 @@ class ReadGatewayExactAdmission(adm.Harness):
         for version in VERSIONS:
             base = await self.baseline(version)
             cases = {
-                'changed': changed(gateway_catalog(version), 'ha_get_state', _set_description),
-                'missing': without(gateway_catalog(version), 'ha_get_state'),
-                'duplicate': duplicated(gateway_catalog(version), 'ha_get_state'),
+                'changed': changed(gateway_catalog(version), 'ha_get_system_health', _set_description),
+                'missing': without(gateway_catalog(version), 'ha_get_system_health'),
+                'duplicate': duplicated(gateway_catalog(version), 'ha_get_system_health'),
             }
             for label, tools in cases.items():
                 with self.subTest(version=version, case=label):
                     gateway, transport = await self.gateway(version, list(reversed(tools)))
                     exposed = self.routed(gateway)
-                    self.assertNotIn('ha_get_state', exposed)
+                    self.assertNotIn('ha_get_system_health', exposed)
                     self.assertEqual(transport.sent, [])
                     if label == 'duplicate':
                         # Strict-full: a duplicate reviewed name blocks
                         # every stock read (HAMCP-319 sections 4 and 8.2).
                         self.assertLessEqual(exposed, {YAML_TOOL})
                     else:
-                        self.assertEqual(exposed, base - {'ha_get_state'})
+                        self.assertEqual(exposed, base - {'ha_get_system_health'})
 
 
 def _swap(tools, first, second):

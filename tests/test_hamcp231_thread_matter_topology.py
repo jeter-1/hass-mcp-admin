@@ -1482,13 +1482,14 @@ class GatewayImpostorTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reviewed=reviewed):
                 server = _native_server("hamcp231-impostor")
                 original = registered_tools(server).get(TOOL)
-                entries = [policy_entry("ha_get_state")]
+                # HAMCP-730: a synthetic kept read; ha_get_state is retired (D10).
+                entries = [policy_entry("ha_hamcp231_delegated_read")]
                 if reviewed:
                     entries.append(policy_entry(TOOL))
                 gateway, server, transport = await initialize(
-                    entries, [catalog_tool("ha_get_state"), catalog_tool(TOOL)], server=server)
+                    entries, [catalog_tool("ha_hamcp231_delegated_read"), catalog_tool(TOOL)], server=server)
                 self.assertIs(registered_tools(server).get(TOOL), original)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_state"))
+                self.assertIsNotNone(registered_tools(server).get("ha_hamcp231_delegated_read"))
                 self.assertEqual(transport.calls, [])
 
 

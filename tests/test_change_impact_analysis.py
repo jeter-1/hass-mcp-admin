@@ -1780,7 +1780,7 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
 class ToolCompatibilityTests(unittest.TestCase):
     def test_additive_dev14_tools_preserve_the_f2_compatible_schema_set(self):
         tools = registered_tools(get_registered_server()).values()
-        self.assertEqual(len(tools), 116)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(len(tools), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         current = {item.name: item for item in tools}
         self.assertEqual(
             set(current) - set(BETA14_SCHEMA_HASHES),
@@ -1828,7 +1828,6 @@ class ToolCompatibilityTests(unittest.TestCase):
                 "inspect_governance_record",
                 "list_execution_tasks",
                 "cancel_execution_task",
-                "run_held_read_canary",
                 "control_power",
                 "control_helper",
                 "control_fan",
@@ -1880,12 +1879,18 @@ class ToolCompatibilityTests(unittest.TestCase):
             if name == "get_audit_log":  # + HAMCP-475
                 from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs
                 parameters = without_hamcp518_and_475_inputs(self, parameters)
+            from hamcp686_descriptor_changes import HAMCP686_TOOLS, without_hamcp686_inputs
+            if name in HAMCP686_TOOLS:  # + HAMCP-686
+                parameters = without_hamcp686_inputs(self, name, parameters)
             from hamcp673_descriptor_changes import HAMCP673_TOOLS, without_hamcp673_inputs
             if name in HAMCP673_TOOLS:  # + HAMCP-673
                 parameters = without_hamcp673_inputs(self, name, parameters)
             from hamcp582_descriptor_changes import HAMCP582_TOOLS, without_hamcp582_inputs
             if name in HAMCP582_TOOLS:  # + HAMCP-582
                 parameters = without_hamcp582_inputs(self, name, parameters)
+            from hamcp710_descriptor_changes import HAMCP710_TOOLS, without_hamcp710_inputs
+            if name in HAMCP710_TOOLS:  # + HAMCP-710
+                parameters = without_hamcp710_inputs(self, name, parameters)
             from hamcp592_descriptor_changes import HAMCP592_TOOLS, without_hamcp592_inputs
             if name in HAMCP592_TOOLS:  # + HAMCP-592
                 parameters = without_hamcp592_inputs(self, name, parameters)

@@ -6,15 +6,15 @@ The tool replaces the delegated ``ha_mcp__ha_search`` read. The engine
 ``CoreReadSession`` under this request's Core lease (dashboards among those
 reads, HAMCP-447), reads automation and script bodies from the mounted
 configuration files as saved (HAMCP-537, :mod:`..search.config_files`, the
-``mounted_configuration`` data provider), and reaches the flow-helper
-sub-call only through the gateway's fixed internal-only ``ha_search`` page
-readers (G1). There is no fallback to the delegated route.
+``mounted_configuration`` data provider), and reads flow-helper options from
+the stored config entries on the same mount (HAMCP-643). There is no
+sub-call and no fallback to the delegated route. Each reply's
+``data_providers`` names only the providers that call reached (HAMCP-700).
 
 The public schema is ha-mcp 9.2.0's ``ha_search`` schema
 (``upstream_reads_9_2.PUBLIC_SCHEMAS``) with one change: the
 ``search_types`` description gains design section 4's sentence (J3). The
-9.2.0 schema and its fingerprint stay unchanged, so the sub-call route's
-contract fingerprint does not move.
+9.2.0 schema and its fingerprint stay unchanged.
 """
 
 from __future__ import annotations
@@ -41,9 +41,10 @@ from .compatibility import SETTINGS
 NAME = "ha_search"
 PROFILE = "native-search-read-v1"
 SUMMARY = "Returned a sanitized native search page."
-# HAMCP-537 (B5): ``mounted_configuration`` is the add-on's read-only
-# configuration mount, read for automation and script bodies.
-DATA_PROVIDERS = ("direct_ha_api", "upstream_read_gateway", "mounted_configuration")
+# HAMCP-700: the closed providers a reply can name (the engine's); a reply
+# names only those its call reached. ``mounted_configuration`` is the add-on's
+# read-only configuration mount (HAMCP-537 B5).
+DATA_PROVIDERS = engine.DATA_PROVIDERS
 # The one value of the reply's ``metadata["config_bodies"]`` (design section 5,
 # D-5): present when an automation or script body was searched from the files.
 CONFIG_BODIES = "files_as_saved"
@@ -131,9 +132,10 @@ SEARCH = SearchRuntime()
 
 
 def _metadata() -> dict:
-    return {"provider": "engineering", "data_providers": list(DATA_PROVIDERS),
-            "fallback": "none", "fallback_occurred": False,
-            "untrusted_upstream_content": True, "completeness": "failed"}
+    # HAMCP-700: no upstream content is read, so the reply carries no
+    # ``untrusted_upstream_content``; ``data_providers`` is filled per call.
+    return {"provider": "engineering", "data_providers": [],
+            "fallback": "none", "fallback_occurred": False, "completeness": "failed"}
 
 
 def _response_limit() -> int:
@@ -146,19 +148,29 @@ async def ha_search(arguments: Any) -> str:
     metadata = _metadata()
 
     async def action():
-        if not native_search_policy_allows_read():
-            raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
-        engine.parse_call(arguments)
-        runtime = SEARCH.require()
         report: dict = {}
-        reply = await engine.search(
-            arguments, session_factory=runtime.session_factory,
-            known_secrets=runtime.known_secrets, config_reader=runtime.config_reader(),
-            options_reader=runtime.options_reader(),
-            report=report,
-        )
+        try:
+            if not native_search_policy_allows_read():
+                raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
+            engine.parse_call(arguments)
+            runtime = SEARCH.require()
+            reply = await engine.search(
+                arguments, session_factory=runtime.session_factory,
+                known_secrets=runtime.known_secrets, config_reader=runtime.config_reader(),
+                options_reader=runtime.options_reader(),
+                report=report,
+            )
+        finally:
+            # A refusal names what the call reached before it was refused, in
+            # the reply and the audit alike, from the first check on.
+            used = list(report.get("data_providers", ()))
+            metadata["data_providers"] = used
+            telemetry = current_telemetry()
+            if telemetry:
+                telemetry.audit_context["data_providers"] = list(used)
         # No sub-call route since D26 (HAMCP-643); the constant keeps the public
-        # reply byte-identical. Dropping the key is a 2.17 cleanup.
+        # reply byte-identical. Dropping the key belongs to the 2.18
+        # pin-machinery cleanup (HAMCP-700 ruling: kept in 2.17).
         metadata["subcall_route"] = "not_admitted"
         if report.get("config_bodies") is True:
             metadata["config_bodies"] = CONFIG_BODIES
@@ -244,6 +256,8 @@ def audit_parameters(parameters: Any) -> dict:
                                 if call is not None and call.result_fields is not None else None),
         "entity_search_ran": bool(call is not None and call.entity_runs),
         "config_search_ran": bool(call is not None and call.config_runs),
+        # The closed set the tool may read; the audit's analysis summary
+        # carries the providers this call reached (HAMCP-700).
         "provider": "engineering", "data_providers": list(DATA_PROVIDERS),
         "fallback": "none",
     }

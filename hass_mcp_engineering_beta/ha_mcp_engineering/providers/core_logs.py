@@ -29,6 +29,10 @@ from ..sanitization import (
 
 
 SUPERVISOR_URL = "http://supervisor/core/logs"
+# HAMCP-706: Supervisor strips ANSI CSI colour codes when the bare
+# ``no_colors`` key is present (api/host.py advanced_logs_handler). It is
+# the only query this read sends; the route stays fixed.
+QUERY = "no_colors"
 MAX_ENTRIES = 200
 MAX_OFFSET = 10_000
 MAX_DOWNLOAD_BYTES = 256 * 1024
@@ -113,7 +117,7 @@ class CoreLogReader(HomeAssistantRestClient):
                     middlewares=(no_transport_retry,),
                 ) as session:
                     async with session.get(
-                        SUPERVISOR_URL, headers=headers,
+                        SUPERVISOR_URL, params=QUERY, headers=headers,
                         allow_redirects=False,
                     ) as response:
                         status = response.status

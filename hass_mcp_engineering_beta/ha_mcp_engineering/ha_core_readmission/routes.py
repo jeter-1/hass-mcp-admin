@@ -152,6 +152,9 @@ DASHBOARD_METADATA_PROFILE = "core.dashboard_metadata_operation"
 DASHBOARD_CONFIGURATION_OPERATION_PROFILE = (
     "core.dashboard_configuration_operation"
 )
+# HAMCP-710 (B10): render_template's admin-only condition test binds its own
+# capability-checked profile; a plain template never requires it.
+TEMPLATE_CONDITION_PROFILE = "core.template_condition"
 DASHBOARD_METADATA_TOOL = "create_dashboard_metadata_plan"
 DASHBOARD_METADATA_RESOURCE_TYPE = "dashboard_metadata"
 _F3_DASHBOARD_METADATA_OPERATIONS = frozenset(
@@ -265,9 +268,10 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-652 (D74, 2.16): delegated reads whose native twin is equal or
     # better.  The gateway never lists, aliases or dispatches them.  The
     # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
-    # ha_config_get_script is not retired (kept until 2.17, HAMCP-687).
-    # ha_get_operation_status is not retired: the held-read canary dispatches
-    # it (D77); it leaves with the canary in HAMCP-690.
+    # ha_config_get_script was kept until 2.17 (HAMCP-687, retired below).
+    # HAMCP-690 (D77, 2.17): ha_get_operation_status leaves with the held
+    # read canary, its only dispatcher.  The signed policy still holds it
+    # held_for_canary; Engineering never dispatches or advertises it as held.
     "ha_config_get_category",
     "ha_config_get_label",
     "ha_config_get_yaml",
@@ -275,9 +279,35 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_automation_traces",
     "ha_get_entity",
     "ha_get_history",
+    "ha_get_operation_status",
     "ha_get_skill_guide",
     "ha_get_zone",
     "ha_list_floors_areas",
+    # HAMCP-730 (D10, 2.17): delegated reads whose native gap row has merged.
+    # Script dependency analysis reads stored scripts through the native
+    # script_config.script_dependency_reader (application.py, HAMCP-592 Q-I),
+    # not through this route.  ha_config_list_dashboard_resources has no gap
+    # row (HAMCP-682 closed; Q5 accepted the presentation-only loss).
+    "ha_config_get_automation",
+    "ha_config_get_calendar_events",
+    "ha_config_get_scene",
+    "ha_config_get_script",
+    "ha_config_list_dashboard_resources",
+    "ha_config_list_helpers",
+    "ha_get_device",
+    "ha_get_entity_exposure",
+    "ha_get_state",
+    "ha_get_todo",
+    "ha_list_services",
+    # HAMCP-730 (D10 eval gate): native render_template, condition included,
+    # was admitted on CI Core 2026.12.2, so the delegated template read retires.
+    "ha_eval_template",
+    # HAMCP-730 (D10, after train 2): native get_overview returns the twin's
+    # fields it withheld, except the entity rows' registry name (HAMCP-684, #720).
+    "ha_get_overview",
+    # HAMCP-730 (D10, after train 2): native list_config_entries filters by
+    # domain or title and returns stored options opt-in (HAMCP-685/669, #718).
+    "ha_get_integration",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -295,29 +325,12 @@ HELPER_VALUE_PROFILE = "core.typed_helper_value_operation"
 DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
-    "ha_config_get_automation": ("core.automation_configuration_read",),
-    "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_scene": ("core.basic_websocket_read",),
-    # Kept delegated until 2.17 (HAMCP-687): script dependency analysis reads
-    # this route through UpstreamReadGateway.script_dependency_reader.
-    "ha_config_get_script": ("core.basic_websocket_read",),
-    "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_helpers": ("core.basic_websocket_read",),
-    "ha_eval_template": ("core.template_semantics",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
-    "ha_get_device": ("core.delegated_device_effective_area",),
-    "ha_get_entity_exposure": ("core.delegated_device_effective_area",),
-    "ha_get_operation_status": ("core.basic_websocket_read",),
-    "ha_get_overview": ("core.delegated_device_effective_area",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_app": ("core.basic_websocket_read",),
-    "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_get_state": ("core.direct_entity_state_read",),
-    "ha_get_todo": ("core.basic_websocket_read",),
-    "ha_list_services": ("core.state_service_discovery",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 
@@ -362,11 +375,22 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # config/entity_registry/get_entries (native_reads.contracts
     # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
     "list_dashboard_resources": ("core.basic_websocket_read",),
-    "get_assistant_exposure": ("core.basic_websocket_read",),
-    # HAMCP-600: config/entity_registry/list with one get_entries read per
-    # listed entity (native_reads.contracts.ASSISTANT_EXPOSURE_LIST.requirements;
+    # HAMCP-683: get_entries, the admin-only homeassistant/expose_entity/list
+    # (only for an entity without a registry entry), GET /api/states and the
+    # area, floor, label and device registries, each once per call.
+    "get_assistant_exposure": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
+    # HAMCP-600/683: config/entity_registry/list, the admin-only
+    # homeassistant/expose_entity/list once per call, one get_entries read
+    # per 50 listed entities, GET /api/states and the area, floor, label and
+    # device registries (native_reads.contracts.ASSISTANT_EXPOSURE_LIST.requirements;
     # a test pins the equality).
-    "list_assistant_exposure": ("core.basic_websocket_read", "core.non_device_registry_read"),
+    "list_assistant_exposure": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
     # HAMCP-591: GET /api/states with config/entity_registry/list, and GET
     # /api/states with todo/item/list (native_reads.contracts ZONES and
     # TODO_LISTS requirements).
@@ -546,8 +570,15 @@ CORE_INDEPENDENCE_BASES = frozenset(
 # source names (search.core_contracts.CONFIG_FILES).  Closed and additive; a
 # test pins it.  It is not a Core-independence entry and changes no Core
 # requirement: ha_search keeps its Core lease and CORE_REQUIREMENTS entry.
+# HAMCP-676: list_helpers reads YAML helpers from the same mounted files
+# (search.config_files.read_native_yaml_path); its lease row is unchanged.
+# HAMCP-681: get_scene_config reads YAML scenes the same way; its lease row
+# is unchanged. HAMCP-669: list_config_entries reads stored options from the
+# same mount (native_reads.options_reader, as ha_search); its lease row is
+# unchanged.
 STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {"ha_search": ("config_files",)}
+    {"ha_search": ("config_files",), "list_helpers": ("config_files",),
+     "get_scene_config": ("config_files",), "list_config_entries": ("config_files",)}
 )
 
 
@@ -704,11 +735,6 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
             "The device-configuration provider is configured with the Core runtime "
             "and acquires its own signed exact-target authority before dispatch.",
-        ),
-        "run_held_read_canary": CoreIndependence(
-            CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
-            "The upstream read gateway acquires the held route's delegated "
-            "Core requirements before dispatch and refuses when unavailable.",
         ),
     }
 )
@@ -919,6 +945,16 @@ def static_tool_requirements(
         # use the 069A profile; an invalid request keeps the full set and
         # its target is refused.
         requirements = (LABEL_PROFILE,)
+
+    elif (
+        tool_name == "render_template"
+        and isinstance(arguments, dict)
+        and arguments.get("condition") is not None
+    ):
+        # HAMCP-710 (B10): a condition test sends test_condition, never a
+        # render. Any non-null value binds the profile; a malformed one is
+        # refused before anything is sent.
+        requirements = (*requirements, TEMPLATE_CONDITION_PROFILE)
 
     elif tool_name == "list_entity_registry" and _entity_registry_lookup(arguments):
         # HAMCP-592 (A1): an exact lookup reads get_entries and the device,
@@ -1440,6 +1476,8 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         HELPER_VALUE_PROFILE,
         # HAMCP-297: direct typed tool, never an F3 identity; same reason.
         DEVICE_CONFIGURATION_PROFILE,
+        # HAMCP-710: read-only condition test, never an F3 identity; same reason.
+        TEMPLATE_CONDITION_PROFILE,
     }
 )
 
@@ -1521,6 +1559,7 @@ __all__ = [
     "INPUT_SELECT_TOOL",
     "input_select_target",
     "DASHBOARD_CONFIGURATION_OPERATION_PROFILE",
+    "TEMPLATE_CONDITION_PROFILE",
     "DASHBOARD_METADATA_PROFILE",
     "DASHBOARD_METADATA_RESOURCE_TYPE",
     "DASHBOARD_METADATA_TOOL",

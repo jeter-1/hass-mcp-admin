@@ -88,6 +88,7 @@ _spec = importlib.util.spec_from_file_location("hamcp371_s7_contract", S7)
 s7 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s7)
 
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_platform as platform_9_2  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint  # noqa: E402
 
@@ -355,11 +356,24 @@ def fingerprint_check(root: Path, receipt: dict, sums: dict) -> dict:
             row for row in withheld if row.get("disposition") != "retired_delegated_read"]
         projection["exposed_tools"] = sorted(
             set(projection["exposed_tools"]) | set(peer.internal_routes) | retired)
+        # HAMCP-690 (D77): the head retires the held read canary and its only
+        # read. The signed policy still holds ha_get_operation_status, and the
+        # head still blocks it as held_for_canary, but no longer lists it in
+        # held_tools or live_canary_required_tools. The lane recorded it in
+        # both, so each retired held read is added back, from the head's own
+        # health, to compare like with like.
+        retired_held = sorted(
+            row["upstream_name"] for row in health.get("blocked_tools", [])
+            if row.get("classification") == "held_for_canary"
+            and row["upstream_name"] in RETIRED_DELEGATED_READS)
+        for name in ("held_tools", "live_canary_required_tools"):
+            projection[name] = list(projection[name]) + [
+                tool for tool in retired_held if tool not in projection[name]]
         fingerprint = schema_fingerprint(projection)
         recorded = lane_fingerprint(root, sums, setup)
         out[setup] = {"catalog": f"{RUN}/{rel}", "catalog_tools": len(tools),
                       "exposed_count": len(admitted), "exposed_tools": admitted,
-                      "held_tools": sorted(health.get("held_tools", [])),
+                      "held_tools": sorted(projection["held_tools"]),
                       "blocked_count": len(health.get("blocked_tools", [])),
                       "collision_count": len(health.get("collision_mappings", [])),
                       "peer_tool_calls": len(peer.calls),

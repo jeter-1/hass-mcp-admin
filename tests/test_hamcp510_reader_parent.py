@@ -10,6 +10,13 @@ readers do: zero dispatch, zero audit, and the caller's context unchanged.
 HAMCP-511: the gateway's history reader is retired (get_history_slices reads
 Core natively); ``test_hamcp511_native_history_slices`` covers the native
 reader's refusal without the tool's own Core authorizer.
+
+HAMCP-730 (D10, 2.17): ha_config_get_script is a retired delegated read, so
+the gateway's script reader is withheld in production (dependency analysis
+reads scripts natively). The reader stays in source until it is removed, so
+these tests keep its refusal pinned with that one retirement lifted and its
+pre-2.17 Core requirement row restored, as ``ScriptGatewayTests`` in
+``test_script_dependency_analysis`` does.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 from support import ha_mcp_captures as captures  # noqa: E402
 from support.parent_request import authorized_parent  # noqa: E402
 import test_hamcp162_yaml_admission as yaml_admission  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import DELEGATED_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 
@@ -34,6 +42,10 @@ REFUSED = {"success": False, "details": {"failure_category": "provider_authority
 
 class ReaderParentAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(
+            gw, "RETIRED_DELEGATED_READS", gw.RETIRED_DELEGATED_READS - {"ha_config_get_script"}))
+        self.enterContext(patch.dict(
+            DELEGATED_CORE_REQUIREMENTS, {"ha_config_get_script": ("core.basic_websocket_read",)}))
         self.gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
         self.sent = []
 

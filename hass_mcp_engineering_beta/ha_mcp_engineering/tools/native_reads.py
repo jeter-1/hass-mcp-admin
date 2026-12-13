@@ -11,6 +11,7 @@ request's Core lease. Nothing falls back to a delegated read.
 
 from __future__ import annotations
 
+import time
 from typing import Annotated, Literal
 
 from mcp.server.fastmcp.tools.base import Tool
@@ -22,6 +23,7 @@ from ..errors import ErrorCode, GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..native_reads import contracts, service
 from ..providers.routing import native_list_policy_allows_read
+from ..search import config_files
 from ..request_context import current_telemetry
 from ..tool_framework import run_structured
 from .compatibility import SETTINGS, ListCursor
@@ -44,7 +46,13 @@ PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
 THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
+OVERVIEW_CURSORS = CursorCodec(contracts.OVERVIEW.name)
 DATA_PROVIDERS = ("direct_ha_api",)
+# list_helpers also reads YAML helpers (HAMCP-676), get_scene_config YAML
+# scenes (HAMCP-681) and list_config_entries stored options (HAMCP-669), from
+# the read-only configuration mount (``search.config_files``,
+# ``native_reads.options_reader``).
+HELPER_DATA_PROVIDERS = ("direct_ha_api", config_files.NATIVE_YAML_PROVIDER)
 
 _READ_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
@@ -102,8 +110,8 @@ def _response_limit() -> int:
 
 
 async def _run(contract: contracts.ListContract, summary: str, partial_warning: str,
-               arguments: dict, report) -> str:
-    metadata = {"provider": "engineering", "data_providers": list(DATA_PROVIDERS),
+               arguments: dict, report, *, providers: tuple[str, ...] = DATA_PROVIDERS) -> str:
+    metadata = {"provider": "engineering", "data_providers": list(providers),
                 "fallback": "none", "fallback_occurred": False, "completeness": "failed"}
     warnings: list[str] = []
 
@@ -227,30 +235,50 @@ async def list_groups(
 
 async def list_helpers(
     helper_type: Literal[contracts.HELPER_TYPES],
+    include_options: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List one type of Home Assistant UI (storage) helper. Read-only.
+    """List Home Assistant helpers of one type, or all of them. Read-only.
 
-    Each helper's id (its stored id), helper_type, entity_id, name (the
-    entity registry name, else the registry's original name, else the
-    stored name), original_name (the stored name, only when resolved;
-    otherwise null) and entity_status (resolved, not_registered, or
-    unresolved when the entity registry cannot answer). A tag's name may
-    be null. Every stored setting is withheld. get_helper_settings reads
-    the settings of the input_* types, timer and counter, not those of
-    schedule, zone or tag.
-    person and config-flow helpers (template, group, utility_meter and so
-    on) are not listed here; ha_config_list_helpers still lists them.
-    Pages in id order: pass next_cursor back as cursor while has_more is
-    true; a changed helper set refuses the cursor. An unreadable entity
-    registry or an unexpected field makes the result partial with reasons.
-    Never creates, changes, reloads or deletes a helper.
+    helper_type is a storage type (input_*, counter, timer, schedule, zone,
+    tag), person, a config-flow helper domain (template, group,
+    utility_meter and so on), or all; all also lists config-flow helpers of
+    custom integrations. Each helper's helper_key, id, helper_type, source
+    (storage, yaml from configuration.yaml with its includes and packages,
+    or config_entry), entry_id (a config-flow helper's config entry),
+    entity_id, entity_ids (every entity of the helper, up to 1000, with
+    entity_ids_truncated), name (the entity registry name, else the
+    registry's original name, else the helper's own name), original_name
+    (the helper's own name, only when resolved; otherwise null) and
+    entity_status (resolved, not_registered, or unresolved when the entity
+    registry cannot answer). A tag's name may be null; a YAML name withheld
+    by redaction is null. Every stored setting is withheld. include_options
+    true adds a config-flow helper's stored options (options,
+    options_redacted, options_truncated, options_status), read from the
+    saved config entries; credential-like values are withheld.
+    get_helper_settings reads the settings of the input_* types, timer and
+    counter, not those of schedule, zone or tag. Pages in helper_key order:
+    pass next_cursor back as cursor while has_more is true; a changed helper
+    set refuses the cursor. An unreadable source, entity registry or
+    configuration file or an unexpected field makes the result partial with
+    reasons. Never creates, changes, reloads or deletes a helper.
     """
 
     return await _run(contracts.HELPERS, "Returned helpers.", _HELPERS_PARTIAL,
-                      {"limit": limit, "cursor": cursor, "helper_type": helper_type},
-                      lambda request, **kwargs: service.list_helpers(request, codec=HELPER_CURSORS, **kwargs))
+                      {"limit": limit, "cursor": cursor, "helper_type": helper_type,
+                       **_present(include_options=include_options)},
+                      lambda request, **kwargs: service.list_helpers(
+                          request, codec=HELPER_CURSORS, yaml_reader=_native_yaml_reader,
+                          options_reader=SEARCH.options_reader(), **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
+
+
+async def _native_yaml_reader(yaml_path: str, known_secrets: tuple):
+    # HAMCP-676: the reviewed native YAML reader, as tools/yaml_config.py
+    # calls it, never the raw path reader (architect ruling, 2.17.0).
+    return await config_files.read_native_yaml_path(yaml_path, known_secrets, config_files.DEFAULT_BASES,
+                                                    time.monotonic)
 
 
 async def list_dashboard_resources(
@@ -284,12 +312,18 @@ async def get_assistant_exposure(
     exposed_to has cloud.alexa, cloud.google_assistant and conversation
     (Assist): true or false as stored in the entity registry, or null when
     nothing is stored there (Core then decides on the assistant's first
-    use, by its default rules). is_exposed_anywhere is
-    true when any value is true, false when all are false, else null. An
-    entity without a registry entry (entity_status not_registered) keeps
-    its settings outside the registry, which this tool does not read: every
-    value is null and the result is partial. Lists no other entity. Never
-    changes exposure.
+    use, by its default rules). is_exposed_anywhere is true when any value
+    is true, false when all are false, else null. friendly_name and state
+    come from the entity's state (null without one); area is the entity's
+    own, else its device's, with its floor; labels are the entity's and
+    its device's. An entity without a registry entry (entity_status
+    not_registered) is read from Core's exposure list, which is
+    admin-only: a token that is not admin gets
+    legacy_exposure_admin_required. That list gives true values only, so
+    a false stored outside the registry is not read and shows as null; the
+    result is partial. A source that cannot be read nulls its fields
+    (enrichment_unavailable). Lists no other entity. Never changes
+    exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE, "Returned assistant exposure.", _EXPOSURE_PARTIAL,
@@ -300,20 +334,23 @@ async def list_assistant_exposure(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List each registered entity's assistant exposure. Read-only.
+    """List each entity's assistant exposure. Read-only.
 
-    Pages the entity registry in entity_id order and reads each entity's
-    stored should_expose on the page: exposed_to has cloud.alexa,
-    cloud.google_assistant and conversation (Assist), true or false as
-    stored, or null when nothing is stored (Core then decides on the
-    assistant's first use, by its default rules); is_exposed_anywhere is
-    true when any value is true, false when all are false, else null.
-    coverage discloses the limit: only the entity registry is read, so an
-    exposure Core keeps outside it (legacy YAML-only exposure) is not
-    listed. Pass next_cursor back as cursor while has_more is true; a
-    changed entity set refuses the cursor. An entity whose exposure cannot
-    be read has null values and makes the result partial. Never changes
-    exposure.
+    Pages the entity registry, and each entity without a registry entry
+    that Core's exposure list shows exposed, in entity_id order. exposed_to
+    has cloud.alexa, cloud.google_assistant and conversation (Assist),
+    true or false as stored, or null when nothing is stored (Core then
+    decides on the assistant's first use, by its default rules);
+    is_exposed_anywhere is true when any value is true, false when all are
+    false, else null. Each entity has friendly_name and state, its area
+    (its own, else its device's) and floor, and its and its device's
+    labels. Core's exposure list is admin-only: a token that is not admin
+    gets every registry entity, without the others, and
+    legacy_exposure_admin_required. That list gives true values only, so a
+    false stored outside the registry is not read (see coverage). Pass
+    next_cursor back as cursor while has_more is true; a changed entity set
+    refuses the cursor. A value that cannot be read is null and makes the
+    result partial. Never changes exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE_LIST, "Returned assistant exposure list.",
@@ -353,10 +390,12 @@ async def list_todo_lists(
 ) -> str:
     """List Home Assistant to-do lists with item counts and items. Read-only.
 
-    Each list's entity_id, name, icon, supported_features and item_counts
+    Each list's entity_id, name, icon, supported_features, state (the open
+    item count as an integer; null with state_reason state_unknown or
+    state_unavailable when Home Assistant reports that) and item_counts
     (total, needs_action, completed, no_status, unrecognized), and
-    up to 15 items (summary, status, due, description; fewer when their text is
-    large; the item uid is not returned, items_truncated is true when more
+    up to 15 items (summary, status, due, description, uid, completed; fewer
+    when their text is large; items_truncated is true when more
     exist), read for the page's
     lists only. Item text is the owner's own data. A list whose items
     cannot be read has item_counts and items null and the result is
@@ -375,6 +414,9 @@ async def list_config_entries(
     state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
     entry_id: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[0-9A-Za-z]+$")] = None,
     include_subentries: Annotated[bool | None, Field(strict=True)] = None,
+    query: Annotated[str | None, Field(strict=True, min_length=1, max_length=contracts.MAX_CONFIG_ENTRY_QUERY,
+                                       pattern=r"^[^\x00-\x1f\x7f]+$")] = None,
+    include_options: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
@@ -388,8 +430,12 @@ async def list_config_entries(
     created_at and modified_at (Unix times), and log_level (the integration
     domain's effective log level name with log_level_value, the number;
     null for a domain Core does not list). Pass domain or state to return
-    only those entries. An entry's data, options and unique_id are never
-    returned. Pass entry_id to return that one entry. include_subentries
+    only those entries, or query to return those whose domain or title
+    contains it (case-insensitive). An entry's data and unique_id are never
+    returned. include_options adds each entry's options (options,
+    options_redacted, options_truncated, options_status), read from the
+    saved config entries; credential-like values are withheld. Pass
+    entry_id to return that one entry. include_subentries
     (requires entry_id) adds subentry_count and up to 100 subentries
     (subentry_id, subentry_type, title; subentries_truncated is true when
     more exist; a subentry's unique_id and data are never returned). It
@@ -405,9 +451,11 @@ async def list_config_entries(
     return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
                       {"limit": limit, "cursor": cursor,
                        **_present(domain=domain, state=state, entry_id=entry_id,
-                                  include_subentries=include_subentries)},
+                                  include_subentries=include_subentries, query=query,
+                                  include_options=include_options)},
                       lambda request, **kwargs: service.list_config_entries(
-                          request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
+                          request, codec=CONFIG_ENTRY_CURSORS, options_reader=SEARCH.options_reader(), **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
 
 
 async def list_repairs(
@@ -541,9 +589,10 @@ async def get_calendar_events(
     entity_id is the calendar (a calendar.* entity); start and end are the
     window, ISO 8601 date-times with an offset or Z (for example
     2026-12-09T00:00:00Z), end after start. Each event's event_id, summary,
-    start, end, all_day, description, location and recurring flag, in Home
-    Assistant's order. event_id is the event's position and a short hash, not
-    Home Assistant's own uid, which is never returned. Pages: pass next_cursor
+    start, end, all_day, description, location, recurring flag, and Home
+    Assistant's uid, rrule, recurrence_id and status (as Home Assistant sends
+    it), in Home Assistant's order. event_id is the event's position and a
+    short hash, not the uid. Pages: pass next_cursor
     back as cursor while has_more is true; a changed event set refuses the
     cursor. Never creates, changes or removes an event.
     """
@@ -565,9 +614,9 @@ async def get_todo_items(
 
     entity_id is the to-do list (see list_todo_lists); status keeps only
     needs_action or completed items. Each item's item_id, summary, status,
-    due and description, in Home Assistant's order. item_id is the item's
-    position and a short hash, not Home Assistant's own uid, which is never
-    returned. A status Home Assistant does not define is withheld and named in
+    due, description, and Home Assistant's uid and completed time, in Home
+    Assistant's order. item_id is the item's position and a short hash, not
+    the uid. A status Home Assistant does not define is withheld and named in
     partial_reasons. Pages: pass next_cursor back as cursor while has_more is
     true; a changed item set refuses the cursor. Never adds, changes or
     removes an item.
@@ -582,20 +631,35 @@ async def get_todo_items(
 async def get_scene_config(
     config_id: Annotated[str, Field(strict=True, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")],
 ) -> str:
-    """Read the stored configuration of one Home Assistant UI scene. Read-only.
+    """Read the configuration of one Home Assistant scene by its id. Read-only.
 
-    config_id is the scene's stored id (list_scenes returns it as scene_id).
-    Returns name, icon, entities (each member entity's stored target state and
-    attributes), entity_count and metadata. Home Assistant allows this read to
-    an administrator only, and only for a scene stored in the UI: with any
-    other token, a YAML scene or an unknown id the result is a
+    config_id is the scene's id (list_scenes returns it as scene_id).
+    Returns name, icon, entities (each member entity's target state and
+    attributes), entity_count, metadata, other_keys (every other key of the
+    configuration) and source. source is stored for a scene saved in the UI
+    (scenes.yaml, read through Home Assistant, which allows that read to an
+    administrator only) or configuration_files for a scene under scene: in
+    configuration.yaml, its includes or packages, read from the read-only
+    configuration mount, which is looked up only when Home Assistant has no
+    stored scene of that id or refuses the token. config_hash is the stored
+    configuration's hash (the automation rule); it is null with
+    config_hash_unavailable_reason for a configuration_files scene, or when
+    anything was withheld. Refusals: not_found (no scene of that id), and
+    admin_required (Home Assistant refused this administrator-only read and
+    the configuration files hold no scene of that id); a scene found in the
+    files while the stored read was refused is partial with
+    stored_config_admin_required. More than one scene of the id, or a file,
+    include or package that could not be read when none was found, is a
     sources_unavailable refusal. Credential-like text is withheld and long
     strings are shortened, as redaction reports. Never activates, saves or
     deletes a scene.
     """
 
     return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
-                      {"config_id": config_id}, service.get_scene_config)
+                      {"config_id": config_id},
+                      lambda request, **kwargs: service.get_scene_config(
+                          request, yaml_reader=_native_yaml_reader, **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
 
 
 async def get_system_health() -> str:
@@ -619,26 +683,42 @@ async def get_system_health() -> str:
                       service.get_system_health)
 
 
-async def get_overview() -> str:
+async def get_overview(
+    include_entities: Annotated[bool | None, Field(strict=True)] = None,
+    domains: Annotated[str | None, Field(strict=True, max_length=contracts.MAX_OVERVIEW_DOMAINS * 65 - 1,
+                                         pattern=r"^[a-z0-9_]+(,[a-z0-9_]+)*$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
     """Summarize the Home Assistant system. Read-only.
 
-    system_info has the Core version, location_name, time_zone and
-    language. system_summary has total_entities, total_domains and
-    total_areas. domain_stats lists each
+    system_info has the Core version, location_name, time_zone, language
+    and state (Core's run state, for example running). system_summary has
+    total_entities, total_domains and total_areas. domain_stats lists each
     entity domain's count, unavailable_count and unknown_count (most
     entities first, first 100). area_analysis lists each registry area's
-    area_id and entity count (first 100 by area_id), with
+    area_id, name and entity count (first 100 by area_id), with
     unassigned_entity_count. repairs lists the repair issues that are not
-    ignored (first 50), with repair_count and dismissed_repair_count.
-    updates counts the update entities that are on, with their entity_ids
-    (first 64). No base URL, entity name, state text or attribute is
-    returned; withheld names the fields ha_get_overview returns that this
-    tool does not. A part Home Assistant could not read is null and the
-    result is partial. Changes nothing.
+    ignored (first 50), with learn_more_url and translation_placeholders
+    (at most 16 text entries; an oversized one is omitted and named in
+    invalid_fields, or past 4096 characters in all counted as truncated),
+    repair_count and dismissed_repair_count. updates counts the update entities that are on,
+    with their entity_ids (first 64). include_entities adds entities: each
+    entity's entity_id, friendly_name (null when it has none) and state, in
+    entity_id order; domains (comma separated, e.g. "light,sensor", up to
+    100; requires include_entities) keeps only those domains' entities.
+    The entities page: pass next_cursor back as cursor while has_more is
+    true, with the same domains; a changed entity set refuses the cursor.
+    The overview is repeated above each page. No base URL and no attribute
+    other than friendly_name is returned; withheld names the fields
+    ha_get_overview returns that this tool does not. A part Home Assistant
+    could not read is null and the result is partial. Changes nothing.
     """
 
-    return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL, {},
-                      service.get_overview)
+    return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL,
+                      {"limit": limit, "cursor": cursor,
+                       **_present(include_entities=include_entities, domains=domains)},
+                      lambda request, **kwargs: service.get_overview(request, codec=OVERVIEW_CURSORS, **kwargs))
 
 
 class NativeListTool(Tool):

@@ -678,7 +678,7 @@ class GatewayConsumerTests(unittest.TestCase):
         metrics.record_provider_result("direct_ha_api", "complete", dispatched=True, consumer="delegated_tool")
         routing = metrics.snapshot()["provider_routing"]
         split = routing["upstream_read_gateway_requests_by_consumer"]
-        self.assertEqual(split, {"delegated_tool": 2, "engineering_tool": 1, "held_read_canary": 1,
+        self.assertEqual(split, {"delegated_tool": 2, "engineering_tool": 1,
                                  "internal_reader": 1, "unattributed": 3})
         self.assertEqual(sum(split.values()), metrics.provider_requests["upstream_read_gateway"])
         metrics.reset()

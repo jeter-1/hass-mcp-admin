@@ -107,9 +107,16 @@ search never declares. Core 2026.11.3:
   one entity, projected to each assistant's stored ``should_expose`` in the
   entry's ``options`` (``components/homeassistant/exposed_entities.py``
   ``KNOWN_ASSISTANTS`` 25; ``async_get_entity_settings`` 227-245). The
-  ``homeassistant/expose_entity/list`` command is still never sent (sheet
-  B3). The existing ``entity_registry_entries`` row and its alias
-  projection are unchanged.
+  existing ``entity_registry_entries`` row and its alias projection are
+  unchanged.
+- HAMCP-683 (release 2.17.0, D5): ``exposed_entities`` is
+  ``homeassistant/expose_entity/list``, admin-only in Core 2026.12.2
+  (``require_admin``; ``exposed_entities.py`` ``ws_list_exposed_entities``
+  586-611), so a token that is not admin is refused and the tools report
+  ``legacy_exposure_admin_required``. It replies ``{"exposed_entities":
+  {entity_id: {assistant: True}}}``, true values only, and is projected to
+  strict entity ids and boolean values. This supersedes the 2.14 sheet B3
+  rule that the command is never sent (ADR-022).
 
 HAMCP-591 (Q-A, additive only): ``todo_items`` for ``list_todo_lists``,
 which native search never declares. Core 2026.11.3 ``todo/item/list``
@@ -149,15 +156,17 @@ path or component list leaves the projection.
 admin check) replies ``{"issues": [...]}`` with the active, not hidden
 issues; it is the one ``issues`` read, each issue identified by its
 ``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
-``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
-``learn_more_url`` never leave the projection.
+``_REPAIR_PROJECTION_FIELDS``. HAMCP-684 adds Core's ``learn_more_url`` and
+``translation_placeholders`` for ``get_overview`` alone; ``list_repairs``'
+projection does not return them.
 
 HAMCP-645 (2.16.0, build sheet B; goal D2: remove ha-mcp with nothing lost;
 P1 and S1-S11 recorded by Josh): additive rows for the native reads ha-mcp
 serves today. Core 2026.12.0 (the source read for this change):
 
 - ``config_entries/get`` (``components/config/config_entries.py``, no admin
-  check; optional ``type_filter`` and ``domain`` are never sent) replies with
+  check; ``domain`` is never sent; ``type_filter`` is sent only by
+  ``helper_config_entries`` below) replies with
   every entry's ``as_json_fragment``: ``entry_id``, ``domain``, ``title``,
   ``source``, ``state``, ``reason``, ``disabled_by`` and the support and
   preference flags. The wire dict has no ``data``, ``options`` or
@@ -172,6 +181,14 @@ serves today. Core 2026.12.0 (the source read for this change):
 - ``entity_registry_rows`` repeats ``config/entity_registry/list`` kept whole
   (a registry row's ``modified_at`` is the only time a registered entity
   with no state has).
+
+HAMCP-676 (2.17.0, Builder C row B1): ``helper_config_entries`` is
+``config_entries/get`` with ``type_filter: ["helper"]`` (Core 2026.12.0
+``components/config/config_entries.py`` ``config_entries_get``: no admin
+check; with that filter only entries whose loaded integration's
+``integration_type`` is ``helper`` are returned, and an entry of an integration
+Core cannot load is left out). It is the flow-helper list of ``list_helpers``;
+the same requirement as ``config_entries``, kept whole.
 """
 
 from __future__ import annotations
@@ -361,6 +378,10 @@ READS = MappingProxyType({
         CoreRead("dashboard_resource_mode", "websocket", "lovelace/info", BASIC_WEBSOCKET, False, "info"),
         CoreRead("entity_exposure_entries", "websocket", "config/entity_registry/get_entries",
                  BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
+        # HAMCP-683: Core's exposure list, legacy store included. Admin only in
+        # Core 2026.12.2 (``require_admin``): a non-admin token is refused. No argument.
+        CoreRead("exposed_entities", "websocket", "homeassistant/expose_entity/list", BASIC_WEBSOCKET,
+                 False, "exposed_entities"),
         CoreRead("todo_items", "websocket", "todo/item/list", BASIC_WEBSOCKET, False, "todo_items",
                  argument=STRICT_ENTITY_ID),
         CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,
@@ -369,6 +390,8 @@ READS = MappingProxyType({
         CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
         # HAMCP-645: the native config-entry, log-level and dead-entity reads.
         _rows("config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
+        # HAMCP-676: the helper config entries only (``inventory_payload``).
+        _rows("helper_config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
         _rows("log_levels", "logger/log_info", BASIC_WEBSOCKET, False, "domain"),
         _rows("entity_registry_rows", "config/entity_registry/list", NON_DEVICE_REGISTRY, True, "entity_id"),
         # Admin only in Core 2026.12.0 (``require_admin``): a non-admin token is refused.
@@ -452,6 +475,9 @@ BOOL = "bool"
 OPTIONAL_INT = "int|None"
 # HAMCP-591: a repair's ``is_fixable``.
 OPTIONAL_BOOL = "bool|None"
+# HAMCP-684 (D12 J3): a repair's ``translation_placeholders`` and no other
+# field (test-bound). ``get_overview`` checks the entries itself.
+OPTIONAL_MAPPING = "mapping|None"
 
 ROW_FIELDS = MappingProxyType({
     "states": MappingProxyType({"state": STR, "attributes": MAPPING}),
@@ -490,11 +516,12 @@ ROW_FIELDS = MappingProxyType({
     "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
     "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
     # HAMCP-591 C8 and HAMCP-599: only the version, location name, time zone
-    # and language leave ``get_config``.
+    # and language leave ``get_config``; HAMCP-684 adds Core's ``state``.
     "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,
-                                     "language": STR}),
+                                     "language": STR, "state": STR}),
     # HAMCP-645: kept whole; the native projections check every field they return.
     "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
+    "helper_config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
     "log_levels": MappingProxyType({"level": OPTIONAL_INT}),
     "entity_registry_rows": MappingProxyType({"platform": STR}),
     "config_flows": MappingProxyType({"handler": STR, "context": MAPPING}),
@@ -504,6 +531,8 @@ ROW_FIELDS = MappingProxyType({
         "issue_id": STR, "domain": STR, "severity": OPTIONAL_STR, "translation_key": OPTIONAL_STR,
         "ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,
         "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,
+        # HAMCP-684: get_overview keeps them; list_repairs' projection does not.
+        "learn_more_url": OPTIONAL_STR, "translation_placeholders": OPTIONAL_MAPPING,
     }),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
@@ -515,6 +544,10 @@ OPTIONAL_FIELDS = MappingProxyType({
     "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
     "dashboard_resources": frozenset({"id"}),
+    # HAMCP-684: only get_overview returns them; Core 2026.12.2 sends both on
+    # every issue (repairs/websocket_api.py 96-119), but an issue without
+    # them is not drift for list_repairs, which never returns them.
+    "repair_issues": frozenset({"learn_more_url", "translation_placeholders"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
 WHOLE_ROWS = frozenset({
@@ -524,6 +557,8 @@ WHOLE_ROWS = frozenset({
     *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
     # HAMCP-645.
     "config_entries", "log_levels", "entity_registry_rows", "config_flows",
+    # HAMCP-676.
+    "helper_config_entries",
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
@@ -625,6 +660,19 @@ def config_payload(url_path) -> dict:
     if type(url_path) is not str or read.argument.fullmatch(url_path) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "url_path": url_path}
+
+
+# HAMCP-676: the one whole-list read sent with a fixed argument.
+_INVENTORY_ARGUMENTS = MappingProxyType({"helper_config_entries": MappingProxyType({"type_filter": ("helper",)})})
+
+
+def inventory_payload(name: str) -> dict:
+    """The payload of one whole-list WebSocket read: the command, and for
+    ``helper_config_entries`` its fixed ``type_filter``."""
+
+    read = READS[name]
+    fixed = _INVENTORY_ARGUMENTS.get(name, {})
+    return {"type": read.command, **{key: list(value) for key, value in fixed.items()}}
 
 
 def scoped_payload(name: str, scope) -> dict:

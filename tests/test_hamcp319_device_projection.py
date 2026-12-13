@@ -125,6 +125,13 @@ def placements(payload, clean):
     yield "text_disagrees", text_disagrees(payload, clean), False
 
 
+
+def setUpModule():
+    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
+    # is still in source and stays pinned here (the B12 PR lists it).
+    from support.retired_2_17 import lift_2_17_retirements_for_module
+    lift_2_17_retirements_for_module()
+
 class Recorder:
     """Mock Core REST / WebSocket / radio client. Records any request."""
 
@@ -1036,7 +1043,9 @@ class CoreChildDeviceBindingTests(unittest.IsolatedAsyncioTestCase):
         case = OctoberSignedSelectionTests()
         case.addCleanup = self.addCleanup
         await case.asyncSetUp()
-        self.assertEqual((await case.publish())["compatible_count"], 22)
+        # HAMCP-710: + template condition (capability checks), as in
+        # OctoberSignedSelectionTests.
+        self.assertEqual((await case.publish())["compatible_count"], 23)
         h = await Harness(self, version, core_runtime=case.core).start()
         # HAMCP-501 W6: the delegated ha_search is admitted internal-only.
         # HAMCP-652: the retired ha_get_entity is never published.

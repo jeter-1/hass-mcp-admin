@@ -61,8 +61,10 @@ PEER_SECRET_PATH = "/synthetic-upstream-secret/mcp"
 STRICT_FULL_PATH = PEER_SECRET_PATH + "/catalog/full"
 PEER_HOSTS = frozenset({"abcdef12-ha-mcp:18086", "127.0.0.1:18086"})
 CATALOG_MODE_UNADMITTED = "upstream_catalog_mode_unadmitted"
-PROBE_TOOL = "ha_get_state"
-PROBE_ARGUMENTS = {"entity_id": "sun.sun"}
+# HAMCP-730 (D10, 2.17): ha_get_state is a retired delegated read, so the
+# probe uses ha_get_blueprint, which stays listed into 2.18.
+PROBE_TOOL = "ha_get_blueprint"
+PROBE_ARGUMENTS = {"domain": "automation"}
 HEALTH_TOOL = "get_server_health"
 HEALTH_ERROR_FIELDS = ("error", "error_code", "errors")
 YAML_READER = "ha_config_get_yaml"
@@ -439,10 +441,14 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
             # (core_withheld_tools is always []), so the retired matched set is
             # derived from the reviewed 9.2.0 policy and only counts are compared.
             # Real 9.2.0 arithmetic: 27 policy reads - 1 internal-only (ha_search)
-            # - 9 retired reads = 17 exposed; 9 core-withheld. The other two retired
-            # names (ha_config_get_yaml, ha_get_hacs_info) are not policy read
-            # routes: the YAML reader is the optional tool checked above, and the
-            # HACS read is classified unsupported.
+            # - 23 retired reads = 3 exposed; 23 core-withheld (9 retired in 2.16,
+            # HAMCP-652, and 14 in 2.17, HAMCP-730: the 11 gap-row reads,
+            # ha_eval_template, ha_get_overview and ha_get_integration). The other three
+            # retired names (ha_config_get_yaml, ha_get_hacs_info,
+            # ha_get_operation_status) are not matched automatic reads: the YAML
+            # reader is the optional tool checked above, the HACS read is
+            # classified unsupported, and ha_get_operation_status was held for the
+            # canary that HAMCP-690 retired.
             retired_matched = retired_matched_reads(retired)
             exposed = reads - len(internal) - len(retired_matched)
             observed["retired_delegated_read_counts"] = {

@@ -2555,7 +2555,15 @@ class SourceGuardTests(unittest.TestCase):
             # HAMCP-640: the native dashboard provider reads a YAML-mode
             # dashboard's file through the one reader (read_native_yaml_file);
             # read_bodies stays search-only.
-            "providers/core_dashboard.py"})
+            "providers/core_dashboard.py",
+            # HAMCP-676: list_helpers reads the YAML-defined helpers through
+            # the reviewed native reader (read_native_yaml_path); read_bodies
+            # stays search-only.
+            "tools/native_reads.py",
+            # HAMCP-686: get_blueprint reads one blueprint file through the
+            # reviewed native reader (read_blueprint_source); read_bodies
+            # stays search-only.
+            "tools/compatibility.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):

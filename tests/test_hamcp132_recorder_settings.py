@@ -1502,14 +1502,15 @@ class YamlConfigReaderTests(yaml920.Harness):
         from mcp.server.fastmcp import FastMCP
         await gateway.initialize(FastMCP("synthetic-hamcp132-reinitialize"))
 
-    async def test_script_dependency_reader_is_unchanged_beside_it(self):
+    async def test_script_dependency_reader_is_withheld_beside_it(self):
         gateway, transport = await self.gateway()
-        # HAMCP-652: the delegated YAML reader is retired; the script reader stays.
+        # HAMCP-652: the delegated YAML reader is retired. HAMCP-730 (D10,
+        # 2.17): ha_config_get_script is retired too, so the gateway's script
+        # reader is withheld with it (dependency analysis reads scripts
+        # natively, HAMCP-592 Q-I); test_script_dependency_analysis keeps the
+        # reader's guards pinned with that one retirement lifted.
         self.assertIsNone(gateway.yaml_config_reader())
-        script_reader = gateway.script_dependency_reader()
-        self.assertIsNotNone(script_reader)
-        self.assertTrue(script_reader.current())
-        self.assertFalse((await script_reader.read("../script.x"))["success"])
+        self.assertIsNone(gateway.script_dependency_reader())
         self.assertEqual(transport.sent, [])
 
     async def test_service_reads_native_envelopes(self):

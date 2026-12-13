@@ -2797,9 +2797,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "component_lookup",
         "composite_core_authority",
         "child_consumer_catalog",
-        "child_consumer_ha_get_device",
-        "child_consumer_ha_get_entity_exposure",
-        "child_consumer_ha_get_overview",
         "child_consumer_ha_search",
         "child_device_registry",
         "child_effective_area",
@@ -4023,6 +4020,15 @@ async def _run_core_2026_9_child_contract(
                 receipt.write_text(json.dumps(retained, sort_keys=True, indent=2) + "\n")
                 if any(value.get("result") != "PASS" for value in seq15_results.values()):
                     raise RuntimeError("Required seq-15 disposable scenarios failed; inspect retained receipts")
+        if _core_test_authority(EXPECTED_HA_VERSION):
+            # HAMCP-697 D1: the reads B12 retires and the five write plans, run as
+            # registered tools under the gateway's lease rules. Restart is plan and
+            # approve only: its governed apply ends manual_review_required while a
+            # Core runtime is present (HAMCP-732), so the lane does not apply it.
+            # The reads line (the condition admission proof) prints before any
+            # write, and a failed lane check prints its own label (run_coverage).
+            from core_tool_coverage_lane import run_coverage
+            await run_coverage(configured, core_runtime)
         # Native interval observations must finish before the independent
         # upstream client starts its background traffic. Unexpected commands
         # still fail the observer; they are not silently attributed away.
@@ -4062,7 +4068,8 @@ async def _run_core_2026_9_child_contract(
         # so neither is among the 27.
         # Derived from the reviewed policy of the release under test, not
         # from a literal.  9.2.0: 27 policy read routes - 1 internal-only
-        # (ha_search) - 9 retired reads that are policy read routes = 17 listed.
+        # (ha_search) - 23 retired reads that are policy read routes (9 in
+        # 2.16, HAMCP-652; 14 in 2.17, HAMCP-730) = 3 listed.
         # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
         # reader) are retired but are not read routes, so they do not count.
         reviewed_reads = {
@@ -4129,14 +4136,10 @@ async def _run_core_2026_9_child_contract(
             "child_consumer_catalog",
             missing_key="retired_not_listed",
         )
+        # HAMCP-730 (D10, 2.17): ha_get_device, ha_get_entity_exposure and
+        # ha_get_overview are retired delegated reads, so they are no longer
+        # child consumers.
         calls = {
-            "ha_get_device": {"device_id": child_id},
-            "ha_get_overview": {
-                "detail_level": "full",
-                "domains": ["switch"],
-                "include_notifications": False,
-                "limit": 200,
-            },
             "ha_search": {
                 "query": child_entity_id,
                 "domain_filter": "switch",
@@ -4144,7 +4147,6 @@ async def _run_core_2026_9_child_contract(
                 "result_fields": ["entity_id", "area"],
                 "limit": 20,
             },
-            "ha_get_entity_exposure": {"entity_id": child_entity_id},
         }
         results: dict[str, dict[str, Any]] = {}
         for name, arguments in calls.items():
@@ -4244,17 +4246,11 @@ async def _run_core_2026_9_child_contract(
             "child_entity",
             diagnostic=child_entity_diagnostic,
         )
-        device_result = results["ha_get_device"]
         _assert_device_contract(
-            _contains_exact_projection(device_result, child_id),
-            "child_device_registry",
+            _contains_exact_projection(results["ha_search"], created_area_id)
+            or _contains_exact_projection(results["ha_search"], area_name),
+            "child_effective_area",
         )
-        for name in ("ha_get_device", "ha_get_overview", "ha_search"):
-            _assert_device_contract(
-                _contains_exact_projection(results[name], created_area_id)
-                or _contains_exact_projection(results[name], area_name),
-                "child_effective_area",
-            )
     except BaseException as exc:
         body_error = exc
     finally:

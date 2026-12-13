@@ -418,7 +418,10 @@ class GatewaySurfaceTests(unittest.TestCase):
         self.assertIs(result.get("success"), True, result)
         self.assertEqual(result["metadata"]["upstream_version"], "9.2.0")
         self.assertEqual(result["metadata"]["fallback"], "none")
-        self.assertEqual(result["data"]["config"], case.structured["config"])
+        # HAMCP-730: the useful delegated read is the kept ha_get_system_health.
+        self.assertEqual(
+            result["data"]["platform"]["hassio"]["host_os"],
+            case.structured["health_info"]["data"]["hassio"]["info"]["host_os"])
         self.assertEqual(peer.calls, [case.upstream])
 
     def test_921_peer_is_refused_with_no_delegated_exposure(self):

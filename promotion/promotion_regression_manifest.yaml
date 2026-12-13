@@ -51,11 +51,13 @@ product_authority_snapshot:
       representation: required_canary
       id: cover-open-cover-composition-proof
       promotion_disposition: blocking
-  tracked_nonblocking:
-    - register_item: 19
-      representation: sentinel
-      id: held-read-top-level-not-found-taxonomy
-      promotion_disposition: tracked_nonblocking
+  # HAMCP-690 (D77, 2.17) supersedes register item 19: it retired the held
+  # read canary (run_held_read_canary) and its only read,
+  # ha_get_operation_status, so the held read can no longer be observed. Item
+  # 19, its held-read-top-level-not-found-taxonomy sentinel, the
+  # held-read-remains-held sentinel and their held_read_canary_not_found
+  # observation are removed. The authority snapshot above is unchanged.
+  tracked_nonblocking: []
   confirmed_regression_passes:
     - automation-long-wait-template-readable
     - dashboard-hyphenless-map-read
@@ -316,23 +318,6 @@ observations:
     procedure: >-
       Run Home Assistant's reviewed read-only full configuration check and copy
       only the normalized result/errors plus direct-provider and fallback data.
-
-  - id: held_read_canary_not_found
-    tool: run_held_read_canary
-    arguments:
-      upstream_tool_name: ha_get_operation_status
-      arguments: {operation_id: hamcp-089-deliberately-nonexistent-operation}
-    operator_arguments:
-      expected_compatibility_entry_id: {type: string, minLength: 1, maxLength: 160}
-    effect_class: read_only
-    target_binding: operator_local
-    target_note: >-
-      Copy the active selected compatibility entry id from this run's health
-      response into the exact invocation arguments.
-    procedure: >-
-      Run the held read against the deliberately nonexistent operation. Copy
-      only the bounded contract, held-status, nested not-found, top-level
-      taxonomy, dispatch, promotion, and fallback evidence.
 
 sentinels:
   - id: runtime-server-version
@@ -829,57 +814,6 @@ sentinels:
       - {path: "data.source_coverage[source_type=blueprint].fallback_occurred", operator: equals, value: false}
       - {path: data.pagination.total, operator: equals, value: 0}
       - {path: data.pagination.has_more, operator: equals, value: false}
-
-  - id: held-read-remains-held
-    title: Held read remains reviewed, held, and no-fallback
-    description: The evidence-only canary preserves held status while surfacing upstream structured not-found evidence.
-    register_section: minimum_permanent_sentinels
-    observation: held_read_canary_not_found
-    expected_status: expected_pass
-    desired_checks:
-      - {path: success, operator: equals, value: false}
-      - {path: details.canary_evidence.upstream_tool, operator: equals, value: ha_get_operation_status}
-      - {path: details.canary_evidence.expected_compatibility_entry_id, operator: equals_invocation_argument, invocation_argument: expected_compatibility_entry_id}
-      - {path: details.canary_evidence.input_schema_match, operator: equals, value: true}
-      - {path: details.canary_evidence.annotation_match, operator: equals, value: true}
-      - {path: details.canary_evidence.security_match, operator: equals, value: true}
-      - {path: details.canary_evidence.runtime_contract_match, operator: equals, value: true}
-      - {path: details.canary_evidence.output_contract_match, operator: equals, value: true}
-      - {path: details.canary_evidence.error_contract.structured_code, operator: equals, value: RESOURCE_NOT_FOUND}
-      - {path: details.canary_evidence.reviewed_classification_after, operator: equals, value: held_for_canary}
-      - {path: details.canary_evidence.promotion_performed, operator: equals, value: false}
-      - {path: details.canary_evidence.dispatch_occurred, operator: equals, value: true}
-      - {path: details.canary_evidence.fallback_occurred, operator: equals, value: false}
-      - {path: metadata.fallback, operator: equals, value: none}
-      - {path: metadata.fallback_occurred, operator: equals, value: false}
-      - {path: metadata.promotion_performed, operator: equals, value: false}
-
-  - id: held-read-top-level-not-found-taxonomy
-    title: Held read top-level taxonomy preserves RESOURCE_NOT_FOUND
-    description: The top-level error must classify the structured upstream not-found instead of collapsing it to provider_error.
-    register_section: minimum_permanent_sentinels
-    observation: held_read_canary_not_found
-    expected_status: expected_fail
-    promotion_disposition: tracked_nonblocking
-    deficiency:
-      register_item: 19
-      summary: Engineering misclassifies an upstream RESOURCE_NOT_FOUND as retryable provider_error/upstream_error.
-      observed_evidence: >-
-        The nested reviewed error is RESOURCE_NOT_FOUND, while top-level
-        error_code is provider_error, failure_category is upstream_error, and
-        retryable is true. Held status, dispatch evidence, and fallback remain correct.
-    desired_checks:
-      - {path: error_code, operator: equals, value: RESOURCE_NOT_FOUND}
-      - {path: details.failure_category, operator: equals, value: resource_not_found}
-      - {path: retryable, operator: equals, value: false}
-    known_failure_checks:
-      - {path: error, operator: equals, value: HeldReadCanaryError}
-      - {path: error_code, operator: equals, value: provider_error}
-      - {path: details.failure_category, operator: equals, value: upstream_error}
-      - {path: retryable, operator: equals, value: true}
-      - {path: details.canary_evidence.error_contract.structured_code, operator: equals, value: RESOURCE_NOT_FOUND}
-      - {path: details.canary_evidence.reviewed_classification_after, operator: equals, value: held_for_canary}
-      - {path: details.canary_evidence.fallback_occurred, operator: equals, value: false}
 
 separately_authorized_canaries:
   - id: helper-no-change-path

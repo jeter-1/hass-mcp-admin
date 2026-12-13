@@ -32,8 +32,6 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT)]
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-
 import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
@@ -46,12 +44,8 @@ from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noq
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter, log_event, redact_data  # noqa: E402
 from ha_mcp_engineering.providers.core_logs import CoreLogReader, CoreLogWindow  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    REDACTION_WARNING,
-    UpstreamReadGateway,
-)
+from ha_mcp_engineering.providers.upstream_read_gateway import REDACTION_WARNING  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry  # noqa: E402
 
 COLLISION = S.MARKER_COLLISION
 FORGED = "[REDACTED:token]"
@@ -219,11 +213,13 @@ class DelegatedFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering.tools import registered_tools
 
         raw = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
-        transport = FakeTransport([catalog_tool("ha_get_state")], result=raw)
+        # HAMCP-730: a synthetic generic read; ha_get_state is retired (D10).
+        name = "ha_hamcp191_delegated_read"
+        transport = FakeTransport([catalog_tool(name)], result=raw)
         _gateway, server, _ = await initialize(
-            [policy_entry("ha_get_state")], [catalog_tool("ha_get_state")], transport=transport
+            [policy_entry(name)], [catalog_tool(name)], transport=transport
         )
-        tool = registered_tools(server)["ha_get_state"]
+        tool = registered_tools(server)[name]
         return json.loads(await tool.run({"entity_id": "sun.sun"}))
 
     async def test_generic_read_collides_and_reports_partial(self):
@@ -250,88 +246,6 @@ class DelegatedFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(REDACTION_WARNING, result["warnings"])
         self.assertIn(ORDINARY, json.dumps(result))
         self.assertEqual(self.collisions(), before)
-
-    async def test_held_read_canary_reports_redaction_as_partial(self):
-        from tests.test_held_read_canary import CURRENT_ENTRY_ID, CURRENT_VERSION, captured_tools
-        from tests.test_readonly_upstream_gateway import SECRET, FakeTransport, settings
-
-        needle = syn.needle("hamcp191 canary needle")
-        raw = {
-            "content": [{"type": "text", "text": json.dumps(
-                {"success": True, "a": p1(SECRET), "b": p2(needle), "c": ORDINARY}
-            )}],
-            "isError": False,
-        }
-        transport = FakeTransport(captured_tools(CURRENT_VERSION), version=CURRENT_VERSION, result=raw)
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(),
-            transport=transport,
-            release_registry=load_reviewed_upstream_release_registry(),
-            admission_validator=lambda _catalog: None,
-        )
-        await gateway.initialize(FastMCP("hamcp191-canary"))
-        before = self.collisions()
-        result = json.loads(await gateway.run_held_read_canary(
-            upstream_tool_name="ha_get_operation_status",
-            expected_compatibility_entry_id=CURRENT_ENTRY_ID,
-            arguments={"operation_id": "synthetic-operation"},
-        ))
-        self.assertTrue(result["success"])
-        self.assert_injected(result, secrets=(SECRET, needle), before=before)
-        evidence = result["data"]["canary_evidence"]
-        self.assertEqual(evidence["completeness"], "partial")
-        self.assertIn(REDACTION_WARNING, json.dumps(result))
-        # M1: the canary response carries the bounded redaction summary.
-        redaction = result["metadata"]["redaction"]
-        self.assertIn(S.MARKER_COLLISION_CATEGORY, redaction["categories"])
-        self.assertGreaterEqual(redaction["marker_collision_count"], 2)
-
-    async def canary(self, value, *, response_size_limit=60_000):
-        from tests.test_held_read_canary import CURRENT_ENTRY_ID, CURRENT_VERSION, captured_tools
-        from tests.test_readonly_upstream_gateway import FakeTransport, settings
-
-        raw = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(response_size_limit),
-            transport=FakeTransport(captured_tools(CURRENT_VERSION), version=CURRENT_VERSION, result=raw),
-            release_registry=load_reviewed_upstream_release_registry(),
-            admission_validator=lambda _catalog: None,
-        )
-        await gateway.initialize(FastMCP("hamcp191-canary"))
-        return json.loads(await gateway.run_held_read_canary(
-            upstream_tool_name="ha_get_operation_status",
-            expected_compatibility_entry_id=CURRENT_ENTRY_ID,
-            arguments={"operation_id": "synthetic-operation"},
-        ))
-
-    async def test_canary_reproduction_carries_the_summary(self):
-        # Codex M1 reproduction: one wrapped known secret, nothing else.
-        from tests.test_readonly_upstream_gateway import SECRET
-
-        result = await self.canary({"success": True, "a": p1(SECRET)})
-        self.assertNotIn(SECRET, json.dumps(result))
-        self.assertEqual(result["data"]["canary_evidence"]["completeness"], "partial")
-        self.assertGreaterEqual(result["metadata"]["redaction"]["marker_collision_count"], 1)
-
-    async def test_canary_omitted_result_keeps_the_summary(self):
-        from tests.test_readonly_upstream_gateway import SECRET
-
-        bulk = [ORDINARY + " " + str(index) for index in range(1200)]
-        result = await self.canary(
-            {"success": True, "a": p1(SECRET), "bulk": bulk}, response_size_limit=12_000,
-        )
-        self.assertTrue(result["success"], result)
-        self.assertTrue(result["data"]["result"]["result_omitted"])
-        self.assertNotIn(SECRET, json.dumps(result))
-        self.assertGreaterEqual(result["metadata"]["redaction"]["marker_collision_count"], 1)
-
-    async def test_ordinary_canary_has_no_summary(self):
-        result = await self.canary({"success": True, "c": ORDINARY})
-        self.assertTrue(result["success"])
-        self.assertNotIn("redaction", result["metadata"])
-        self.assertNotIn(REDACTION_WARNING, json.dumps(result))
 
 
 class LogbookFamilyTests(FamilyAssertions, unittest.TestCase):

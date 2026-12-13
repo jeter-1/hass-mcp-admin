@@ -17,8 +17,12 @@ source) are request-wide.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import copy
 import json
+import time
 from typing import Any, Callable, Iterable
 
 from .. import paging
@@ -26,14 +30,16 @@ from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
-from ..search.core_reads import INVALID
+from ..search.core_reads import INVALID, iso, project_scene_config
 from ..search.entities import effective_device_area_id, effective_entity_area_id
+from ..tools.compatibility import stored_config_hash
 from . import contracts as c
+from .options_reader import WITHHELD, OptionsRead
 from .projections import (
     calendar_event_identity, project_calendar_event,
     project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
-    project_todo_item, project_todo_list, project_zone, todo_item_identity,
+    project_todo_item, project_todo_list, project_yaml_helpers, project_yaml_scenes, project_zone, todo_item_identity,
 )
 
 
@@ -280,6 +286,7 @@ def _list(
     budget: int,
     listing: tuple | None = None,
     extra: dict | None = None,
+    head: tuple[dict, _Tally] | None = None,
 ) -> dict:
     """One page of ``rows`` (``(raw_id, row)``), each projected only when
     it falls in the page's window.
@@ -288,12 +295,16 @@ def _list(
     its own reasons beside ``field_drift``. ``listing`` is ``_listing``'s
     result when the caller needed the window before projecting. ``extra``
     holds the reply-level fields of a contract that declares
-    ``extra_fields``: exactly those keys, never another.
+    ``extra_fields``: exactly those keys, never another. ``head`` is
+    reply-level fields already sanitized by ``listing``'s cleaner, with
+    their counts (HAMCP-684: the overview body above its entity rows).
     """
 
     clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
                                                          codec=codec, max_text=contract.max_text)
-    head_extra = _extra(contract, extra, clean)
+    if head is not None and (extra is not None or listing is None):
+        raise AssertionError(contract.name)
+    head_extra = head if head is not None else _extra(contract, extra, clean)
 
     # A row the pager would drop for its size alone is cut to a disclosed
     # prefix instead. The pager sizes the page against the head of the whole
@@ -523,59 +534,342 @@ def _registry_name(row: dict, stored_name: str | None, invalid: set[str]) -> str
     return stored_name
 
 
-async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of one storage helper type, or a closed ``contracts.refusal``.
+_YAML_SOURCE = "configuration_files"
+_OPTIONS_SOURCE = "stored_options"
 
-    The session declares only the type's collection and the entity
-    registry; the collection is read first, and an unreadable one refuses
-    before the registry is read.
+
+def _yaml_failure(outcome: Any) -> str:
+    """The ``configuration_files`` source reason of an unread outcome: the
+    reader's closed ``error_code``, else ``read_failed``."""
+
+    code = outcome.get("error_code") if type(outcome) is dict else None
+    return code if type(code) is str and c.YAML_READ_FAILURE.fullmatch(code) else "read_failed"
+
+
+def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
+    """The YAML helpers of each read domain and their reasons, recorded in
+    ``session.sources`` as the ``configuration_files`` source. A failed
+    domain's reason is the reader's closed ``error_code``."""
+
+    items: dict[str, list] = {}
+    reasons: set[str] = set()
+    failed = []
+    for helper_type, outcome in results:
+        found, own = project_yaml_helpers(helper_type, outcome)
+        if "configuration_files_unavailable" in own:
+            failed.append(_yaml_failure(outcome))
+        items[helper_type] = found
+        reasons |= own
+    status = (core.UNAVAILABLE if results and len(failed) == len(results)
+              else core.PARTIAL if reasons else core.COMPLETE)
+    session.sources.append({
+        "source": _YAML_SOURCE, "status": status, "reason": failed[0] if failed else None,
+        "partial": sorted(reasons), "observed": sum(len(found) for found in items.values()),
+        "observed_at": iso(session.clock()),
+    })
+    return items, reasons
+
+
+_YAML_PHASE_DEADLINE = {"success": False, "error_code": "yaml_phase_deadline"}
+
+
+def _drop_late(task: asyncio.Task) -> None:
+    """Retrieve an abandoned read's outcome so it is never logged; the
+    result itself is discarded."""
+
+    if not task.cancelled():
+        task.exception()
+
+
+async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple,
+                     clock: Callable[[], float]) -> list[tuple[str, Any]]:
+    """``(type, outcome)`` for each YAML domain, read one after another
+    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``).
+    The domains share ``contracts.YAML_PHASE_SECONDS``: no read starts after
+    it, and a read still running when it ends is abandoned (HAMCP-676 Codex
+    R1-01; the reader's own deadline is checked cooperatively in its worker
+    thread, so it does not bound the wait). A domain not read, or abandoned,
+    is the failure ``yaml_phase_deadline``, and a late result is discarded.
+    A domain whose read raised has no outcome."""
+
+    results: list[tuple[str, Any]] = []
+    began = clock()
+    expired = False
+    for helper_type in helper_types:
+        remaining = c.YAML_PHASE_SECONDS - (clock() - began)
+        if expired or remaining <= 0:
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            continue
+        task = asyncio.ensure_future(yaml_reader(helper_type, known_secrets))
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if not done:
+            task.cancel()
+            task.add_done_callback(_drop_late)
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            expired = True
+            continue
+        try:
+            reply = task.result()
+        except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+            reply = None
+        results.append((helper_type, reply[0] if type(reply) is tuple and len(reply) == 3 else None))
+    return results
+
+
+async def _read_entry_options(options_reader, session) -> OptionsRead | None:
+    """The stored config-entry options (D29), recorded in ``session.sources``
+    as ``stored_options`` (``observed_at`` is the file's modification time);
+    ``None`` when the read failed."""
+
+    try:
+        result = await asyncio.to_thread(options_reader)
+    except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+        result = None
+    read = type(result) is OptionsRead and result.status == "read"
+    observed_at = iso(session.clock())
+    if read:
+        try:
+            observed_at = iso(datetime.fromtimestamp(result.mtime, timezone.utc))
+        except (TypeError, ValueError, OverflowError, OSError):
+            read = False
+    cause = result.cause if type(result) is OptionsRead and type(result.cause) is str else "storage_unreadable"
+    session.sources.append({
+        "source": _OPTIONS_SOURCE, "status": core.COMPLETE if read else core.UNAVAILABLE,
+        "reason": None if read else cause, "partial": [],
+        "observed": len(result.entries) if read else 0, "observed_at": observed_at,
+    })
+    return result if read else None
+
+
+def _shown_options(tree: Any) -> Any:
+    # A withheld or cut node stays as null, so the shape is visible.
+    if tree is WITHHELD:
+        return None
+    if type(tree) is dict:
+        return {key: _shown_options(value) for key, value in tree.items()}
+    if type(tree) is list:
+        return [_shown_options(value) for value in tree]
+    return tree
+
+
+def _options_fields(entry_id: str | None, options: OptionsRead | None, own: set[str]) -> dict:
+    """``include_options`` fields of one row: a flow helper's stored options
+    (D29), or ``not_applicable`` on another source's row."""
+
+    if entry_id is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_applicable"}
+    if options is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_read"}
+    stored_entry = options.entries.get(entry_id)
+    if stored_entry is None:
+        return {"options": None, "options_redacted": None, "options_truncated": None,
+                "options_status": "not_stored"}
+    if stored_entry.redacted:
+        own.add("redacted_by_policy")
+    if stored_entry.truncated or stored_entry.omitted:
+        own.add("truncated_text")
+    return {"options": None if stored_entry.omitted else _shown_options(stored_entry.options),
+            "options_redacted": stored_entry.redacted, "options_truncated": stored_entry.truncated,
+            "options_status": "omitted" if stored_entry.omitted else "read"}
+
+
+@dataclass(frozen=True, slots=True)
+class _Helper:
+    source: str  # storage, yaml or config_entry
+    helper_type: str
+    helper_id: str
+    name: str | None
+    name_state: str  # ok, withheld or invalid
+
+
+def _flow_index(registry) -> tuple[dict[str, list[str]], bool]:
+    """Registry entity ids by ``config_entry_id``, and whether any row's
+    ``config_entry_id`` is not text or null (every flow helper is then
+    uncertain)."""
+
+    by_entry: dict[str, list[str]] = {}
+    uncertain = False
+    for entity_id, row in registry.value.items():
+        entry_id = row.get("config_entry_id")
+        if entry_id is None:
+            continue
+        if type(entry_id) is not str:
+            uncertain = True
+            continue
+        by_entry.setdefault(entry_id, []).append(entity_id)
+    return by_entry, uncertain
+
+
+async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int,
+                       yaml_reader: Callable[..., Any], options_reader: Callable[[], Any] | None,
+                       yaml_clock: Callable[[], float] = time.monotonic) -> dict:
+    """One page of one helper type, of ``all``, or a closed ``contracts.refusal``.
+
+    The session declares only ``contracts.helper_reads(helper_type)``. A
+    single type's list is read first, and an unreadable one refuses before
+    the registry is read; under ``all`` an unreadable list is the partial
+    reason ``helper_source_unavailable`` and only every list unreadable
+    refuses. A storage type's YAML helpers come from ``yaml_reader``
+    (``search.config_files.read_native_yaml_path``) per domain, within
+    ``contracts.YAML_PHASE_SECONDS`` (no read starts after it on
+    ``yaml_clock``, and one still running when it ends is abandoned); a flow
+    helper's stored options from ``options_reader`` (D29) only with
+    ``include_options``.
     """
 
     contract = c.HELPERS
     helper_type = request.get("helper_type")
+    include_options = request.get("include_options") == "true"
     fingerprint = codec.fingerprint(dict(request.filters))
     position = paging.open_cursor(codec, request.cursor, fingerprint)
-    collection, registry_read = c.helper_reads(helper_type)
+    every = helper_type == c.ALL_HELPERS
+    reads = c.helper_reads(helper_type)
+    lists, registry_read = reads[:-1], reads[-1]
+    reasons: set[str] = set()
+    helpers: list[_Helper] = []
+    entries: dict[str, Any] = {}
     try:
-        session = session_factory((collection, registry_read))
-        stored = await session.inventory(collection)
-    except core.CoreReadError:
-        raise c.refusal("authority_unavailable") from None
-    if stored.status == core.UNAVAILABLE:
-        raise c.refusal("sources_unavailable")
-    try:
+        session = session_factory(reads)
+        available = 0
+        for name in lists:
+            result = await (session.person_rows() if name == "persons" else session.inventory(name))
+            if result.status == core.UNAVAILABLE:
+                # A single type has one list, so it refuses below.
+                reasons.add("helper_source_unavailable")
+                continue
+            available += 1
+            reasons |= _source_reasons(result)
+            if name == "persons":
+                for person_id, row in result.value.items():
+                    stored_name = row.get("name")
+                    helpers.append(_Helper("storage" if row.get("source") == "storage" else "yaml", "person",
+                                           person_id, None if stored_name is INVALID else stored_name,
+                                           "invalid" if stored_name is INVALID else "ok"))
+            elif name == "helper_config_entries":
+                for entry_id, row in result.value.items():
+                    domain, title = row.get("domain"), row.get("title")
+                    if type(domain) is not str or c.INTEGRATION_DOMAIN.fullmatch(domain) is None:
+                        reasons.add("malformed_rows")
+                        continue
+                    if not every and domain != helper_type:
+                        continue
+                    entries[entry_id] = row
+                    helpers.append(_Helper("config_entry", domain, entry_id,
+                                           title if type(title) is str else None,
+                                           "ok" if type(title) is str else "invalid"))
+            else:
+                stored_type = name.removesuffix("_list")
+                for helper_id, row in result.value.items():
+                    stored_name, drifted = project_helper(row)
+                    helpers.append(_Helper("storage", stored_type, helper_id, stored_name,
+                                           "invalid" if drifted else "ok"))
+        if not available:
+            raise c.refusal("sources_unavailable")
         registry = await session.inventory(registry_read)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
 
-    reasons = _source_reasons(stored)
+    yaml_types = c.YAML_HELPER_TYPES if every else tuple(t for t in c.YAML_HELPER_TYPES if t == helper_type)
+    if yaml_types:
+        found, yaml_reasons = _yaml_helpers(await _read_yaml(yaml_reader, yaml_types, known_secrets, yaml_clock), session)
+        reasons |= yaml_reasons
+        for yaml_type in yaml_types:
+            helpers.extend(_Helper("yaml", yaml_type, item_id, name, state)
+                           for item_id, name, state in found[yaml_type])
+    options = None
+    if include_options and entries and options_reader is not None:
+        options = await _read_entry_options(options_reader, session)
+    if include_options and entries and options is None:
+        reasons.add("options_unavailable")
+
     if registry.status == core.UNAVAILABLE:
         reasons.add("entity_registry_unavailable")
-        index = None
     else:
         # Registry drift counts only through a helper's own claims.
         reasons |= _source_reasons(registry)
-        index = _helper_index(registry, helper_type)
+    # Home Assistant keeps a YAML and a storage item that share an id: neither is joined.
+    by_source: dict[str, set] = {}
+    for helper in helpers:
+        if helper.source in ("storage", "yaml") and helper.helper_type != "person":
+            by_source.setdefault(helper.source, set()).add((helper.helper_type, helper.helper_id))
+    clashes = by_source.get("storage", set()) & by_source.get("yaml", set())
+    indexes: dict[str, _HelperIndex] = {}
+    flow_index = None
 
-    def project(helper_id, row):
-        stored_name, drifted = project_helper(row)
-        invalid = set(drifted)
-        name, entity_id, original_name, status = stored_name, None, None, "unresolved"
-        if index is not None:
-            claims = index.matches.get(helper_id, ())
-            if len(claims) == 1 and helper_id not in index.uncertain_ids:
-                entity_id, entry = claims[0]
-                name = _registry_name(entry, stored_name, invalid)
-                original_name, status = stored_name, "resolved"
-            elif claims or helper_id in index.uncertain_ids or index.uncertain_all:
-                invalid.add("entity_id")  # never a guess between claims
-            elif not registry.dropped:
-                status = "not_registered"
-        return ({"helper_type": helper_type, "entity_id": entity_id, "name": name,
-                 "original_name": original_name, "entity_status": status}, sorted(invalid), set())
+    def join_unique(helper: _Helper, invalid: set[str]) -> tuple:
+        """``(entity_id, entity_ids, name, original_name, status)`` by ``unique_id``."""
 
-    return _list(contract, request, ((helper_id, row) for helper_id, row in stored.value.items()),
+        name = helper.name
+        if registry.status == core.UNAVAILABLE:
+            return None, None, name, None, "unresolved"
+        if (helper.helper_type, helper.helper_id) in clashes:
+            invalid.add("entity_id")
+            return None, None, name, None, "unresolved"
+        if helper.helper_type not in indexes:
+            indexes[helper.helper_type] = _helper_index(registry, helper.helper_type)
+        index = indexes[helper.helper_type]
+        claims = index.matches.get(helper.helper_id, ())
+        if len(claims) == 1 and helper.helper_id not in index.uncertain_ids:
+            entity_id, entry = claims[0]
+            return entity_id, [entity_id], _registry_name(entry, name, invalid), name, "resolved"
+        if claims or helper.helper_id in index.uncertain_ids or index.uncertain_all:
+            invalid.add("entity_id")  # never a guess between claims
+            return None, None, name, None, "unresolved"
+        if registry.dropped:
+            return None, None, name, None, "unresolved"
+        return None, [], name, None, "not_registered"
+
+    def join_entry(helper: _Helper, invalid: set[str]) -> tuple:
+        """The same by ``config_entry_id``: one entity is joined as above;
+        several are all listed and the helper keeps its title."""
+
+        nonlocal flow_index
+        name = helper.name
+        if registry.status == core.UNAVAILABLE:
+            return None, None, name, None, "unresolved"
+        if flow_index is None:
+            flow_index = _flow_index(registry)
+        by_entry, uncertain = flow_index
+        if uncertain:
+            invalid.add("entity_id")
+            return None, None, name, None, "unresolved"
+        entity_ids = sorted(by_entry.get(helper.helper_id, ()))
+        if len(entity_ids) == 1:
+            entry = registry.value[entity_ids[0]]
+            return entity_ids[0], entity_ids, _registry_name(entry, name, invalid), name, "resolved"
+        if entity_ids:
+            return None, entity_ids, name, None, "resolved"
+        if registry.dropped:
+            return None, None, name, None, "unresolved"
+        return None, [], name, None, "not_registered"
+
+    def project(_key, helper: _Helper):
+        invalid: set[str] = set()
+        own: set[str] = set()
+        if helper.name_state == "invalid":
+            invalid.add("name")
+        elif helper.name_state == "withheld":
+            own.add("redacted_by_policy")
+        flow = helper.source == "config_entry"
+        entity_id, entity_ids, name, original_name, status = (
+            join_entry if flow else join_unique)(helper, invalid)
+        truncated = entity_ids is not None and len(entity_ids) > c.MAX_MEMBERS
+        if truncated:
+            entity_ids = entity_ids[:c.MAX_MEMBERS]
+            own.add("member_list_truncated")
+        fields = {"id": helper.helper_id, "helper_type": helper.helper_type, "source": helper.source,
+                  "entry_id": helper.helper_id if flow else None, "entity_id": entity_id,
+                  "entity_ids": entity_ids, "entity_ids_truncated": truncated, "name": name,
+                  "original_name": original_name, "entity_status": status}
+        if include_options:
+            fields.update(_options_fields(helper.helper_id if flow else None, options, own))
+        return fields, sorted(invalid), own
+
+    return _list(contract, request,
+                 ((f"{helper.source}:{helper.helper_type}:{helper.helper_id}", helper) for helper in helpers),
                  project, reasons, session, position=position, fingerprint=fingerprint,
                  known_secrets=known_secrets, codec=codec, budget=budget)
 
@@ -643,15 +937,167 @@ async def list_dashboard_resources(request: c.ListRequest, *, session_factory: C
     return {**head, **page}
 
 
+class _Places:
+    """HAMCP-683: an entity's ``friendly_name``, ``state``, effective area,
+    floor and labels from sources each read at most once per call
+    (HAMCP-634: never one request per row).
+
+    The area is the entity's own, else its device's, else the device's main
+    parent's (``effective_entity_area_id``); the labels are the entity's and
+    its device's (ha-mcp 9.2.0 ``_effective_labels_for_entry``), sorted by
+    id. A source that could not be read nulls only the fields it feeds and
+    sets ``unavailable``; a value of the wrong kind is withheld and named.
+    """
+
+    def __init__(self) -> None:
+        self.states = self.devices = self.areas = self.floors = self.labels = None
+        self.device_areas: dict[str, str | None] = {}
+        self.unavailable = False
+
+    @staticmethod
+    def _usable(result) -> bool:
+        return result is not None and result.status != core.UNAVAILABLE
+
+    async def read(self, session, ids, placements) -> "_Places":
+        placements = [place for place in placements if place is not None]
+        if ids:
+            self.states = await session.inventory("states")
+        device_ids = {place["device_id"] for place in placements if type(place["device_id"]) is str}
+        if device_ids:
+            self.devices = await session.inventory("device_registry")
+        if self._usable(self.devices):
+            self.device_areas = {device_id: effective_device_area_id(self.devices.value[device_id],
+                                                                     self.devices.value)
+                                 for device_id in device_ids if device_id in self.devices.value}
+        area_ids = ({place["area_id"] for place in placements if type(place["area_id"]) is str}
+                    | {area for area in self.device_areas.values() if type(area) is str})
+        if area_ids:
+            self.areas = await session.inventory("area_registry")
+        floor_ids = ({self.areas.value[area]["floor_id"] for area in area_ids if area in self.areas.value}
+                     if self._usable(self.areas) else set())
+        if {floor for floor in floor_ids if type(floor) is str}:
+            self.floors = await session.inventory("floor_registry")
+        label_ids = {label for place in placements if type(place["labels"]) is tuple for label in place["labels"]}
+        if self._usable(self.devices):
+            for device_id in device_ids:
+                labels = self.devices.value.get(device_id, {}).get("labels")
+                label_ids |= set(labels) if type(labels) is tuple else set()
+        if label_ids:
+            self.labels = await session.inventory("label_registry")
+        self.unavailable = any(result is not None and result.status == core.UNAVAILABLE
+                               for result in (self.states, self.devices, self.areas, self.floors, self.labels))
+        return self
+
+    @staticmethod
+    def _named(result, key: str, item_id: str, invalid: set[str], field_name: str) -> dict:
+        row = result.value.get(item_id)
+        name = None if row is None else row.get("name")
+        if name is INVALID:
+            invalid.add(field_name)
+            name = None
+        return {key: item_id, "name": name}
+
+    def fields(self, entity_id: str, place, invalid: set[str]) -> dict:
+        name = state = None
+        if self._usable(self.states):
+            row = self.states.value.get(entity_id)
+            if row is not None:
+                state, attributes = row["state"], row["attributes"]
+                if state is INVALID:
+                    invalid.add("state")
+                    state = None
+                if attributes is INVALID:
+                    invalid.add("friendly_name")
+                else:
+                    name = attributes.get("friendly_name")
+                    if name is not None and type(name) is not str:
+                        invalid.add("friendly_name")
+                        name = None
+        area = floor = None
+        labels: list[dict] | None = []
+        if place is not None:
+            area, floor = self._area(place, invalid)
+            labels = self._labels(place, invalid)
+        return {"friendly_name": name, "state": state, "area": area, "floor": floor, "labels": labels}
+
+    def _device(self, place):
+        device_id = place["device_id"]
+        if type(device_id) is not str:
+            return None, False
+        if not self._usable(self.devices):
+            return None, True
+        return self.devices.value.get(device_id), False
+
+    def _area(self, place, invalid: set[str]) -> tuple[dict | None, dict | None]:
+        if place["area_id"] is INVALID or place["device_id"] is INVALID:
+            invalid.add("area")
+            return None, None
+        area_id = place["area_id"]
+        if area_id is None:
+            device, unknown = self._device(place)
+            if unknown:
+                return None, None
+            if device is not None and INVALID in (device["area_id"], device["parent_device_id"]):
+                invalid.add("area")
+                return None, None
+            area_id = self.device_areas.get(place["device_id"]) if device is not None else None
+        if area_id is None or not self._usable(self.areas):
+            return None, None
+        area = self._named(self.areas, "area_id", area_id, invalid, "area")
+        row = self.areas.value.get(area_id)
+        floor_id = None if row is None else row["floor_id"]
+        if floor_id is INVALID:
+            invalid.add("floor")
+            return area, None
+        if floor_id is None or not self._usable(self.floors):
+            return area, None
+        return area, self._named(self.floors, "floor_id", floor_id, invalid, "floor")
+
+    def _labels(self, place, invalid: set[str]) -> list[dict] | None:
+        device, unknown = self._device(place)
+        own = place["labels"]
+        theirs = () if device is None else device["labels"]
+        if own is INVALID or theirs is INVALID:
+            invalid.add("labels")
+            return None
+        label_ids = sorted({*own, *theirs})
+        if unknown or (label_ids and not self._usable(self.labels)):
+            return None
+        return [self._named(self.labels, "label_id", label_id, invalid, "labels") for label_id in label_ids]
+
+
+def _exposed_to(values) -> tuple[dict, list[str], Any]:
+    """Each known assistant's value, the assistants withheld as invalid and
+    ``is_exposed_anywhere``."""
+
+    exposed_to, invalid = {}, []
+    for assistant in core.EXPOSURE_ASSISTANTS:
+        value = None if values is None else values[assistant]
+        if value is INVALID:
+            invalid.append(assistant)
+            value = None
+        exposed_to[assistant] = value
+    found = list(exposed_to.values())
+    anywhere = True if True in found else False if all(value is False for value in found) else None
+    return exposed_to, invalid, anywhere
+
+
+def _legacy_reason(legacy) -> str:
+    # Core's ``require_admin`` refusal is the only classified permission failure.
+    return ("legacy_exposure_admin_required" if legacy.reason == "permission_failure"
+            else "legacy_exposure_unavailable")
+
+
 async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                                  known_secrets: tuple, budget: int) -> dict:
-    """One entity's stored assistant exposure, or a closed
-    ``contracts.refusal``.
+    """One entity's assistant exposure with its name, state, area, floor and
+    labels, or a closed ``contracts.refusal``.
 
-    Each known assistant's value is the registry's stored ``should_expose``,
-    or ``None`` when nothing is stored. An entity without a registry entry
-    has every value ``None``: Core keeps its settings outside the registry,
-    which this read does not reach.
+    A registered entity's values are its registry entry's stored
+    ``should_expose`` (``None`` when nothing is stored), as in Core. For an
+    entity without a registry entry, Core's admin-only exposure list
+    (HAMCP-683) gives the legacy true values; the rest stay ``None``, since
+    Core lists true values only, and the reply stays partial.
     """
 
     contract = c.ASSISTANT_EXPOSURE
@@ -661,27 +1107,36 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     # One entry: its drift is the reply's own, never another row's.
     reasons = set(entry.partial)
     invalid: list[str] = []
-    if entry.value is None:
-        status = "not_registered"
-        reasons.add("not_in_entity_registry")
-        exposed_to = {assistant: None for assistant in core.EXPOSURE_ASSISTANTS}
-    else:
-        status = "registered"
-        exposed_to = {}
-        for assistant in core.EXPOSURE_ASSISTANTS:
-            value = entry.value[assistant]
-            if value is INVALID:
-                invalid.append(assistant)
-                value = None
-            exposed_to[assistant] = value
+    try:
+        if entry.value is None:
+            status, place = "not_registered", None
+            reasons.add("not_in_entity_registry")
+            legacy = await session.exposed_entities()
+            if legacy.status == core.UNAVAILABLE:
+                reasons.add(_legacy_reason(legacy))
+                values = None
+            else:
+                # The list's drift (an unknown assistant or key) is this reply's too.
+                reasons.update(legacy.partial)
+                values = legacy.value.get(entity_id)
+        else:
+            status, place, values = "registered", entry.placement, entry.value
+        places = await _Places().read(session, (entity_id,), [place])
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    exposed_to, invalid, anywhere = _exposed_to(values)
+    drifted: set[str] = set()
+    enrichment = places.fields(entity_id, place, drifted)
+    invalid = sorted({*invalid, *drifted})
     if invalid:
         reasons.add("field_drift")
-    values = list(exposed_to.values())
-    anywhere = True if True in values else False if all(value is False for value in values) else None
+    if places.unavailable:
+        reasons.add("enrichment_unavailable")
 
     tally = _Tally()
     clean = _Cleaner(known_secrets)
     clean_id = clean(entity_id, str, tally)
+    enrichment = clean(enrichment, dict, tally)
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
@@ -698,7 +1153,8 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
         "entity_status": status,
         "exposed_to": exposed_to,
         "is_exposed_anywhere": anywhere,
-        "invalid_fields": sorted(invalid),
+        "invalid_fields": invalid,
+        **enrichment,
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
@@ -721,16 +1177,22 @@ def _merge_exposure_sources(session, name: str = "entity_exposure_entries") -> N
     session.sources.insert(first, merged)
 
 
+_LEGACY_ONLY = object()  # a list row Core reports exposed that has no registry entry
+
+
 async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                                   known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of the entity registry with each entity's stored assistant
-    exposure, or a closed ``contracts.refusal``.
+    """One page of assistant exposure, or a closed ``contracts.refusal``.
 
-    The registry is listed and the cursor checked first; the exposure is
-    read, one ``get_entries`` per 50 entities, only for the page's window.
-    An entity whose read fails has every value ``None`` and the result is
-    partial. ``homeassistant/expose_entity/list`` is never sent, so an
-    exposure Core keeps outside the registry is not read (``coverage``).
+    The rows are the registry's entities and (HAMCP-683) each entity without
+    a registry entry that Core's admin-only exposure list reports exposed,
+    in entity id order. The registry and the list are read and the cursor
+    checked first; the stored exposure is read, one ``get_entries`` per 50
+    entities, only for the page's registered entities, and the names,
+    states and registries once for the page. An entity whose read fails has
+    every value ``None`` and the result is partial. A refused list keeps
+    every registry row, is partial (``legacy_exposure_admin_required``) and
+    its coverage says the legacy list was not read.
     """
 
     contract = c.ASSISTANT_EXPOSURE_LIST
@@ -739,43 +1201,80 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     session, entities = await _read(contract, session_factory,
                                     lambda session: session.inventory("entity_registry"))
     reasons = _source_reasons(entities)
-    rows = list(entities.value.items())
+    try:
+        legacy = await session.exposed_entities()
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    legacy_only: dict[str, Any] = {}
+    coverage = c.EXPOSURE_COVERAGE
+    if legacy.status == core.UNAVAILABLE:
+        reasons.add(_legacy_reason(legacy))
+        coverage = c.EXPOSURE_COVERAGE_LEGACY_UNREAD
+    else:
+        # Drift: a key that is not an entity id (never listed), an unknown
+        # assistant or an unknown top-level key (never echoed).
+        reasons.update(legacy.partial)
+        legacy_only = {entity_id: values for entity_id, values in legacy.value.items()
+                       if entity_id not in entities.value and any(value is not None for value in values.values())}
+    rows = [*entities.value.items(), *((entity_id, _LEGACY_ONLY) for entity_id in legacy_only)]
     listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
     _clean, entries, _digest, offset = listing
-    window = [entry[1] for entry in entries[offset: offset + request.limit]]
-    ids = tuple(dict.fromkeys(entity_id for entity_id in window
-                              if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
+    window = [entry[1:3] for entry in entries[offset: offset + request.limit]]
+    ids = tuple(dict.fromkeys(entity_id for entity_id, row in window
+                              if row is not _LEGACY_ONLY and type(entity_id) is str
+                              and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
+
+    def placement(row):
+        return None if row is _LEGACY_ONLY else {key: row.get(key, INVALID) for key in ("area_id", "device_id", "labels")}
+
     outcomes: dict[str, Any] = {}
     try:
         if ids:
             outcomes = await session.exposure_entries(ids)
+        places = await _Places().read(session, [entity_id for entity_id, _row in window],
+                                      [placement(row) for _entity_id, row in window])
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
     _merge_exposure_sources(session)
+    if places.unavailable:
+        reasons.add("enrichment_unavailable")
+    # A registry that dropped rows cannot show that a listed entity is absent.
+    unregistered = "unresolved" if entities.dropped else "not_registered"
 
-    def project(entity_id, _row):
+    def project(entity_id, row):
+        drifted: set[str] = set()
+        enrichment = places.fields(entity_id, placement(row), drifted)
+        if row is _LEGACY_ONLY:
+            exposed_to, invalid, anywhere = _exposed_to(legacy_only[entity_id])
+            fields = {"entity_status": unregistered, "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+            return {**fields, **enrichment}, sorted({*invalid, *drifted}), set()
         outcome = outcomes.get(entity_id)
         if outcome is None or outcome.status == core.UNAVAILABLE or outcome.value is None:
-            return ({"exposed_to": {assistant: None for assistant in core.EXPOSURE_ASSISTANTS},
-                     "is_exposed_anywhere": None}, [], {"exposure_unavailable"})
-        invalid: list[str] = []
-        exposed_to = {}
-        for assistant in core.EXPOSURE_ASSISTANTS:
-            value = outcome.value[assistant]
-            if value is INVALID:
-                invalid.append(assistant)
-                value = None
-            exposed_to[assistant] = value
-        values = list(exposed_to.values())
-        anywhere = True if True in values else False if all(value is False for value in values) else None
+            exposed_to, _invalid, anywhere = _exposed_to(None)
+            fields = {"entity_status": "registered", "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+            return {**fields, **enrichment}, sorted(drifted), {"exposure_unavailable"}
+        exposed_to, invalid, anywhere = _exposed_to(outcome.value)
         own = {"field_drift"} if outcome.status == core.PARTIAL and not invalid else set()
-        return {"exposed_to": exposed_to, "is_exposed_anywhere": anywhere}, sorted(invalid), own
+        fields = {"entity_status": "registered", "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+        return {**fields, **enrichment}, sorted({*invalid, *drifted}), own
 
-    head = {"coverage": dict(c.EXPOSURE_COVERAGE)}
+    head = {"coverage": dict(coverage)}
     page = _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget - len(_compact(head)), listing=listing)
     return {**head, **page}
+
+
+# HAMCP-707: what this read does not carry, and why, stated in every reply.
+SYSTEM_HEALTH_WITHHELD = (
+    {
+        "section": "radio_networks",
+        "domains": ["matter", "thread", "zha", "zwave_js"],
+        "reason": "not_in_this_read_until_2_18",
+        "detail": ("Radio network sections are planned for this read in 2.18; until then "
+                   "ha_get_system_health's radio-network section supplies them."),
+    },
+)
 
 
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
@@ -837,52 +1336,148 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
         "platform": platform,
         "domain_status": statuses,
         "invalid_fields": sorted(invalid),
+        "withheld_sections": copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)),
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
     return reply
 
 
-async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                           known_secrets: tuple, budget: int) -> dict:
-    """One scene's stored configuration, or a closed ``contracts.refusal``.
+# HAMCP-681: a stored read that ends in one of these looks the id up in the
+# configuration files; any other failure refuses.
+_SCENE_YAML_FALLBACK = frozenset({"not_found", "permission_failure"})
 
-    Core allows this read to an administrator only. A scene that is not
-    stored (a YAML scene, or an unknown id) or a refused token is
-    ``sources_unavailable``. A value of an unexpected kind is omitted and
-    named in ``invalid_fields``.
+
+def _scene_hash_withheld(body: Any, known_secrets: tuple) -> str | None:
+    """HAMCP-681 (Codex R1-02): why a stored scene body may not be hashed,
+    or ``None``. The whole body Core returned is checked, the fields the
+    projection drops or withholds as invalid included, under the strict
+    sanitizer with ``known_secrets``: a body it would change in any way
+    (a known secret, a credential-shaped value or key, a marker
+    collision) is ``redacted``, and one it cannot check is ``unhashable``.
+    A hash of such a body would let a caller test guesses of a value the
+    reply never shows."""
+
+    try:
+        result = sanitize_untrusted_data(body, known_secrets=known_secrets)
+    except Exception:  # noqa: BLE001 - fail closed: never hash a body not checked.
+        return "unhashable"
+    if result.failed_closed:
+        return "unhashable"
+    if result.redacted_field_count or result.value != body:
+        return "redacted"
+    return None
+
+
+async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session, stored_reason: str):
+    """HAMCP-681: the scene of ``config_id`` from the configuration files'
+    ``scene:`` items, its projection and its reasons, recorded in
+    ``session.sources`` as the ``configuration_files`` source; a closed
+    refusal when there is no single such scene."""
+
+    [(_, outcome)] = await _read_yaml(yaml_reader, ("scene",), known_secrets, time.monotonic)
+    matches, reasons = project_yaml_scenes(outcome, config_id)
+    unavailable = "configuration_files_unavailable" in reasons
+    session.sources.append({
+        "source": _YAML_SOURCE, "status": core.UNAVAILABLE if unavailable else
+        core.PARTIAL if reasons else core.COMPLETE,
+        "reason": _yaml_failure(outcome) if unavailable else None,
+        "partial": sorted(reasons), "observed": len(matches), "observed_at": iso(session.clock()),
+    })
+    if len(matches) == 1:
+        found = project_scene_config({**matches[0], "id": config_id}, config_id)
+        if found.status != core.UNAVAILABLE:
+            return found, reasons
+    elif not matches and not reasons and stored_reason == "permission_failure":
+        # Only a complete read with no scene says the files hold none
+        # (Cursor r1 C1-01); an unfinished read falls through.
+        raise c.refusal("admin_required")
+    elif not matches and not reasons:
+        raise c.refusal("not_found")
+    # Unreadable, incomplete, more than one scene of the id, or a scene
+    # whose shape Core would not load: never a guess.
+    raise c.refusal("sources_unavailable")
+
+
+async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                           known_secrets: tuple, budget: int, yaml_reader=None) -> dict:
+    """One scene's configuration, or a closed ``contracts.refusal``.
+
+    The stored configuration (``source: stored``) comes from Core, which
+    allows this read to an administrator only. HAMCP-681: when Core has no
+    stored scene of the id (404) or refuses the token (401), the id is
+    looked up in the configuration files' ``scene:`` items, includes and
+    packages too, on the read-only mount (``source: configuration_files``).
+    Found nowhere is ``not_found``; a refused token with no YAML scene, every
+    file read, is ``admin_required``; a YAML scene found while the stored
+    read was refused is partial (``stored_config_admin_required``). Every
+    key of the body is returned: keys outside the scene schema in
+    ``other_keys``. A value of an unexpected kind is omitted and named in
+    ``invalid_fields``.
+
+    ``config_hash`` is the automation rule (``tools.compatibility.stored_config_hash``), over a stored
+    body only, withheld when the reply redacts anything or the whole body,
+    fields not returned included, holds a value the sanitizer would redact.
     """
 
     contract = c.SCENE_CONFIG
     config_id = request.get("config_id")
-    session, found = await _read(contract, session_factory, lambda session: session.scene_config(config_id))
+    try:
+        session = session_factory(contract.reads)
+        found = await session.scene_config(config_id)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    source, reasons = "stored", set()
+    if found.status == core.UNAVAILABLE:
+        if found.reason not in _SCENE_YAML_FALLBACK or yaml_reader is None:
+            raise c.refusal("sources_unavailable")
+        stored_reason = found.reason
+        found, reasons = await _yaml_scene(yaml_reader, config_id, known_secrets, session, stored_reason)
+        source = "configuration_files"
+        if stored_reason == "permission_failure":
+            reasons.add("stored_config_admin_required")
     value = found.value
-    reasons = set(found.partial)
+    reasons |= set(found.partial)
     invalid = sorted(key for key in ("name", "icon", "metadata") if value[key] is INVALID)
     if invalid:
         reasons.add("field_drift")
+    # A configuration-file string that carries the reader's redaction marker
+    # is withheld whole by the shared sanitizer (marker collision): it
+    # counts and names that category, never the reader's own.
     tally = _Tally()
     config = _Cleaner(known_secrets)({
         "name": None if value["name"] is INVALID else value["name"],
         "icon": None if value["icon"] is INVALID else value["icon"],
         "entities": dict(sorted(value["entities"].items())),
         "metadata": None if value["metadata"] is INVALID else value["metadata"],
+        "other_keys": value["other_keys"],
     }, dict, tally)
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
     reasons &= contract.partial_reasons
+    if source != "stored":
+        config_hash, hash_reason = None, "configuration_files"
+    elif tally.redacted:
+        config_hash, hash_reason = None, "redacted"
+    elif withheld := _scene_hash_withheld(value["body"], known_secrets):
+        config_hash, hash_reason = None, withheld
+    else:
+        config_hash, hash_reason = stored_config_hash(value["body"])
     reply = {
         "schema": contract.schema,
         "completeness": "partial" if reasons else "complete",
         "partial_reasons": sorted(reasons),
         "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
                       "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
+        "sources": [dict(source_row) for source_row in session.sources],
         "config_id": config_id,
+        "source": source,
         **config,
         "entity_count": len(config["entities"]),
+        "config_hash": config_hash,
+        "config_hash_unavailable_reason": hash_reason,
         "invalid_fields": invalid,
     }
     if len(_compact(reply)) > budget:
@@ -953,7 +1548,9 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     (sheet B1, "your data to your own AI clients"): each list returns its
     first ``TODO_ITEMS_KEPT`` items' summary, status, due date and
     description; the rest are counted (``items_truncated``,
-    ``todo_items_truncated``). The item ``uid`` is not returned.
+    ``todo_items_truncated``). HAMCP-679: each item also returns its ``uid``
+    and ``completed`` time, and each list its open-count ``state`` with a
+    ``state_reason`` for Core's ``unknown`` or ``unavailable``.
     """
 
     contract = c.TODO_LISTS
@@ -995,14 +1592,24 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
                  codec=codec, budget=budget, listing=listing)
 
 
+def _query_matches(row: Any, query: str) -> bool:
+    # ha-mcp 9.2.0 ``_filter_by_query`` with ``exact_match``: the stripped,
+    # lower-cased query is a substring of the lower-cased domain or title. A
+    # blank query is a substring of every text, so it keeps every entry.
+    return any(query in (text.lower() if type(text) is str else "")
+               for text in (row.get("domain"), row.get("title")))
+
+
 async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+                              known_secrets: tuple, codec: CursorCodec, budget: int,
+                              options_reader: Callable[[], Any] | None = None) -> dict:
     """One page of config entries with their state, reason and log level,
     or a closed ``contracts.refusal`` (HAMCP-645).
 
     Every entry is listed, whatever its state. ``domain``, ``state`` and
     ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
-    entry's data, options and unique id are never returned. ``log_level`` is
+    entry's data and unique id are never returned, its options only with
+    ``include_options``. ``log_level`` is
     the integration domain's effective level from ``logger/log_info``: null
     for a domain Core does not list, and null on every row (with
     ``log_levels_unavailable``) when that read fails.
@@ -1011,6 +1618,13 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     ``ha_get_integration``) adds that one entry's subentries from one
     ``config_entries/subentries/list`` read (admin only in Core). A failed read
     leaves ``subentries`` null and names ``subentries_unavailable``.
+
+    HAMCP-685: ``query`` keeps the entries whose domain or title holds it,
+    case-insensitively, as ha-mcp's ``ha_get_integration`` (a blank query
+    keeps every entry). HAMCP-669: ``include_options`` adds each listed
+    entry's stored options from ``options_reader`` (D29), recorded as the
+    ``stored_options`` source; an unread file leaves every row's options
+    null and names ``options_unavailable``.
     """
 
     contract = c.CONFIG_ENTRIES
@@ -1033,10 +1647,18 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
         reasons |= _source_reasons(levels)
         level_rows = levels.value
     domain, wanted_state = request.get("domain"), request.get("state")
+    query = (request.get("query") or "").strip().lower()
+    include_options = request.get("include_options") == "true"
     rows = [(entry_id, row) for entry_id, row in entries.value.items()
             if (domain is None or row.get("domain") == domain)
             and (wanted_state is None or row.get("state") == wanted_state)
-            and (wanted_entry is None or entry_id == wanted_entry)]
+            and (wanted_entry is None or entry_id == wanted_entry)
+            and _query_matches(row, query)]
+    options = None
+    if include_options and rows and options_reader is not None:
+        options = await _read_entry_options(options_reader, session)
+    if include_options and rows and options is None:
+        reasons.add("options_unavailable")
     subentries = None
     if include_subentries and rows:
         try:
@@ -1051,7 +1673,7 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
             # A key outside Core's four on any subentry is drift on this entry.
             subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
 
-    def project(_entry_id, row):
+    def project(entry_id, row):
         fields, invalid = project_config_entry(row, level_rows)
         own: set[str] = set()
         if include_subentries:
@@ -1061,6 +1683,9 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
                 extra, extra_invalid, own = subentries
                 fields.update(extra)
                 invalid = sorted({*invalid, *extra_invalid})
+        if include_options:
+            # include_subentries needs entry_id, so ``own`` is one row's set.
+            fields.update(_options_fields(entry_id, options, own))
         return fields, invalid, own
 
     return _list(contract, request, rows, project, reasons, session,
@@ -1233,8 +1858,8 @@ async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[t
     refuses another or an unknown one, so the read refuses with
     ``sources_unavailable``). ``status`` keeps the items with that status
     after the read. Items stay in Core's order: ``item_id`` is the zero-padded
-    position and a short hash of the item's ``uid``, which is never
-    returned.
+    position and a short hash of the item's ``uid``. HAMCP-679: Core's
+    ``uid`` and ``completed`` time are also returned as their own fields.
     """
 
     contract = c.TODO_ITEMS
@@ -1265,7 +1890,8 @@ async def get_calendar_events(request: c.ListRequest, *, session_factory: Callab
 
     One read of Core's calendar events route in Core's order: each event's
     summary, start, end, all-day flag, description, location and whether it
-    recurs; the uid is never returned. A window whose end is not after its
+    recurs, and (HAMCP-678) Core's uid, rrule, recurrence_id and status. A
+    window whose end is not after its
     start, a bound without an offset or an entity that is not a calendar is
     ``invalid_arguments`` before any read.
     """
@@ -1333,7 +1959,8 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
         kept = {}
         for field_name, value in issue.items():
             if value is INVALID or (field_name == "severity" and value is not None
-                                    and value not in c.REPAIR_SEVERITIES):
+                                    and value not in c.REPAIR_SEVERITIES) or (
+                    field_name == "translation_placeholders" and not _placeholders_valid(value)):
                 if position < c.MAX_REPAIRS:
                     # Only a returned issue's fields are named.
                     invalid.add(f"repairs[{position}].{field_name}")
@@ -1343,20 +1970,85 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
     return active, dismissed
 
 
+def _placeholders_valid(value) -> bool:
+    """HAMCP-684: null, or at most ``MAX_REPAIR_PLACEHOLDERS`` text-to-text
+    entries within ``MAX_REPAIR_PLACEHOLDER_CHARS`` of compact JSON."""
+
+    if value is None:
+        return True
+    return (len(value) <= c.MAX_REPAIR_PLACEHOLDERS
+            and all(type(key) is str and type(item) is str for key, item in value.items())
+            and len(_compact(value)) <= c.MAX_REPAIR_PLACEHOLDER_CHARS)
+
+
+def _bound_total(rows: list[dict], field_name: str, total: int, tally: _Tally) -> None:
+    """HAMCP-684: the rows' non-null ``field_name`` values share ``total``
+    characters of compact JSON, in row order; from the first past it on,
+    each is omitted and counted as truncated text."""
+
+    used = 0
+    for row in rows:
+        value = row.get(field_name)
+        if value is None:
+            continue
+        used += len(_compact(value))
+        if used > total:
+            del row[field_name]
+            tally.truncated += 1
+
+
+def _overview_entity(_entity_id: str, row) -> tuple[dict, list[str], set[str]]:
+    """HAMCP-684: one opt-in ``get_overview`` entity row, ha-mcp 9.2.0
+    ``_overview`` ``entity_data``: the ``friendly_name`` attribute (null
+    when it has none) and the state."""
+
+    invalid = []
+    state = row["state"]
+    if state is INVALID:
+        invalid.append("state")
+        state = None
+    name = None
+    attributes = row["attributes"]
+    if attributes is INVALID:
+        invalid.append("attributes")
+    else:
+        name = attributes.get("friendly_name")
+        if name is not None and type(name) is not str:
+            invalid.append("friendly_name")
+            name = None
+    return {"friendly_name": name, "state": state}, invalid, set()
+
+
 async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                       known_secrets: tuple, budget: int) -> dict:
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
     """The cautious system overview (sheet C8), or a closed
     ``contracts.refusal``. HAMCP-599 (sheet B1, "your data to your own AI
     clients"): ``system_info`` also returns Core's ``location_name``,
     ``time_zone`` and ``language``; ``base_url`` is still not returned.
+    HAMCP-684: also each area's name, Core's ``state``, a repair's
+    ``learn_more_url`` and, with ``include_entities``, one page of entity
+    rows (of the ``domains`` given, else all) in entity_id order, the
+    overview repeated above each page. The area names, the
+    ``learn_more_url`` values and the placeholders each share a total; past
+    it each is omitted and counted as truncated text. An overview too large
+    for the reply, or for a page with it, refuses as ``sources_unavailable``.
 
     Only the states are required. An unreadable ``get_config``, registry or
     repair list leaves its part null with a partial reason; the rest is
     returned. Counts cover every entity in the states; the twin's
-    visibility filter is not applied.
+    visibility filter is not applied. A cursor or ``domains`` without
+    ``include_entities`` is ``invalid_arguments`` before any read.
     """
 
     contract = c.OVERVIEW
+    listed = request.get("include_entities") == "true"
+    wanted = request.get("domains")
+    if not listed and (request.cursor or wanted is not None):
+        raise c.refusal("invalid_arguments")
+    fingerprint = position = None
+    if listed:
+        fingerprint = codec.fingerprint(dict(request.filters))
+        position = paging.open_cursor(codec, request.cursor, fingerprint)
     session, entity_states = await _read(contract, session_factory,
                                          lambda session: session.inventory("states"))
     try:
@@ -1395,7 +2087,7 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         reasons.add("system_info_unavailable")
     else:
         system_info = {}
-        for key in ("version", "location_name", "time_zone", "language"):
+        for key in ("version", "location_name", "time_zone", "language", "state"):
             value = config.value[key]
             if value is INVALID:
                 invalid.add(f"core_config.{key}")
@@ -1425,16 +2117,32 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
             reasons.add("repairs_truncated")
 
     tally = _Tally()
-    clean = _Cleaner(known_secrets)
+    if repairs:
+        _bound_total(repairs, "translation_placeholders", c.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS, tally)
+    listing = None
+    if listed:
+        shown_domains = None if wanted is None else frozenset(wanted.split(","))
+        rows = [(entity_id, row) for entity_id, row in entity_states.value.items()
+                if shown_domains is None or entity_id.split(".", 1)[0] in shown_domains]
+        listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
+        clean = listing[0]
+    else:
+        clean = _Cleaner(known_secrets)
     area_analysis = None
     if area_counts is not None:
         area_analysis = []
-        for clean_id, _raw_id, count, id_tally in _identities(clean, area_counts.items(), reasons):
+        for clean_id, raw_id, count, id_tally in _identities(clean, area_counts.items(), reasons):
             tally.add(id_tally)
-            area_analysis.append({"area_id": clean_id, "count": count})
+            name = areas.value[raw_id]["name"]
+            if name is INVALID:
+                invalid.add("area_registry.name")
+                name = None
+            area_analysis.append({"area_id": clean_id,
+                                  "name": None if name is None else clean(name, str, tally), "count": count})
         if len(area_analysis) > c.MAX_OVERVIEW_AREAS:
             reasons.add("areas_truncated")
             area_analysis = area_analysis[:c.MAX_OVERVIEW_AREAS]
+        _bound_total(area_analysis, "name", c.MAX_OVERVIEW_AREA_NAME_TOTAL_CHARS, tally)
     body = clean({
         "system_info": system_info,
         "system_summary": {"total_entities": len(entity_states.value), "total_domains": len(domains),
@@ -1446,20 +2154,15 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
                     # HAMCP-647b: labels only; they never change which ids are returned.
                     "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
+    if body["repairs"]:
+        _bound_total(body["repairs"], "learn_more_url", c.MAX_REPAIR_LEARN_MORE_URL_TOTAL_CHARS, tally)
     if invalid:
         reasons.add("field_drift")
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
-    reasons &= contract.partial_reasons
-    reply = {
-        "schema": contract.schema,
-        "completeness": "partial" if reasons else "complete",
-        "partial_reasons": sorted(reasons),
-        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
-                      "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
+    overview = {
         "system_info": body["system_info"],
         "system_summary": body["system_summary"],
         "domain_stats": body["domain_stats"],
@@ -1474,6 +2177,28 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         "updates": body["updates"],
         "withheld": list(c.OVERVIEW_WITHHELD),
         "invalid_fields": sorted(invalid),
+    }
+    if listed:
+        # The head counts the overview's own redactions and reasons; each
+        # page counts only the rows it shows. An overview too large for a
+        # page refuses as the overview alone does (B7-HEADROOM-01).
+        try:
+            return _list(contract, request, (), _overview_entity, reasons, session,
+                         position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                         codec=codec, budget=budget, listing=listing, head=(overview, tally))
+        except GovernanceError as error:
+            if error.details.get("reason") != "page_exceeds_response_limit":
+                raise
+            raise c.refusal("sources_unavailable") from None
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        **overview,
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")

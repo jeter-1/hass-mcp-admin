@@ -2,6 +2,169 @@
 
 Date: 2026-07-10
 
+## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
+
+2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens
+the native `get_overview`; the delegated `ha_get_overview` still stays until
+the release's retirement row. It reads nothing new: the same sends under the
+same lease row. Added:
+- `system_info.state`, Core's run state from `get_config` (for example
+  `RUNNING`); unreadable or absent is `null`, named `core_config.state`.
+- `area_analysis[].name`, the area registry name, sanitized; unreadable is
+  `null`, named `area_registry.name`, and the area is kept. The returned
+  areas' names share 4,000 characters of compact JSON in area_id order;
+  from the first past it on, each is omitted and counted in
+  `truncated_field_count` (`truncated_text`).
+- `repairs[].learn_more_url`, Core's link for the issue (an optional row
+  field: an issue without it is not drift, and `list_repairs` still never
+  returns it). The returned repairs' links share 5,000 characters in Core's
+  order, omitted and counted past it the same way.
+- `repairs[].translation_placeholders`, the values Core fills into the
+  issue's text, sanitized. It is the one field of the new `mapping|None`
+  row kind (test-bound), optional like `learn_more_url`. It is returned only
+  as null or at most 16 text-to-text entries within 512 characters of
+  compact JSON; anything else is omitted and named
+  `repairs[i].translation_placeholders`, and the issue is kept. The returned
+  repairs' mappings share 4,096 characters in Core's order; from the first
+  past it on, each is omitted and counted in `truncated_field_count`
+  (`truncated_text`). At every cap with the largest mappings the reply is
+  53,090 of 55,904 characters instead of a refusal.
+- `include_entities` (a JSON boolean, opt-in, default false): one page of
+  `entities` rows (`entity_id`, `friendly_name`, null when the entity has
+  none, and `state`) in entity_id order, with `limit` and `cursor`, the
+  overview repeated above each page. `domains` (comma-separated, at most
+  100) keeps only those domains' entity rows; the counts still cover every
+  domain. A cursor is bound to the `domains` and the entity set: another
+  `domains` is `query_mismatch`, a changed set `list_continuity_broken`.
+  `domains` or a `cursor` without `include_entities` is refused as
+  `invalid_arguments` before any read. No other attribute is returned, and
+  the registry `name` ha-mcp adds when it differs stays withheld
+  (`domain_stats.entities.name`).
+
+A call without the new arguments returns the old reply plus the four
+fields above; at every cap (100 domains, 100 areas, 50 repairs, 64 update
+ids) the measured reply is 52,778 of 55,904 characters with a
+placeholder on each repair (49,163 without).
+
+## Blueprint used_by and the confined blueprint reader (2.17.0 build, HAMCP-686)
+
+2.17.0 (plan D2 "nothing lost", ruling 5, the cautious option) widens the
+native blueprint reads; the delegated `ha_get_blueprint` still stays until the
+release's retirement row. `list_blueprints` gains `include_used_by` (a JSON
+boolean, opt-in, default false). When it is true, each blueprint gains
+`used_by`: the sorted automation (or script) entity ids in the `<domain>`
+bucket of one Home Assistant `search/related` read (`item_type`
+`<domain>_blueprint`, `item_id` the blueprint path), as ha-mcp 9.2.0
+`_blueprint_consumers` reads it. The send is the declared `search_related`
+read under the tool's existing `core.basic_websocket_read` lease (not
+admin-only in Core 2026.11.3); the lease row is unchanged. At most 100 reads
+per call. A read that is not answered leaves `used_by` null with
+`used_by_unavailable_reason` from a closed set (`command_failed`,
+`permission_failure`, `timeout`, `home_assistant_unavailable`,
+`invalid_response`, `invalid_path`, `not_attempted`, `read_limit_exceeded`);
+an empty list means Core answered and nothing uses the blueprint. After a
+transport failure the later blueprints are not sent (`not_attempted`); lost
+dispatch authority still fails the whole call. Without the flag the sends
+and the reply are unchanged.
+
+`get_blueprint` now reads through `config_files.read_blueprint_source`, the
+confined reader of the YAML tools, and stays Core-independent. Visible
+changes: the mount root must hold `configuration.yaml`; a file over 4 MiB,
+a deny-floor path or a `secrets` name (also as a symlink target) is refused
+with the reader's cause, and a non-UTF-8 file is refused (`not_utf8`)
+instead of failing as an internal error. As before, a symlink whose target
+stays inside `blueprints/<domain>` is read and the reply's `path` is the
+target's. The parse
+holds each redaction marker as a per-read token, so a redacted scalar keeps
+its type and surrounding text; two keys that differ only by a redacted
+secret keep the later value. `used_by`'s warning now names
+`list_blueprints include_used_by=true`. `file_stem_name`, `list_count`,
+`request_echoes` and `yaml_source` are presentation and are not served.
+
+## Config entry list query and stored options (2.17.0 build, HAMCP-685, HAMCP-669)
+
+2.17.0 (plan D2 "nothing lost", rulings 8a and 8b) widens the native
+`list_config_entries` (HAMCP-645); the delegated `ha_get_integration` still
+stays until the release's retirement row. `query` (1 to 200 characters, no
+control characters) keeps the entries whose domain or title contains it,
+case-insensitive after trimming, as ha-mcp 9.2.0 `_filter_by_query` with its
+default `exact_match`; it matches the domain and title only (ruling 8b), a
+blank query filters nothing, and it combines with `domain`, `state` and
+`entry_id`. `include_options` (a JSON boolean, opt-in by ruling 8a; ha-mcp
+turns options on whenever a domain is named, this tool does not) adds each
+entry's stored options through the D29 stored-options reader
+(`native_reads/options_reader.read_entry_options`, the same reader
+`list_helpers` uses) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_config_entries` and the data
+providers are `direct_ha_api` and `mounted_configuration`. Credential-like
+values are withheld (null); each row gains `options`, `options_redacted`,
+`options_truncated` and `options_status` (`read`, `omitted`, `not_stored` or
+`not_read`), and an unread file names `options_unavailable`. The file is read
+only when the flag is set and at least one entry matched. The schema is
+`config-entry-list-v2`. An entry's data and unique id are still never
+returned. The lease row is unchanged (no new Core command). It still never
+creates, changes, reloads or deletes an entry.
+
+## Assistant exposure legacy list and enrichment (2.17.0 build, HAMCP-683)
+
+`get_assistant_exposure` and `list_assistant_exposure` now read Core's
+exposure list, `homeassistant/expose_entity/list` (READS row
+`exposed_entities`), and name, state and place each entity. Decision D5
+(release 2.17.0, "nothing lost", ADR-022) supersedes the 2.14 sheet B3
+rule that the command is never sent. No tool is added and the delegated
+`ha_get_entity_exposure` stays.
+- Trust profiles `assistant-exposure-read-v2` and
+  `assistant-exposure-list-read-v2`; reply schemas `assistant-exposure-v2`
+  and `assistant-exposure-list-v2`. Policies, category, provider, risk,
+  writes (`none`) and fallback (`none`) are unchanged.
+- Core gate (both tools): `core.basic_rest_read`,
+  `core.basic_websocket_read`, `core.non_device_registry_read` and
+  `core.direct_device_registry_read`. A test fails if either tool sends a
+  command outside that lease.
+- The list command is admin-only in Core 2026.12.2 (`require_admin`). A
+  token that is not admin is refused; the tool keeps the registry answer
+  and is partial with `legacy_exposure_admin_required`. Any other failure
+  is `legacy_exposure_unavailable`. Neither fails the registry part. When
+  the list read fails, `list_assistant_exposure`'s `coverage` says so
+  (`legacy_yaml_exposure: not_read`, `entities_without_registry_entry:
+  not_listed`); when it succeeds, `read` and `listed_when_exposed`. A list
+  reply with an unknown assistant or key is partial with `field_drift` in
+  both tools, and the unknown name is never returned.
+- `get_assistant_exposure` sends the list only for an entity without a
+  registry entry; `list_assistant_exposure` sends it once per call and adds
+  a row for each entity without a registry entry that the list shows
+  exposed. Core lists true values only, so a false stored outside the
+  registry is not read (accepted loss, D5 item 6; `coverage`
+  `should_expose_false_outside_registry: not_read`). `.storage` is never
+  read.
+- New fields: `friendly_name` and `state` (one `GET /api/states`), `area`
+  and `floor` (`{area_id, name}`, `{floor_id, name}`; the entity's area,
+  else its device's, else the device's main parent's) and `labels` (the
+  entity's and its device's, `{label_id, name}` by id). Each source is read
+  at most once per call (HAMCP-634); `get_entries` stays one per 50 page
+  entities. A source that fails nulls its fields
+  (`enrichment_unavailable`). Names pass the shared sanitizer.
+
+## Device identifiers on list_devices (2.17.0 build, HAMCP-677)
+
+Every `list_devices` row (summary, `detail_level="full"` and exact lookup)
+adds `ieee_address` and `node_id`, the two device fields of the delegated
+`ha_get_device` that had no native read (D2, "nothing lost"). No tool is
+added and `ha_get_device` stays delegated.
+- `ieee_address`: a `zha` identifier, else the EUI-64 after the last `_` of
+  a zigbee2mqtt (`mqtt`) identifier, else the first `ieee` connection.
+  ha-mcp 9.2.0 `_get_device_info` lets the last of a `zha` and a
+  zigbee2mqtt identifier win instead; a device with both is not a real
+  shape (architect, 2026-12-11, B2 choice 3).
+- `node_id`: for a `zwave_js` device, the node of its `zwave_js`
+  identifiers, as a string; `null` when they name more than one node
+  (delegated serves the last; B2 choice 4).
+- Both come only from pairs that pass the reviewed HAMCP-319 formats; a
+  value in any other format gives `null`. `registry_pairs_withheld` is
+  unchanged.
+- No new Core command or REST path; the lease, static requirements, policy,
+  provider, risk, writes (`none`) and fallback (`none`) are unchanged.
+
 ## Audit log export (2.15.0 build, HAMCP-615)
 
 `get_audit_log` gains an optional `export` input (a JSON boolean, default
@@ -71,7 +234,8 @@ sanitizer, so secret-bearing text is redacted and a long value shortened;
 a value of the wrong kind or an absent one is `null` and named in
 `invalid_fields` as `core_config.<field>`). No coordinate, base URL,
 internal or external URL, path, component list, entity name, state text,
-attribute or translation placeholder is returned (sheet B1). The first 100
+attribute or translation placeholder is returned (sheet B1; 2.17.0 HAMCP-684 returns the
+area name, a repair's learn_more_url and translation_placeholders, and opt-in entity rows). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
 opt-in visibility filter (HAMCP-499), so in a house with that filter on,
@@ -114,7 +278,8 @@ the one new read):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `zone_list_read_v1` and
   `todo_list_read_v1` (trust profiles `zone-list-read-v2` and
-  `todo-list-read-v2` since HAMCP-599; `-v1` in 2.14);
+  `todo-list-read-v3` since HAMCP-679 in 2.17; `-v2` since HAMCP-599;
+  `-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -145,10 +310,16 @@ zone.
 page's lists only, `todo/item/list` once per list. Each list returns
 `entity_id`, `name`, `icon`, `supported_features` and `item_counts`
 (`total`, `needs_action`, `completed`, `no_status`, `unrecognized`).
+HAMCP-679 (2.17) also returns the list `state`, Core's open-item count, as
+an int. Core's `unknown` or `unavailable` state is `null` with the list's
+`state_reason` `state_unknown` or `state_unavailable` (not drift); any other
+value is `null`, named `state` in `invalid_fields`, and gives `field_drift`.
 HAMCP-599 (2.15, D19: "599 a") also returns up to 15 items of each list
-in Core's order as `items` (`summary`, `status`, `due`, `description`; the
-item `uid` is not read out), with `items_truncated` and the partial reason
+in Core's order as `items`, with `items_truncated` and the partial reason
 `todo_items_truncated` when more exist (the counts stay the full totals).
+Each kept item returns `summary`, `status`, `due`, `description`, and,
+since HAMCP-679 (2.17), Core's `uid` and `completed` time; from 2.15 until
+2.17 the item `uid` was withheld.
 This replaces sheet C4 ("no item text"). A list returns up to 15 items,
 fewer when text is large (trailing items are dropped by JSON size, counted and flagged), so that a page of
 lists with maximal text still fits the reply limit. Item text is the owner's
@@ -174,14 +345,16 @@ read-only, Engineering-owned evidence tools (Josh, 2.14.0 decision sheet:
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `dashboard_resource_list_read_v1`
   and `assistant_exposure_read_v1` (trust profiles
-  `dashboard-resource-list-read-v1` and `assistant-exposure-read-v1`);
+  `dashboard-resource-list-read-v1` and, since HAMCP-683,
+  `assistant-exposure-read-v2`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- each mapped to `core.basic_websocket_read` alone in the HAMCP-164 Core
-  gate.
+- in 2.14 each was mapped to `core.basic_websocket_read` alone in the
+  HAMCP-164 Core gate (HAMCP-683 above widens `get_assistant_exposure`'s
+  gate).
 
 `list_dashboard_resources` reads `lovelace/resources` and the resource mode
 from `lovelace/info`. Each resource returns `resource_id` (Core's stored id,
@@ -203,8 +376,8 @@ returns, for `cloud.alexa`, `cloud.google_assistant` and `conversation`,
 the stored `should_expose` (true, false, or null when nothing is stored),
 with `is_exposed_anywhere`. No other registry field is returned. An entity
 without a registry entry is `not_registered`, every value null and the
-result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
-"per-entity reads only now"). It never changes exposure. Neither tool
+result partial. In 2.14 `homeassistant/expose_entity/list` was never sent
+(sheet B3: "per-entity reads only now"; superseded by HAMCP-683 above). It never changes exposure. Neither tool
 reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a house with that
 filter's enforce mode on, `get_assistant_exposure` answers for a hidden
 entity; `list_dashboard_resources` returns no entity id field, but a
@@ -223,13 +396,14 @@ evidence tool, the paged counterpart of `get_assistant_exposure` (Josh,
 `tools/registry.py`):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policy `assistant_exposure_list_read_v1`
-  (trust profile `assistant-exposure-list-read-v1`);
+  (trust profile, since HAMCP-683, `assistant-exposure-list-read-v2`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- Core gate: `core.basic_websocket_read` and `core.non_device_registry_read`.
+- Core gate in 2.15: `core.basic_websocket_read` and
+  `core.non_device_registry_read` (HAMCP-683 above widens it).
 
 It lists the entity registry in `entity_id` order and, for the page's
 entities only, reads each entity's stored exposure with one
@@ -241,8 +415,9 @@ registry is read (`source: entity_registry`), so an exposure Core keeps only
 in YAML configuration is not read (`legacy_yaml_exposure: not_read`) and an
 entity without a registry entry is not listed
 (`entities_without_registry_entry: not_listed`). An entity whose read fails
-has null values with the reason `exposure_unavailable`. `homeassistant/expose_entity/list`
-is never sent, and no exposure is created, changed or removed.
+has null values with the reason `exposure_unavailable`. In 2.15
+`homeassistant/expose_entity/list` was never sent (HAMCP-683 above changes
+the coverage), and no exposure is created, changed or removed.
 
 It pages up to 200 (default 100) with the shared PC-1 cursor. The per-entity
 `get_assistant_exposure` and the delegated `ha_get_entity_exposure` stay
@@ -254,8 +429,8 @@ unchanged.
 (Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; Q-A for its
 three new list-only reads):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
-  data provider `direct_ha_api`, policy `helper_list_read_v1` (trust profile
-  `helper-list-read-v1`);
+  data provider `direct_ha_api` (2.17.0 adds `mounted_configuration`, below),
+  policy `helper_list_read_v1` (trust profile `helper-list-read-v1`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -285,8 +460,33 @@ reasons; an unreadable helper collection refuses the call. It never creates,
 changes, reloads or deletes a helper. It does not read ha-mcp's opt-in
 visibility filter (HAMCP-499), so in a house with that filter's enforce mode
 on, hidden helpers are listed. The delegated `ha_config_list_helpers`
-stays: it also lists `person` and config-flow helpers, which this tool does
-not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
+stays (named-OKs record beside Q-A: "ha_config_list_helpers stays"). In
+2.14.0 it also listed `person` and config-flow helpers, which this tool did
+not read; 2.17.0 adds them, below.
+
+2.17.0 (HAMCP-676, plan D2 "nothing lost") widens the list; the delegated
+`ha_config_list_helpers` still stays until the release's retirement row.
+`helper_type` adds `person`, the 17 config-flow helper domains of native
+search (`FLOW_HELPER_DOMAINS`) and `all`. People come from `person/list`
+(storage and YAML lists, without user id, picture or trackers). Config-flow
+helpers come from `config_entries/get` with the fixed `type_filter`
+`["helper"]` (no admin check in Core 2026.12.0), joined to their entities by
+`config_entry_id` through the whole-row entity registry read; a custom
+helper integration appears only under `all`. YAML helpers of the `input_*`
+types, `timer`, `counter`, `schedule` and `zone` come from configuration.yaml,
+its includes and packages, through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`) on the existing read-only
+mount, so `routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_helpers` and the
+data providers are `direct_ha_api` and `mounted_configuration`; `all` makes
+up to ten mount reads, one after another, within 10 seconds in all: none
+starts after them, and a read still running at 10 seconds is abandoned, its
+late result discarded (`yaml_phase_deadline`). Only each YAML item's key and name are kept; a withheld name
+is null and the result partial. The opt-in `include_options` returns a
+config-flow helper's stored options through the D29 stored-options reader,
+withheld values as null. The schema is `helper-list-v2`, rows are keyed by
+`helper_key` (`<source>:<type>:<id>`) and carry `source`, `entry_id`,
+`entity_ids` and `entity_ids_truncated`. The lease row is unchanged: both
+new commands are `core.basic_websocket_read`. No new `.storage` file is read.
 
 ## Label, category and group lists (2.14.0 build, HAMCP-591)
 
@@ -360,6 +560,34 @@ and never reads a scene body. It does not read ha-mcp's opt-in visibility
 filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
 scenes and hidden members are listed. The delegated `ha_config_get_scene`
 is unchanged.
+
+2.17.0 (HAMCP-681, plan D2 "nothing lost", rulings 5a and 5b) widens the
+native `get_scene_config` (HAMCP-645); the delegated `ha_config_get_scene`
+still stays until the release's retirement row. Every key of the stored
+body is returned: keys outside the scene schema in `other_keys`.
+`source` is `stored`, and `config_hash` is the automation hash rule
+(`tools.compatibility.stored_config_hash`, D6) over the stored body, null
+with `config_hash_unavailable_reason` when the reply redacts anything, when
+the whole stored body (a field the reply drops or withholds as invalid
+included) holds a value the sanitizer would redact (`redacted`), or the
+body cannot be hashed. Core's scene GET is admin only and reads
+`scenes.yaml` only. On its 404 or 401, and no other failure, the id is
+looked up in configuration.yaml's `scene:` items, its includes and packages,
+through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`, one read, abandoned and
+refused if still running at 10 seconds) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names
+`get_scene_config` and the data providers are `direct_ha_api` and
+`mounted_configuration`. One item of the exact id is returned with `source`
+`configuration_files` and no hash; partial `stored_config_admin_required`
+when the stored read was refused, `configuration_files_partial` when a file
+was not read. With no YAML scene of the id and every file read, a refused
+token is the new classified refusal `admin_required` (the description says
+the stored read is admin only), and a 404 is `not_found`. Two items
+of the id, a shape Core would not load, or no match with a file unread are
+`sources_unavailable`. A YAML scene without an `id` cannot be looked up. The
+schema is `scene-config-v2`. The lease row is unchanged (no new Core
+command). It still never saves, activates or deletes a scene.
 
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 
@@ -531,6 +759,21 @@ sections above.
   enrichment lease; when that is not admitted they are null with
   `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
   each delegated field parity, equivalent, gap or accepted.
+- **`get_automation_config` (HAMCP-680, 2.17).** `metadata.entity` is the
+  automation's whole Core registry entry (Core 2026.12.2 `extended_dict`:
+  aliases, labels, dates, original name and icon, and the rest), no longer
+  four fields; `options` keeps the `list_entity_registry` namespace filter
+  (`options_withheld`), the `unique_id` and `platform` guards stay, and a
+  key Core 2026.12.2 does not send is left out and named
+  (`entity_unknown_fields`). `metadata.validation` is new: the automation's
+  validation repair issues (`<entity_id>_validation_failed_*`, domain
+  `automation`) from `repairs/list_issues`, each with Core's twelve issue
+  fields, in id order; `[]` when there is none, and null with
+  `validation_unavailable` when the read fails or a matching issue has a
+  field of the wrong kind. The issue read is one extra read-only WebSocket
+  command, not admin-only, sent once inside the existing enrichment lease
+  (`core.basic_websocket_read`); it counts in the 12,000-character
+  enrichment budget and is dropped last (`validation_over_budget`).
 - **`list_entity_registry` and `list_areas` (HAMCP-592).** Exact lookup by
   `entity_ids` (up to 50) or `unique_id` returning the full row with
   effective area, floor and label names; exact `domain` and `platform`
@@ -556,7 +799,9 @@ sections above.
 - **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
   after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
   `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
-  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601).
+  null with the `blueprint_source_unsanitized` warning and omits `inputs`
+  and `config`. `used_by` is not served (HAMCP-601;
+  2.17.0 serves it on `list_blueprints include_used_by=true`, HAMCP-686).
   The description still says raw YAML (a pinned public descriptor).
 - **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
   "QM 2").** Stored scripts are read natively (`stored_native`, provider

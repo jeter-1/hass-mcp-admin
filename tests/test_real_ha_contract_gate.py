@@ -1457,6 +1457,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             "2026.11.3": True,
             "2026.12.0": True,
             "2026.12.1": True,
+            "2026.12.2": True,
             "2027.1.0": True,
             "2030.2.3": True,
             "": False,
@@ -1600,22 +1601,25 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             }.issubset(call_names)
         )
         source = ast.get_source_segment(self.source, runner) or ""
-        for tool_name in (
-            "ha_get_device",
-            "ha_get_overview",
-            "ha_search",
-            "ha_get_entity_exposure",
-        ):
-            self.assertIn(f'"{tool_name}"', source)
+        self.assertIn('"ha_search"', source)
         # HAMCP-652: the retired delegated ha_get_entity is no consumer.
-        self.assertNotIn('"ha_get_entity"', source)
-        self.assertNotIn('"child_consumer_ha_get_entity"', source)
+        # HAMCP-730 (D10, 2.17): nor are the retired ha_get_device,
+        # ha_get_entity_exposure and ha_get_overview.
+        for retired in (
+            "ha_get_entity",
+            "ha_get_device",
+            "ha_get_entity_exposure",
+            "ha_get_overview",
+        ):
+            self.assertNotIn(f'"{retired}"', source)
+            self.assertNotIn(f'"child_consumer_{retired}"', source)
         self.assertIn('"config/device_registry/update"', source)
         self.assertIn('"config/area_registry/delete"', source)
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
         # HAMCP-652: the count is derived from the reviewed policy of the release
-        # under test (9.2.0: 27 reads - 1 internal-only - 9 retired = 17), never
+        # under test (9.2.0: 27 reads - 1 internal-only - 23 retired = 3; 9 retired
+        # in 2.16, HAMCP-652, and 14 in 2.17, HAMCP-730), never
         # from a literal or a hard-coded exclusion list.
         self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
         self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
@@ -1808,7 +1812,11 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertEqual(contract._core_binding("2026.12.1"), dataclasses.replace(
             contract._core_binding("2026.12.0"),
             image_index_digest="sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630"))
-        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1"):
+        # HAMCP-698: 2026.12.2 keeps the 2026.12.1 semantics (docs/evidence/hamcp698).
+        self.assertEqual(contract._core_binding("2026.12.2"), dataclasses.replace(
+            contract._core_binding("2026.12.1"),
+            image_index_digest="sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d"))
+        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2"):
             self.assertIs(expected(version), schema.CHILD_DEVICE_NAME_PARTS)
         # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, and HAMCP-444
         # retires 2026.9.4, so those Cores take the migration route like any

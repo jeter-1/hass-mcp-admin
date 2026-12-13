@@ -274,14 +274,15 @@ class DependencyScopedAdmission(Harness):
         tools = gateway._registered_tool_registry.snapshot()
         # 25 base reads plus the three exact-bound platform reads (HAMCP-129).
         # HAMCP-290; HAMCP-501 W6; HAMCP-652: the yaml read is not among the
-        # 28, the other retired reads are.
-        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml'}
+        # 28, the other retired reads are. HAMCP-690: nor is the held
+        # ha_get_operation_status.
+        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml', 'ha_get_operation_status'}
         self.assertEqual(len(tools), 28 - len(retired_in_base) - INTERNAL_COUNT)
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 3)  # HAMCP-730: 17 -> 3, the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17
         self.assertFalse(RETIRED_DELEGATED_READS & set(tools))
         self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & set(tools))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertLessEqual({'ha_get_system_health', 'ha_get_app', 'ha_get_integration'}, set(tools))
+        self.assertLessEqual({'ha_get_system_health', 'ha_get_app'}, set(tools))
         self.assertFalse(set(EXTRAS).intersection(tools))
         self.assertNotIn('ha_call_service', tools)
         # HAMCP-638: the gateway no longer mints a typed-control authority token.

@@ -174,7 +174,16 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_scene_config",  # + HAMCP-645
                           "ha_config_get_yaml",  # + HAMCP-642
                           "ha_get_skill_guide"})  # + HAMCP-640 (D28)
-        # HAMCP-673 is undone first: it is the newest change to list_devices.
+        # HAMCP-686 is undone first: it is the newest change to list_blueprints.
+        from hamcp686_descriptor_changes import without_hamcp686_descriptor_changes  # + HAMCP-686
+        current = without_hamcp686_descriptor_changes(self, current)
+        # HAMCP-680 is undone next: it is the newest change to get_automation_config.
+        from hamcp680_descriptor_changes import without_hamcp680_descriptor_changes  # + HAMCP-680
+        current = without_hamcp680_descriptor_changes(self, current)
+        # HAMCP-677 is undone next: it is the newest change to list_devices.
+        from hamcp677_descriptor_changes import without_hamcp677_descriptor_changes  # + HAMCP-677
+        current = without_hamcp677_descriptor_changes(self, current)
+        # HAMCP-673 is undone next: it was the newest change to list_devices before 677.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         current = without_hamcp673_descriptor_changes(self, current)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.
@@ -189,6 +198,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
         from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
         current = without_hamcp582_descriptor_changes(self, current)
+        # HAMCP-710 is undone next: it is the newest change to render_template.
+        from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
+        current = without_hamcp710_descriptor_changes(self, current)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         current = without_hamcp592_descriptor_changes(self, current)
@@ -236,7 +248,11 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current = without_hamcp508_descriptor_changes(self, current)
         from hamcp346_descriptor_changes import without_hamcp346_descriptor_changes  # + HAMCP-346
         current = without_hamcp346_descriptor_changes(self, current)
-        self.assertEqual({name: current[name] for name in baseline["descriptors"]}, baseline["descriptors"])
+        # HAMCP-690 (D77): the held read canary is retired, the only removal.
+        retired = {"run_held_read_canary"}
+        self.assertEqual(set(baseline["descriptors"]) - set(current), retired)
+        kept = {name: value for name, value in baseline["descriptors"].items() if name not in retired}
+        self.assertEqual({name: current[name] for name in kept}, kept)
 
     async def test_old_delegated_descriptors_are_identical(self):
         from mcp.server.fastmcp import FastMCP
@@ -271,8 +287,12 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(INTERNAL_ONLY_DELEGATED_READS <= set(baseline["descriptors"]))
         self.assertFalse(withheld & set(descriptors))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline))
-        self.assertEqual(len(descriptors), 17)
+        # HAMCP-730: of the three platform reads added after c82, the
+        # integration read is retired in 2.17 (HAMCP-685/669).
+        withheld_added = withheld & {"ha_get_app", "ha_get_integration", "ha_get_system_health"}
+        self.assertEqual(withheld_added, {"ha_get_integration"})
+        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline) - len(withheld_added))
+        self.assertEqual(len(descriptors), 3)  # HAMCP-730: 14 more retired in 2.17 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
         kept = {name: value for name, value in baseline["descriptors"].items() if name not in withheld}
         # Every kept descriptor is still the c82 baseline (the HAMCP-437 skill
         # guide description change no longer applies: its delegated read is
@@ -280,7 +300,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ha_get_skill_guide", kept)
         self.assertEqual({name: descriptors[name] for name in kept}, kept)
         self.assertEqual(set(descriptors) - set(baseline["descriptors"]),
-                         {"ha_get_app", "ha_get_integration", "ha_get_system_health"})
+                         {"ha_get_app", "ha_get_system_health"})
 
     async def test_schema_arguments_and_read_only_no_fallback_policy(self):
         from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements
