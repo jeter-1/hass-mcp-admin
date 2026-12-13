@@ -193,7 +193,6 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "reload_domain",
         "reverify_configuration_task",
         "rollback_change",
-        "run_held_read_canary",
         "set_automation_trace_watch",
         "upsert_automation",
     }

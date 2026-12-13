@@ -191,7 +191,6 @@ STATIC_CORE_TABLE = {
     "render_template": MAPPED,
     "reverify_configuration_task": DOWNSTREAM,
     "rollback_change": DOWNSTREAM,
-    "run_held_read_canary": DOWNSTREAM,
     "search_entities": MAPPED,
     "set_automation_trace_watch": LOCAL,
     "search_services": MAPPED,
@@ -295,7 +294,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 116)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
@@ -320,7 +319,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 26)  # + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 25)  # HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
@@ -401,7 +400,7 @@ class StaticCoreTableTests(unittest.TestCase):
     def test_every_delegated_route_maps_a_non_empty_requirement_set(self):
         # HAMCP-162 maps ha_config_get_yaml (30 -> 31); HAMCP-290 retired
         # the delegated ha_get_hacs_info from the mapping (31 -> 30).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 8)  # HAMCP-730: 20 -> 8, the 11 gap-row reads and ha_eval_template retired in 2.17 (D10) drop their rows; HAMCP-652: retired delegated reads (D74)
+        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 7)  # HAMCP-730: the 11 gap-row reads and ha_eval_template retired in 2.17 (D10) drop their rows; HAMCP-690: - ha_get_operation_status Core row; HAMCP-652: retired delegated reads (D74)
         self.assertNotIn("ha_get_hacs_info", DELEGATED_CORE_REQUIREMENTS)
         # HAMCP-501 W6 (G1/G2, as relayed by the architect): the only name both
         # static and delegated is an internal-only route a native tool replaces;

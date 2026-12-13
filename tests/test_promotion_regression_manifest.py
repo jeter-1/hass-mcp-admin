@@ -142,6 +142,17 @@ PRODUCT_AUTHORITY_TRACKED = {
     }
 }
 
+# HAMCP-690 (D77, 2.17) retired the held read canary and its only read,
+# ha_get_operation_status. The manifest drops deficiency #19's sentinel, the
+# held-read-remains-held sentinel and their observation. The deficiency 22
+# contract fixture stays the historical record; the manifest is compared with
+# it less these.
+HAMCP690_SUPERSEDED_SENTINELS = frozenset({
+    "held-read-remains-held", "held-read-top-level-not-found-taxonomy",
+})
+HAMCP690_SUPERSEDED_ITEMS = frozenset({19})
+HAMCP690_RETIRED_OBSERVATION = "held_read_canary_not_found"
+
 
 def load_manifest() -> dict:
     return CHECKER.load_manifest(MANIFEST_PATH)
@@ -280,7 +291,9 @@ class ManifestStructureTests(unittest.TestCase):
             for item in snapshot["tracked_nonblocking"]
         }
         self.assertEqual(blockers, PRODUCT_AUTHORITY_BLOCKERS)
-        self.assertEqual(tracked, PRODUCT_AUTHORITY_TRACKED)
+        # HAMCP-690: the only tracked item, #19, is superseded.
+        self.assertEqual(set(PRODUCT_AUTHORITY_TRACKED), HAMCP690_SUPERSEDED_ITEMS)
+        self.assertEqual(tracked, {})
         self.assertNotEqual(blockers[3]["id"], blockers[2]["id"])
 
     def test_product_authority_inventory_rejects_missing_unknown_duplicate_or_conflict(self):
@@ -387,7 +400,7 @@ class ManifestStructureTests(unittest.TestCase):
         )
         sentinels = {item["id"]: item for item in load_manifest()["sentinels"]}
         expected_by_section = {
-            section: set(contract[section])
+            section: set(contract[section]) - HAMCP690_SUPERSEDED_SENTINELS
             for section in (
                 "minimum_permanent_sentinels",
                 "confirmed_regression_passes",
@@ -407,14 +420,22 @@ class ManifestStructureTests(unittest.TestCase):
             for identifier, item in sentinels.items()
             if item["expected_status"] == "expected_fail"
         }
-        self.assertEqual(actual, contract["known_failures"])
+        self.assertEqual(actual, {
+            identifier: item
+            for identifier, item in contract["known_failures"].items()
+            if identifier not in HAMCP690_SUPERSEDED_SENTINELS
+        })
         self.assertEqual(
             {
                 identifier: item["promotion_disposition"]
                 for identifier, item in sentinels.items()
                 if item["expected_status"] == "expected_fail"
             },
-            contract["promotion_dispositions"],
+            {
+                identifier: disposition
+                for identifier, disposition in contract["promotion_dispositions"].items()
+                if identifier not in HAMCP690_SUPERSEDED_SENTINELS
+            },
         )
         self.assertNotIn(3, actual.values())
         canaries = {
@@ -567,10 +588,8 @@ class ManifestStructureTests(unittest.TestCase):
             },
             wait_checks,
         )
-        self.assertNotEqual(
-            sentinels["held-read-remains-held"]["expected_status"],
-            sentinels["held-read-top-level-not-found-taxonomy"]["id"],
-        )
+        # HAMCP-690: the retired held read has no sentinel or observation.
+        self.assertFalse(HAMCP690_SUPERSEDED_SENTINELS & set(sentinels))
 
     def test_readme_is_truthful_about_manual_operator_attested_evidence(self):
         text = README_PATH.read_text(encoding="utf-8")
@@ -680,8 +699,10 @@ class ClassificationTests(unittest.TestCase):
                 CHECKER.REGRESSION: 0,
                 CHECKER.NOT_CAPTURED: 5,
                 CHECKER.UNEXPECTED_PASS: 0,
-                CHECKER.KNOWN_FAILING: 3,
-                CHECKER.CONFIRMED: 27,
+                # HAMCP-690: - held-read-top-level-not-found-taxonomy (known
+                # failing) and - held-read-remains-held (confirmed).
+                CHECKER.KNOWN_FAILING: 2,
+                CHECKER.CONFIRMED: 26,
             },
         )
         self.assertFalse(report.evidence_complete)
@@ -707,7 +728,9 @@ class ClassificationTests(unittest.TestCase):
                 item.sentinel_id
                 for item in report.by_outcome(CHECKER.KNOWN_FAILING)
             },
-            set(load_contract()["known_failures"]) - {"f3-ready-locks-and-recovery"},
+            set(load_contract()["known_failures"])
+            - {"f3-ready-locks-and-recovery"}
+            - HAMCP690_SUPERSEDED_SENTINELS,
         )
         rendered = json.loads(CHECKER.render_json(report))
         by_id = {item["id"]: item for item in rendered["sentinels"]}
@@ -778,7 +801,6 @@ class ClassificationTests(unittest.TestCase):
             (production, "dependency-index-complete-coverage", CHECKER.BLOCKING),
             (synthetic, "f3-ready-locks-and-recovery", CHECKER.BLOCKING),
             (production, "governance-historical-projection-health", CHECKER.BLOCKING),
-            (production, "held-read-top-level-not-found-taxonomy", CHECKER.TRACKED_NONBLOCKING),
         )
         for source_report, sentinel_id, disposition in cases:
             with self.subTest(sentinel=sentinel_id):
@@ -1158,33 +1180,53 @@ class SentinelFidelityTests(unittest.TestCase):
             CHECKER.CONFIRMED,
         )
 
-    def test_held_status_and_top_level_taxonomy_are_independent(self):
-        capture = load_fixture()
-        evidence = observation(capture, "held_read_canary_not_found")["evidence"]
-        evidence["error_code"] = "RESOURCE_NOT_FOUND"
-        evidence["details.failure_category"] = "resource_not_found"
-        evidence["retryable"] = False
-        report = evaluate(capture)
-        self.assertEqual(
-            result_for(report, "held-read-remains-held").outcome,
-            CHECKER.CONFIRMED,
+    def test_the_retired_held_read_is_not_observed(self):
+        # HAMCP-690 (D77): no observation, sentinel or snapshot item names the
+        # retired held read canary or its read, and a capture that still
+        # carries the retired observation is refused as undeclared.
+        manifest, schema = load_manifest(), load_schema()
+        observations = {item["id"]: item for item in manifest["observations"]}
+        self.assertNotIn(HAMCP690_RETIRED_OBSERVATION, observations)
+        self.assertNotIn(
+            "run_held_read_canary",
+            {item.get("tool") for item in observations.values()},
         )
-        self.assertEqual(
-            result_for(report, "held-read-top-level-not-found-taxonomy").outcome,
-            CHECKER.UNEXPECTED_PASS,
+        self.assertNotIn(
+            HAMCP690_RETIRED_OBSERVATION,
+            {item.get("observation") for item in manifest["sentinels"]},
+        )
+        self.assertEqual(manifest["product_authority_snapshot"]["tracked_nonblocking"], [])
+        self.assertEqual(CHECKER.validate_manifest(manifest, schema), [])
+        capture = load_fixture()
+        self.assertNotIn(HAMCP690_RETIRED_OBSERVATION, capture["observations"])
+        capture["observations"][HAMCP690_RETIRED_OBSERVATION] = {
+            "observation_id": HAMCP690_RETIRED_OBSERVATION,
+            "tool": "run_held_read_canary",
+            "arguments": {"upstream_tool_name": "ha_get_operation_status"},
+            "status": "not_captured",
+            "not_recorded_reason": "synthetic retired observation",
+        }
+        errors = CHECKER.validate_capture(manifest, capture, schema)
+        self.assertTrue(
+            any("undeclared observation ids: " + HAMCP690_RETIRED_OBSERVATION in error for error in errors),
+            errors,
         )
 
-        capture = load_fixture()
-        evidence = observation(capture, "held_read_canary_not_found")["evidence"]
-        evidence["details.canary_evidence.promotion_performed"] = True
-        report = evaluate(capture)
-        self.assertEqual(
-            result_for(report, "held-read-remains-held").outcome,
-            CHECKER.REGRESSION,
-        )
-        self.assertEqual(
-            result_for(report, "held-read-top-level-not-found-taxonomy").outcome,
-            CHECKER.KNOWN_FAILING,
+    def test_a_tracked_item_is_refused_while_the_inventory_is_empty(self):
+        # HAMCP-690: re-adding item 19 (or any item) to the tracked inventory
+        # is refused; the schema allows the empty list.
+        manifest, schema = load_manifest(), load_schema()
+        changed = copy.deepcopy(manifest)
+        changed["product_authority_snapshot"]["tracked_nonblocking"] = [{
+            "register_item": 19,
+            "representation": "sentinel",
+            "id": "dependency-index-complete-coverage",
+            "promotion_disposition": "tracked_nonblocking",
+        }]
+        self.assertIn(
+            "product_authority_snapshot: tracked nonblocking inventory must be empty "
+            "(HAMCP-690 superseded item 19).",
+            CHECKER.validate_manifest(changed, schema),
         )
 
     def test_changed_observable_dependency_signature_is_a_regression(self):

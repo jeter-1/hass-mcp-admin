@@ -72,8 +72,9 @@ from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READ
 # release (Josh decision 2026-11-08), so exposure pins below drop by one.
 # HAMCP-652: the reads retired by HAMCP-290/652 that a reviewed catalog lists as
 # matched automatic reads. ha_config_get_yaml (not a policy row) is retired but
-# never matched.
-RETIRED_COUNT = len(RETIRED_DELEGATED_READS - {"ha_config_get_yaml"})
+# never matched. HAMCP-690: ha_get_operation_status is retired but held for a
+# canary, not an automatic read, so it is never matched either.
+RETIRED_COUNT = len(RETIRED_DELEGATED_READS - {"ha_config_get_yaml", "ha_get_operation_status"})
 # The 9.2.0 policy marks ha_get_hacs_info unsupported, so it is not an
 # automatic read there.
 RETIRED_COUNT_920 = RETIRED_COUNT - 1
@@ -2744,7 +2745,7 @@ class SignedGatewayReadmissionTests(
             {generation},
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 116)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + list_scenes; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + list_scenes; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         # HAMCP-290: the delegated ha_get_hacs_info is retired (Josh,
         # 2026-11-08), so 25 matched reads expose 24 (85 + 24 = 109; HAMCP-134: +1 static; HAMCP-297: +1 static).
         # HAMCP-501 W6: ha_search is matched internal-only, so 23 are
@@ -2754,14 +2755,14 @@ class SignedGatewayReadmissionTests(
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 118)  # HAMCP-730 (D10): the 8.2.0 catalog exposes 2 delegated reads (ha_get_blueprint, ha_get_overview; ha_eval_template retired at the eval gate), so 116 + 2; HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 117)  # HAMCP-690: - run_held_read_canary; HAMCP-730 (D10): the 8.2.0 catalog exposes 2 delegated reads (ha_get_blueprint, ha_get_overview; ha_eval_template retired at the eval gate), so 115 + 2 (HAMCP-690: static 116 -> 115); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"
                     or policy_entry.upstream_name in RETIRED_DELEGATED_READS
                     or policy_entry.upstream_name in INTERNAL_ONLY_DELEGATED_READS):
                 self.assertNotIn(policy_entry.exposed_name, registered)
-        self.assertEqual(gateway._held_canaries, {})
+        self.assertFalse(hasattr(gateway, "_held_canaries"))  # HAMCP-690
 
     async def test_new_release_forces_one_bounded_refresh_without_restart(self):
         version = "8.2.1"
@@ -4226,11 +4227,12 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         )
         server = FastMCP("compiled-exact-feature-disabled")
         snapshot = await gateway.initialize(server)
-        # 9.2.0 policy: 27 automatic or read-route entries, one held tool;
+        # 9.2.0 policy: 27 automatic or read-route entries, one held tool,
+        # which HAMCP-690 retired, so none is advertised as held;
         # HAMCP-501 W6: ha_search among them is internal-only.
         self.assertEqual(self.automatic, 27 - INTERNAL_COUNT - RETIRED_COUNT_920)  # HAMCP-652
         self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic)
-        self.assertEqual(snapshot["held_tools"], ["ha_get_operation_status"])
+        self.assertEqual(snapshot["held_tools"], [])
         self.assertNotIn(
             "ha_get_operation_status",
             gateway._registered_tool_registry.snapshot(),

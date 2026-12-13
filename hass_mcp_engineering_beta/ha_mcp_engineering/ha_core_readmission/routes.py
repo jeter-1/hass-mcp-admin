@@ -269,8 +269,9 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # better.  The gateway never lists, aliases or dispatches them.  The
     # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
     # ha_config_get_script was kept until 2.17 (HAMCP-687, retired below).
-    # ha_get_operation_status is not retired: the held-read canary dispatches
-    # it (D77); it leaves with the canary in HAMCP-690.
+    # HAMCP-690 (D77, 2.17): ha_get_operation_status leaves with the held
+    # read canary, its only dispatcher.  The signed policy still holds it
+    # held_for_canary; Engineering never dispatches or advertises it as held.
     "ha_config_get_category",
     "ha_config_get_label",
     "ha_config_get_yaml",
@@ -278,6 +279,7 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_automation_traces",
     "ha_get_entity",
     "ha_get_history",
+    "ha_get_operation_status",
     "ha_get_skill_guide",
     "ha_get_zone",
     "ha_list_floors_areas",
@@ -319,7 +321,6 @@ DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
-    "ha_get_operation_status": ("core.basic_websocket_read",),
     "ha_get_overview": ("core.delegated_device_effective_area",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
@@ -728,11 +729,6 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
             "The device-configuration provider is configured with the Core runtime "
             "and acquires its own signed exact-target authority before dispatch.",
-        ),
-        "run_held_read_canary": CoreIndependence(
-            CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
-            "The upstream read gateway acquires the held route's delegated "
-            "Core requirements before dispatch and refuses when unavailable.",
         ),
     }
 )

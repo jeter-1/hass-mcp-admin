@@ -189,7 +189,7 @@ class Scope(unittest.TestCase):
             'ha_config_get_yaml', 'ha_config_list_groups',
             'ha_get_automation_traces', 'ha_get_entity', 'ha_get_history',
             'ha_get_skill_guide', 'ha_get_zone',
-            'ha_list_floors_areas',  # HAMCP-652
+            'ha_list_floors_areas', 'ha_get_operation_status',  # HAMCP-652; HAMCP-690
             'ha_config_get_automation', 'ha_config_get_calendar_events',
             'ha_config_get_scene', 'ha_config_list_helpers', 'ha_get_device',
             'ha_get_entity_exposure', 'ha_get_todo', 'ha_config_get_script',

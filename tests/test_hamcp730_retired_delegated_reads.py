@@ -1,10 +1,11 @@
 """HAMCP-730: the 2.17 retirement of delegated reads (D10, plan unit B12).
 
 Class tests for the retirement: the exact retired set (the 2.16 set of
-HAMCP-652 plus the 2.17 set), no listing, aliasing or dispatch of a retired
-name, no Core requirement row for one, the script read retired with dependency
-analysis still served by the native reader, and the delegated reads that stay
-(their gap rows are open or held for 2.18) still published.
+HAMCP-652, with ha_get_operation_status from HAMCP-690, plus the 2.17 set), no
+listing, aliasing or dispatch of a retired name, no Core requirement row for
+one, the script read retired with dependency analysis still served by the
+native reader, and the delegated reads that stay (their gap rows are open or
+held for 2.18) still published.
 """
 
 from __future__ import annotations
@@ -50,10 +51,10 @@ STILL_DELEGATED = frozenset({
     "ha_get_app",  # 2.18
     "ha_get_system_health",  # 2.18
 })
-# Kept delegated routes that are not published under their own name: the held
-# canary read, the internal search subcall read, and the upstream blueprint
-# tool, published as the ha_get_blueprint read.
-NOT_PUBLISHED = frozenset({"ha_get_operation_status", "ha_search", "ha_manage_blueprints"})
+# Kept delegated routes that are not published under their own name: the
+# internal search subcall read and the upstream blueprint tool, published as the
+# ha_get_blueprint read.  (HAMCP-690 retired the held canary read.)
+NOT_PUBLISHED = frozenset({"ha_search", "ha_manage_blueprints"})
 
 
 async def _gateway():

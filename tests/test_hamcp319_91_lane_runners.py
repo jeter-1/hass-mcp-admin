@@ -814,17 +814,21 @@ class StrictCatalogExactnessTests(unittest.TestCase):
         ])
 
     def test_retired_reads_come_from_engineering_source(self) -> None:
-        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 23
-        # names (11 in 2.16 and 12 in 2.17, HAMCP-730).
+        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 24
+        # names: 11 in 2.16, ha_get_operation_status (HAMCP-690, held, not matched) and 12 in
+        # 2.17 (HAMCP-730).
         engineering = str(ROOT / "hass_mcp_engineering_beta")
         if engineering not in sys.path:
             sys.path.insert(0, engineering)
         from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
         self.assertEqual(RETIRED, RETIRED_DELEGATED_READS)
-        self.assertEqual(len(RETIRED), 23)
+        self.assertEqual(len(RETIRED), 24)
         self.assertEqual(len(RETIRED_MATCHED), 21)
-        self.assertEqual(set(RETIRED) - set(RETIRED_MATCHED), {runners.YAML_READER, "ha_get_hacs_info"})
+        self.assertEqual(
+            set(RETIRED) - set(RETIRED_MATCHED),
+            {runners.YAML_READER, "ha_get_hacs_info", "ha_get_operation_status"},
+        )
         self.assertEqual(EXPOSED, 5)
         self.assertIn(runners.YAML_READER, RETIRED)
 

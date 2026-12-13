@@ -53,7 +53,7 @@ in the [release index](RELEASES.md); this map lists no per-release history.
 - [Bounded Alarmo configuration inspection](INTEGRATION_INSPECTION.md)
 - [Bounded native logbook reads](LOGBOOK_READS.md)
 - [Bounded Core log history (2.4.0-beta.2 candidate)](CORE_LOG_HISTORY.md)
-- [Held-read canary error taxonomy](HELD_READ_CANARY_ERROR_TAXONOMY.md)
+- [Held-read canary error taxonomy](HELD_READ_CANARY_ERROR_TAXONOMY.md) (superseded; the canary is retired, HAMCP-690)
 
 ## Core and upstream trust
 

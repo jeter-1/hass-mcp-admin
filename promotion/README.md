@@ -211,10 +211,12 @@ failure is a `REGRESSION`.
 The checker never changes status automatically. Every `expected_fail` also
 declares a closed promotion disposition. Deficiency #1, deficiency #2/#14,
 and deficiency #4 are `blocking`; an exact match remains `KNOWN_FAILING` but
-makes this regression-manifest gate promotion-ineligible. The separately
-represented top-level taxonomy part of deficiency #19 is
-`tracked_nonblocking` and does not independently block an otherwise complete
-pack. Deficiency #3 and deficiency #5 are distinct required blocking canaries;
+makes this regression-manifest gate promotion-ineligible. Deficiency #19
+(the held read's top-level not-found taxonomy) was `tracked_nonblocking`
+until HAMCP-690 (D77, 2.17) retired the held read canary and its only read,
+`ha_get_operation_status`; its sentinel, the held-read-remains-held sentinel
+and their observation are gone, and no tracked nonblocking item remains.
+Deficiency #3 and deficiency #5 are distinct required blocking canaries;
 they are not absorbed into the F3 orphan deficiency and remain `NOT_CAPTURED`
 until reviewed, separately authorized protocols exist. A disposition does not
 change classification.
@@ -224,8 +226,9 @@ snapshot of `ha_mcp_engineering_consolidated_deficiencies.md`, revision/date,
 source SHA-256, blocker relationships, dispositions, required canaries, and the
 confirmed regression-pass inventory. The checker rejects a missing, unknown,
 duplicated, or contradictory blocker inventory. Deficiency #14 remains related
-to #2 rather than becoming a duplicate blocker. Deficiency #19 remains tracked
-and nonblocking.
+to #2 rather than becoming a duplicate blocker. The snapshot's tracked
+nonblocking inventory is empty since HAMCP-690 superseded deficiency #19; the
+source digest still names the HAMCP-089 register that listed it.
 
 Exit codes:
 
