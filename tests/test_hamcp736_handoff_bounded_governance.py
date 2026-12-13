@@ -16,6 +16,11 @@ load (Addendum 5 H1b): a record that would cross it stops the read, a record
 larger than the whole budget is skipped, and both are counted under
 ``governance_byte_budget``.
 
+Review r1: the detector raising for one stored plan withholds that plan
+while a sibling still reads, and the ``requested_plan_not_found`` item names
+only ids the read found absent. Withheld, unreadable and over-budget ids stay
+coverage counts.
+
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
 ``test_unknown_requested_id_keeps_the_not_found_metric`` and
@@ -35,8 +40,10 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +150,72 @@ def _load_mutant(module, old: str, new: str):
     finally:
         del sys.modules[name]
     return mutant
+
+
+def _collect_query(change_plan_ids):
+    return {
+        "include_runtime_health": False,
+        "include_governance_context": True,
+        "include_dependency_context": False,
+        "include_integrity_context": False,
+        "include_reliability_context": False,
+        "include_incident_context": False,
+        "include_recommendations": False,
+        "focus_entity_ids": [],
+        "automation_ids": [],
+        "change_plan_ids": list(change_plan_ids),
+        "lookback_hours": 168,
+        "refresh_index": False,
+    }
+
+
+def _handoff_provider(service, module):
+    return module.EngineeringHandoffProvider(
+        governance=RuntimeShim(service),
+        incident=None,
+        dependency_index=SimpleNamespace(),
+        rest_client=None,
+        health=None,
+    )
+
+
+def _collect(service, change_plan_ids, *, module):
+    provider = _handoff_provider(service, module)
+    return asyncio.run(provider._collect(_collect_query(change_plan_ids)))
+
+
+def _not_found_ids(bundle):
+    return [
+        plan_id
+        for item in bundle.items
+        if "requested_plan_not_found" in item.coverage_limitations
+        for plan_id in item.change_plan_ids
+    ]
+
+
+def _named_anywhere(bundle, plan_id):
+    return any(
+        plan_id in item.change_plan_ids
+        or plan_id in item.title
+        or plan_id in item.summary
+        for item in bundle.items
+    )
+
+
+def _governance_row(bundle):
+    return next(
+        row for row in bundle.coverage if row.source_type == "governance_plans"
+    )
+
+
+# r1 (HAMCP736-R1-NOT-FOUND-ITEM): the guards on the not-found item.
+NOT_FOUND_EMIT = "                if plan_id in found_ids or plan_id in read_ids:\n"
+NOT_FOUND_MUTANTS = {
+    "emit_for_every_missing_id": (
+        NOT_FOUND_EMIT, "                if plan_id in found_ids:\n"
+    ),
+    "never_emit": (NOT_FOUND_EMIT, "                if True:\n"),
+}
 
 
 class RuntimeShim:
@@ -446,6 +519,7 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         mutant = _load_mutant(
             provider_module,
             "                        unreadable[origin] += 1\n"
+            "                        read_ids.add(plan_id)\n"
             "                        return None\n",
             "                        raise\n",
         )
@@ -485,6 +559,7 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         mutant = _load_mutant(
             provider_module,
             "                        unreadable[origin] += 1\n"
+            "                        read_ids.add(plan_id)\n"
             "                        return None\n",
             "                        raise\n",
         )
@@ -902,6 +977,7 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         mutant = _load_mutant(
             provider_module,
             "                    unreadable[origin] += 1\n"
+            "                    read_ids.add(plan_id)\n"
             '                    return "skip"\n',
             "                    raise\n",
         )
@@ -974,6 +1050,98 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self.check_requested_replaces_newest(module=mutant)
+
+    # -- r1: the not-found item names only absent ids --------------------------
+
+    def check_not_found_items(self, module=provider_module):
+        absent = "0" * 32
+        valid = self.plan_ids[5]
+        corrupt = self.plan_ids[7]
+        broken_stat = self.plan_ids[9]
+        oversized = self.plan_ids[39]
+        first, crossing, after = (
+            self.plan_ids[44], self.plan_ids[41], self.plan_ids[42]
+        )
+        self.pad(oversized, 2 * 1024 * 1024 + 1024)
+        self.pad(first, 1536 * 1024)
+        self.pad(crossing, 1536 * 1024)
+        repository, service = self.fresh()
+        self.corrupt(corrupt)
+        stat = repository.stored_record_size
+
+        def failing_stat(plan_id):
+            if plan_id == broken_stat:
+                raise storage_module.ChangePlanStorageError("synthetic")
+            return stat(plan_id)
+
+        repository.stored_record_size = failing_stat
+        # valid and first fit; crossing would cross the budget, so it and
+        # after are counted.
+        bundle = _collect(
+            service,
+            [absent, valid, corrupt, broken_stat, oversized, first, crossing,
+             after],
+            module=module,
+        )
+        row = _governance_row(bundle)
+        self.assertEqual(
+            set(row.coverage_limitations),
+            {
+                "requested_plan_not_found",
+                "requested_plan_unreadable",
+                "governance_byte_budget",
+                # The fixture's two stored projection failures.
+                "governance_projection_failure",
+            },
+        )
+        self.assertIn(
+            "2 requested governance plan(s) could not be read.", row.warnings
+        )
+        self.assertIn(
+            "3 requested governance plan(s) were not read: the governance "
+            "section reached its stored-byte budget.",
+            row.warnings,
+        )
+        # Only the absent id is called not found.
+        self.assertEqual(_not_found_ids(bundle), [absent])
+        # Unreadable and over-budget ids stay counts: never named.
+        for plan_id in (corrupt, broken_stat, oversized, crossing, after):
+            with self.subTest(plan_id=plan_id):
+                self.assertFalse(_named_anywhere(bundle, plan_id))
+        for plan_id in (valid, first):
+            self.assertTrue(_named_anywhere(bundle, plan_id))
+
+    def test_not_found_item_names_only_absent_requested_ids(self):
+        self.check_not_found_items()
+
+    def test_mutants_of_the_not_found_item_are_detected(self):
+        mutants = dict(NOT_FOUND_MUTANTS)
+        mutants.update({
+            "unreadable_not_excluded": (
+                "                        unreadable[origin] += 1\n"
+                "                        read_ids.add(plan_id)\n",
+                "                        unreadable[origin] += 1\n",
+            ),
+            "stat_failure_not_excluded": (
+                "                    unreadable[origin] += 1\n"
+                "                    read_ids.add(plan_id)\n",
+                "                    unreadable[origin] += 1\n",
+            ),
+            "oversized_not_excluded": (
+                "                        over_budget[origin] += 1\n"
+                "                        read_ids.add(plan_id)\n",
+                "                        over_budget[origin] += 1\n",
+            ),
+            "remainder_not_excluded": (
+                "                        read_ids.update(rest)\n", "",
+            ),
+        })
+        for name, (old, new) in mutants.items():
+            mutant = _load_mutant(provider_module, old, new)
+            with self.subTest(name):
+                self.reset_store()
+                with self.assertRaises(AssertionError):
+                    self.check_not_found_items(module=mutant)
 
     # -- the section still fails closed on other errors -----------------------
 
@@ -1049,11 +1217,15 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
             self.clean_bytes.replace(BENIGN, SECRET.encode("ascii"))
         )
 
-    def section(self, change_plan_ids=(), *, module=provider_module,
-                service_class=ChangeGovernanceService, after_start=None):
+    def started_service(self, service_class, after_start):
         self.unsafe_path.write_bytes(self.clean_bytes)
         service = self.fresh_service(service_class)
         (after_start or self.tamper)()
+        return service
+
+    def section(self, change_plan_ids=(), *, module=provider_module,
+                service_class=ChangeGovernanceService, after_start=None):
+        service = self.started_service(service_class, after_start)
         provider = module.EngineeringHandoffProvider(
             governance=RuntimeShim(service),
             incident=None,
@@ -1114,15 +1286,18 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
     def mutants(self):
         withheld = (
             "                        withheld[origin] += 1\n"
+            "                        read_ids.add(plan_id)\n"
             "                        return None\n"
         )
         return {
             "plan_kept_on_error": (provider_module, withheld, (
                 "                        withheld[origin] += 1\n"
+                "                        read_ids.add(plan_id)\n"
                 "                        return service.repository.get(plan_id)\n"
             )),
             "reported_as_unreadable": (provider_module, withheld, (
                 "                        unreadable[origin] += 1\n"
+                "                        read_ids.add(plan_id)\n"
                 "                        return None\n"
             )),
             "marker_never_set": (service_module, (
@@ -1157,6 +1332,110 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
             with self.subTest(origin=origin):
                 with self.assertRaises(AssertionError):
                     self.check_withheld(
+                        origin, service_class=mutant.ChangeGovernanceService
+                    )
+
+    async def check_withheld_not_named(self, module=provider_module):
+        # r1 (HAMCP736-R1-NOT-FOUND-ITEM): a withheld requested plan is a
+        # count under its own reason, never a not-found item.
+        absent = "0" * 32
+        service = self.started_service(ChangeGovernanceService, None)
+        bundle = await _handoff_provider(service, module)._collect(
+            _collect_query([self.unsafe_id, absent, self.safe_ids[0]])
+        )
+        row = _governance_row(bundle)
+        self.assertEqual(
+            set(row.coverage_limitations),
+            {"withheld_unsafe_record", "requested_plan_not_found"},
+        )
+        self.assertEqual(_not_found_ids(bundle), [absent])
+        self.assertFalse(_named_anywhere(bundle, self.unsafe_id))
+        self.assertTrue(_named_anywhere(bundle, self.safe_ids[0]))
+        reply = json.dumps(
+            [item.public() for item in bundle.items], default=str
+        )
+        self.assertNotIn(self.unsafe_id, reply)
+        self.assertNotIn(SECRET, reply)
+
+    async def test_withheld_requested_plan_gets_no_not_found_item(self):
+        await self.check_withheld_not_named()
+
+    async def test_mutants_of_the_withheld_not_found_item_are_detected(self):
+        mutants = dict(NOT_FOUND_MUTANTS)
+        mutants["withheld_not_excluded"] = (
+            "                        withheld[origin] += 1\n"
+            "                        read_ids.add(plan_id)\n",
+            "                        withheld[origin] += 1\n",
+        )
+        for name, (old, new) in mutants.items():
+            mutant = _load_mutant(provider_module, old, new)
+            with self.subTest(name):
+                with self.assertRaises(AssertionError):
+                    await self.check_withheld_not_named(module=mutant)
+
+    def check_detector_crash(self, origin, *,
+                             service_class=ChangeGovernanceService):
+        # r1 (HAMCP736-R1-CRASH-TEST): the detector raising for one stored
+        # plan withholds that plan; a sibling still reads. The crash is
+        # installed after start, since start-up scans every record.
+        detector_globals = (
+            service_class._require_v2_persisted_plan_safe.__globals__
+        )
+        original = detector_globals["persistence_safety_errors"]
+
+        def crashing(value, *args, **kwargs):
+            if value.get("plan_id") == self.unsafe_id:
+                raise RuntimeError("synthetic detector crash")
+            return original(value, *args, **kwargs)
+
+        requested = (
+            [self.unsafe_id, self.safe_ids[0]] if origin == "requested" else []
+        )
+        with ExitStack() as stack:
+            plans, coverage = self.section(
+                requested,
+                service_class=service_class,
+                after_start=lambda: stack.enter_context(patch.dict(
+                    detector_globals, {"persistence_safety_errors": crashing}
+                )),
+            )
+        expected = (
+            [self.safe_ids[0]] if origin == "requested" else self.safe_ids
+        )
+        self.assertEqual([plan.plan_id for plan in plans], expected)
+        self.assertEqual(coverage.completeness, "partial")
+        self.assertEqual(
+            coverage.coverage_limitations, ["withheld_unsafe_record"]
+        )
+        self.assertIn(
+            f"1 {origin} governance plan(s) were withheld: "
+            "they failed the stored-plan safety re-scan.",
+            coverage.warnings,
+        )
+        # Not an I/O or upstream failure.
+        self.assertIsNone(coverage.failure_category)
+        self.assertEqual(coverage.failed_items, 0)
+        self.assertFalse(coverage.actual_failure)
+
+    async def test_detector_crash_withholds_only_that_plan(self):
+        for origin in ("newest", "requested"):
+            with self.subTest(origin=origin):
+                self.check_detector_crash(origin)
+
+    async def test_mutant_detector_crash_escapes_is_detected(self):
+        mutant = _load_mutant(
+            service_module,
+            "        ))\n"
+            "    except Exception:\n"
+            "        unsafe = True\n",
+            "        ))\n"
+            "    except GovernanceError:\n"
+            "        unsafe = True\n",
+        )
+        for origin in ("newest", "requested"):
+            with self.subTest(origin=origin):
+                with self.assertRaises(AssertionError):
+                    self.check_detector_crash(
                         origin, service_class=mutant.ChangeGovernanceService
                     )
 

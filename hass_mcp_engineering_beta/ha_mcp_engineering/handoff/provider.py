@@ -158,7 +158,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             coverage.append(_not_requested("server_health", "audit"))
 
         if query["include_governance_context"]:
-            plans, plan_coverage = self._governance_plans(query)
+            plans, plan_coverage, read_ids = self._governance_read(query)
             coverage.append(plan_coverage)
             coverage.append(_complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False))
             payloads["governance_plans"] = plans
@@ -175,7 +175,9 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                 )
             found_ids = {plan.plan_id for plan in plans}
             for plan_id in query["change_plan_ids"]:
-                if plan_id in found_ids:
+                # Withheld, unreadable and over-budget plans were not absent:
+                # the coverage row counts them under their own reasons.
+                if plan_id in found_ids or plan_id in read_ids:
                     continue
                 items.append(_item(
                     "known_limitations", "limitation", "Requested change plan was not found",
@@ -395,11 +397,17 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         )
 
     def _governance_plans(self, query):
+        plans, coverage, _read_ids = self._governance_read(query)
+        return plans, coverage
+
+    def _governance_read(self, query):
         # HAMCP-736: this runs on the event loop, so it never scans the plan
         # history. Requested ids load directly; otherwise the newest plans
         # come from the navigation index only while it is current. A stale
         # index is disclosed, never rebuilt here. Requested ids replace the
-        # newest set; either set resolves under one stored-byte budget.
+        # newest set; either set resolves under one stored-byte budget. The
+        # third value holds the ids that exist but were withheld, unreadable
+        # or over the budget, so the caller never calls them not found.
         try:
             service = self.governance.require()
             projection = service.projection_index_status()
@@ -409,6 +417,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             unreadable = {"requested": 0, "newest": 0}
             withheld = {"requested": 0, "newest": 0}
             over_budget = {"requested": 0, "newest": 0}
+            read_ids = set()
             limitations = []
             spent = 0
 
@@ -425,9 +434,11 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     if getattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, False) is True:
                         # Integrity signal, not an I/O error: count only.
                         withheld[origin] += 1
+                        read_ids.add(plan_id)
                         return None
                     if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:
                         unreadable[origin] += 1
+                        read_ids.add(plan_id)
                         return None
                     raise
                 failures.update(plan.plan_id for plan, _code in failed)
@@ -443,6 +454,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     size = service.repository.stored_record_size(plan_id)
                 except ChangePlanStorageError:
                     unreadable[origin] += 1
+                    read_ids.add(plan_id)
                     return "skip"
                 if size is None:
                     return "admit"
@@ -466,6 +478,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                         continue
                     if verdict == "oversized":
                         over_budget[origin] += 1
+                        read_ids.add(plan_id)
                         continue
                     if verdict == "stop":
                         rest = [
@@ -473,7 +486,9 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                             if known_failures is None
                             or other not in known_failures
                         ]
-                        over_budget[origin] += min(len(rest), limit - len(plans))
+                        rest = rest[:limit - len(plans)]
+                        over_budget[origin] += len(rest)
+                        read_ids.update(rest)
                         break
                     plan = resolve(plan_id, origin)
                     if plan is not None:
@@ -505,9 +520,9 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             return plans, _governance_coverage(
                 len(plans), projection_failed, missing, unreadable, withheld,
                 over_budget, limitations,
-            )
+            ), frozenset(read_ids)
         except Exception:
-            return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False)
+            return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False), frozenset()
 
     def _plan_item(self, plan, evidence, *, effective_status=None):
         status = (
