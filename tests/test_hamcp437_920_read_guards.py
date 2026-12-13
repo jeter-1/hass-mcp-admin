@@ -51,7 +51,7 @@ def _get_result(component: bool) -> dict:
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
-    from test_hamcp730_retired_delegated_reads import lift_2_17_retirements_for_module
+    from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
 
 class ReadGuards920Tests(unittest.IsolatedAsyncioTestCase):

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from mcp.server.fastmcp import FastMCP
 
@@ -19,6 +20,7 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 RUNTIME = BETA / "ha_mcp_engineering"
 sys.path.insert(0, str(BETA))
 
+from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
@@ -1026,6 +1028,14 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["fallback_count"], 0)
 
     async def test_changed_removed_and_new_tools_are_accounted_per_tool(self):
+        # HAMCP-730 (D10): ha_get_state is retired in 2.17. It stays the
+        # drifted automatic read here, with its retirement lifted for this
+        # test only, so one fewer retired name is matched.
+        self.enterContext(patch.object(
+            gateway_module, "RETIRED_DELEGATED_READS",
+            gateway_module.RETIRED_DELEGATED_READS - {"ha_get_state"},
+        ))
+        retired_matched = RETIRED_MATCHED_COUNT - 1
         tools = captured_tools("9.2.0")
         changed = [dict(item) for item in tools]
         target = next(
@@ -1036,7 +1046,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", changed
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
         self.assertEqual(
             health["quarantined_automatic_read_count"], 1
         )
@@ -1049,7 +1059,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", removed
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
         self.assertEqual(health["missing_automatic_read_count"], 1)
 
         added = [
@@ -1069,7 +1079,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", added
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 27 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 27 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
         self.assertEqual(health["unreviewed_observed_tool_count"], 1)
         self.assertNotIn(
             "ha_new_unreviewed_read", gateway._registered_names

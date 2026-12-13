@@ -90,8 +90,10 @@ READ_ROUTES_920 = 27
 # matched read routes but is admitted internal-only for the native search.
 # HAMCP-652 (D74): nine more of those routes are retired delegated reads (category,
 # label, groups, traces, entity, history, skill guide, zone, floors); ha_config_get_yaml
-# is the optional reader, not a dynamic row.
-RETIRED_EXPOSED_READ_ROUTES_920 = 9
+# is the optional reader, not a dynamic row.  HAMCP-730 (D10, 2.17): eleven more
+# (automation, calendar events, scene, script, dashboard resources, helpers, device,
+# entity exposure, state, to-do, services), so 9 + 11.
+RETIRED_EXPOSED_READ_ROUTES_920 = 20
 EXPOSED_READ_ROUTES_920 = (
     READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS) - RETIRED_EXPOSED_READ_ROUTES_920
 )

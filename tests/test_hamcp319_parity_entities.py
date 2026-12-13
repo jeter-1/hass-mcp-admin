@@ -136,7 +136,7 @@ def receipt(name, pointer):
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
-    from test_hamcp730_retired_delegated_reads import lift_2_17_retirements_for_module
+    from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
 
 class Transport(_GatewayTransport):
@@ -569,7 +569,7 @@ class Parity92Tests(ParityBase):
         # public ha_search is the native tool, compared below.
         # HAMCP-730: setUpModule lifts the 2.17 retirements (D10) for this
         # module, so only the 2.16 retired reads are withheld here.
-        from test_hamcp730_retired_delegated_reads import RETIRED_2_17
+        from support.retired_2_17 import RETIRED_2_17
         self.assertEqual(set(ours), set(ENT_TOOLS) - INTERNAL_ONLY_DELEGATED_READS
                          - (RETIRED_DELEGATED_READS - RETIRED_2_17))  # HAMCP-652
         self.assertEqual(set(theirs), set(ENT_TOOLS))
