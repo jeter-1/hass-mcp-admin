@@ -1,13 +1,33 @@
 # Changelog
 
-## 2.4.2-beta.21 - 2.17.0 build, items landed, not published (HAMCP-709)
+## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736)
+
+Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). In progress: its
+item lands in `release/2.17.1`; the final release pull request completes this
+entry with its Evidence and release CI.
+
+- Version materialized on `release/2.17.1`, created from `main` at
+  284d0ea1, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.21 to 2.4.2-beta.22 (HAMCP-741; owner
+  decisions D32 and D33).
+- Planned: `handoff_generation` reads a bounded set of governance plans
+  instead of the whole history on the event loop (HAMCP-736, D30, D31). Not
+  landed yet.
+- New in-progress `V2_4_2_BETA22` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
+## 2.4.2-beta.21 - 2.17.0 build, released and accepted with notes (HAMCP-709)
 
 Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). Every item pull
-request into `release/2.17.0` has merged (#694-#722) except B11 (HAMCP-711,
+request into `release/2.17.0` merged (#694-#722) except B11 (HAMCP-711,
 #713), which moved to 2.18 under D26. #698 merged to `main` and reached
-`release/2.17.0` through the main-sync pull request #707. Nothing is published or deployed. The
-final head's integration review, Evidence tier and release CI are pending;
-the final release pull request completes this entry and binds them.
+`release/2.17.0` through the main-sync pull request #707. The release pull
+request #724 merged to `main` as 0b8dd9a4 and bound the final head's
+integration review, Evidence tier and release CI. Published as GitHub
+pre-release `v2.4.2-beta.21` (tag object 0c509834) on 2026-12-13 (17:09
+UTC). Accepted with notes after install (D30); the notes include slow
+`handoff_generation` on a large house (HAMCP-736), the subject of the
+2.17.1 hotfix.
 
 - Version materialized on `release/2.17.0`, created from `main` at 1732732e,
   so item pull requests carry no version change. The release transition is
