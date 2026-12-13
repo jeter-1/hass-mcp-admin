@@ -47,9 +47,24 @@ rows 20 -> 19; Core-independent static tools 26 -> 25. The read coverage matrix
 drops the canary and the retired read: `tool_catalog` 219 -> 218,
 `provider_registry` 306 -> 304.
 
-`provider_matrix` `_rendered_chars`: 55,862 at the release tip `fa90ff9c` and
-55,862 after the merge at `6f3d085d` (budget 56,000). The earlier 55,994 before
-and after was measured at base `1732732e`.
+`provider_matrix` `_rendered_chars`, by two methods (budget 56,000). The size
+stays the same or shrinks by either method.
+
+- Live-shaped reply: `_rendered_chars` of the data of the
+  `list_capabilities(detail_section="provider_matrix")` reply, called inside the
+  `_LiveShapedCatalog` fixture of
+  `tests/test_hamcp247_list_capabilities_bounded.py` (63 rows, `included`
+  `full`). 55,994 at base `1732732e`; 55,862 at the release tip `fa90ff9c`;
+  55,862 after the merge at `6f3d085d` and on this branch's head.
+- Static view: `_rendered_chars(build_capability_view(detail_section="provider_matrix"))`
+  called directly, with `HAMCP_BUILD_SHA` unset. 55,967 at `1732732e`; 55,835
+  at `fa90ff9c` and on this branch's head.
+
+The 27-character gap comes from the method, not the revision. The fixture
+publishes its synthetic ha-mcp 9.2.0 catalog, so the view it measures carries
+the dynamic upstream and upstream read gateway counts, a larger
+`registered_count` and one more category value. A bare static call has none of
+these. The same static call made inside the fixture also gives 55,862.
 
 ## Guard mutants
 
