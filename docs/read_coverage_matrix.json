@@ -23,7 +23,7 @@
    "name": "Automations (UI-managed storage and YAML-defined)",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Stored config readable one automation at a time for UI-managed automations with an id (get_automation_config; the delegated ha_config_get_automation is retired (HAMCP-730); the list is state-based; YAML-defined automations without ids have no config route. Writes limited to governed create/update (+ delete when profile admitted).",
+   "completeness_reason": "Stored config readable one automation at a time for UI-managed automations with an id (get_automation_config; the delegated ha_config_get_automation is retired, HAMCP-730); the list is state-based; YAML-defined automations without ids have no config route. Writes limited to governed create/update (+ delete when profile admitted).",
    "read_paths": [
     {
      "tool": "list_automations",
@@ -555,7 +555,7 @@
    "name": "Scenes",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), loaded-membership references (the delegated single-scene ha_config_get_scene is retired (HAMCP-730); no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
+   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), loaded-membership references (the delegated single-scene ha_config_get_scene is retired, HAMCP-730); no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
    "read_paths": [
     {
      "tool": "list_scenes",
@@ -1513,7 +1513,7 @@
    "name": "input_boolean and input_number helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definitions readable through the native get_helper_settings (HAMCP-519) and the governed plan baseline (the delegated ha_config_list_helpers is retired (HAMCP-730); YAML-defined definitions only through the held YAML reader. Governed create and update exist; the only delete is the rollback of a governed create, under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-298).",
+   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. Storage definitions readable through the native get_helper_settings (HAMCP-519) and the governed plan baseline (the delegated ha_config_list_helpers is retired, HAMCP-730); YAML-defined definitions only through the held YAML reader. Governed create and update exist; the only delete is the rollback of a governed create, under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-298).",
    "read_paths": [
     {
      "tool": "list_helpers",
@@ -1733,7 +1733,7 @@
      "id": "RCG-022",
      "missing": "Storage-collection input_boolean and input_number definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only. Other stored keys have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it, and get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired, HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -2024,7 +2024,7 @@
      "id": "RCG-028",
      "missing": "Storage-collection input_select definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only (options capped at 100). Other stored keys and options beyond the cap have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it, and get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired, HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -2259,7 +2259,7 @@
      "id": "RCG-032",
      "missing": "Storage-collection input_text, input_datetime, input_button, counter and timer definitions are read natively by get_helper_settings (HAMCP-519, HAMCP-551) for its allowlisted fields only (input_text initial as presence and length). Schedule settings, and the other stored keys, have no reviewed read path: the delegated ha_config_list_helpers, retired by HAMCP-730, admitted only each helper's id, entity_id, name and original_name on ha-mcp 9.2.0, so no settings key was returned through it. get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
-     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired (HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
+     "requirement": "Add a native bounded {type}/list reader (the delegated ha_config_list_helpers is retired, HAMCP-730). Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
       "HAMCP-519"
@@ -6165,7 +6165,7 @@
    "helper_type": "schedule",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "none (native list_helpers lists ids and names; the delegated ha_config_list_helpers is retired (HAMCP-730)",
+   "ui_definition_read": "none (native list_helpers lists ids and names; the delegated ha_config_list_helpers is retired, HAMCP-730)",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
