@@ -501,9 +501,9 @@ function Invoke-ReusedUnitTestStep {
     }
     $execution.result = $status
     $script:UnitTestExecution = $execution
-    $note = "reused CI run $ReuseCiRun; no unit test ran locally"
+    $note = "reused CI run $ReuseCiRun; the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step)"
     if ($status -eq "passed") {
-        $note = "skipped_tests=$skipped; reused CI run $ReuseCiRun attempt $($execution.run_attempt) shards=$($execution.shard_count) python=$(@($execution.python_versions) -join ','); no unit test ran locally"
+        $note = "skipped_tests=$skipped; reused CI run $ReuseCiRun attempt $($execution.run_attempt) shards=$($execution.shard_count) python=$(@($execution.python_versions) -join ','); the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step)"
     }
     else {
         $note = "$note; $($problems -join '; ')"
@@ -551,6 +551,12 @@ function Invoke-LoopBlockProbeStep {
         }
         if (@($report.paths.PSObject.Properties).Count -eq 0) {
             throw "the event-loop block probe report measured no path"
+        }
+        # The probe's own fail decision (probe_failures), run again on the
+        # report, so a probe that stopped asserting it cannot pass the gate.
+        $verdict = @(& $PythonExecutable -m tests.test_hamcp738_loop_block_probe --verify-report $reportPath)
+        if ($LASTEXITCODE -ne 0) {
+            throw "the event-loop block probe report breaks a bound: $(($verdict | ForEach-Object { [string]$_ }) -join '; ')"
         }
     }
 }

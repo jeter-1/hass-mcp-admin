@@ -273,13 +273,23 @@ class SmokeTests(unittest.TestCase):
         # exists only when check.ps1's probe step sets the variable, so the
         # fixture suite's counts are unchanged; the ignored
         # .artifacts/fixture-probe-mode selects a report check.ps1 must refuse.
+        # Its --verify-report entry stands in for the real probe_failures: it
+        # fails a report whose synthetic path blocked over 1,000 ms.
         self.write(
             "tests/test_hamcp738_loop_block_probe.py",
             """import json
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--verify-report"]:
+    paths = json.loads(Path(sys.argv[2]).read_text())["paths"]
+    over = [name for name, row in paths.items() if row["max_block_ms"] > 1000]
+    for name in over:
+        print(f"{name}: blocked the loop over the hard bound")
+    sys.exit(1 if over else 0)
 
 if os.environ.get("HAMCP738_LOOP_BLOCK_PROBE") == "1":
     class LoopBlockProbe(unittest.TestCase):
@@ -299,6 +309,8 @@ if os.environ.get("HAMCP738_LOOP_BLOCK_PROBE") == "1":
                 report["paths"] = {}
             elif mode == "no-nonce":
                 del report["run_nonce"]
+            elif mode == "over-bound":
+                report["paths"]["synthetic path"]["max_block_ms"] = 1500.0
             Path(".artifacts").mkdir(exist_ok=True)
             Path(".artifacts/hamcp738-loop-block.json").write_text(json.dumps(report))
 """,
@@ -1470,7 +1482,7 @@ class PrEvidenceTests(unittest.TestCase):
             if step["name"] == "Run complete unittest suite":
                 step["name"] = "Reuse CI unittest shard results"
                 step["command"] = "fixture: Reuse CI unittest shard results"
-                step["note"] = "skipped_tests=1; reused CI run 123456789 attempt 2; no unit test ran locally"
+                step["note"] = "skipped_tests=1; reused CI run 123456789 attempt 2; the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step)"
         payload["coverage"][0]["status"] = "executed_locally_except_unit_suite"
         payload["coverage"].insert(
             1, {"check": "unit_test_suite", "status": "reused_from_ci", "evidence": "fixture coverage"}
@@ -1497,7 +1509,7 @@ class PrEvidenceTests(unittest.TestCase):
         tree = payload["unit_test_execution"]["source_tree"]
         self.assertIn(
             "Unit tests: **reused from CI run `123456789` attempt `2`** for tree "
-            f"`{tree}`; no unit test ran locally.\n",
+            f"`{tree}`; the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step).\n",
             text,
         )
         self.assertIn("full_local_gate: **executed_locally_except_unit_suite**", text)
@@ -2121,6 +2133,10 @@ class CheckScriptExecutionTests(unittest.TestCase):
             "no-nonce": "The property 'run_nonce' cannot be found",
             "other-head": "the event-loop block probe report is not for the Evidence head",
             "no-paths": "the event-loop block probe report measured no path",
+            # The probe passed, but its fail decision, rerun on the report by
+            # the verify step, refuses it.
+            "over-bound": "the event-loop block probe report breaks a bound: "
+                          "synthetic path: blocked the loop over the hard bound",
         }
         report = self.fixture.root / ".artifacts" / "hamcp738-loop-block.json"
         for mode, message in cases.items():
@@ -2463,7 +2479,7 @@ Path(".artifacts/fixture-unit-suite-imported").write_text("imported")
         self.assertEqual(
             step["note"],
             f"skipped_tests=1; reused CI run {self.REUSE_RUN_ID} attempt 2 shards=11 python=3.12.14; "
-            "no unit test ran locally",
+            "the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step)",
         )
         self.assertEqual(
             [(item["check"], item["status"]) for item in payload["coverage"][:2]],
@@ -2480,7 +2496,7 @@ Path(".artifacts/fixture-unit-suite-imported").write_text("imported")
         self.assertIn("Overall local status: **passed**", text)
         self.assertIn(
             f"Unit tests: **reused from CI run `{self.REUSE_RUN_ID}` attempt `2`** for tree `{tree}`; "
-            "no unit test ran locally.\n",
+            "the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step).\n",
             text,
         )
         self.assertNotIn("Run complete unittest suite", text)
