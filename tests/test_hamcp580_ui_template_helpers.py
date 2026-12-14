@@ -340,6 +340,17 @@ class UnreadHelpersAreCounted(HelperCase):
             sources = self.collect([stored_entry()], [helper_row()], options=slow)
         self.assert_partial(sources, "ui_template_helper_options_timeout: 1")
 
+    def test_a_spent_deadline_is_a_timeout_and_never_starts_the_read(self) -> None:
+        calls: list[int] = []
+
+        def read():
+            calls.append(1)
+            return options_reader.read_entry_options()
+        for remaining in (0, -1.0):
+            result = asyncio.run(ys._read_options(read, remaining))
+            self.assertEqual((result.status, result.cause), ("failed", "timeout"))
+        self.assertEqual(calls, [])
+
     def test_an_unnamed_cause_is_read_failed(self) -> None:
         gaps: Counter = Counter()
         failed = options_reader.OptionsRead("failed", "synthetic_cause", None, None, None, {}, 0)
