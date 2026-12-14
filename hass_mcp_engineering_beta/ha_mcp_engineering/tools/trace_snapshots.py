@@ -220,7 +220,8 @@ async def set_automation_trace_watch(
     that reached a step at or under one of the paths, by whole segments.
     Only reached steps match: a condition a run evaluated is not a step it
     reached, so a run that tested a choose option or an if and did not take
-    it does not match that branch, and a path into a condition is refused.
+    it, or a repeat whose body never ran, does not match that branch, and a
+    path into a condition is refused.
     A taken branch with an empty sequence leaves no step to match. A failure
     (a failure stop, an error field or a failed_conditions run) is captured
     whatever the filter unless filter_failures (add only, needs path_filter)
