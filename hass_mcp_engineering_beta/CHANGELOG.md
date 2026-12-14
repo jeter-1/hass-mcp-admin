@@ -1,11 +1,37 @@
 # Changelog
 
+## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
+
+Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). In progress: its
+items land in `release/2.18.0`; the final release pull request completes
+this entry with its Evidence and release CI.
+
+- Version materialized on `release/2.18.0`, created from `main` at
+  6e7f7acf, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.22 to 2.4.2-beta.23 (HAMCP-758; owner
+  decisions D45 and D48).
+- Planned (D39, D48): native Thread and Matter health reads and ZHA/Z-Wave
+  readers (HAMCP-747, 333, 675); counts-only and paged integrity analysis,
+  `scripts.yaml` and include coverage, template helpers and target indexing
+  (HAMCP-748, 749, 580, 619); trace-watch filters and a bounded logbook
+  (HAMCP-750, 751); bounded plan and task store reads with a safety-verdict
+  cache (HAMCP-738, 705; D42), apply during recovery and prompt task
+  verification (HAMCP-742, 752), compact health and faster impact analysis
+  (HAMCP-753, 754), publish summary truthfulness (HAMCP-324) and a
+  Core-evidence retry (HAMCP-755); secret-redaction fixes (HAMCP-728, 727,
+  726; D44). None has landed yet.
+- New in-progress `V2_4_2_BETA23` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
 
 Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). Items landed in
-`release/2.17.1` through #726, #727 and #728. Not published: the release
-pull request #729 binds the final head's integration review, Evidence tier
-and release CI.
+`release/2.17.1` through #726, #727 and #728. The release pull request #729
+merged to `main` as 01da738d and bound the final head's integration review,
+Evidence tier and release CI. Published as GitHub pre-release
+`v2.4.2-beta.22` (tag object dd190bc4) on 2026-12-13 (22:00 CST,
+2026-12-14 04:00 UTC). Accepted as installed (D37); its
+installed-acceptance notes are carried into 2.18.
 
 - Version materialized on `release/2.17.1`, created from `main` at
   284d0ea1, so item pull requests carry no version change. The release

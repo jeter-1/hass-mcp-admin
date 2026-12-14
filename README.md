@@ -16,21 +16,22 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.22**, the 2.17.1 hotfix for slow
-`handoff_generation` on a large house (HAMCP-736) and slow approval-panel
-loads (HAMCP-739). Release pull request #729 merged it to `main` as
-01da738d, and it was published on 2026-12-13 with tag `v2.4.2-beta.22`
-(HAMCP-744). Josh accepted it as installed (D37). Its catalog is 118
-tools (115 registered by Engineering and 3 delegated reads). Read the
-[2.4.2-beta.22 release notes](docs/V2_4_2_BETA22_RELEASE_NOTES.md) and the
-[2.4.2-beta.22 acceptance contract](docs/V2_4_2_BETA22_ACCEPTANCE.md).
-
-The previous release is 2.4.2-beta.21, the 2.17.0 build. Release pull
-request #724 merged it to `main` as 0b8dd9a4, and it was published on
-2026-12-13 with tag `v2.4.2-beta.21`; read its
-[release notes](docs/V2_4_2_BETA21_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA21_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.22 returns to this release.
+The current source version is **2.4.2-beta.23**, the 2.18.0 build. It is
+in progress: its items land through reviewed pull requests into the
+`release/2.18.0` integration branch (native radio and Thread health, a
+global integrity read, runtime evidence, load stalls on large stores and
+two security fixes). Read the
+[2.4.2-beta.23 release notes](docs/V2_4_2_BETA23_RELEASE_NOTES.md) and the
+[2.4.2-beta.23 acceptance contract](docs/V2_4_2_BETA23_ACCEPTANCE.md).
+The most recent merged release is 2.4.2-beta.22, the 2.17.1 hotfix.
+Release pull request #729 merged it to `main` as 01da738d, and it was
+published on 2026-12-13 with tag `v2.4.2-beta.22` (HAMCP-744). Josh
+accepted it as installed (D37). Its catalog is 118 tools (115 registered by
+Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA22_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA22_ACCEPTANCE.md). The final
+2.4.2-beta.23 release pull request states this version's catalog and
+rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
