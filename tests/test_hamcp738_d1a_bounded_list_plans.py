@@ -309,6 +309,23 @@ class RebuildJobTests(_Store):
             "the loop did not run between two plans",
         )
 
+    async def test_a_timer_due_during_a_slice_runs_before_the_next_slice(self) -> None:
+        loop = asyncio.get_running_loop()
+        order = []
+
+        def slice_(n, plan) -> None:
+            order.append(f"slice {n}")
+            if n == 1:
+                loop.call_later(0.001, order.append, "timer")
+                time.sleep(0.005)  # the timer comes due inside this slice
+
+        projection, calls = self.wrap_projection(slice_)
+        with projection:
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+        self.assertEqual(order[:3], ["slice 1", "timer", "slice 2"])
+
     async def test_readers_see_the_old_index_until_the_publish(self) -> None:
         old = {"synthetic_old": MISMATCH}
         self.service._projection_failure_index = old

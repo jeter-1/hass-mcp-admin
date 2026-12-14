@@ -1593,6 +1593,10 @@ class ChangeGovernanceService:
         historical: dict[str, HistoricalPolicyProjectionMatch] = {}
         for plan in plans:
             self._index_projection(plan, failures, historical)
+            # Two yields: after one, this task is queued ahead of the I/O and
+            # timers that came due during the slice, so they would wait for
+            # the next slice too. The second lets them run first.
+            await asyncio.sleep(0)
             await asyncio.sleep(0)
         # Final section: no await from here to the publish.
         if not values_current() or not repository.records_unmoved(
