@@ -21,6 +21,9 @@ from ..dependency.global_sources import (
     partition_summary,
     scoped_partition_findings,
 )
+from ..errors import ErrorCode, GovernanceError
+from ..governance.service import UNSAFE_PERSISTED_PLAN_MARKER
+from ..governance.storage import ChangePlanStorageError
 from ..incident.models import IncidentSourceCoverage
 from ..observability import METRICS
 from ..providers import (
@@ -35,6 +38,11 @@ from .models import HandoffEvidenceBundle, HandoffEvidenceReference, HandoffItem
 MAX_ITEMS = 500
 MAX_EVIDENCE = 500
 MAX_CONCURRENT_HA_REQUESTS = 5
+# HAMCP-736: newest governance plans a handoff lists without requested ids.
+_NEWEST_PLAN_LIMIT = 20
+# HAMCP-736 H1b: stored bytes the governance section may resolve per handoff,
+# summed from each record's on-disk size before it is loaded.
+_GOVERNANCE_BYTE_BUDGET = 2 * 1024 * 1024
 
 
 class EngineeringHandoffProvider(EngineeringEvidenceProvider):
@@ -150,7 +158,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             coverage.append(_not_requested("server_health", "audit"))
 
         if query["include_governance_context"]:
-            plans, plan_coverage = self._governance_plans(query)
+            plans, plan_coverage, read_ids = self._governance_read(query)
             coverage.append(plan_coverage)
             coverage.append(_complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False))
             payloads["governance_plans"] = plans
@@ -167,7 +175,9 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                 )
             found_ids = {plan.plan_id for plan in plans}
             for plan_id in query["change_plan_ids"]:
-                if plan_id in found_ids:
+                # Withheld, unreadable and over-budget plans were not absent:
+                # the coverage row counts them under their own reasons.
+                if plan_id in found_ids or plan_id in read_ids:
                     continue
                 items.append(_item(
                     "known_limitations", "limitation", "Requested change plan was not found",
@@ -387,37 +397,132 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         )
 
     def _governance_plans(self, query):
+        plans, coverage, _read_ids = self._governance_read(query)
+        return plans, coverage
+
+    def _governance_read(self, query):
+        # HAMCP-736: this runs on the event loop, so it never scans the plan
+        # history. Requested ids load directly; otherwise the newest plans
+        # come from the navigation index only while it is current. A stale
+        # index is disclosed, never rebuilt here. Requested ids replace the
+        # newest set; either set resolves under one stored-byte budget. The
+        # third value holds the ids that exist but were withheld, unreadable
+        # or over the budget, so the caller never calls them not found.
         try:
             service = self.governance.require()
-            requested_ids = set(query["change_plan_ids"])
-            plans, projection_failures = (
-                service._resolved_plans_with_projection_failures()
-            )
+            projection = service.projection_index_status()
+            known_failures = projection["failure_plan_ids"]
+            failures = set()
+            missing = {"requested": 0, "newest": 0}
+            unreadable = {"requested": 0, "newest": 0}
+            withheld = {"requested": 0, "newest": 0}
+            over_budget = {"requested": 0, "newest": 0}
+            read_ids = set()
+            limitations = []
+            spent = 0
+
+            def resolve(plan_id, origin):
+                if known_failures is not None and plan_id in known_failures:
+                    # Counted from the current projection index; no reload.
+                    return None
+                try:
+                    resolved, failed = service._resolved_plan_ids((plan_id,))
+                except GovernanceError as exc:
+                    if exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
+                        missing[origin] += 1
+                        return None
+                    if getattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, False) is True:
+                        # Integrity signal, not an I/O error: count only.
+                        withheld[origin] += 1
+                        read_ids.add(plan_id)
+                        return None
+                    if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:
+                        unreadable[origin] += 1
+                        read_ids.add(plan_id)
+                        return None
+                    raise
+                failures.update(plan.plan_id for plan, _code in failed)
+                return resolved[0] if resolved else None
+
+            def admit(plan_id, origin):
+                # Stat before resolve, so the budget is spent before any load.
+                # Known projection failures and absent records consume none.
+                nonlocal spent
+                if known_failures is not None and plan_id in known_failures:
+                    return "admit"
+                try:
+                    size = service.repository.stored_record_size(plan_id)
+                except ChangePlanStorageError:
+                    unreadable[origin] += 1
+                    read_ids.add(plan_id)
+                    return "skip"
+                if size is None:
+                    return "admit"
+                if size > _GOVERNANCE_BYTE_BUDGET:
+                    return "oversized"
+                if spent + size > _GOVERNANCE_BYTE_BUDGET:
+                    return "stop"
+                spent += size
+                return "admit"
+
+            def budgeted(plan_ids, origin, limit):
+                # The one ordering point: ids resolve in the order given until
+                # the budget stops them. A record larger than the whole budget
+                # is skipped; the rest are counted, never loaded.
+                plans = []
+                remaining = list(plan_ids)
+                while remaining and len(plans) < limit:
+                    plan_id = remaining.pop(0)
+                    verdict = admit(plan_id, origin)
+                    if verdict == "skip":
+                        continue
+                    if verdict == "oversized":
+                        over_budget[origin] += 1
+                        read_ids.add(plan_id)
+                        continue
+                    if verdict == "stop":
+                        rest = [
+                            other for other in (plan_id, *remaining)
+                            if known_failures is None
+                            or other not in known_failures
+                        ]
+                        rest = rest[:limit - len(plans)]
+                        over_budget[origin] += len(rest)
+                        read_ids.update(rest)
+                        break
+                    plan = resolve(plan_id, origin)
+                    if plan is not None:
+                        plans.append(plan)
+                return plans
+
+            requested_ids = list(dict.fromkeys(query["change_plan_ids"]))
             if requested_ids:
-                plans = [plan for plan in plans if plan.plan_id in requested_ids]
+                plans = budgeted(requested_ids, "requested", len(requested_ids))
+                # Navigation order: newest first, then plan id.
+                plans.sort(key=lambda plan: plan.plan_id)
+                plans.sort(key=lambda plan: plan.created_at, reverse=True)
             else:
-                plans = plans[:20]
-            coverage = (
-                _projection_partial(
-                    "governance_plans",
-                    "engineering",
-                    "governance_persistence",
-                    len(plans),
-                    len(projection_failures),
+                extra = (
+                    len(known_failures) if known_failures is not None
+                    else _NEWEST_PLAN_LIMIT
                 )
-                if projection_failures
-                else _complete(
-                    "governance_plans",
-                    "engineering",
-                    "governance_persistence",
-                    len(plans),
-                    cached=False,
-                    upstream=False,
+                candidates = service.repository.current_navigation_plan_ids(
+                    limit=_NEWEST_PLAN_LIMIT + extra
                 )
-            )
-            return plans, coverage
+                if candidates is None:
+                    limitations.append("governance_navigation_not_current")
+                plans = budgeted(candidates or (), "newest", _NEWEST_PLAN_LIMIT)
+            if known_failures is None:
+                limitations.append("governance_projection_not_current")
+                projection_failed = len(failures)
+            else:
+                projection_failed = len(failures | known_failures)
+            return plans, _governance_coverage(
+                len(plans), projection_failed, missing, unreadable, withheld,
+                over_budget, limitations,
+            ), frozenset(read_ids)
         except Exception:
-            return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False)
+            return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False), frozenset()
 
     def _plan_item(self, plan, evidence, *, effective_status=None):
         status = (
@@ -667,22 +772,70 @@ def _failed(source, provider, capability, *, upstream):
     return IncidentSourceCoverage(source, provider, capability, "failed", True, True, 0, 1, [f"{source.replace('_', ' ').title()} evidence was unavailable."], 0.0, False, "provider_upstream_error", upstream)
 
 
-def _projection_partial(source, provider, capability, examined, failed):
+def _governance_coverage(
+    examined, projection_failed, missing, unreadable, withheld, over_budget,
+    limitations,
+):
+    # HAMCP-736 F1: an unknown, unreadable or unsafe plan is omitted and
+    # counted here, never failing the section. Counts only; ids stay with the
+    # caller's query. An unsafe stored plan (C1) has its own reason so it is
+    # never read as an I/O error.
+    warnings = []
+    reasons = list(limitations)
+    if projection_failed:
+        reasons.append("governance_projection_failure")
+        warnings.append("Some governance plans could not be projected safely.")
+    for origin in ("requested", "newest"):
+        if missing[origin]:
+            reasons.append(f"{origin}_plan_not_found")
+            warnings.append(f"{missing[origin]} {origin} governance plan(s) were not found.")
+        if unreadable[origin]:
+            reasons.append(f"{origin}_plan_unreadable")
+            warnings.append(f"{unreadable[origin]} {origin} governance plan(s) could not be read.")
+        if withheld[origin]:
+            warnings.append(
+                f"{withheld[origin]} {origin} governance plan(s) were withheld: "
+                "they failed the stored-plan safety re-scan."
+            )
+        if over_budget[origin]:
+            warnings.append(
+                f"{over_budget[origin]} {origin} governance plan(s) were not "
+                "read: the governance section reached its stored-byte budget."
+            )
+    if withheld["requested"] or withheld["newest"]:
+        reasons.append("withheld_unsafe_record")
+    if over_budget["requested"] or over_budget["newest"]:
+        reasons.append("governance_byte_budget")
+    if "governance_navigation_not_current" in limitations:
+        warnings.append("The newest governance plans were not listed: the plan index was not current.")
+    if "governance_projection_not_current" in limitations:
+        warnings.append("Governance projection failures were counted only for the plans listed.")
+    if not reasons:
+        return _complete(
+            "governance_plans", "engineering", "governance_persistence", examined,
+            cached=False, upstream=False,
+        )
+    unreadable_count = unreadable["requested"] + unreadable["newest"]
+    failure_category = (
+        "governance_projection_failure" if projection_failed
+        else "item_read_failure" if unreadable_count
+        else None
+    )
     return IncidentSourceCoverage(
-        source,
-        provider,
-        capability,
+        "governance_plans",
+        "engineering",
+        "governance_persistence",
         "partial",
         True,
         True,
         examined,
-        failed,
-        ["Some governance plans could not be projected safely."],
+        projection_failed + unreadable_count,
+        warnings,
         0.0,
         False,
-        "governance_projection_failure",
+        failure_category,
         False,
-        ["governance_projection_failure"],
+        reasons,
     )
 
 
