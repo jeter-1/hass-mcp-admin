@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import redact_data
@@ -22,6 +22,13 @@ from .models import (
     DependencyObligation,
     DynamicReference,
     ServiceReference,
+    TARGET_KINDS,
+    TargetAreaMember,
+    TargetDeviceMember,
+    TargetEntityMember,
+    TargetMembership,
+    TargetReferences,
+    TargetStep,
     evidence_id,
     extraction_registry,
     obligation_fingerprint,
@@ -1356,6 +1363,74 @@ SERVICE_ROOT_KEYS = {
 }
 
 
+def _walk_action_steps(
+    config: dict[str, Any],
+    *,
+    source_type: str,
+    visit: Callable[[dict[str, Any], str], None],
+    gap: Callable[[str], None],
+    prefix: str,
+) -> None:
+    """Call ``visit`` on each enabled step of a document's action sequence.
+
+    Shared by the service-name (HAMCP-579) and target (HAMCP-619) extractors,
+    so both follow the same containers under the same bounds.  Each gap code
+    is ``<prefix>_<reason>``.  A step with ``enabled: false`` is skipped; any
+    other ``enabled`` value that is not ``true`` is a gap.
+    """
+
+    visited = 0
+
+    def walk(value: Any, path: str, depth: int) -> None:
+        nonlocal visited
+        visited += 1
+        if visited > MAX_SERVICE_ACTION_NODES:
+            gap(f"{prefix}_nodes_exceeded")
+            return
+        if depth > MAX_SERVICE_ACTION_DEPTH:
+            gap(f"{prefix}_depth_exceeded")
+            return
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                if visited >= MAX_SERVICE_ACTION_NODES:
+                    gap(f"{prefix}_nodes_exceeded")
+                    return
+                walk(item, f"{path}[{index}]", depth + 1)
+            return
+        if not isinstance(value, dict):
+            gap(f"{prefix}_action_invalid")
+            return
+        if value.get("enabled") is False:
+            return
+        if "enabled" in value and value["enabled"] is not True:
+            gap(f"{prefix}_enabled_unresolved")
+            return
+        visit(value, path)
+        for key in ("sequence", "then", "else", "default", "parallel"):
+            if key in value:
+                walk(value[key], f"{path}.{key}", depth + 1)
+        options = value.get("choose")
+        if isinstance(options, list):
+            for index, option in enumerate(options[:MAX_SERVICE_ACTION_NODES]):
+                visited += 1
+                if isinstance(option, dict) and "sequence" in option:
+                    walk(option["sequence"], f"{path}.choose[{index}].sequence", depth + 1)
+        elif "choose" in value:
+            gap(f"{prefix}_action_invalid")
+        repeat = value.get("repeat")
+        if isinstance(repeat, dict) and "sequence" in repeat:
+            walk(repeat["sequence"], f"{path}.repeat.sequence", depth + 1)
+        elif "repeat" in value:
+            gap(f"{prefix}_action_invalid")
+
+    present = [key for key in SERVICE_ROOT_KEYS.get(source_type, ()) if key in config]
+    if len(present) > 1:
+        gap(f"{prefix}_root_ambiguous")
+    else:
+        for key in present:
+            walk(config[key], f"$.{key}", 0)
+
+
 def extract_service_references(
     config: dict[str, Any],
     *,
@@ -1375,7 +1450,6 @@ def extract_service_references(
 
     references: list[ServiceReference] = []
     gaps: dict[str, int] = {}
-    visited = 0
 
     def gap(code: str) -> None:
         gaps[code] = gaps.get(code, 0) + 1
@@ -1410,55 +1484,259 @@ def extract_service_references(
         else:
             add(location, None, "malformed")
 
-    def walk(value: Any, path: str, depth: int) -> None:
-        nonlocal visited
-        visited += 1
-        if visited > MAX_SERVICE_ACTION_NODES:
-            gap("service_reference_nodes_exceeded")
-            return
-        if depth > MAX_SERVICE_ACTION_DEPTH:
-            gap("service_reference_depth_exceeded")
-            return
-        if isinstance(value, list):
-            for index, item in enumerate(value):
-                if visited >= MAX_SERVICE_ACTION_NODES:
-                    gap("service_reference_nodes_exceeded")
-                    return
-                walk(item, f"{path}[{index}]", depth + 1)
-            return
-        if not isinstance(value, dict):
-            gap("service_reference_action_invalid")
-            return
-        if value.get("enabled") is False:
-            return
-        if "enabled" in value and value["enabled"] is not True:
-            gap("service_reference_enabled_unresolved")
-            return
-        step(value, path)
-        for key in ("sequence", "then", "else", "default", "parallel"):
-            if key in value:
-                walk(value[key], f"{path}.{key}", depth + 1)
-        options = value.get("choose")
-        if isinstance(options, list):
-            for index, option in enumerate(options[:MAX_SERVICE_ACTION_NODES]):
-                visited += 1
-                if isinstance(option, dict) and "sequence" in option:
-                    walk(option["sequence"], f"{path}.choose[{index}].sequence", depth + 1)
-        elif "choose" in value:
-            gap("service_reference_action_invalid")
-        repeat = value.get("repeat")
-        if isinstance(repeat, dict) and "sequence" in repeat:
-            walk(repeat["sequence"], f"{path}.repeat.sequence", depth + 1)
-        elif "repeat" in value:
-            gap("service_reference_action_invalid")
-
-    present = [key for key in SERVICE_ROOT_KEYS.get(source_type, ()) if key in config]
-    if len(present) > 1:
-        gap("service_reference_root_ambiguous")
-    else:
-        for key in present:
-            walk(config[key], f"$.{key}", 0)
+    _walk_action_steps(
+        config, source_type=source_type, visit=step, gap=gap, prefix="service_reference",
+    )
     return references, gaps
+
+
+#: HAMCP-619: bounds for the target extractor.
+MAX_TARGET_STEPS = 10_000
+MAX_TARGET_IDS_PER_STEP = 1_000
+#: Core 2026.12.2 ``TargetKey`` names, entity first.
+_TARGET_KEYS = (("entity", "entity_id"), *((kind, f"{kind}_id") for kind in TARGET_KINDS))
+#: Core ``ENTITY_MATCH_NONE``: a value that matches nothing.
+_MATCH_NONE = "none"
+#: Codes about an exclude block alone: they never make a step on their own.
+_EXCLUDE_CODES = frozenset({"exclude_templated", "exclude_malformed"})
+
+
+def _target_values(
+    value: Any, kind: str, dynamic: set[str], gap: Callable[[str], None],
+) -> list[str]:
+    """The literal ids of one target key; templated or malformed ones are named."""
+
+    if value is None or value == _MATCH_NONE:
+        return []
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else None
+    if items is None:
+        dynamic.add("malformed")
+        return []
+    if len(items) > MAX_TARGET_IDS_PER_STEP:
+        gap("target_reference_ids_exceeded")
+        dynamic.add("malformed")
+        items = items[:MAX_TARGET_IDS_PER_STEP]
+    found: list[str] = []
+    for item in items:
+        if not isinstance(item, str) or not item:
+            dynamic.add("malformed")
+        elif any(marker in item for marker in _TEMPLATE_MARKERS):
+            dynamic.add(f"{kind}_templated")
+        elif item != _MATCH_NONE:
+            found.append(item)
+    return found
+
+
+def extract_target_steps(
+    config: dict[str, Any],
+    *,
+    source_type: str,
+    source_id: str,
+    source_entity_id: str | None,
+    source_name: str | None = None,
+    origin: str = "automation",
+) -> tuple[list[TargetStep], dict[str, int]]:
+    """Return each service call's device, area, floor and label targets.
+
+    HAMCP-619, parse only.  Core 2026.12.2 builds a call's target from
+    ``data``, then ``data_template``, then ``target`` (later keys win), then a
+    top-level ``entity_id``; this reads them in the same order.  A templated
+    ``target`` or ``data``, or a templated id, is named in ``dynamic`` and
+    never rendered.  Only a step with a device, area, floor or label target,
+    or a dynamic target, is returned: a literal entity id already has its own
+    finding.  The walk is the one ``extract_service_references`` uses.
+    """
+
+    steps: list[TargetStep] = []
+    gaps: dict[str, int] = {}
+
+    def gap(code: str) -> None:
+        gaps[code] = gaps.get(code, 0) + 1
+
+    def step(value: dict[str, Any], path: str) -> None:
+        if not any(key in value for key in ("action", "service", "service_template")):
+            return
+        merged: dict[str, Any] = {}
+        dynamic: set[str] = set()
+        for key, code in (("data", "data_templated"), ("data_template", "data_templated"),
+                          ("target", "target_templated")):
+            if key not in value or value[key] is None:
+                continue
+            source = value[key]
+            if isinstance(source, dict):
+                for name in (*(item for _, item in _TARGET_KEYS), "exclude"):
+                    if name in source:
+                        merged[name] = source[name]
+            elif isinstance(source, str) and any(marker in source for marker in _TEMPLATE_MARKERS):
+                dynamic.add(code)
+            else:
+                dynamic.add("malformed")
+        if "entity_id" in value:
+            merged["entity_id"] = value["entity_id"]
+        selections = [
+            (kind, item)
+            for kind, name in _TARGET_KEYS[1:]
+            for item in _target_values(merged.get(name), kind, dynamic, gap)
+        ]
+        # An entity id is read only for its dynamic codes here.
+        _target_values(merged.get("entity_id"), "entity", set(), gap)
+        excludes: list[tuple[str, str]] = []
+        exclude = merged.get("exclude")
+        if isinstance(exclude, dict):
+            exclude_dynamic: set[str] = set()
+            excludes = [
+                (kind, item)
+                for kind, name in _TARGET_KEYS
+                for item in _target_values(exclude.get(name), kind, exclude_dynamic, gap)
+            ]
+            if "malformed" in exclude_dynamic:
+                dynamic.add("exclude_malformed")
+            elif exclude_dynamic:
+                dynamic.add("exclude_templated")
+        elif isinstance(exclude, str) and any(marker in exclude for marker in _TEMPLATE_MARKERS):
+            dynamic.add("exclude_templated")
+        elif exclude:
+            dynamic.add("exclude_malformed")
+        if not selections and not (dynamic - _EXCLUDE_CODES):
+            return
+        if len(steps) >= MAX_TARGET_STEPS:
+            gap("target_reference_limit_exceeded")
+            return
+        steps.append(TargetStep(
+            source_type=source_type, source_id=source_id,
+            source_entity_id=source_entity_id, config_path=path,
+            selections=tuple(dict.fromkeys(selections)),
+            excludes=tuple(dict.fromkeys(excludes)),
+            dynamic=tuple(sorted(dynamic)), origin=origin, source_name=source_name,
+        ))
+
+    _walk_action_steps(
+        config, source_type=source_type, visit=step, gap=gap, prefix="target_reference",
+    )
+    return steps, gaps
+
+
+def _row_text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _row_labels(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(sorted({item for item in value if isinstance(item, str) and item}))
+
+
+def target_membership(
+    entity_rows: list[Any],
+    device_rows: list[Any] | None,
+    area_rows: list[Any] | None,
+    floor_rows: list[Any] | None,
+    label_rows: list[Any] | None,
+) -> TargetMembership:
+    """The registry fields Core 2026.12.2 resolves a target selection with.
+
+    HAMCP-619, pure and bounded by the caller's row caps; run it off the event
+    loop.  A kind whose rows are ``None`` was not read and contributes nothing.
+    An entity is ``primary`` when it has no ``entity_category``; ``hidden``
+    and ``disabled`` follow ``hidden_by`` and ``disabled_by``.
+    """
+
+    entities: dict[str, TargetEntityMember] = {}
+    for row in entity_rows:
+        if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
+            continue
+        entities[row["entity_id"].lower()] = TargetEntityMember(
+            device_id=_row_text(row.get("device_id")),
+            area_id=_row_text(row.get("area_id")),
+            labels=_row_labels(row.get("labels")),
+            hidden=row.get("hidden_by") is not None,
+            primary=row.get("entity_category") is None,
+            disabled=row.get("disabled_by") is not None,
+        )
+    devices = {
+        row["id"]: TargetDeviceMember(
+            area_id=_row_text(row.get("area_id")),
+            parent_device_id=_row_text(row.get("parent_device_id")),
+            labels=_row_labels(row.get("labels")),
+        )
+        for row in device_rows or ()
+        if isinstance(row, dict) and _row_text(row.get("id"))
+    }
+    areas = {
+        row["area_id"]: TargetAreaMember(
+            floor_id=_row_text(row.get("floor_id")),
+            labels=_row_labels(row.get("labels")),
+        )
+        for row in area_rows or ()
+        if isinstance(row, dict) and _row_text(row.get("area_id"))
+    }
+    floors = frozenset(
+        row["floor_id"] for row in floor_rows or ()
+        if isinstance(row, dict) and _row_text(row.get("floor_id"))
+    )
+    labels = frozenset(
+        row["label_id"] for row in label_rows or ()
+        if isinstance(row, dict) and _row_text(row.get("label_id"))
+    )
+    return TargetMembership(entities, devices, areas, floors, labels)
+
+
+def build_target_references(
+    steps: Iterable[TargetStep],
+    *,
+    documents: dict[str, int],
+    gaps: dict[str, int],
+    registries: dict[str, str],
+    membership: TargetMembership,
+) -> TargetReferences:
+    """Index the steps by literal target and fingerprint the whole side field.
+
+    HAMCP-619, pure; run it off the event loop with ``target_membership``.
+    """
+
+    steps = tuple(steps)
+    by_key: dict[tuple[str, str], list[int]] = {}
+    for index, step in enumerate(steps):
+        for key in step.selections:
+            by_key.setdefault(key, []).append(index)
+    material = {
+        "steps": [
+            [step.source_type, step.source_id, step.source_entity_id, step.config_path,
+             step.origin, step.source_name, list(map(list, step.selections)), list(map(list, step.excludes)),
+             list(step.dynamic)]
+            for step in steps
+        ],
+        "documents": dict(sorted(documents.items())),
+        "gaps": dict(sorted(gaps.items())),
+        "registries": dict(sorted(registries.items())),
+        "entities": sorted(
+            [entity_id, item.device_id, item.area_id, list(item.labels),
+             item.hidden, item.primary, item.disabled]
+            for entity_id, item in membership.entities.items()
+        ),
+        "devices": sorted(
+            [device_id, item.area_id, item.parent_device_id, list(item.labels)]
+            for device_id, item in membership.devices.items()
+        ),
+        "areas": sorted(
+            [area_id, item.floor_id, list(item.labels)]
+            for area_id, item in membership.areas.items()
+        ),
+        "floors": sorted(membership.floors),
+        "labels": sorted(membership.labels),
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(material, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+    return TargetReferences(
+        steps=steps,
+        documents=dict(documents),
+        gaps=dict(gaps),
+        registries=dict(registries),
+        membership=membership,
+        by_key={key: tuple(value) for key, value in by_key.items()},
+        fingerprint=fingerprint,
+    )
 
 
 def discharge_resolved_blueprint_source_obligation(

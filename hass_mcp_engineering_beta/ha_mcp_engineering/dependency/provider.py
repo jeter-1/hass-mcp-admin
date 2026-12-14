@@ -44,6 +44,10 @@ from .extraction import (
     extract_document_with_obligations,
     MAX_SERVICE_REFERENCES,
     extract_service_references,
+    extract_target_steps,
+    MAX_TARGET_STEPS,
+    build_target_references,
+    target_membership,
     make_coverage_failure_obligation,
     project_obligations,
     resolve_literal_label_obligations,
@@ -63,6 +67,9 @@ from .models import (
     ServiceReference,
     ServiceReferences,
     SourceCoverageItem,
+    TARGET_KINDS,
+    TargetReferences,
+    TargetStep,
 )
 
 
@@ -846,6 +853,109 @@ def _merged_service_references(
     )
 
 
+#: HAMCP-619: the rows one target registry read may return.
+MAX_TARGET_REGISTRY_ROWS = 20_000
+_TARGET_REGISTRY_COMMANDS = {
+    "device": "config/device_registry/list",
+    "area": "config/area_registry/list",
+    "floor": "config/floor_registry/list",
+    "label": "config/label_registry/list",
+}
+
+
+async def _collect_target_references(
+    request,
+    websocket_client,
+    *,
+    steps: list[TargetStep],
+    gaps: dict[str, int],
+    documents: dict[str, int],
+    yaml_sources,
+    entity_rows: list[Any],
+    entity_registry_complete: bool,
+) -> TargetReferences:
+    """The device, area, floor and label targets with the registries they resolve by.
+
+    HAMCP-619.  The four registries are read once per build, concurrently,
+    and only when a step has a target to resolve; a build with no target
+    step reads none (status ``not_read``).  A read that fails, is not a list,
+    or returns more than ``MAX_TARGET_REGISTRY_ROWS`` rows is ``failed``,
+    ``invalid`` or ``oversized`` and contributes no rows.  The membership and
+    its index are built in a worker thread.  A YAML source whose read failed
+    contributes nothing, as in ``_merged_service_references``; every origin
+    counts against ``MAX_TARGET_STEPS``.
+    """
+
+    dropped = max(0, len(steps) - MAX_TARGET_STEPS)
+    steps = list(steps[:MAX_TARGET_STEPS])
+    gaps = dict(gaps)
+    documents = dict(documents)
+    if yaml_sources is not None:
+        failed = {
+            source_type
+            for source_type, row in (
+                ("template", yaml_sources.template_coverage),
+                ("script", yaml_sources.script_coverage),
+            )
+            if row.completeness == "unavailable"
+        }
+        for code, count in yaml_sources.target_gaps.items():
+            gaps[code] = gaps.get(code, 0) + count
+        for item in yaml_sources.target_steps:
+            if item.source_type in failed:
+                continue
+            if len(steps) >= MAX_TARGET_STEPS:
+                dropped += 1
+                continue
+            steps.append(item)
+        documents["yaml_template"] = (
+            0 if "template" in failed or yaml_sources.service_references is None
+            else yaml_sources.service_references.documents.get("template", 0)
+        )
+        documents["yaml_script"] = 0 if "script" in failed else len(yaml_sources.script_ids)
+    if dropped:
+        gaps["target_reference_limit_exceeded"] = (
+            gaps.get("target_reference_limit_exceeded", 0) + dropped
+        )
+    registries = {"entity": "read" if entity_registry_complete else "failed"}
+    rows: dict[str, list[Any] | None] = {kind: None for kind in TARGET_KINDS}
+    if any(item.selections for item in steps):
+
+        async def read(kind: str):
+            try:
+                value = await request(
+                    f"target_{kind}_registry",
+                    lambda: websocket_client.command({"type": _TARGET_REGISTRY_COMMANDS[kind]}),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return kind, "failed", None
+            if not isinstance(value, list):
+                return kind, "invalid", None
+            if len(value) > MAX_TARGET_REGISTRY_ROWS:
+                return kind, "oversized", None
+            return kind, "read", value
+
+        for kind, status, value in await asyncio.gather(*(read(kind) for kind in TARGET_KINDS)):
+            registries[kind] = status
+            rows[kind] = value
+    else:
+        registries.update({kind: "not_read" for kind in TARGET_KINDS})
+
+    def build() -> TargetReferences:
+        membership = target_membership(
+            entity_rows if entity_registry_complete else [],
+            rows["device"], rows["area"], rows["floor"], rows["label"],
+        )
+        return build_target_references(
+            steps, documents=documents, gaps=gaps, registries=registries,
+            membership=membership,
+        )
+
+    return await asyncio.to_thread(build)
+
+
 class DirectHaDependencyProvider(DependencySourceProvider):
     provider_id = "direct_ha_api"
     capabilities = frozenset(
@@ -1429,6 +1539,10 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         service_refs: list[ServiceReference] = []
         service_gaps: dict[str, int] = {}
         service_documents = {"automation": 0}
+        # HAMCP-619: device, area, floor and label targets, beside them too.
+        target_steps: list[TargetStep] = []
+        target_gaps: dict[str, int] = {}
+        target_documents = {"automation": 0}
         blueprint_failures = 0
         parse_started = time.perf_counter()
         for state, config, failure in results:
@@ -1638,6 +1752,15 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                 service_documents["automation"] += 1
                 for code, count in gaps.items():
                     service_gaps[code] = service_gaps.get(code, 0) + count
+                steps, step_gaps = extract_target_steps(
+                    action_config, source_type="automation",
+                    source_id=internal_id, source_entity_id=source_entity_id,
+                    source_name=attrs.get("friendly_name"),
+                )
+                target_steps.extend(steps)
+                target_documents["automation"] += 1
+                for code, count in step_gaps.items():
+                    target_gaps[code] = target_gaps.get(code, 0) + count
             consequence = automation_action_consequence_profile(
                 action_config, digest_key=digest_key
             )
@@ -2172,6 +2295,12 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             script_diagnostics,
             yaml_sources,
         )
+        target_references = await _collect_target_references(
+            request, self.websocket_client,
+            steps=target_steps, gaps=target_gaps, documents=target_documents,
+            yaml_sources=yaml_sources, entity_rows=registry,
+            entity_registry_complete=entity_registry_complete,
+        )
         return DependencyScanResult(
             findings,
             dynamic,
@@ -2248,6 +2377,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             state_trigger_values=state_trigger_values,
             expand_snapshot_evidence=expand_snapshot_evidence,
             service_references=service_references,
+            target_references=target_references,
             automation_action_profiles=automation_action_profiles,
             automation_read_failures=automation_read_failures,
             label_memberships=label_memberships,

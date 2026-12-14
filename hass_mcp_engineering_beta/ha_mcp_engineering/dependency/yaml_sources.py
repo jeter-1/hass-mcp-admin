@@ -38,8 +38,11 @@ from .extraction import (
     MAX_SERVICE_REFERENCES,
     extract_document_with_obligations,
     extract_service_references,
+    extract_target_steps,
 )
-from .models import DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem
+from .models import (
+    DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem, TargetStep,
+)
 
 READER_PURPOSE = "dependency_index"
 YAML_PROVIDER = NATIVE_YAML_PROVIDER
@@ -119,6 +122,9 @@ class YamlSources:
     profile: dict[str, Any] = field(default_factory=dict, compare=False)
     # HAMCP-579: the service names the YAML template and script documents call.
     service_references: ServiceReferences | None = field(default=None, compare=False, repr=False)
+    # HAMCP-619: the device, area, floor and label targets those documents call.
+    target_steps: tuple[TargetStep, ...] = field(default=(), compare=False, repr=False)
+    target_gaps: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
 
 
 def _digest(value: Any) -> str:
@@ -459,6 +465,8 @@ async def collect_yaml_sources(
     service_refs: list[ServiceReference] = []
     service_gaps: Counter = Counter()
     service_documents: Counter = Counter()
+    target_steps: list[TargetStep] = []
+    target_gaps: Counter = Counter()
 
     def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
                 name: str | None, gaps: Counter) -> None:
@@ -479,6 +487,12 @@ async def collect_yaml_sources(
         if len(refs) > room:
             service_gaps["service_reference_limit_exceeded"] += len(refs) - room
         service_gaps.update(ref_gaps)
+        steps, step_gaps = extract_target_steps(
+            config, source_type=source_type, source_id=source_id, source_entity_id=entity,
+            source_name=name, origin="yaml",
+        )
+        target_steps.extend(steps)
+        target_gaps.update(step_gaps)
         if source_type != "script" or isinstance(config.get("sequence"), list):
             service_documents[source_type] += 1
         documents.append((source_type, source_id, _digest(config)))
@@ -579,4 +593,5 @@ async def collect_yaml_sources(
          "package_state": package_state, "ui_template_helpers": ui_helpers,
          "references_withheld": counter["references_withheld"]},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
+        tuple(target_steps), dict(target_gaps),
     )

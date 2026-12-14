@@ -18,9 +18,12 @@ from ..observability import METRICS
 from ..sanitization import ReferenceMarkerRegistry
 from .authority import BUILD_TIMEOUT_SECONDS
 from .models import (
+    DependencyFinding,
     DependencyObligation,
     DependencyIndexSnapshot,
     DynamicReference,
+    TargetMembership,
+    TargetReferences,
     bind_sanitizer_registry,
     dynamic_reference_fingerprint,
     obligation_fingerprint,
@@ -665,6 +668,7 @@ class DependencyIndex:
             state_trigger_values=tuple(scan.state_trigger_values),
             expand_snapshot_evidence=scan.expand_snapshot_evidence,
             service_references=scan.service_references,
+            target_references=scan.target_references,
             sanitizer_registry=registry,
         )
         # Revalidate after the last read and all parsing, before publishing.
@@ -858,3 +862,347 @@ class DependencyIndex:
             "prewarm_attempt_count": self._prewarm_attempt_count,
             "next_prewarm_retry_at": self._next_prewarm_retry_at,
         }
+
+
+#: HAMCP-619: the entities one membership query resolves (the target and its
+#: group and template intermediates), as ``MAX_INDIRECT_RESULTS``.
+MAX_TARGET_QUERY_ENTITIES = 500
+
+
+def _area_keys(membership: TargetMembership, area_id: str | None, keys: set) -> None:
+    if not area_id:
+        return
+    keys.add(("area", area_id))
+    area = membership.areas.get(area_id)
+    if area is not None:
+        keys.update(("label", label) for label in area.labels)
+        if area.floor_id:
+            keys.add(("floor", area.floor_id))
+
+
+def target_keys(
+    membership: TargetMembership, entity_id: str, *, exclude: bool = False
+) -> frozenset[tuple[str, str]]:
+    """The device, area, floor and label selections whose call reaches ``entity_id``.
+
+    HAMCP-619, Core 2026.12.2 ``_async_extract_referenced_entity_ids`` for a
+    service call (``primary_entities_only``), inverted per entity:
+
+    * a label reaches its entities unless hidden (category and disabled kept);
+    * a device, or a labeled device, reaches its and its direct children's
+      enabled entities that are not hidden and have no ``entity_category``;
+    * an area (or a floor's or a labeled area) reaches entities with that own
+      area that are not hidden and have no ``entity_category``, and the
+      enabled ones with no own area whose device's effective area it is (a
+      child device with no area takes its parent's).
+
+    ``exclude`` resolves an exclude block, which keeps hidden and category
+    entities.  An entity not in the entity registry is reached by none.
+    """
+
+    member = membership.entities.get(entity_id)
+    if member is None:
+        return frozenset()
+    keys: set[tuple[str, str]] = set()
+    included = exclude or (not member.hidden and member.primary)
+    if exclude or not member.hidden:
+        keys.update(("label", label) for label in member.labels)
+    device = membership.devices.get(member.device_id) if member.device_id else None
+    parent = (
+        membership.devices.get(device.parent_device_id)
+        if device is not None and device.parent_device_id
+        else None
+    )
+    if member.device_id and included and not member.disabled:
+        keys.add(("device", member.device_id))
+        if device is not None:
+            keys.update(("label", label) for label in device.labels)
+            if device.parent_device_id:
+                keys.add(("device", device.parent_device_id))
+                if parent is not None:
+                    keys.update(("label", label) for label in parent.labels)
+    if member.area_id:
+        if included:
+            _area_keys(membership, member.area_id, keys)
+    elif device is not None and included and not member.disabled:
+        area_id = device.area_id
+        if area_id is None and parent is not None and parent.parent_device_id is None:
+            area_id = parent.area_id
+        _area_keys(membership, area_id, keys)
+    return frozenset(keys)
+
+
+def target_query_entities(
+    findings, target: str, *, include_indirect: bool, max_depth: int
+) -> tuple[str, ...]:
+    """The target and, when indirect, its group and template intermediates.
+
+    HAMCP-619: the same intermediates ``traverse_indirect_dependencies``
+    walks, so a membership finding for an intermediate reaches the indirect
+    result as any other finding does.  Bounded by ``MAX_TARGET_QUERY_ENTITIES``.
+    """
+
+    entities = [target]
+    if not include_indirect:
+        return tuple(entities)
+    seen = {target}
+    frontier = [target]
+    for _ in range(max(0, max_depth)):
+        current = set(frontier)
+        frontier = []
+        for item in findings:
+            if (
+                item.target_entity_id in current
+                and item.source_type in {"group", "template"}
+                and item.source_entity_id
+            ):
+                intermediate = item.source_entity_id.lower()
+                if intermediate in seen:
+                    continue
+                if len(entities) >= MAX_TARGET_QUERY_ENTITIES:
+                    return tuple(entities)
+                seen.add(intermediate)
+                entities.append(intermediate)
+                frontier.append(intermediate)
+        if not frontier:
+            break
+    return tuple(entities)
+
+
+def target_membership_findings(
+    references: TargetReferences | None, entity_ids, *, step_visible=None
+) -> list[DependencyFinding]:
+    """Query-time findings: each step whose literal target reaches an entity.
+
+    HAMCP-619 (E4a F): membership is resolved per query from the snapshot's
+    registry fields, so the findings never enter ``snapshot.findings`` or the
+    snapshot fingerprint.  A step reaches an entity when one of its
+    selections is among ``target_keys`` and none of its excludes is among the
+    exclude-mode keys or the entity itself.  Exclude group expansion is not
+    resolved.  One finding per step and matched selection; ``step_visible``
+    withholds the steps of a read whose authority was withdrawn.
+    """
+
+    if references is None or not references.steps:
+        return []
+    findings: list[DependencyFinding] = []
+    for entity_id in entity_ids:
+        keys = target_keys(references.membership, entity_id)
+        if not keys:
+            continue
+        candidates = sorted({
+            index for key in keys for index in references.by_key.get(key, ())
+        })
+        excluded: frozenset[tuple[str, str]] | None = None
+        for index in candidates:
+            step = references.steps[index]
+            if step_visible is not None and not step_visible(step):
+                continue
+            if step.excludes:
+                if excluded is None:
+                    excluded = target_keys(references.membership, entity_id, exclude=True) | {
+                        ("entity", entity_id)
+                    }
+                if any(
+                    (kind, item.lower() if kind == "entity" else item) in excluded
+                    for kind, item in step.excludes
+                ):
+                    continue
+            for kind, item in step.selections:
+                if (kind, item) not in keys:
+                    continue
+                digest = hashlib.sha256(
+                    "|".join(
+                        (step.source_type, step.source_id, step.config_path, kind, item, entity_id)
+                    ).encode()
+                ).hexdigest()[:24]
+                findings.append(DependencyFinding(
+                    evidence_id="tgt_" + digest,
+                    target_entity_id=entity_id,
+                    source_type=step.source_type,
+                    source_id=step.source_id,
+                    source_entity_id=step.source_entity_id,
+                    source_name=step.source_name,
+                    relation=f"target_{kind}_member",
+                    config_path=step.config_path,
+                    match_type="target_membership",
+                    evidence_summary=f"Service call {kind} target reaches this entity.",
+                ))
+    return findings
+
+
+#: HAMCP-619: unknown target ids listed per kind in a coverage row or note.
+MAX_TARGET_UNKNOWN_IDS = 20
+_TARGET_ID_TEXT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
+
+
+def target_step_visible(withheld: frozenset[str]):
+    """A YAML step is withheld while its YAML source type's read is withheld."""
+
+    return lambda step: not (step.origin == "yaml" and step.source_type in withheld)
+
+
+def target_reference_summary(
+    references: TargetReferences,
+    requested,
+    *,
+    withheld: frozenset[str] = frozenset(),
+    reader_scripts: int = 0,
+    dashboard_documents: int | None = 0,
+) -> dict[str, Any]:
+    """The counts and reasons behind the target coverage row and note.
+
+    HAMCP-619.  Only steps whose source type is requested and whose read is
+    not withheld count.  ``reasons`` names what keeps the read partial: a
+    registry not read, a dynamic target, a walk gap, a device id no device
+    has, a withheld YAML read, script-reader scripts, whose targets are not
+    read, or, when dashboards are requested, dashboard card actions, which
+    are not read for targets (Q-B4-3; HAMCP-771 in 2.19).
+    ``dashboard_documents`` is the number of dashboard documents read, or
+    ``None`` when that read was not complete; only ``0`` proves no card
+    action exists.  An unknown area, floor or label id matches nothing in Core
+    either, so it is listed but is not a reason.  Unknown ids are listed up to
+    ``MAX_TARGET_UNKNOWN_IDS`` per kind when they are plain identifiers, and
+    counted in full.
+    """
+
+    visible = target_step_visible(withheld)
+    steps = [
+        item for item in references.steps
+        if item.source_type in requested and visible(item)
+    ]
+    selections: dict[str, set[str]] = {kind: set() for kind in ("device", "area", "floor", "label")}
+    for item in steps:
+        for kind, value in item.selections:
+            selections[kind].add(value)
+    registries = references.registries
+    membership = references.membership
+    known = {
+        "device": membership.devices, "area": membership.areas,
+        "floor": membership.floors, "label": membership.labels,
+    }
+    unread = sorted(
+        kind for kind, values in selections.items()
+        if values and registries.get(kind) != "read"
+    )
+    if any(selections.values()) and registries.get("entity") != "read":
+        unread.insert(0, "entity")
+    unknown = {
+        kind: sorted(value for value in values if value not in known[kind])
+        for kind, values in selections.items()
+        if registries.get(kind) == "read"
+    }
+    dynamic = sum(1 for item in steps if item.dynamic)
+    yaml_withheld = sorted(
+        source_type for source_type in withheld
+        if source_type in requested
+        and references.documents.get(f"yaml_{source_type}", 0)
+    )
+    reasons = []
+    if unread:
+        reasons.append("target_registry_not_read")
+    if dynamic:
+        reasons.append("dynamic_target")
+    if references.gaps:
+        reasons.append("target_walk_gap")
+    if unknown.get("device"):
+        reasons.append("unknown_device_target")
+    if yaml_withheld:
+        reasons.append("yaml_targets_withheld")
+    if "script" in requested and reader_scripts:
+        reasons.append("script_targets_not_read")
+    dashboards = dashboard_documents if "dashboard" in requested else 0
+    if dashboards != 0:
+        reasons.append("dashboard_action_targets_not_read")
+    return {
+        "steps": len(steps),
+        "dynamic_steps": dynamic,
+        "selections": {kind: len(values) for kind, values in selections.items()},
+        "unread_registries": unread,
+        "unknown": {kind: len(values) for kind, values in unknown.items()},
+        "unknown_ids": {
+            kind: [value for value in values if _TARGET_ID_TEXT.match(value)][:MAX_TARGET_UNKNOWN_IDS]
+            for kind, values in unknown.items()
+            if values
+        },
+        "gaps": dict(sorted(references.gaps.items())),
+        "yaml_withheld": yaml_withheld,
+        "reader_scripts": reader_scripts if "script" in requested else 0,
+        "dashboard_documents": dashboards,
+        "reasons": reasons,
+    }
+
+
+_TARGET_REASON_WARNINGS = {
+    "target_registry_not_read": "A registry these targets resolve by was not read ({unread}); a target through it can reach an entity with no finding.",
+    "dynamic_target": "{dynamic_steps} service calls have a templated or malformed target, which is never rendered.",
+    "target_walk_gap": "The action walk stopped early ({gaps}); a target past it is not read.",
+    "unknown_device_target": "A device target names a device id no device has; Core treats it as missing.",
+    "yaml_targets_withheld": "YAML {yaml_withheld} targets are withheld: the YAML read's authority changed.",
+    "script_targets_not_read": "Targets in the {reader_scripts} scripts the script reader supplies are not read.",
+    "dashboard_action_targets_not_read": "Dashboard card actions are not read for targets ({dashboards}); a card action through a device, area, floor or label can reach this entity with no finding.",
+}
+
+
+def target_withheld_yaml(global_sources) -> frozenset[str]:
+    """The YAML source types whose visible read is unavailable (HAMCP-619)."""
+
+    return frozenset(
+        source_type for source_type in ("template", "script")
+        if global_sources is None
+        or (row := global_sources.coverage_for(source_type)) is None
+        or row.completeness == "unavailable"
+    )
+
+
+def target_dashboard_documents(global_sources) -> int | None:
+    """Dashboard documents read, or ``None`` when the read was not complete.
+
+    HAMCP-619 (Q-B4-3).  The dashboard partition keeps entity references only,
+    not card actions, so any document read may hold an action that targets a
+    device, area, floor or label.  ``0`` from a complete read (no dashboard, or
+    only an auto-generated default) is the one proof that none exists.
+    """
+
+    row = global_sources.coverage_for("dashboard") if global_sources is not None else None
+    if row is None or row.completeness != "complete":
+        return None
+    documents = global_sources.profile.get("dashboard", {}).get("successful_documents")
+    return documents if type(documents) is int and documents >= 0 else None
+
+
+def target_reader_scripts(snapshot) -> int:
+    """The scripts the current script reader supplies; their targets are not read."""
+
+    scripts = getattr(snapshot, "script_diagnostics", None)
+    scripts = scripts.visible() if scripts is not None else None
+    if scripts is None or scripts.coverage is None or scripts.coverage.completeness == "unavailable":
+        return 0
+    return len(scripts.source_providers)
+
+
+def target_summary_warnings(summary: dict[str, Any]) -> list[str]:
+    """Coverage warnings for a ``target_reference_summary``, at most ten."""
+
+    values = {
+        "unread": ", ".join(summary["unread_registries"]),
+        "dynamic_steps": summary["dynamic_steps"],
+        "gaps": ", ".join(f"{code} {count}" for code, count in summary["gaps"].items()),
+        "yaml_withheld": " and ".join(summary["yaml_withheld"]),
+        "reader_scripts": summary["reader_scripts"],
+        "dashboards": (
+            "dashboard read not complete" if summary["dashboard_documents"] is None
+            else f"{summary['dashboard_documents']} dashboards read"
+        ),
+    }
+    selections = summary["selections"]
+    warnings = [
+        f"{summary['steps']} service calls with targets read: {selections['device']} device, "
+        f"{selections['area']} area, {selections['floor']} floor and {selections['label']} label ids."
+    ]
+    warnings.extend(
+        _TARGET_REASON_WARNINGS[reason].format(**values) for reason in summary["reasons"]
+    )
+    for kind, ids in summary["unknown_ids"].items():
+        warnings.append(f"Unknown {kind} ids ({summary['unknown'][kind]}): {', '.join(ids)}")
+    return warnings[:10]
