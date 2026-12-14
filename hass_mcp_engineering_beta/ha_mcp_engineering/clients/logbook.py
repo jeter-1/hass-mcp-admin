@@ -687,11 +687,12 @@ class LogbookReader:
         deadline, a full reply, or a MIN_SPLIT sub-window still over a bound.
         A call that read no sub-window refuses with the bound error, as before;
         when that sub-window is the reason, the refusal's continuation skips it.
+        A window under 2 x MIN_SPLIT is that sub-window itself (Cursor r2 F751-3).
         """
         start, end = window["start"], window["end"]
         pending = _parts((None, None), window)
         if pending is None:
-            raise error
+            raise oversized_error(error, (start, end), window) from None
         rows, size, gets, frontier, stop = [], 0, 1, start, None
         while pending:
             if gets >= MAX_SPLIT_GETS:

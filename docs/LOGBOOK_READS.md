@@ -137,8 +137,9 @@ other error still refuse. The legacy hours-only list mode never splits.
   `stop_reason`) and a continuation with `reason: "window_split"` and
   `overlap_possible: false`. Unsplit replies are unchanged.
 - A call that could read no sub-window refuses with the original bound error.
-  When the reason is a 60-second sub-window still over a cap, the error's
-  `details.continuation` starts after that sub-window, with
+  When the reason is a sub-window that cannot split further (under 120
+  seconds, including a whole requested window that short) still over a cap,
+  the error's `details.continuation` starts after that sub-window, with
   `reason: "oversized_sub_window_skipped"`, `skipped_start_time` and
   `skipped_end_time`. The rows inside it are not returned; narrow by entity to
   read them.

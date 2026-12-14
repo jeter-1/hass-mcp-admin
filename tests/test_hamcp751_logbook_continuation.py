@@ -212,8 +212,8 @@ class SplitTests(SplitCase):
 
     async def test_a_168_hour_window_reaches_the_minimum_split_within_the_get_budget(self):
         # Every sub-window over a bound down to MIN_SPLIT: the eighth GET is
-        # the first MIN_SPLIT sub-window, so the call refuses rather than
-        # returning a continuation that would only repeat itself.
+        # the first MIN_SPLIT sub-window, so the call refuses, and its
+        # continuation starts after that skipped sub-window (G4).
         start = NOW - timedelta(hours=168)
         rows = [row(start + timedelta(seconds=2 * i + 1), i) for i in range(3000)]
         client = Core(rows, cap=1)
@@ -324,6 +324,91 @@ class SplitTests(SplitCase):
         resume = datetime.fromisoformat(continuation["start_time"]) + ONE_US
         self.assertLessEqual(resume, stuck_at + timedelta(milliseconds=1))
         self.assertFalse(continuation["overlap_possible"])
+
+    def assert_skipped(self, refusal, low, high):
+        """The refusal names exactly ``[low, high)`` as skipped and continues after it."""
+        self.assertEqual(refusal.code, ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED)
+        self.assertEqual(refusal.details["reason"], "response_bytes")
+        self.assertEqual(refusal.details["continuation"], {
+            "start_time": (high - ONE_US).isoformat(), "end_time": NOW.isoformat(),
+            "overlap_possible": False, "reason": "oversized_sub_window_skipped",
+            "skipped_start_time": low.isoformat(), "skipped_end_time": high.isoformat()})
+
+    async def test_a_direct_window_under_two_minimum_splits_still_over_a_bound_is_skipped(self):
+        # Cursor r2 F751-3: a window that cannot split took the bare refusal,
+        # so following it repeated the same GET.
+        start = NOW - timedelta(seconds=90)
+        burst = [row(start + timedelta(milliseconds=100 * i + 1), i) for i in range(40)]
+        client = Core(burst, cap=5)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.read(client, start_time=start.isoformat())
+        self.assertEqual(len(client.calls), 1)
+        self.assert_skipped(raised.exception, start, NOW)
+        continuation = raised.exception.details["continuation"]
+        after = Core(burst, cap=5)
+        later = await self.read(after, start_time=continuation["start_time"],
+                                end_time=continuation["end_time"])
+        self.assertEqual(len(after.calls), 1)
+        self.assertEqual(later["entries"], [])
+        self.assertIsNone(later["continuation"])
+
+    async def test_a_sub_window_limit_follow_up_names_its_slice_and_finishes(self):
+        # The 200-second case from r2: three early rows, a burst in the second half.
+        start = NOW - timedelta(seconds=200)
+        early = [row(start + timedelta(seconds=5 + i), i) for i in range(3)]
+        burst = [row(start + timedelta(seconds=150, milliseconds=100 * i + 1), 100 + i)
+                 for i in range(40)]
+        first = await self.read(Core(early + burst, cap=5), start_time=start.isoformat())
+        self.assertEqual(first["entries"], early)
+        continuation = first["continuation"]
+        self.assertEqual(continuation["reason"], "window_split")
+        resume = datetime.fromisoformat(continuation["start_time"])
+        client = Core(early + burst, cap=5)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.read(client, start_time=continuation["start_time"],
+                            end_time=continuation["end_time"])
+        self.assertEqual(len(client.calls), 1)
+        # The slice is the follow-up's whole window, about 100 seconds, not a 60-second one.
+        self.assertGreater(NOW - resume, logbook.MIN_SPLIT + timedelta(seconds=30))
+        self.assertLess(NOW - resume, 2 * logbook.MIN_SPLIT)
+        self.assert_skipped(raised.exception, resume, NOW)
+        skip = raised.exception.details["continuation"]
+        after = Core(early + burst, cap=5)
+        last = await self.read(after, start_time=skip["start_time"], end_time=skip["end_time"])
+        self.assertEqual(len(after.calls), 1)
+        self.assertEqual(last["entries"], [])
+        self.assertIsNone(last["continuation"])
+
+    async def test_a_24_hour_walk_with_a_burst_in_its_last_seconds_discloses_the_tail_once(self):
+        sparse = spread(23, span=timedelta(hours=23))
+        tail = NOW - timedelta(seconds=20)
+        burst = [row(tail + timedelta(milliseconds=100 * i + 1), 100 + i) for i in range(30)]
+        rows = sparse + burst
+        seen, skipped, arguments, refused_gets = [], [], {}, []
+        for _ in range(40):
+            client = Core(rows, cap=5)
+            try:
+                result = await self.read(client, **arguments)
+            except GovernanceError as refusal:
+                continuation = refusal.details["continuation"]
+                refused_gets.append(len(client.calls))
+                skipped.append((datetime.fromisoformat(continuation["skipped_start_time"]),
+                                datetime.fromisoformat(continuation["skipped_end_time"])))
+            else:
+                seen.extend(entry["message"] for entry in result["entries"])
+                continuation = result["continuation"]
+                if continuation is None:
+                    break
+            arguments = {"start_time": continuation["start_time"], "end_time": continuation["end_time"]}
+        else:
+            self.fail("continuations did not converge")
+        self.assertEqual(seen, [r["message"] for r in sparse])
+        self.assertEqual(len(skipped), 1)
+        low, high = skipped[0]
+        self.assertEqual(high, NOW)
+        self.assertGreaterEqual(high - low, logbook.MIN_SPLIT)
+        self.assertLess(high - low, 2 * logbook.MIN_SPLIT)
+        self.assertTrue(all(low <= datetime.fromisoformat(r["when"]) < high for r in burst))
 
     async def test_the_time_budget_stops_the_split(self):
         clock = Monotonic()
