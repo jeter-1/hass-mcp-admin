@@ -86,6 +86,13 @@ WATCH_DEFAULT_HOURS = 168
 POLL_SECONDS = 30.0
 TICK_SECONDS = 20.0
 MAX_SEEN_RUNS = 100
+# HAMCP-750 (C1b, G23): while a watch is behind (it skipped a poll because Core
+# authority was unavailable or retired), the poller reads the local route
+# status this often until the next tick, and runs one catch-up tick as soon
+# as a generation is admitted. The check sends nothing to Core.
+CATCH_UP_CHECK_SECONDS = 2.0
+# The skip reasons that put a watch behind; running out of tick time does not.
+BEHIND_REASONS = ("core_authority_unavailable", "core_authority_retired")
 # Share of a tick spent on Core reads; the rest is the local commit reserve.
 READ_SHARE = 0.8
 WATCH_MODES = ("failures", "executed")
