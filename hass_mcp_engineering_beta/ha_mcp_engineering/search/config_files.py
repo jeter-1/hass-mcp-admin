@@ -2524,7 +2524,11 @@ def _read_path(
     if labeled:
         limitations.append(LABELED_KEYS_NOT_READ)
 
-    lazy = not contributions and (rule is None or list(keys) in ([], [domain]))
+    # Script's validator merges every section by object id, a lone list
+    # included, so script always takes the merge below.
+    lazy = not contributions and (
+        rule is None or not keys or (list(keys) == [domain] and domain != "script")
+    )
     if lazy:
         present, value = (True, keys[domain]) if domain in keys else (False, None)
         if not present:

@@ -251,6 +251,27 @@ class ScriptKeysAsCore(MountCase):
         self.assertEqual(list(result.value), ["a"])
         self.assert_partial(result, "script_section_not_mergeable")
 
+    def test_a_lone_script_list_is_merged_by_object_id(self) -> None:
+        # Cursor r1 HAMCP749-SCRIPT-LIST: Core's script validator reads every
+        # key through config_per_platform, so a lone list section is merged too.
+        result = self.read({"configuration.yaml": (
+            "script:\n  - hello:\n      sequence: []\n  - bye:\n      sequence: []\n"
+        )}, "script")
+        self.assertEqual(result.value, {"hello": {"sequence": []}, "bye": {"sequence": []}})
+        self.assert_complete(result)
+
+    def test_a_lone_script_list_with_a_non_mapping_item_is_partial(self) -> None:
+        result = self.read({"configuration.yaml": (
+            "script:\n  - hello:\n      sequence: []\n  - not_a_mapping\n"
+        )}, "script")
+        self.assertEqual(result.value, {"hello": {"sequence": []}})
+        self.assert_partial(result, "script_section_not_mergeable")
+
+    def test_a_lone_script_mapping_is_unchanged(self) -> None:
+        result = self.read({"configuration.yaml": "script:\n  a:\n    sequence: []\n"}, "script")
+        self.assertEqual(result.value, {"a": {"sequence": []}})
+        self.assert_complete(result)
+
     def test_a_path_below_script_reaches_a_labeled_key(self) -> None:
         result = self.read({"configuration.yaml": (
             "script:\n  a:\n    sequence: []\n"
@@ -499,8 +520,10 @@ SCRIPT = "  {name}:\n    sequence:\n      - action: light.turn_on\n        targe
 
 
 class DependencyIndex(MountCase):
-    def collect(self, files: dict[str, str], registry: list | None = None):
-        mount = self.mount(files)
+    def collect(
+        self, files: dict[str, str], registry: list | None = None, outside: dict[str, str] | None = None,
+    ):
+        mount = self.mount(files, outside)
         native = config_files.native_yaml_config_reader(purpose="dependency_index", bases=mount.bases)
         paths: list[str] = []
 
@@ -550,6 +573,22 @@ class DependencyIndex(MountCase):
         self.assertEqual(sources.script_ids, ("s",))
         self.assertFalse(any("Labeled top-level keys" in item for item in sources.script_coverage.warnings))
 
+    def test_a_lone_script_list_is_indexed_and_complete(self) -> None:
+        sources, _paths = self.collect({"configuration.yaml": (
+            "script:\n  - hello:\n      sequence:\n        - action: light.turn_on\n"
+            "          target:\n            entity_id: light.hello_src\n"
+        )})
+        self.assertEqual(sources.script_ids, ("hello",))
+        self.assertEqual(sources.script_coverage.completeness, "complete", sources.script_coverage.warnings)
+        self.assertIn("light.hello_src", {item.target_entity_id for item in sources.findings})
+
+    def test_a_lone_script_list_with_a_non_mapping_item_is_partial_and_not_indexed(self) -> None:
+        sources, _paths = self.collect({"configuration.yaml": (
+            "script:\n  - hello:\n      sequence: []\n  - not_a_mapping\n"
+        )})
+        self.assertEqual(sources.script_ids, ("hello",))
+        self.assertEqual(sources.script_coverage.completeness, "partial")
+
     def test_a_ui_template_helper_keeps_the_template_row_partial(self) -> None:
         sources, _paths = self.collect(
             {"configuration.yaml": "template:\n" + TEMPLATE.format(name="t")},
@@ -562,9 +601,10 @@ class DependencyIndex(MountCase):
     def test_an_include_outside_the_mount_keeps_the_row_partial(self) -> None:
         sources, _paths = self.collect({
             "configuration.yaml": "script:\n" + SCRIPT.format(name="s") + "script more: !include ../x.yaml\n",
-        })
+        }, outside={"x.yaml": f"leak:\n  alias: {OUTSIDE_VALUE}\n  sequence: []\n"})
         self.assertEqual(sources.script_coverage.completeness, "partial")
         self.assertEqual(sources.script_ids, ("s",))
+        self.assertNotIn(OUTSIDE_VALUE, repr(sources))
 
     def test_a_withheld_reference_keeps_only_its_own_row_partial(self) -> None:
         """A withheld !secret may hide a target, so that row cannot be complete."""
