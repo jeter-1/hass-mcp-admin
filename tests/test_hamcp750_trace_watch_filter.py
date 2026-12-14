@@ -10,13 +10,21 @@ runtime-only ``filtered_out_count`` over the last hour. Reads stay bounded
 by the existing five per poll (G18).
 
 The filter matches only steps a run reached: a condition a run evaluated
-(a choose option's or an if's conditions) is not a reached step, so a run
-that tested a branch and did not take it does not match that branch
-(G16, accepted by the architect as a documented limitation).
+(a choose option's or an if's conditions, a repeat's while or until) is not
+a reached step, so a run that tested a branch and did not take it does not
+match that branch (G16, accepted by the architect as a documented
+limitation). Core also writes the result of each such test as an element at
+the option, ``if`` or ``repeat`` path itself; that element is a test too
+(HAMCP750-R1-01).
 
-Core shapes: Home Assistant 2026.12.2 (``9bb855bb``) ``helpers/script.py``
-choose and if steps. Offline: the HAMCP-225 fake Core, audit, runtime and
-clock. Every value is synthetic.
+Core shapes: Home Assistant 2026.12.2 (``9bb855bb``). ``helpers/script.py``
+``_test_conditions`` (978-1009) wraps the test in ``trace_condition_function``,
+whose ``trace_condition`` (``helpers/condition/tracing.py`` 29-41) appends an
+element at the current path: ``choose/<idx>`` for every option tested
+(1015-1019), ``if`` (1071-1074), and ``repeat`` for while and until
+(1173, 1217, under ``@async_trace_path("repeat")`` at 1248). Bodies run under
+``sequence`` (1021, 1113), ``then``, ``else`` and ``default``. Offline: the
+HAMCP-225 fake Core, audit, runtime and clock. Every value is synthetic.
 """
 
 from __future__ import annotations
@@ -42,15 +50,31 @@ HOUR = 3600
 MARKER = "zz-synthetic-filtered-marker"
 FILTER_WORDS = (b"watch_filter", b"trace-watch-sidecar-v3", b"path_filter", b"filter_failures",
                 b"filtered_out")
-# Core 2026.12.2 key shapes (helpers/script.py 1011-1084).
-CHOSE_OPTION_1 = ("trigger/0", "action/0", "action/1", "action/1/choose/0/conditions/0",
+# Core 2026.12.2 key shapes, in Core's insertion order (helpers/script.py 978-1248).
+CHOSE_OPTION_1 = ("trigger/0", "action/0", "action/1", "action/1/choose/0",
+                  "action/1/choose/0/conditions/0", "action/1/choose/1",
                   "action/1/choose/1/conditions/0", "action/1/choose/1/sequence/0")
-CHOSE_OPTION_0 = ("trigger/0", "action/0", "action/1", "action/1/choose/0/conditions/0",
-                  "action/1/choose/0/sequence/0")
-CHOSE_DEFAULT = ("trigger/0", "action/1", "action/1/choose/0/conditions/0",
-                 "action/1/choose/1/conditions/0", "action/1/default/0")
-TOOK_THEN = ("trigger/0", "action/2", "action/2/if/condition/0", "action/2/then/0")
-TOOK_ELSE = ("trigger/0", "action/2", "action/2/if/condition/0", "action/2/else/0")
+CHOSE_OPTION_0 = ("trigger/0", "action/0", "action/1", "action/1/choose/0",
+                  "action/1/choose/0/conditions/0", "action/1/choose/0/sequence/0")
+CHOSE_DEFAULT = ("trigger/0", "action/1", "action/1/choose/0", "action/1/choose/0/conditions/0",
+                 "action/1/choose/1", "action/1/choose/1/conditions/0", "action/1/default/0")
+# Option 0 taken, with an empty sequence: only its test and its result remain.
+CHOSE_EMPTY_OPTION_0 = ("trigger/0", "action/1", "action/1/choose/0",
+                        "action/1/choose/0/conditions/0")
+TOOK_THEN = ("trigger/0", "action/2", "action/2/if", "action/2/if/condition/0", "action/2/then/0")
+TOOK_ELSE = ("trigger/0", "action/2", "action/2/if", "action/2/if/condition/0", "action/2/else/0")
+# A while repeat that never entered its body, and one that did.
+WHILE_NEVER_ENTERED = ("trigger/0", "action/3", "action/3/repeat", "action/3/repeat/while/0")
+WHILE_ENTERED = ("trigger/0", "action/3", "action/3/repeat", "action/3/repeat/while/0",
+                 "action/3/repeat/sequence/0")
+# An until repeat runs its body first; a count repeat has no test.
+UNTIL_RAN = ("trigger/0", "action/3", "action/3/repeat/sequence/0", "action/3/repeat",
+             "action/3/repeat/until/0")
+COUNT_RAN = ("trigger/0", "action/3", "action/3/repeat/sequence/0")
+# A choose nested in a repeat body tested option 0 and took none.
+NESTED_TESTED = ("trigger/0", "action/3", "action/3/repeat/sequence/0",
+                 "action/3/repeat/sequence/0/choose/0",
+                 "action/3/repeat/sequence/0/choose/0/conditions/0")
 
 
 def trace(keys):
@@ -140,6 +164,14 @@ class ContractTests(unittest.TestCase):
                          ["trigger/0", "action/0", "action/1", "action/1/choose/1/sequence/0"])
         self.assertEqual(trace_path_summary.reached_keys(trace(TOOK_ELSE)),
                          ["trigger/0", "action/2", "action/2/else/0"])
+        self.assertEqual(trace_path_summary.reached_keys(trace(CHOSE_EMPTY_OPTION_0)),
+                         ["trigger/0", "action/1"])
+        self.assertEqual(trace_path_summary.reached_keys(trace(WHILE_NEVER_ENTERED)),
+                         ["trigger/0", "action/3"])
+        self.assertEqual(trace_path_summary.reached_keys(trace(UNTIL_RAN)),
+                         ["trigger/0", "action/3", "action/3/repeat/sequence/0"])
+        self.assertEqual(trace_path_summary.reached_keys(trace(NESTED_TESTED)),
+                         ["trigger/0", "action/3", "action/3/repeat/sequence/0"])
         self.assertEqual(trace_path_summary.reached_keys({1: [], "condition/0": [], "zz/1": [],
                                                           "action/4": []}), ["action/4"])
         self.assertEqual(trace_path_summary.reached_keys(["action/1"]), [])
@@ -183,6 +215,52 @@ class MatchTests(FilterCase):
         self.add_traced("then", TOOK_THEN)
         await self.poll()
         self.assertEqual(self.held(), ["then"])
+
+    async def test_an_option_tested_and_not_taken_is_not_captured(self):
+        # HAMCP750-R1-01: Core writes the result of option 0's test at
+        # action/1/choose/0 whether or not option 0 is taken.
+        await self.filtered(["action/1/choose/0"])
+        self.add_traced("untaken", ("trigger/0", "action/1", "action/1/choose/0",
+                                    "action/1/choose/0/conditions/0"))
+        self.add_traced("other", CHOSE_OPTION_1)
+        self.add_traced("taken", CHOSE_OPTION_0)
+        await self.poll()
+        self.assertEqual(self.held(), ["taken"])
+        self.assertEqual((await self.row())["filtered_out_count"], 2)
+
+    async def test_a_taken_branch_with_an_empty_sequence_matches_nothing(self):
+        await self.filtered(["action/1/choose/0"])
+        self.add_traced("empty", CHOSE_EMPTY_OPTION_0)
+        await self.poll()
+        self.assertEqual(self.held(), [])
+        self.assertEqual((await self.row())["filtered_out_count"], 1)
+
+    async def test_a_repeat_whose_body_never_ran_is_not_captured(self):
+        await self.filtered(["action/3/repeat"])
+        self.add_traced("never", WHILE_NEVER_ENTERED)
+        self.add_traced("entered", WHILE_ENTERED)
+        self.add_traced("until", UNTIL_RAN)
+        self.add_traced("count", COUNT_RAN)
+        await self.poll()
+        self.assertEqual(sorted(self.held()), ["count", "entered", "until"])
+        self.assertEqual((await self.row())["filtered_out_count"], 1)
+
+    async def test_a_choose_nested_in_a_repeat_body(self):
+        await self.filtered(["action/3/repeat/sequence/0/choose/0"])
+        self.add_traced("tested", NESTED_TESTED)
+        self.add_traced("taken", NESTED_TESTED[:4] + (
+            "action/3/repeat/sequence/0/choose/0/conditions/0",
+            "action/3/repeat/sequence/0/choose/0/sequence/0"))
+        await self.poll()
+        self.assertEqual(self.held(), ["taken"])
+
+    async def test_the_step_itself_still_matches_with_its_if_result_present(self):
+        await self.filtered(["action/2"])
+        self.add_traced("then", TOOK_THEN)
+        self.add_traced("else", TOOK_ELSE)
+        self.add_traced("skipped", ("trigger/0", "action/1"))
+        await self.poll()
+        self.assertEqual(sorted(self.held()), ["else", "then"])
 
     async def test_default_and_else_branches(self):
         await self.filtered(["action/1/default", "action/2/else"])
