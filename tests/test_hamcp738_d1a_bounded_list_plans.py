@@ -13,7 +13,9 @@ rebuild. Synthetic fixtures only; no test sleeps on the list clock.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
 import os
 from pathlib import Path
@@ -416,6 +418,39 @@ class RebuildJobTests(_Store):
 
         await self._discarded_by(change)
 
+    def test_sensitive_values_is_a_tuple_bound_only_in_init(self) -> None:
+        # The rebuild's values check is identity alone; that is complete
+        # only while the attribute is an immutable tuple of str that the
+        # service binds in ``__init__`` and never reassigns.
+        self.assertIsInstance(self.service.sensitive_values, tuple)
+        self.assertTrue(
+            all(isinstance(value, str) for value in self.service.sensitive_values)
+        )
+        tree = ast.parse(inspect.getsource(service_module))
+        binders = []
+        for cls in ast.walk(tree):
+            if not (
+                isinstance(cls, ast.ClassDef)
+                and cls.name == "ChangeGovernanceService"
+            ):
+                continue
+            for function in ast.walk(cls):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(function):
+                    targets = []
+                    if isinstance(node, ast.Assign):
+                        targets = node.targets
+                    elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                        targets = [node.target]
+                    for target in targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and target.attr == "sensitive_values"
+                        ):
+                            binders.append(function.name)
+        self.assertEqual(binders, ["__init__"])
+
     async def test_rebuild_rejects_in_place_change_after_record_scan(self) -> None:
         """M3: an equal-length rewrite with mtime restored is still seen."""
 
@@ -718,6 +753,60 @@ class InRowYieldTests(_Store):
                 page = stop.value
                 break
         self.assert_dropped(_plan_id(1), events, page)
+
+    async def test_a_record_gone_before_its_fence_drops_the_row(self) -> None:
+        # Removed after the load but before the fence is taken: a missing
+        # fence is never trusted, so the loaded copy is not summarised.
+        def remove(plan_id: str) -> None:
+            if plan_id == _plan_id(1):
+                os.remove(self.root / f"{plan_id}.json")
+
+        events = self.watch(remove)
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped(_plan_id(1), events, page)
+
+    async def test_a_save_of_another_plan_at_the_yield_drops_the_row(self) -> None:
+        # Only the store generation moves: the row's own stamp and the
+        # quarantine generation are unchanged.
+        repository = self.service.repository
+        before = {}
+
+        def save_other() -> None:
+            before.update(
+                generation=repository.generation,
+                quarantine=repository.quarantine_generation,
+                stamp=os.stat(self.root / f"{_plan_id(1)}.json").st_mtime_ns,
+            )
+            repository.save(repository.get(_plan_id(20)))
+
+        first, events = self.at_first_row(save_other)
+        page = await self.service.async_list_plans("", 5)
+        self.assertGreater(repository.generation, before["generation"])
+        self.assertEqual(repository.quarantine_generation, before["quarantine"])
+        self.assertEqual(
+            os.stat(self.root / f"{first}.json").st_mtime_ns, before["stamp"]
+        )
+        self.assert_dropped(first, events, page)
+
+    async def test_a_quarantine_generation_move_alone_drops_the_row(self) -> None:
+        # An empty restoration moves only the quarantine generation.
+        repository = self.service.repository
+        before = {}
+
+        def restore() -> None:
+            before.update(
+                generation=repository.generation,
+                quarantine=repository.quarantine_generation,
+            )
+            self.assertEqual(
+                repository.restore_quarantined_records()["restored"], 0
+            )
+
+        first, events = self.at_first_row(restore)
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(repository.generation, before["generation"])
+        self.assertGreater(repository.quarantine_generation, before["quarantine"])
+        self.assert_dropped(first, events, page)
 
     async def test_a_rewrite_at_the_in_row_yield_drops_the_row(self) -> None:
         def rewrite() -> None:

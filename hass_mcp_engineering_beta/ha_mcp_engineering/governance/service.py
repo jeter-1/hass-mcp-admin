@@ -1579,14 +1579,12 @@ class ChangeGovernanceService:
         """
 
         repository = self.repository
+        # A tuple of str bound in ``__init__``: it cannot change in place,
+        # so identity is the whole check.
         values = self.sensitive_values
-        values_copy = tuple(values)
 
         def values_current() -> bool:
-            return (
-                self.sensitive_values is values
-                and tuple(self.sensitive_values) == values_copy
-            )
+            return self.sensitive_values is values
 
         def checkpoint() -> None:
             if not values_current():
