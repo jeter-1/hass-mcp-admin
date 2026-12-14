@@ -29,8 +29,9 @@ Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). Items landed in
 `release/2.17.1` through #726, #727 and #728. The release pull request #729
 merged to `main` as 01da738d and bound the final head's integration review,
 Evidence tier and release CI. Published as GitHub pre-release
-`v2.4.2-beta.22` (tag object dd190bc4) on 2026-12-13. Accepted as
-installed (D37); its installed-acceptance notes are carried into 2.18.
+`v2.4.2-beta.22` (tag object dd190bc4) on 2026-12-13 (22:00 CST,
+2026-12-14 04:00 UTC). Accepted as installed (D37); its
+installed-acceptance notes are carried into 2.18.
 
 - Version materialized on `release/2.17.1`, created from `main` at
   284d0ea1, so item pull requests carry no version change. The release
