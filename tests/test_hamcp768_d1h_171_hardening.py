@@ -670,6 +670,29 @@ class HealthContextTests(_Health):
             secret_paths.reset()
             self.assertEqual(self.service._acknowledgement_health(), first)
             self.assertEqual(len(reads), 2)
+            # The read-only (Ingress) branch never rebuilds the index, so a
+            # context change leaves every other key input unchanged there:
+            # only the digest tells the memo the screen moved. (Above, the
+            # rebuild after the change also moves the store generation.)
+            health = self.service.stuck_governance_records
+            self.assertEqual(health(), first)
+            self.assertEqual(len(reads), 2)
+            generations = (
+                self.service.repository.generation,
+                self.service.task_repository.generation,
+            )
+            self.service.sensitive_values = (
+                *self.service.sensitive_values, "synthetic-rotated-value"
+            )
+            self.assertEqual(health(), first)
+            self.assertEqual(
+                (
+                    self.service.repository.generation,
+                    self.service.task_repository.generation,
+                ),
+                generations,
+            )
+            self.assertEqual(len(reads), 3)
 
     async def test_sync_health_build_refuses_a_superseded_history(self):
         """The sync build's own capture: a move during resolution refuses."""
