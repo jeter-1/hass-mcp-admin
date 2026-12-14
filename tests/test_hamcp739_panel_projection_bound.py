@@ -30,7 +30,6 @@ import re
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -690,58 +689,45 @@ def _write_large_history(root: Path, count: int) -> None:
 
 
 class PanelLoopLagTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
-    """T8 (secondary, timing): the inbox does not stall the event loop."""
+    """T8 (secondary): the inbox does not stall the event loop.
+
+    The inbox route runs synchronously on the event loop, so the loop block it
+    causes grows with the stored records it reads. Over a store of large
+    pre-images the served inbox must read only its candidates, never a number
+    that grows with the store. HAMCP-759 replaced the earlier wall-clock gap
+    check with these record counts, which do not depend on runner speed; the
+    loop-block timing belongs to the Evidence-only probe (HAMCP-738 D0).
+    """
 
     write_history = staticmethod(_write_large_history)
     history = 400
 
-    async def inbox_max_gap(self, service) -> float:
-        gaps: list[float] = []
-        stop = asyncio.Event()
-
-        async def ticker():
-            last = time.perf_counter()
-            while not stop.is_set():
-                await asyncio.sleep(0.01)
-                now = time.perf_counter()
-                gaps.append(now - last)
-                last = now
-
-        task = asyncio.create_task(ticker())
-        await asyncio.sleep(0.05)
+    async def check_inbox_reads(self, service_class=ChangeGovernanceService):
+        service = self.fresh(service_class)
+        self.make_stale(service)
+        before = self.counters(service)
         async with self.client(service) as client:
             response = await client.get("/")
-        await asyncio.sleep(0.05)
-        stop.set()
-        await task
+        after = self.counters(service)
         self.assertEqual(response.status_code, 200)
         for plan_id in self.plan_ids:
             self.assertIn(plan_id, response.text)
-        return max(gaps)
-
-    async def check_loop_lag(self, service_class=ChangeGovernanceService):
-        service = self.fresh(service_class)
-        self.make_stale(service)
-        gap = await self.inbox_max_gap(service)
-        started = time.perf_counter()
-        service._rebuild_projection_failure_index()
-        rebuild_seconds = time.perf_counter() - started
-        if rebuild_seconds < 0.2:
-            self.skipTest(
-                f"a whole-store projection rebuild took {rebuild_seconds:.3f}s here, "
-                "too fast to tell a candidate read from a store read"
-            )
-        self.assertLess(gap, 1.0)
-        self.assertLess(gap, rebuild_seconds / 2)
+        delta = {key: after[key] - before[key] for key in before}
+        # Only the externally pending candidates are read, whatever the
+        # history size; no rebuild or whole-history scan runs in the request.
+        self.assertEqual(delta["records_deserialized"], len(self.plan_ids))
+        self.assertLess(delta["records_deserialized"], self.history)
+        self.assertEqual(delta["projection_rebuilds"], 0)
+        self.assertEqual(delta["full_history_scan_count"], 0)
+        self.assertEqual(delta["index_rebuild_count"], 0)
 
     async def test_inbox_does_not_stall_loop_with_stale_index(self):
-        await self.check_loop_lag()
+        await self.check_inbox_reads()
 
     async def test_mutant_inbox_rebuild_stalls_loop(self):
         mutant = _load_mutant(service_module, RESTORE_INBOX_ENSURE)
         with self.assertRaises(AssertionError):
-            await self.check_loop_lag(mutant)
-
+            await self.check_inbox_reads(mutant)
 
 if __name__ == "__main__":
     unittest.main()
