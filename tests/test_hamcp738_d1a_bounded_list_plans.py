@@ -19,6 +19,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import time
@@ -926,6 +927,160 @@ class InRowYieldTests(_Store):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertIsNone(walks[0].gi_frame)
+
+
+class DueWorkHopTests(_Store):
+    """Ruling (ii)(a): the hop between two slices runs a whole loop
+    iteration, so a task woken by a timer or by I/O that came due during a
+    slice runs before the next slice, whatever the number of ``sleep(0)``
+    steps such a wakeup takes."""
+
+    async def timer_woken_task(self, order):
+        """A task parked on a future that a timer resolves. Returns the
+        trigger, which arms the timer from inside a slice."""
+
+        loop = asyncio.get_running_loop()
+        gate = loop.create_future()
+
+        async def woken() -> None:
+            await gate
+            order.append("woken task")
+
+        self.task(woken())
+        await asyncio.sleep(0)  # parked on the gate
+
+        def trigger() -> None:
+            loop.call_later(0, gate.set_result, None)
+            time.sleep(0.002)  # due before the slice ends, not tied with the hop
+
+        return trigger
+
+    async def io_woken_task(self, order):
+        """A task parked in ``sock_recv`` on a socketpair. Returns the
+        trigger, which writes the byte from inside a slice."""
+
+        loop = asyncio.get_running_loop()
+        reader, writer = socket.socketpair()
+        self.addCleanup(reader.close)
+        self.addCleanup(writer.close)
+        reader.setblocking(False)
+
+        async def woken() -> None:
+            await loop.sock_recv(reader, 1)
+            order.append("woken task")
+
+        self.task(woken())
+        await asyncio.sleep(0)  # parked on the reader
+
+        def trigger() -> None:
+            writer.send(b"x")
+            time.sleep(0.002)
+
+        return trigger
+
+    def task(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+
+        def stop() -> None:
+            task.cancel()
+
+        self.addCleanup(stop)
+
+    def watch_list(self, order, trigger) -> None:
+        real_candidate = ChangeGovernanceService._plan_list_candidate
+        real_summary = ChangeGovernanceService._plan_list_summary
+
+        def candidate(service, plan_id, *args, **kwargs):
+            plan = real_candidate(service, plan_id, *args, **kwargs)
+            order.append(f"load {plan_id}")
+            if plan_id == _plan_id(1):
+                trigger()
+            return plan
+
+        def summary(service, plan, failures):
+            order.append(f"summary {plan.plan_id}")
+            return real_summary(service, plan, failures)
+
+        for active in (
+            patch.object(ChangeGovernanceService, "_plan_list_candidate", candidate),
+            patch.object(ChangeGovernanceService, "_plan_list_summary", summary),
+        ):
+            active.start()
+            self.addCleanup(active.stop)
+
+    async def run_list(self, make_trigger) -> list[str]:
+        order = []
+        self.watch_list(order, await make_trigger(order))
+        await self.service.async_list_plans("", 2)
+        return order
+
+    async def run_job(self, make_trigger) -> list[str]:
+        order = []
+        trigger = await make_trigger(order)
+        real = ChangeGovernanceService._projection_failure_for_plan
+        slices = []
+
+        def projection(service, plan):
+            slices.append(plan.plan_id)
+            order.append(f"slice {len(slices)}")
+            if len(slices) == 1:
+                trigger()
+            return real(service, plan)
+
+        with patch.object(
+            ChangeGovernanceService, "_projection_failure_for_plan", projection
+        ):
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+        return order
+
+    async def test_a_timer_woken_task_runs_between_two_list_slices(self) -> None:
+        order = await self.run_list(self.timer_woken_task)
+        first = _plan_id(1)
+        self.assertEqual(
+            order[:3], [f"load {first}", "woken task", f"summary {first}"]
+        )
+
+    async def test_an_io_woken_task_runs_between_two_list_slices(self) -> None:
+        order = await self.run_list(self.io_woken_task)
+        first = _plan_id(1)
+        self.assertEqual(
+            order[:3], [f"load {first}", "woken task", f"summary {first}"]
+        )
+
+    async def test_a_timer_woken_task_runs_between_two_job_slices(self) -> None:
+        order = await self.run_job(self.timer_woken_task)
+        self.assertEqual(order[:3], ["slice 1", "woken task", "slice 2"])
+
+    async def test_an_io_woken_task_runs_between_two_job_slices(self) -> None:
+        order = await self.run_job(self.io_woken_task)
+        self.assertEqual(order[:3], ["slice 1", "woken task", "slice 2"])
+
+    async def test_cancelling_the_hop_cancels_its_timer(self) -> None:
+        loop = asyncio.get_running_loop()
+        handles = []
+        real = loop.call_later
+
+        def call_later(*args, **kwargs):
+            handles.append(real(*args, **kwargs))
+            return handles[-1]
+
+        with patch.object(loop, "call_later", call_later):
+            task = asyncio.create_task(service_module._yield_to_due_work())
+            await asyncio.sleep(0)  # the hop is armed and awaited
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(len(handles), 1)
+        self.assertTrue(handles[0].cancelled())
+
+    async def test_the_hop_returns_after_one_loop_iteration(self) -> None:
+        # Nothing else due: the hop costs one iteration, not a wait.
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await service_module._yield_to_due_work()
+        self.assertLess(loop.time() - started, 0.5)
 
 
 class ToolBoundaryTests(_Store):

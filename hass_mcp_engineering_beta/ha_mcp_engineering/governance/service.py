@@ -1096,13 +1096,25 @@ class AutomationGateway:
 async def _yield_to_due_work() -> None:
     """HAMCP-738 D1a: end one cooperative slice.
 
-    Two yields: after one, this task is queued ahead of the I/O and timers
-    that came due during the slice, so they would wait for the next slice
-    too. The second lets them run first.
+    The slice resumes from a zero-delay timer, not from ``sleep(0)``. The
+    loop polls I/O and runs the timers that came due during the slice in the
+    same iteration as this timer, which was scheduled after them, so any
+    task they wake is queued ahead of this one. The order does not depend on
+    how many loop steps a wakeup takes.
     """
 
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    hop = loop.create_future()
+    timer = loop.call_later(0, _end_hop, hop)
+    try:
+        await hop
+    finally:
+        timer.cancel()
+
+
+def _end_hop(hop: asyncio.Future[None]) -> None:
+    if not hop.done():
+        hop.set_result(None)
 
 
 class _VanishedCandidate(Exception):
