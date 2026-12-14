@@ -30,6 +30,7 @@ read the code asks for on any host, which is the slow-host worst case.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import importlib.util
 import json
@@ -269,10 +270,37 @@ def _client(service):
     )
 
 
+async def _with_the_job_held(house: House, call) -> Any:
+    """HAMCP-738 D1a: the async page yields inside and between rows, so a
+    projection rebuild job it starts would otherwise run inside the call. The
+    job is held until the call returns: the call's block and counts are its
+    own, and the job is measured as its own step."""
+
+    service = house.service
+    release = asyncio.Event()
+    run = service._run_projection_rebuild
+
+    async def held() -> None:
+        await release.wait()
+        await run()
+
+    service._run_projection_rebuild = held
+    try:
+        return await call()
+    finally:
+        del service._run_projection_rebuild
+        release.set()
+
+
 def _list_plans(status: str = "", cursor: str = ""):
+    # HAMCP-738 D1a (option C): the page built in slices. The tool still
+    # calls the sync page until it is wired to this one (J-D1a).
     async def step(house: House, _client) -> Any:
-        return house.service.list_plans(
-            status, PAGE_LIMIT, cursor=cursor, page_budget_chars=PAGE_BUDGET
+        return await _with_the_job_held(
+            house,
+            lambda: house.service.async_list_plans(
+                status, PAGE_LIMIT, cursor=cursor, page_budget_chars=PAGE_BUDGET
+            ),
         )
 
     return step
