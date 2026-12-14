@@ -22,9 +22,10 @@ object:
   not returned, and do not fail the call.
 
 A page built in slices, which lets the event loop run inside and between rows,
-re-checks each record after the pause inside its row. If the record was moved,
-quarantined, retired or rewritten, or the store changed generation, during that
-pause, the row is dropped rather than summarised from the copy read before it.
+re-checks each record after each pause inside its row (one after the record is
+read, one after its full stored-record check). If the record was moved,
+quarantined, retired or rewritten, or the store changed generation, during a
+pause, the row is dropped rather than finished from the copy read before it.
 The page then carries `moved_candidates` (the number of rows dropped this way)
 and `partial: true`; call again for a fresh page.
 
