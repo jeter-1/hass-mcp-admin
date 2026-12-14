@@ -594,7 +594,25 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         else:
             self.fail("corrupt record was read")
         self.assertFalse((self.root / f"{self.plan_ids[30]}.json").exists())
-        self.assertTrue(repository._navigation_stale())
+
+    def test_quarantine_after_start_keeps_navigation_current(self):
+        # HAMCP-738 D1a (G7): the quarantine is the store's own edit. It
+        # removes the plan from the index and re-marks the index current, so
+        # the handoff lists the newest plans without the quarantined one and
+        # without a rebuild. (Before D1a this was a stale state.)
+        repository, service = self.fresh()
+        self.quarantine_after_start(repository)
+        self.assertFalse(repository._navigation_stale())
+        before = self.counters(repository, service)
+        plans, coverage = self.run_section(service)
+        after = self.counters(repository, service)
+        self.assertNotIn(self.plan_ids[30], [plan.plan_id for plan in plans])
+        self.assertEqual(len(plans), NEWEST)
+        self.assertNotIn(
+            "governance_navigation_not_current", coverage.coverage_limitations
+        )
+        for key in ("full_history_scan_count", "index_rebuild_count"):
+            self.assertEqual(after[key], before[key], key)
 
     def damage_index(self, repository):
         repository._ordered_keys.pop()
@@ -602,7 +620,6 @@ class BoundedGovernanceReadTests(unittest.TestCase):
 
     def stale_states(self):
         return {
-            "quarantine": self.quarantine_after_start,
             "external_directory_change": self.stale_navigation,
             "index_damage": self.damage_index,
         }

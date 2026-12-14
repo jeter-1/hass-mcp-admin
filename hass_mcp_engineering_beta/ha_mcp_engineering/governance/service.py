@@ -506,6 +506,12 @@ MAX_PLAN_PROJECTION_FAILURES = 20
 # most about this long building rows before it returns a cursor. The row that
 # crosses the line is already built, so a page can overshoot by one row.
 PLAN_LIST_TIME_BUDGET_SECONDS = 2.0
+# HAMCP-738 D1a: on the event loop, list_plans never rebuilds a stale
+# projection index in-call; one service-owned background job does, in passes
+# that a write during the pass discards. A job runs at most this many passes;
+# after a job ends without publishing, no new job starts for this long.
+PROJECTION_REBUILD_MAX_PASSES = 3
+PROJECTION_REBUILD_BACKOFF_SECONDS = 30.0
 PLAN_OBSERVABILITY_CURSOR_VERSION = 3
 PLAN_OBSERVABILITY_ORDERING_VERSION = 2
 PLAN_OBSERVABILITY_DEFAULT_PAGE_SIZE = 20
@@ -1087,11 +1093,17 @@ class AutomationGateway:
         return await self.client.request("POST", rest_path("/config/core/check_config"))
 
 
+class _VanishedCandidate(Exception):
+    """HAMCP-738 D1a: a stale index listed a record that has since gone."""
+
+
 class ChangeGovernanceService:
     # HAMCP-626: the clock and budget list_plans measures a page against; a
     # test replaces the clock instead of waiting.
     _plan_list_clock = staticmethod(time.monotonic)
     _plan_list_time_budget = PLAN_LIST_TIME_BUDGET_SECONDS
+    # HAMCP-738 D1a: the clock the projection rebuild backoff is measured on.
+    _projection_rebuild_clock = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -1258,6 +1270,10 @@ class ChangeGovernanceService:
         ] = {}
         self._projection_index_rebuild_count = 0
         self._projection_index_update_count = 0
+        # HAMCP-738 D1a: the background projection rebuild (single-flight).
+        self._projection_rebuild_job: asyncio.Task[None] | None = None
+        self._projection_rebuild_passes = 0
+        self._projection_rebuild_retry_at: float | None = None
         self._hot_path_metrics: dict[str, dict[str, Any]] = {}
         self._health_cache_key: tuple[int, int] | None = None
         self._health_cache: dict[str, Any] | None = None
@@ -1384,24 +1400,45 @@ class ChangeGovernanceService:
                 raise
             return exc.code
 
+    def _index_projection(
+        self,
+        plan: ChangePlan,
+        failures: dict[str, ErrorCode],
+        historical: dict[str, HistoricalPolicyProjectionMatch],
+    ) -> None:
+        error = self._projection_failure_for_plan(plan)
+        if error is not None:
+            failures[plan.plan_id] = error
+            return
+        match = (
+            historical_policy_projection_match(plan)
+            or terminal_nonexecution_projection_match(
+                plan, sensitive_values=self.sensitive_values
+            )
+        )
+        if match is not None:
+            historical[plan.plan_id] = match
+
     def _rebuild_projection_failure_index(
         self, *, invalidate_health: bool = True
     ) -> None:
         failures: dict[str, ErrorCode] = {}
         historical: dict[str, HistoricalPolicyProjectionMatch] = {}
         for plan in self.repository.list():
-            error = self._projection_failure_for_plan(plan)
-            if error is not None:
-                failures[plan.plan_id] = error
-                continue
-            match = (
-                historical_policy_projection_match(plan)
-                or terminal_nonexecution_projection_match(
-                    plan, sensitive_values=self.sensitive_values
-                )
-            )
-            if match is not None:
-                historical[plan.plan_id] = match
+            self._index_projection(plan, failures, historical)
+        self._publish_projection_index(
+            failures, historical, invalidate_health=invalidate_health
+        )
+
+    def _publish_projection_index(
+        self,
+        failures: dict[str, ErrorCode],
+        historical: dict[str, HistoricalPolicyProjectionMatch],
+        *,
+        invalidate_health: bool = True,
+    ) -> None:
+        # HAMCP-738 D1a (G5): both dicts are replaced whole, never filled in
+        # place, so a reader sees the old index or the new one.
         self._projection_failure_index = failures
         self._historical_policy_projection_index = historical
         self._projection_index_rebuild_count += 1
@@ -1431,6 +1468,139 @@ class ChangeGovernanceService:
                 frozenset(self._projection_failure_index) if current else None
             ),
         }
+
+    def _projection_index_current(self) -> bool:
+        """HAMCP-738 D1a: navigation and projection both current, read
+        without rebuilding either."""
+
+        return (
+            self.repository.navigation_current()
+            and self._observed_plan_index_rebuild_count
+            == self.repository.index_rebuild_count
+        )
+
+    def projection_rebuild_job(self) -> asyncio.Task[None] | None:
+        """HAMCP-738 D1a: the running background projection rebuild, if any."""
+
+        job = self._projection_rebuild_job
+        return job if job is not None and not job.done() else None
+
+    def _start_projection_rebuild(self) -> None:
+        """Start the background rebuild unless one runs or a backoff holds."""
+
+        if self.projection_rebuild_job() is not None:
+            return
+        retry_at = self._projection_rebuild_retry_at
+        if retry_at is not None and self._projection_rebuild_clock() < retry_at:
+            return
+        self._projection_rebuild_job = asyncio.get_running_loop().create_task(
+            self._run_projection_rebuild(),
+            name="governance-projection-rebuild",
+        )
+
+    async def aclose_projection_rebuild(self) -> None:
+        """HAMCP-738 D1a (G13): cancel and await the background rebuild.
+
+        At process shutdown ``asyncio.run`` also cancels the job with every
+        other outstanding task; the old index stays published either way.
+        """
+
+        job, self._projection_rebuild_job = self._projection_rebuild_job, None
+        if job is not None and not job.done():
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    async def _run_projection_rebuild(self) -> None:
+        """Rebuild the projection index cooperatively, in at most
+        ``PROJECTION_REBUILD_MAX_PASSES`` passes.
+
+        A pass that saw movement is discarded and run again. A job that ends
+        without publishing leaves the last published index in use (readers
+        keep saying ``rebuilding``), logs a content-free category, raises
+        nothing into a reader, and starts the backoff.
+        """
+
+        outcome = "superseded"
+        passes = 0
+        try:
+            while passes < PROJECTION_REBUILD_MAX_PASSES:
+                if self._projection_index_current():
+                    self._projection_rebuild_retry_at = None
+                    return
+                passes += 1
+                self._projection_rebuild_passes += 1
+                try:
+                    if await self._projection_rebuild_pass():
+                        self._projection_rebuild_retry_at = None
+                        return
+                except ChangePlanStorageError:
+                    # Superseded, or a record that moved, went or was
+                    # quarantined mid-scan: the next pass reads afresh.
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            outcome = "failed"
+        self._projection_rebuild_retry_at = (
+            self._projection_rebuild_clock()
+            + PROJECTION_REBUILD_BACKOFF_SECONDS
+        )
+        log_event(
+            self.logger,
+            logging.WARNING,
+            "governance_projection_rebuild_incomplete",
+            "The background projection index rebuild ended without "
+            "publishing; the last published index stays in use.",
+            context={"outcome": outcome, "passes": passes},
+        )
+
+    async def _projection_rebuild_pass(self) -> bool:
+        """One cooperative pass; True when it published.
+
+        The record scan is ``collect_health``'s: it yields between records,
+        quarantines a corrupt record as ``list()`` does, and publishes a
+        changed navigation index. Each plan's projection check runs in its
+        own slice. The final section, from the fence check to the publish,
+        has no ``await``: it refuses to publish if ``sensitive_values``, the
+        store's generation, index rebuild count or directory token moved, or
+        any record read was added, removed or rewritten (M3).
+        """
+
+        repository = self.repository
+        values = self.sensitive_values
+        values_copy = tuple(values)
+
+        def values_current() -> bool:
+            return (
+                self.sensitive_values is values
+                and tuple(self.sensitive_values) == values_copy
+            )
+
+        def checkpoint() -> None:
+            if not values_current():
+                raise PlanHealthSnapshotSuperseded(
+                    "projection_rebuild_superseded"
+                )
+
+        evidence: dict[str, PlanRecordEvidence] = {}
+        plans = await repository.collect_health(
+            checkpoint=checkpoint,
+            watch=lambda _path: None,
+            evidence=evidence,
+        )
+        fence = repository.projection_fence()
+        failures: dict[str, ErrorCode] = {}
+        historical: dict[str, HistoricalPolicyProjectionMatch] = {}
+        for plan in plans:
+            self._index_projection(plan, failures, historical)
+            await asyncio.sleep(0)
+        # Final section: no await from here to the publish.
+        if not values_current() or not repository.records_unmoved(
+            evidence, fence
+        ):
+            return False
+        self._publish_projection_index(failures, historical)
+        return True
 
     def _ensure_projection_index_current(
         self, *, invalidate_health: bool = True
@@ -10341,6 +10511,42 @@ class ChangeGovernanceService:
             )
         return plans
 
+    def _plan_list_row(
+        self,
+        plan_id: str,
+        status: str,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+        *,
+        rebuilding: bool,
+    ) -> dict[str, Any] | None:
+        """The page row for one candidate, or None when it is not listed.
+
+        A projection failure is appended to ``failures``. On a page served
+        from a stale index (``rebuilding``) a candidate whose record has gone
+        raises ``_VanishedCandidate`` instead of failing the call (G14).
+        """
+
+        try:
+            plans, candidate_failures = self._resolved_plan_ids((plan_id,))
+        except GovernanceError as exc:
+            if rebuilding and exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
+                raise _VanishedCandidate() from None
+            raise
+        failures.extend(candidate_failures)
+        if not plans:
+            return None
+        plan = plans[0]
+        try:
+            effective_status = self._effective_plan_status(plan)
+            if status and effective_status != status:
+                return None
+            return self._summary(plan)
+        except GovernanceError as exc:
+            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                raise
+            failures.append((plan, exc.code))
+            return None
+
     def list_plans(
         self,
         status: str = "",
@@ -10357,10 +10563,36 @@ class ChangeGovernanceService:
         codec = PLAN_LIST_CURSORS
         fingerprint = codec.fingerprint({"status": status or ""})
         position = paging.open_cursor(codec, cursor, fingerprint)
+        # HAMCP-738 D1a: on the event loop a stale index is never rebuilt
+        # in-call (13.8 s at house scale). The page is served from the last
+        # published navigation and projection indexes, says so, and one
+        # background job rebuilds them. Every returned row is still loaded and
+        # rescanned below, as before. Without a running loop (sync callers,
+        # startup) the in-call rebuild is unchanged.
         try:
-            plan_metrics = self.repository.navigation_metrics()
-            self._ensure_projection_index_current()
-            candidates = self.repository.navigation_plan_ids(status=status)
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop = False
+        else:
+            on_loop = True
+        rebuilding = False
+        try:
+            if on_loop:
+                rebuilding = not self._projection_index_current()
+                if rebuilding:
+                    self._start_projection_rebuild()
+                plan_metrics = self.repository.navigation_metrics(
+                    validated=True
+                )
+                candidates = self.repository.published_navigation_plan_ids(
+                    status=status
+                )
+            else:
+                plan_metrics = self.repository.navigation_metrics()
+                self._ensure_projection_index_current()
+                candidates = self.repository.navigation_plan_ids(
+                    status=status
+                )
         except ChangePlanStorageError as exc:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
@@ -10379,38 +10611,36 @@ class ChangeGovernanceService:
         # budget is not counted: fill_page may omit it by name instead of
         # stopping, so counting it could cut a page the earlier walk filled.
         budget_chars = 0
-        # HAMCP-626 (D25): the same stop on wall-clock time. It is checked only
-        # after a row is kept, so every page builds at least one row, and it
-        # leaves scan_end at the next unexamined candidate for the cursor.
+        # HAMCP-626 (D25): the same stop on wall-clock time. HAMCP-738 D1a
+        # (G2, G3): it is checked after every examined candidate, kept or
+        # skipped, so a filter that skips many candidates also stops on time;
+        # the first candidate is always examined, so scan_end advances and
+        # the cursor moves on even when the page has no rows.
         deadline = self._plan_list_clock() + self._plan_list_time_budget
         time_stopped = False
+        vanished = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
-            plans, candidate_failures = self._resolved_plan_ids((plan_id,))
-            failures.extend(candidate_failures)
-            if not plans:
-                continue
-            plan = plans[0]
             try:
-                effective_status = self._effective_plan_status(plan)
-                if status and effective_status != status:
-                    continue
-                row = self._summary(plan)
+                row = self._plan_list_row(
+                    plan_id, status, failures, rebuilding=rebuilding
+                )
+            except _VanishedCandidate:
+                vanished += 1
+                row = None
+            if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
-            except GovernanceError as exc:
-                if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
-                    raise
-                failures.append((plan, exc.code))
-                continue
-            if page_budget_chars is not None:
-                size = len(json.dumps(row, separators=(",", ":"), default=str))
-                if size <= page_budget_chars // 2:
-                    budget_chars += size + 1
-                    if budget_chars >= page_budget_chars:
-                        break
+                if page_budget_chars is not None:
+                    size = len(
+                        json.dumps(row, separators=(",", ":"), default=str)
+                    )
+                    if size <= page_budget_chars // 2:
+                        budget_chars += size + 1
+                        if budget_chars >= page_budget_chars:
+                            break
             if (
                 len(selected) < bounded_limit
                 and self._plan_list_clock() >= deadline
@@ -10449,7 +10679,14 @@ class ChangeGovernanceService:
             started=started,
             records_enumerated=enumerated,
             plans_before=plan_metrics,
+            validated=on_loop,
         )
+        projection_index: dict[str, Any] = {
+            "status": "rebuilding" if rebuilding else "current",
+            "published_at_rebuild": self._projection_index_rebuild_count,
+        }
+        if rebuilding:
+            projection_index["vanished_candidates"] = vanished
         page = paging.fill_page(
             selected,
             codec=codec,
@@ -10466,7 +10703,9 @@ class ChangeGovernanceService:
                 "projection_failures_listed_on_this_page": list_failures,
                 "projection_failure_count": len(indexed_failures),
                 "projection_failures_truncated": failures_truncated,
-                "partial": bool(indexed_failures),
+                # HAMCP-738 D1a: partial also covers a stale failure set.
+                "partial": bool(indexed_failures) or rebuilding,
+                "projection_index": projection_index,
             },
             positions=positions,
             scan_end=index,

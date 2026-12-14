@@ -172,6 +172,7 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
                         lambda: house.recovery_pass("periodic"),
                     )
             finally:
+                await house.service.aclose_projection_rebuild()
                 await client.aclose()
                 house.close()
 

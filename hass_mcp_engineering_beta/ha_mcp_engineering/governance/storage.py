@@ -340,11 +340,18 @@ class PlanRecordEvidence:
     disagreed with the number of bytes read.  ``sha256`` digests exactly those
     bytes.  Evidence is process-memory input to the health verdict cache only;
     it is never persisted and never authorizes anything by itself.
+
+    ``ctime_ns`` (HAMCP-738 D1a, M3) is the same descriptor's ``st_ctime_ns``,
+    set exactly when ``stat`` is. It is not part of the health verdict or
+    memo key; the projection rebuild's final fence compares it so that an
+    in-place rewrite which keeps the size and restores the mtime is still
+    seen as movement.
     """
 
     path: str
     stat: tuple[int, int, int] | None
     sha256: str
+    ctime_ns: int | None = None
 
 
 def _read_record_text(path: Path) -> tuple[str, PlanRecordEvidence]:
@@ -355,13 +362,14 @@ def _read_record_text(path: Path) -> tuple[str, PlanRecordEvidence]:
         except OSError:
             status = None
         raw = handle.read()
-    stat = None
+    stat = ctime_ns = None
     if status is not None and status.st_size == len(raw):
         stat = (status.st_ino, status.st_size, status.st_mtime_ns)
+        ctime_ns = status.st_ctime_ns
     # ``read_text`` uses universal newlines; reproduce that parse exactly.
     text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     return text, PlanRecordEvidence(
-        str(path), stat, hashlib.sha256(raw).hexdigest()
+        str(path), stat, hashlib.sha256(raw).hexdigest(), ctime_ns
     )
 
 
@@ -690,6 +698,33 @@ class ChangePlanRepository:
     def _mark_navigation_current(self) -> None:
         self._observed_directory_token = self._directory_token()
 
+    def _directory_token_current(self) -> bool:
+        """HAMCP-738 D1a (G7, G11): whether no directory change is unseen.
+
+        A store's own edit moves the directory token. It may refresh the
+        token afterwards only when the token was current before the edit;
+        otherwise the refresh would also certify an external change (a record
+        dropped in by another writer) that the index has never read.
+        """
+
+        try:
+            return self._observed_directory_token == self._directory_token()
+        except ChangePlanStorageError:
+            return False
+
+    def _refresh_after_own_edit(self, current: bool) -> None:
+        """Re-mark the index current after an own edit, if it was before.
+
+        A token that cannot be read leaves the index stale, never current.
+        """
+
+        if not current:
+            return
+        try:
+            self._mark_navigation_current()
+        except ChangePlanStorageError:
+            self._observed_directory_token = None
+
     def _empty_index_has_persisted_records(self) -> bool:
         if self._entries:
             return False
@@ -796,6 +831,70 @@ class ChangePlanRepository:
             self.index_invalidation_count += 1
             self.rebuild_navigation_index()
 
+    def projection_fence(self) -> tuple[Any, ...]:
+        """HAMCP-738 D1a: what a background projection pass must still see
+        when it publishes: the generation, the index rebuild count and the
+        directory token."""
+
+        with self._lock:
+            return (
+                self.generation,
+                self.index_rebuild_count,
+                self._directory_token(),
+            )
+
+    def records_unmoved(
+        self,
+        evidence: dict[str, PlanRecordEvidence],
+        fence: tuple[Any, ...],
+    ) -> bool:
+        """HAMCP-738 D1a (M3): whether nothing moved since ``evidence`` was read.
+
+        True only when ``projection_fence()`` still equals ``fence``, the
+        ``*.json`` records in both roots are exactly the paths read, and every
+        one still has the read's ``(st_ino, st_size, st_mtime_ns)`` and
+        ``st_ctime_ns``. A record without a full stamp counts as moved. This
+        is an optimistic fence against supported writers plus per-file
+        stamps, not an atomic snapshot against an arbitrary external writer.
+        """
+
+        with self._lock:
+            try:
+                if self.projection_fence() != fence:
+                    return False
+                paths: set[str] = set()
+                for root in (self.root, self.operational_root):
+                    with os.scandir(root) as entries:
+                        paths.update(
+                            str(Path(entry.path))
+                            for entry in entries
+                            if entry.name.endswith(".json")
+                        )
+                if len(paths) != len(evidence) or paths != {
+                    observed.path for observed in evidence.values()
+                }:
+                    return False
+                for observed in evidence.values():
+                    if observed.stat is None or observed.ctime_ns is None:
+                        return False
+                    state = os.stat(observed.path)
+                    if (
+                        (state.st_ino, state.st_size, state.st_mtime_ns)
+                        != observed.stat
+                        or state.st_ctime_ns != observed.ctime_ns
+                    ):
+                        return False
+            except (OSError, ChangePlanStorageError):
+                return False
+            return True
+
+    def navigation_current(self) -> bool:
+        """HAMCP-738 D1a: whether the navigation index is current, without
+        rebuilding it (directory stats and in-memory checks only)."""
+
+        with self._lock:
+            return not self._navigation_stale()
+
     def current_navigation_plan_ids(
         self, *, limit: int
     ) -> tuple[str, ...] | None:
@@ -850,6 +949,26 @@ class ChangePlanRepository:
 
         with self._lock:
             self._ensure_navigation_index()
+            return self._indexed_plan_ids(status, offset, limit)
+
+    def published_navigation_plan_ids(
+        self, *, status: str = ""
+    ) -> tuple[str, ...]:
+        """HAMCP-738 D1a: the last published candidates, never rebuilt.
+
+        The same order and status merge as ``navigation_plan_ids``, read from
+        the index as it stands. A caller on the event loop uses this while a
+        stale index is rebuilt in the background, and must say so: the ids
+        can include a record that has since gone and omit one that is new.
+        """
+
+        with self._lock:
+            return self._indexed_plan_ids(status, 0, None)
+
+    def _indexed_plan_ids(
+        self, status: str, offset: int, limit: int | None
+    ) -> tuple[str, ...]:
+        with self._lock:
             start = max(0, int(offset))
             stop = None if limit is None else start + max(0, int(limit))
             if not status:
@@ -1091,12 +1210,17 @@ class ChangePlanRepository:
                 )
             if not existing:
                 return self._load(paths[0])
+            # HAMCP-738 D1a (G11): refreshing the entry may re-mark the index
+            # current only if it was current before; otherwise an external
+            # drop the index has not read would be hidden until a rebuild.
+            current = self._directory_token_current()
             plan = self._load(existing[0])
             if plan is not None:
                 entry = self._navigation_entry(plan)
                 if self._entries.get(plan.plan_id) != entry:
                     self._put_entry(plan)
-                    self._mark_navigation_current()
+                    if current:
+                        self._mark_navigation_current()
             return plan
 
     def read_for_inspection(self, plan_id: str) -> ChangePlan | None:
@@ -1274,6 +1398,15 @@ class ChangePlanRepository:
         return sorted(plans, key=lambda plan: plan.created_at, reverse=True)
 
     def _quarantine(self, path: Path) -> None:
+        with self._lock:
+            # HAMCP-738 D1a (G7): the move is this store's own edit.
+            current = self._directory_token_current()
+            try:
+                self._quarantine_record(path)
+            finally:
+                self._refresh_after_own_edit(current)
+
+    def _quarantine_record(self, path: Path) -> None:
         self.corruption_count += 1
         self.quarantine_generation += 1
         self._remove_entry(path.stem)
@@ -1540,11 +1673,15 @@ class ChangePlanRepository:
                     path = self._path(
                         entry.plan_id, operational=entry.operational
                     )
-                    path.unlink(missing_ok=True)
                     with self._lock:
+                        # HAMCP-738 D1a (G7): refresh the token after this
+                        # store's own removal only if it was current before.
+                        current = self._directory_token_current()
+                        path.unlink(missing_ok=True)
                         self._remove_entry(entry.plan_id)
                         self.generation += 1
                         self.index_update_count += 1
+                        self._refresh_after_own_edit(current)
                     removed += 1
                 except OSError:
                     self.write_failures += 1
@@ -1657,6 +1794,8 @@ class ChangePlanRepository:
                 ):
                     counts["deferred"] += 1
                     continue
+                # HAMCP-738 D1a (G7): as in ``cleanup``.
+                current = self._directory_token_current()
                 try:
                     path.unlink()
                 except FileNotFoundError:
@@ -1664,6 +1803,7 @@ class ChangePlanRepository:
                 except OSError:
                     self._quarantine_effect_record(path, counts)
                     continue
+                self._refresh_after_own_edit(current)
                 self._remove_entry(path.stem)
                 self.health_record_memo.forget(str(path))
                 self.generation += 1

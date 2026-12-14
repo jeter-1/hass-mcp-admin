@@ -1,5 +1,35 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.18.0 `list_change_plans` projection index (HAMCP-738)
+
+`list_change_plans` never rebuilds a stale plan index while it answers a tool
+call: at about 450 plans that rebuild held the event loop for about 14 s. The
+page is served at once from the last published index, and one background job
+rebuilds it. Every returned row is still read from its stored record and
+checked, as before; only the result-set failure fields and the candidate list
+can be out of date. Every response carries an additive `projection_index`
+object:
+
+- `status`: `"current"` when the page came from a current index, or
+  `"rebuilding"` when it came from the last published one while the job runs.
+  A job that cannot finish (the store kept changing, or a record could not be
+  checked) leaves the last published index in use and the status
+  `"rebuilding"`; the next call after 30 s starts a new job.
+- `published_at_rebuild`: how many times this process has published the
+  projection index. It changes when a rebuild publishes.
+- `vanished_candidates` (on a `"rebuilding"` page only): candidates on this
+  page whose record had gone since the index was published. They are skipped,
+  not returned, and do not fail the call.
+
+`partial: true` also covers a stale failure set: it is true when any plan fails
+its projection check, as before, and also whenever `projection_index.status` is
+`"rebuilding"`, because `projection_failures`, `projection_failure_count` and
+`projection_failures_truncated` then come from the last published index plus
+the failures found on this page. While rebuilding, a plan created since the
+last publish may be missing from the list and `total`; call again once the
+status is `"current"`. A caller without a running event loop still rebuilds in
+the call and always sees `"current"`.
+
 ## 2.16.0 `list_change_plans` lists projection failures once (HAMCP-633)
 
 The failures belong to the result set, not to a page. The first page (no

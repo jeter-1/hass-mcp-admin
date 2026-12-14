@@ -1,0 +1,660 @@
+"""HAMCP-738 D1a: ``list_change_plans`` never rebuilds a stale index in-call
+on the event loop.
+
+On the house-scale fixture a cold ``list_change_plans`` held the loop for
+13.8 s: the projection index rebuild read and rescanned every plan in-call
+(about 29 ms per plan). On a running loop the call now serves the page at
+once from the last published index, says so (``partial: true`` and
+``projection_index.status == "rebuilding"``), and starts or joins one
+service-owned cooperative rebuild job. Every returned row is still loaded and
+rescanned per row, as before. A caller with no running loop keeps the in-call
+rebuild. Synthetic fixtures only; no test sleeps on the list clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+BETA_DIR = ROOT / "hass_mcp_engineering_beta"
+sys.path.insert(0, str(BETA_DIR))
+
+from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
+from ha_mcp_engineering.governance import service as service_module  # noqa: E402
+from ha_mcp_engineering.governance.service import (  # noqa: E402
+    ChangeGovernanceService,
+    GovernanceError,
+)
+from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.tool_framework import run_structured  # noqa: E402
+from tests.test_beta26_plan_store_scaling import (  # noqa: E402
+    _terminal_plan_payload,
+    _write_terminal_history,
+)
+from tests.test_governance import CURRENT, Clock, FakeGateway  # noqa: E402
+from tests.test_hamcp626_list_plans_budget import _freeze_clock  # noqa: E402
+
+MISMATCH = ErrorCode.APPROVAL_AUTHORITY_MISMATCH
+
+
+def _plan_id(index: int) -> str:
+    return f"{index:032x}"
+
+
+def _bump_directory(root: Path) -> None:
+    """Move the directory token past any timestamp granularity."""
+
+    state = root.stat()
+    later = state.st_mtime_ns + 1_000_000_000
+    os.utime(root, ns=(later, later))
+
+
+def _write_record(root: Path, plan_id: str, **changes) -> None:
+    payload = _terminal_plan_payload(plan_id)
+    payload.update(changes)
+    (root / f"{plan_id}.json").write_text(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")),
+        encoding="utf-8",
+    )
+
+
+class _Store(unittest.IsolatedAsyncioTestCase):
+    PLANS = 30
+
+    async def asyncSetUp(self) -> None:
+        self.clock = _freeze_clock(self)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "plans"
+        _write_terminal_history(self.root, self.PLANS)
+        self.service = self.make_service()
+
+    def make_service(self) -> ChangeGovernanceService:
+        service = ChangeGovernanceService(
+            ChangePlanRepository(self.root),
+            FakeGateway({"synthetic_automation": CURRENT}),
+            now=Clock(),
+        )
+        self.addAsyncCleanup(service.aclose_projection_rebuild)
+        return service
+
+    def stale_projection(self) -> None:
+        """A navigation rebuild outside list_plans leaves projection stale."""
+
+        self.service.repository.rebuild_navigation_index()
+        self.assertFalse(self.service.projection_index_status()["current"])
+
+    def drop_external(self, plan_id: str, **changes) -> None:
+        _write_record(self.root, plan_id, **changes)
+        _bump_directory(self.root)
+
+    def counters(self) -> dict[str, int]:
+        repository = self.service.repository
+        return {
+            "full_scans": repository.full_history_scan_count,
+            "deserialized": repository.records_deserialized,
+            "rebuilds": repository.index_rebuild_count,
+        }
+
+    async def finish_rebuild(self) -> None:
+        job = self.service.projection_rebuild_job()
+        if job is not None:
+            await job
+
+    def page(self, status: str = "", limit: int = 5, cursor: str = "") -> dict:
+        return self.service.list_plans(status, limit, cursor=cursor)
+
+
+class OnLoopNeverRebuildsInCallTests(_Store):
+    """G1, G9: a stale index is served now and rebuilt in the background."""
+
+    async def test_a_stale_projection_is_served_without_a_scan(self) -> None:
+        self.stale_projection()
+        before = self.counters()
+        page = self.page(limit=5)
+        after = self.counters()
+        self.assertEqual(after["full_scans"], before["full_scans"])
+        self.assertEqual(after["rebuilds"], before["rebuilds"])
+        # The five rows, plus at most one more candidate examined.
+        self.assertLessEqual(after["deserialized"] - before["deserialized"], 6)
+        self.assertEqual(page["returned"], 5)
+        self.assertIs(page["partial"], True)
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        await self.finish_rebuild()
+        current = self.page(limit=5)
+        self.assertEqual(current["projection_index"]["status"], "current")
+        self.assertIs(current["partial"], False)
+        self.assertEqual(current["plans"], page["plans"])
+
+    async def test_stale_navigation_serves_the_published_candidates(self) -> None:
+        new_id = _plan_id(self.PLANS + 1)
+        self.drop_external(new_id, created_at="2026-02-01T00:00:00+00:00")
+        before = self.counters()
+        page = self.page(limit=100)
+        after = self.counters()
+        self.assertEqual(after["full_scans"], before["full_scans"])
+        self.assertEqual(after["rebuilds"], before["rebuilds"])
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        self.assertNotIn(new_id, [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["total"], self.PLANS)
+        await self.finish_rebuild()
+        current = self.page(limit=100)
+        self.assertEqual(current["projection_index"]["status"], "current")
+        self.assertEqual(current["plans"][0]["plan_id"], new_id)
+        self.assertEqual(current["total"], self.PLANS + 1)
+
+    async def test_a_current_index_says_current_and_starts_no_job(self) -> None:
+        page = self.page()
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertIs(page["partial"], False)
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_a_stale_page_keeps_the_published_failures_and_says_partial(self) -> None:
+        self.service._projection_failure_index = {"synthetic_old": MISMATCH}
+        self.stale_projection()
+        page = self.page()
+        self.assertIs(page["partial"], True)
+        self.assertEqual(page["projection_failure_count"], 1)
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        await self.finish_rebuild()
+        page = self.page()
+        self.assertEqual(page["projection_failure_count"], 0)
+        self.assertIs(page["partial"], False)
+
+    async def test_an_empty_published_index_returns_an_empty_rebuilding_page(self) -> None:
+        empty = Path(tempfile.mkdtemp(dir=self.root.parent)) / "plans"
+        empty.mkdir()
+        service = ChangeGovernanceService(
+            ChangePlanRepository(empty),
+            FakeGateway({"synthetic_automation": CURRENT}),
+            now=Clock(),
+        )
+        self.addAsyncCleanup(service.aclose_projection_rebuild)
+        _write_record(empty, _plan_id(1))
+        _bump_directory(empty)
+        page = service.list_plans("", 5)
+        self.assertEqual((page["returned"], page["total"]), (0, 0))
+        self.assertIs(page["has_more"], False)
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        await service.projection_rebuild_job()
+        self.assertEqual(service.list_plans("", 5)["returned"], 1)
+
+
+class OffLoopKeepsTheInCallRebuildTests(unittest.TestCase):
+    """No running loop: today's in-call rebuild, then ``current``."""
+
+    def test_a_sync_caller_rebuilds_in_call(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "plans"
+            _write_terminal_history(root, 6)
+            service = ChangeGovernanceService(
+                ChangePlanRepository(root),
+                FakeGateway({"synthetic_automation": CURRENT}),
+                now=Clock(),
+            )
+            service.repository.rebuild_navigation_index()
+            scans = service.repository.full_history_scan_count
+            page = service.list_plans("", 3)
+            self.assertEqual(service.repository.full_history_scan_count, scans + 1)
+            self.assertEqual(page["projection_index"]["status"], "current")
+            self.assertIs(page["partial"], False)
+            self.assertIsNone(service.projection_rebuild_job())
+
+
+class DeadlineTests(_Store):
+    """G2, G3: the deadline covers skipped candidates, and a page moves on."""
+
+    PLANS = 300
+
+    def skip_everything(self, seconds_per_candidate: float):
+        real = ChangeGovernanceService._resolved_plan_ids
+        clock = self.clock
+
+        def timed(service, plan_ids, **kwargs):
+            clock.now += seconds_per_candidate
+            return real(service, plan_ids, **kwargs)
+
+        return (
+            patch.object(ChangeGovernanceService, "_resolved_plan_ids", timed),
+            patch.object(
+                ChangeGovernanceService,
+                "_effective_plan_status",
+                lambda service, plan: "synthetic_other",
+            ),
+        )
+
+    async def test_skipped_candidates_stop_on_time_with_a_cursor(self) -> None:
+        resolved, status = self.skip_everything(0.01)
+        with resolved, status:
+            page = self.page("applied", limit=20)
+        self.assertEqual(page["returned"], 0)
+        self.assertEqual(page["page_limit_reason"], "time_limit")
+        self.assertIs(page["has_more"], True)
+        self.assertTrue(page["next_cursor"])
+
+    async def test_a_zero_budget_examines_one_candidate_and_moves_on(self) -> None:
+        self.service._plan_list_time_budget = 0
+        resolved, status = self.skip_everything(0.0)
+        examined = []
+        real = ChangeGovernanceService._resolved_plan_ids
+
+        def counting(service, plan_ids, **kwargs):
+            examined.extend(plan_ids)
+            return real(service, plan_ids, **kwargs)
+
+        with resolved, status, patch.object(
+            ChangeGovernanceService, "_resolved_plan_ids", counting
+        ):
+            first = self.page("applied", limit=20)
+            self.assertEqual(len(examined), 1)
+            second = self.page("applied", limit=20, cursor=first["next_cursor"])
+        self.assertEqual(len(examined), 2)
+        self.assertEqual(examined[0], _plan_id(1))
+        self.assertNotEqual(examined[1], examined[0])
+        self.assertEqual(second["returned"], 0)
+
+    async def test_a_zero_budget_still_returns_the_first_kept_row(self) -> None:
+        self.service._plan_list_time_budget = 0
+        page = self.page("applied", limit=20)
+        self.assertEqual(page["returned"], 1)
+        self.assertEqual(page["page_limit_reason"], "time_limit")
+
+
+class RebuildJobTests(_Store):
+    """G4, G5, G6, M3, G13: the job yields, publishes whole, and is fenced."""
+
+    def wrap_projection(self, hook):
+        real = ChangeGovernanceService._projection_failure_for_plan
+        calls = []
+
+        def wrapped(service, plan):
+            calls.append(plan.plan_id)
+            hook(len(calls), plan)
+            return real(service, plan)
+
+        return patch.object(
+            ChangeGovernanceService, "_projection_failure_for_plan", wrapped
+        ), calls
+
+    async def test_the_job_yields_after_every_plan(self) -> None:
+        ticks = 0
+        seen = []
+
+        async def sampler() -> None:
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        projection, calls = self.wrap_projection(lambda n, plan: seen.append(ticks))
+        task = asyncio.create_task(sampler())
+        try:
+            with projection:
+                self.stale_projection()
+                self.page()
+                await self.finish_rebuild()
+        finally:
+            task.cancel()
+        self.assertEqual(len(calls), self.PLANS)
+        self.assertTrue(
+            all(later > earlier for earlier, later in zip(seen, seen[1:])),
+            "the loop did not run between two plans",
+        )
+
+    async def test_readers_see_the_old_index_until_the_publish(self) -> None:
+        old = {"synthetic_old": MISMATCH}
+        self.service._projection_failure_index = old
+        failing = {_plan_id(2), _plan_id(3)}
+        middle = []
+
+        def hook(count, plan):
+            if count == self.PLANS // 2:
+                middle.append(
+                    (
+                        self.service._projection_failure_index,
+                        self.page()["projection_failure_count"],
+                        self.page()["projection_index"]["status"],
+                    )
+                )
+
+        real = ChangeGovernanceService._projection_failure_for_plan
+
+        def failing_projection(service, plan):
+            hook(len(seen) + 1, plan)
+            seen.append(plan.plan_id)
+            if plan.plan_id in failing:
+                return MISMATCH
+            return real(service, plan)
+
+        seen = []
+        with patch.object(
+            ChangeGovernanceService,
+            "_projection_failure_for_plan",
+            failing_projection,
+        ):
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+            index, count, status = middle[0]
+            self.assertIs(index, old)
+            self.assertEqual(dict(index), {"synthetic_old": MISMATCH})
+            self.assertEqual((count, status), (1, "rebuilding"))
+            self.assertEqual(set(self.service._projection_failure_index), failing)
+            page = self.page()
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertEqual(page["projection_failure_count"], 2)
+
+    async def _discarded_by(self, mutate) -> None:
+        projection, _calls = self.wrap_projection(
+            lambda count, plan: mutate() if count == 3 and not done else None
+        )
+        done = []
+        original = mutate
+
+        def once():
+            done.append(True)
+            original()
+
+        mutate = once
+        with projection:
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+        self.assertEqual(self.service._projection_rebuild_passes, 2)
+        self.assertEqual(self.page()["projection_index"]["status"], "current")
+
+    async def test_a_save_mid_pass_discards_the_pass(self) -> None:
+        def save():
+            plan = self.service.repository.get(_plan_id(5))
+            self.service.repository.save(plan)
+
+        await self._discarded_by(save)
+
+    async def test_a_generation_move_mid_pass_discards_the_pass(self) -> None:
+        def bump():
+            self.service.repository.generation += 1
+
+        await self._discarded_by(bump)
+
+    async def test_an_index_rebuild_mid_pass_discards_the_pass(self) -> None:
+        def bump():
+            self.service.repository.index_rebuild_count += 1
+
+        await self._discarded_by(bump)
+
+    async def test_a_sensitive_values_change_mid_pass_discards_the_pass(self) -> None:
+        def change():
+            self.service.sensitive_values = (
+                *self.service.sensitive_values,
+                "synthetic-sensitive-value",
+            )
+
+        await self._discarded_by(change)
+
+    async def test_rebuild_rejects_in_place_change_after_record_scan(self) -> None:
+        """M3: an equal-length rewrite with mtime restored is still seen."""
+
+        path = self.root / f"{_plan_id(1)}.json"
+
+        def rewrite():
+            before = path.stat()
+            text = path.read_text(encoding="utf-8")
+            changed = text.replace("Beta 26 scale fixture", "Beta 26 scale fixturf")
+            self.assertEqual(len(changed), len(text))
+            self.assertNotEqual(changed, text)
+            time.sleep(0.05)  # past the filesystem's ctime granularity
+            with open(path, "r+", encoding="utf-8") as handle:
+                handle.write(changed)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = path.stat()
+            self.assertEqual(
+                (after.st_ino, after.st_size, after.st_mtime_ns),
+                (before.st_ino, before.st_size, before.st_mtime_ns),
+            )
+            self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+
+        await self._discarded_by(rewrite)
+
+    async def test_two_stale_reads_share_one_job(self) -> None:
+        self.stale_projection()
+        self.page()
+        job = self.service.projection_rebuild_job()
+        self.page()
+        self.assertIs(self.service.projection_rebuild_job(), job)
+        await job
+
+    async def test_close_cancels_and_awaits_the_job(self) -> None:
+        self.stale_projection()
+        self.page()
+        job = self.service.projection_rebuild_job()
+        await self.service.aclose_projection_rebuild()
+        self.assertTrue(job.done())
+        self.assertTrue(job.cancelled())
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_a_job_failure_keeps_the_old_index_and_backs_off(self) -> None:
+        old = {"synthetic_old": MISMATCH}
+        self.service._projection_failure_index = old
+        rebuild_clock = [100.0]
+        self.service._projection_rebuild_clock = lambda: rebuild_clock[0]
+
+        def broken(service, plan):
+            raise RuntimeError("synthetic projection failure")
+
+        with patch.object(
+            ChangeGovernanceService, "_projection_failure_for_plan", broken
+        ):
+            self.stale_projection()
+            page = self.page()
+            await self.finish_rebuild()
+            self.assertIs(self.service._projection_failure_index, old)
+            page = self.page()  # raises nothing into the reader
+            self.assertEqual(page["projection_index"]["status"], "rebuilding")
+            self.assertIsNone(self.service.projection_rebuild_job())
+            rebuild_clock[0] += 29
+            self.page()
+            self.assertIsNone(self.service.projection_rebuild_job())
+        rebuild_clock[0] += 2
+        self.page()
+        self.assertIsNotNone(self.service.projection_rebuild_job())
+        await self.finish_rebuild()
+        self.assertEqual(self.page()["projection_index"]["status"], "current")
+
+    async def test_the_published_index_equals_the_in_call_rebuild(self) -> None:
+        """Positive: the job's result is byte-equal to the sync rebuild's."""
+
+        failing = {_plan_id(4)}
+        real = ChangeGovernanceService._projection_failure_for_plan
+
+        def projection(service, plan):
+            return MISMATCH if plan.plan_id in failing else real(service, plan)
+
+        with patch.object(
+            ChangeGovernanceService, "_projection_failure_for_plan", projection
+        ):
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+            on_loop = self.page(limit=100)
+            other = self.make_service()
+            other.repository.rebuild_navigation_index()
+            off_loop = await asyncio.to_thread(other.list_plans, "", 100)
+        for page in (on_loop, off_loop):
+            self.assertEqual(page["projection_index"]["status"], "current")
+            page.pop("projection_index")
+            page.pop("next_cursor", None)
+        self.assertEqual(
+            json.dumps(on_loop, sort_keys=True), json.dumps(off_loop, sort_keys=True)
+        )
+        self.assertEqual(
+            self.service._historical_policy_projection_index,
+            other._historical_policy_projection_index,
+        )
+
+
+class VanishedCandidateTests(_Store):
+    """G14: a candidate whose record has gone is skipped, not raised."""
+
+    async def test_a_vanished_candidate_on_a_stale_page_is_skipped(self) -> None:
+        gone = _plan_id(1)  # first in index order
+        (self.root / f"{gone}.json").unlink()
+        _bump_directory(self.root)
+        page = self.page(limit=5)
+        self.assertEqual(page["returned"], 5)
+        self.assertNotIn(gone, [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        self.assertEqual(page["projection_index"]["vanished_candidates"], 1)
+
+    async def test_a_corrupt_candidate_still_fails_as_before(self) -> None:
+        victim = _plan_id(1)
+        (self.root / f"{victim}.json").write_text("{", encoding="utf-8")
+        _bump_directory(self.root)
+        with self.assertRaises(GovernanceError) as caught:
+            self.page(limit=5)
+        self.assertEqual(caught.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
+
+
+class NavigationCurrencyTests(_Store):
+    """G7, G11: a store's own edits keep navigation current; an external
+    drop still makes it stale."""
+
+    def assert_current_after(self, edit) -> None:
+        repository = self.service.repository
+        repository.navigation_plan_ids()
+        edit()
+        rebuilds = repository.index_rebuild_count
+        repository.navigation_plan_ids()
+        self.assertEqual(repository.index_rebuild_count, rebuilds)
+
+    def assert_external_drop_still_stale(self, edit) -> None:
+        repository = self.service.repository
+        repository.navigation_plan_ids()
+        new_id = _plan_id(self.PLANS + 7)
+        self.drop_external(new_id)
+        edit()
+        self.assertIn(new_id, repository.navigation_plan_ids())
+
+    def cleanup(self) -> None:
+        removed = self.service.repository.cleanup(
+            now=service_module.datetime(2030, 1, 1, tzinfo=service_module.timezone.utc)
+        )
+        self.assertGreater(removed, 0)
+
+    def quarantine(self) -> None:
+        victim = self.root / f"{_plan_id(2)}.json"
+        victim.write_text("{", encoding="utf-8")
+        with self.assertRaises(Exception):
+            self.service.repository.get(_plan_id(2))
+        self.assertFalse(victim.exists())
+
+    def write_pre_fix(self) -> None:
+        # A synthetic pre-fix effect profile (HAMCP-542) on one terminal
+        # plan, rewritten in place before the index is read.
+        _write_record(
+            self.root,
+            _plan_id(4),
+            dry_run_results={
+                "effect_profile": {
+                    "effect_projection_model": "synthetic-pre-fix",
+                    "effect_data": ["synthetic"],
+                }
+            },
+        )
+
+    def retire(self) -> None:
+        counts = self.service.repository.retire_pre_fix_effect_records()
+        self.assertEqual(counts["removed"], 1)
+
+    def test_cleanup_keeps_navigation_current(self) -> None:
+        self.assert_current_after(self.cleanup)
+
+    def test_cleanup_does_not_hide_an_external_drop(self) -> None:
+        self.assert_external_drop_still_stale(self.cleanup)
+
+    def test_quarantine_keeps_navigation_current(self) -> None:
+        self.assert_current_after(self.quarantine)
+
+    def test_quarantine_does_not_hide_an_external_drop(self) -> None:
+        self.assert_external_drop_still_stale(self.quarantine)
+
+    def test_retire_keeps_navigation_current(self) -> None:
+        self.write_pre_fix()
+        self.assert_current_after(self.retire)
+
+    def test_retire_does_not_hide_an_external_drop(self) -> None:
+        self.write_pre_fix()
+        self.assert_external_drop_still_stale(self.retire)
+
+    def test_get_of_a_changed_plan_does_not_hide_an_external_drop(self) -> None:
+        """G11: today get() marked navigation current over the drop."""
+
+        repository = self.service.repository
+        repository.navigation_plan_ids()
+        changed = _plan_id(3)
+        _write_record(self.root, changed, updated_at="2026-01-05T00:00:00+00:00")
+        new_id = _plan_id(self.PLANS + 9)
+        self.drop_external(new_id)
+        self.assertIsNotNone(repository.get(changed))
+        self.assertIn(new_id, repository.navigation_plan_ids())
+
+    def test_get_of_a_changed_plan_keeps_a_current_index_current(self) -> None:
+        repository = self.service.repository
+        repository.navigation_plan_ids()
+        changed = _plan_id(3)
+        token = repository._directory_token()
+        # An in-place rewrite: the directory itself does not change.
+        _write_record(self.root, changed, updated_at="2026-01-05T00:00:00+00:00")
+        self.assertEqual(repository._directory_token(), token)
+        self.assertIsNotNone(repository.get(changed))
+        rebuilds = repository.index_rebuild_count
+        repository.navigation_plan_ids()
+        self.assertEqual(repository.index_rebuild_count, rebuilds)
+
+
+class ToolBoundaryTests(_Store):
+    """G12: the tool path returns the page on the loop, without a scan."""
+
+    async def test_run_structured_serves_a_stale_list_at_once(self) -> None:
+        self.stale_projection()
+        scans = self.service.repository.full_history_scan_count
+        text = await run_structured(
+            "list_change_plans",
+            "synthetic",
+            lambda: self.service.list_plans("", 5),
+        )
+        self.assertEqual(self.service.repository.full_history_scan_count, scans)
+        data = json.loads(text)["data"]
+        self.assertEqual(data["projection_index"]["status"], "rebuilding")
+        self.assertEqual(data["returned"], 5)
+
+    async def test_run_structured_awaits_an_awaitable_action(self) -> None:
+        async def action():
+            return {"synthetic": True}
+
+        text = await run_structured("synthetic", "synthetic", action)
+        self.assertEqual(json.loads(text)["data"], {"synthetic": True})
+
+
+class ContractTextTests(unittest.TestCase):
+    """The written contract says what ``projection_index`` and ``partial`` mean."""
+
+    def test_the_contract_explains_projection_index_and_partial(self) -> None:
+        text = (BETA_DIR / "OBSERVABILITY.md").read_text(encoding="utf-8")
+        start = text.index("`list_change_plans` projection index (HAMCP-738)")
+        section = text[start:text.index("\n## ", start + 1)]
+        self.assertIn("`partial: true` also covers a stale failure set", section)
+        for phrase in ('"rebuilding"', '"current"', "published_at_rebuild",
+                       "vanished_candidates"):
+            self.assertIn(phrase, section)
+
+
+if __name__ == "__main__":
+    unittest.main()

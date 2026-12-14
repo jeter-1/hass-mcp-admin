@@ -126,13 +126,13 @@ PINS: dict[str, dict[str, int]] = {
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
-    "list_change_plans after rebuild": {
-        "plan_records_deserialized": 110,
-        "plan_terminal_records_deserialized": 82,
+    # HAMCP-738 D1a: the stale-index rebuild moved out of the call above
+    # into this background job (a whole-store read, measured on its own; the
+    # Evidence probe reports its event-loop block).
+    "projection rebuild job": {
+        "plan_records_deserialized": 90,
+        "plan_terminal_records_deserialized": 76,
         "plan_full_history_scans": 1,
-        "plan_index_rebuilds": 1,
-        "task_records_deserialized": 78,
-        "task_terminal_records_deserialized": 52,
     },
     "GET /records cold": {},
     "GET /records warm": {},
@@ -161,9 +161,11 @@ PINS: dict[str, dict[str, int]] = {
         "task_terminal_records_deserialized": 68,
         "task_full_history_scans": 1,
     },
+    # HAMCP-738 D1a: the projection rebuild job above already checked every
+    # plan record through the same health collector, so the plan side reads
+    # only the records its memo does not cover.
     "get_server_health cold": {
-        "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_records_deserialized": 14,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 140,
         "task_terminal_records_deserialized": 136,
@@ -204,7 +206,13 @@ PINS: dict[str, dict[str, int]] = {
 
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
 # Empty at D0; each D PR moves its own path here from PINS.
-BOUNDS: dict[str, int] = {}
+BOUNDS: dict[str, int] = {
+    # HAMCP-738 D1a (G1): a list call on a stale index serves the page from
+    # the last published index and never rebuilds in-call. k covers each
+    # row's own execution tasks (78 for the first CI_HOUSE page, about 4 per
+    # row; that per-row read is unchanged by D1a).
+    "list_change_plans after rebuild": 4 * PAGE_LIMIT,
+}
 
 
 def bound_violations(name: str, delta: dict[str, int]) -> list[str]:
@@ -298,6 +306,16 @@ async def _health(house: House, _client) -> Any:
     )
 
 
+async def _projection_rebuild_job(house: House, _client) -> Any:
+    # HAMCP-738 D1a: a stale list call on the event loop starts one background
+    # job and returns. The job is measured as its own step, so its reads are
+    # not counted in whichever later step it would otherwise run beside.
+    job = house.service.projection_rebuild_job()
+    if job is not None:
+        await job
+    return job
+
+
 async def _first_task_plan(house: House) -> str:
     for task in house.service.task_repository.list():
         if task.state.value == "failed_post_dispatch":
@@ -313,6 +331,7 @@ READ_SEQUENCE: tuple[tuple[str, Step], ...] = (
     ("list_change_plans applied", _list_plans("applied")),
     ("navigation rebuild", _navigation_rebuild),
     ("list_change_plans after rebuild", _list_plans()),
+    ("projection rebuild job", _projection_rebuild_job),
     ("GET /records cold", _records),
     ("GET /records warm", _records),
     ("navigation rebuild again", _navigation_rebuild),
@@ -341,6 +360,7 @@ class _HouseCase(unittest.IsolatedAsyncioTestCase):
         self.client = _client(self.house.service)
 
     async def asyncTearDown(self) -> None:
+        await self.house.service.aclose_projection_rebuild()
         await self.client.aclose()
         self.house.close()
         self.budgets.__exit__(None, None, None)
