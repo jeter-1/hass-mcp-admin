@@ -1,4 +1,5 @@
 """Offline HAMCP-231 thread_matter_topology lane boundaries; no Docker, network or production key."""
+import copy
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import core_thread_matter_topology_local as lane
 import thread_matter_topology_contract_acceptance as acceptance
 from core_release_evidence import groups, manifest, passing_subset
+from ha_mcp_engineering.errors import HomeAssistantApiError
 from ha_mcp_engineering.thread_matter_topology import (
     DATASETS, LIST_DATASETS_COMMAND, NETWORK_TOPOLOGY_COMMAND, PAYLOADS, TOPOLOGY, SectionOutcome,
     TopologyError)
@@ -483,10 +485,19 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
                 patch.object(acceptance, "canonical_json", return_value=b"{}"), \
                 patch.object(acceptance.TopologyReader, "read", new=read), \
                 patch.object(acceptance.RawCore, "command", new=raw), \
+                patch.object(acceptance, "radio_health", new=AsyncMock(return_value=RADIO_SUMMARY)) as radios, \
                 patch.object(acceptance, "close_disposable_authority", new=AsyncMock()) as close:
             result = await acceptance.run(configured, {"version": "2026.11.0", "capabilities": refs},
                                           Path(directory), mode="local")
         self.assertEqual(close.await_count, 2)
+        # HAMCP-747: the radio step runs once, on the extended runtime, with every canary.
+        radios.assert_awaited_once()
+        (called, runtime, canaries), _ = radios.await_args
+        self.assertIs(called, configured)
+        self.assertIs(runtime, created[-1])
+        self.assertTrue(runtime.signed)
+        self.assertEqual(len(canaries), 8)
+        self.assertIn("synthetic-token", canaries)
         return result, sent_frames
 
     async def test_pass_scenario_counts_and_refusals(self):
@@ -506,6 +517,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["scope"]["a2_success_lane"], "not_run_pending_matter_server_stub")
         self.assertEqual((result["canary_leaks"], result["topology_refresh"]), (0, False))
         self.assertEqual(result["profile"], acceptance.reference())
+        self.assertEqual(result["radio_health"], RADIO_SUMMARY)
         self.assertFalse(result["production_authority"])
 
     async def test_predecessor_admission_fails_the_lane(self):
@@ -527,6 +539,182 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         # count; the lane refuses rather than accepting a different projection.
         with self.assertRaises((AssertionError, KeyError)):
             await self.run_acceptance(echo_source=True)
+
+
+# HAMCP-747 (ruling E0 (i)): the radio step, against a synthetic Core client and lease runtime.
+RADIO_SUMMARY = {"tool": "get_system_health", "parts": {"datasets": "ok"}}
+RADIO_TOKEN = "SYNTHETIC_RADIO_STEP_TOKEN"
+RADIO_SECRET = "SYNTHETIC_RADIO_STEP_SECRET"
+NETWORK_KEY = "5ca1ab1e" * 4  # a synthetic 16-byte key, as hex
+
+
+def radio_dataset(index, source):
+    return {"channel": 15, "created": "2026-12-01T10:00:00.000000+00:00",
+            "dataset_id": f"01SYNTHETICRADIOSTEP{index:06d}", "extended_pan_id": f"{index:016x}",
+            "network_name": f"HAMCP-231-{'AB'[index]}", "pan_id": f"{index + 1:04x}", "preferred": False,
+            "preferred_border_agent_id": None, "preferred_extended_address": None, "source": source}
+
+
+def radio_router(key):
+    return {"type": "router_discovered", "key": key, "data": {
+        "instance_name": "Synthetic._meshcop._udp.local.", "addresses": ["192.0.2.7"],
+        "border_agent_id": "0f1e2d3c4b5a69780f1e2d3c4b5a6977", "brand": "synthetic_brand",
+        "extended_address": "aa11bb22cc33dd77", "extended_pan_id": "1111222233334444",
+        "model_name": "Synthetic Model", "network_name": "Synthetic Mesh", "server": "synthetic.local.",
+        "thread_version": "1.3.0", "unconfigured": None, "vendor_name": "Synthetic Vendor"}}
+
+
+class RadioCore:
+    """One synthetic Core: replies by command, and every command it was sent."""
+
+    def __init__(self):
+        from tests.test_hamcp591_native_system_health import stream
+        self.received = []
+        self.replies = {
+            "system_health/info": stream(),
+            "thread/list_datasets": {"datasets": [radio_dataset(0, "hamcp231 clean"),
+                                                  radio_dataset(1, "hamcp231 " + NETWORK_KEY)]},
+            "otbr/info": HomeAssistantApiError(details={"provider_error_code": "unknown_command"}),
+            "thread/discover_routers": {"events": [radio_router("synthetic-a")], "end": "quiet",
+                                        "truncated": False},
+        }
+
+    def client(self, configured):
+        core = self
+
+        class Client:
+            async def _reply(self, command):
+                core.received.append(command)
+                value = core.replies[command]
+                if isinstance(value, BaseException):
+                    raise value
+                return copy.deepcopy(value)
+
+            async def command(self, payload):
+                return await self._reply(payload["type"])
+
+            async def read_system_health(self):
+                return await self._reply("system_health/info")
+
+            async def read_thread_routers(self):
+                return await self._reply("thread/discover_routers")
+        return Client()
+
+
+class LeaseRuntime:
+    """A disposable lease: what was acquired, consumed, revalidated and closed."""
+
+    def __init__(self, available=("core.basic_websocket_read",)):
+        self.available = frozenset(available)
+        self.current_observation = SimpleNamespace(version="2026.12.2")
+        self.acquired, self.finished, self.released, self.revalidated = [], [], [], 0
+
+    def route_status(self, requirements):
+        return {"available": set(requirements) <= self.available, "generation": 1}
+
+    def acquire(self, requirements, target=None):
+        self.acquired.append(tuple(requirements))
+        return "lease" if set(requirements) <= self.available else None
+
+    def consume(self, lease):
+        return ("commit",)
+
+    def revalidate(self, lease, commits):
+        self.revalidated += 1
+        return True
+
+    def finish(self, commits):
+        self.finished.append(commits)
+        return True
+
+    def release(self, lease):
+        self.released.append(lease)
+
+
+class RadioStep(unittest.IsolatedAsyncioTestCase):
+    """The lane's radio step on synthetic data; never Core evidence."""
+
+    def setUp(self):
+        self.core, self.runtime = RadioCore(), LeaseRuntime()
+        self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
+                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+        self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
+        search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
+        search.start()
+        self.addCleanup(search.stop)
+
+    async def step(self):
+        return await acceptance.radio_health(self.configured, self.runtime, self.canaries, client=self.core.client)
+
+    async def test_the_step_passes_inside_its_own_lease(self):
+        summary = await self.step()
+        commands = ["system_health/info", "thread/list_datasets", "otbr/info", "thread/discover_routers"]
+        self.assertEqual(self.core.received, commands)
+        self.assertEqual(summary["commands_sent"], commands)
+        self.assertEqual(self.runtime.acquired, [acceptance.HEALTH_LEASE])
+        self.assertEqual((self.runtime.finished, self.runtime.released), ([("commit",)], []))
+        self.assertEqual(summary["parts"], {"datasets": "ok", "otbr": "integration_not_loaded",
+                                            "border_routers": "ok"})
+        self.assertEqual((summary["datasets_total"], summary["routers_seen"], summary["router_window_end"]),
+                         (2, 1, "quiet"))
+        self.assertEqual((summary["thread_outcome"], summary["radios_outcome"], summary["withheld_text_count"]),
+                         ("partial", "partial", 1))
+        self.assertEqual(summary["opened"], [list(acceptance.HEALTH_READS)])
+        self.assertEqual((summary["lease_violations"], summary["canary_leaks"]), (0, 0))
+        self.assertNotIn(NETWORK_KEY, json.dumps(summary))
+
+    async def test_an_unavailable_lease_fails_before_any_send(self):
+        self.runtime = LeaseRuntime(available=())
+        with self.assertRaises(AssertionError):
+            await self.step()
+        self.assertEqual(self.core.received, [])
+
+    async def test_a_send_outside_the_declared_reads_fails(self):
+        # Engineering's own session sending an undeclared command is recorded and refused.
+        class Stray(acceptance.CoreReadSession):
+            async def thread_datasets(self):
+                await self.client.command({"type": "config/entity_registry/list"})
+                return await super().thread_datasets()
+        self.core.replies["config/entity_registry/list"] = []
+        with patch.object(acceptance, "CoreReadSession", Stray), self.assertRaises(AssertionError):
+            await self.step()
+        self.assertIn("config/entity_registry/list", self.core.received)
+        self.assertEqual(self.runtime.released, [])
+        self.assertEqual(len(self.runtime.finished), 1)  # the lease still closes
+
+    async def test_a_loaded_otbr_fails_the_lane(self):
+        self.core.replies["otbr/info"] = {}
+        with self.assertRaises(AssertionError):
+            await self.step()
+
+    async def test_a_refused_router_browse_fails_the_lane(self):
+        self.core.replies["thread/discover_routers"] = HomeAssistantApiError(
+            details={"provider_error_code": "unknown_command"})
+        with self.assertRaises(AssertionError):
+            await self.step()
+
+    async def test_a_leaked_canary_fails_the_lane(self):
+        # Any canary found in the reply fails the lane; a returned field stands in for one.
+        self.canaries = (*self.canaries, "Synthetic Model")
+        with self.assertRaises(AssertionError):
+            await self.step()
+
+    async def test_a_failed_tool_reply_fails_the_lane(self):
+        self.core.replies["system_health/info"] = HomeAssistantApiError()
+        with self.assertRaises(AssertionError):
+            await self.step()
+
+    def test_lease_violations_names_each_escape(self):
+        lease = acceptance.HEALTH_LEASE
+        self.assertEqual(acceptance.lease_violations(lease, [acceptance.HEALTH_READS], ["otbr/info"]), [])
+        self.assertEqual(acceptance.lease_violations(lease, [("system_health",)], ["otbr/info"]),
+                         [("command_outside_lease", "otbr/info")])
+        self.assertEqual(acceptance.lease_violations(lease, [("no_such_read",)], []),
+                         [("undeclared_reads", ["no_such_read"])])
+        self.assertEqual(acceptance.lease_violations(lease, [("entity_registry",)], ["config/entity_registry/list"]),
+                         [("read_outside_lease", "core.non_device_registry_read"),
+                          ("command_outside_lease", "config/entity_registry/list")])
+        self.assertEqual(acceptance.lease_violations(lease, [], [None]), [("command_outside_lease", None)])
 
 
 if __name__ == "__main__":
