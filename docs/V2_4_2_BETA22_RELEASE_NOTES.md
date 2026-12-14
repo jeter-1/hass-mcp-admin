@@ -1,12 +1,15 @@
 # Engineering 2.4.2-beta.22 release notes
 
-**Status: items landed, not published.** Engineering 2.4.2-beta.22 is the
-2.17.1 hotfix. It builds on 2.4.2-beta.21 (the 2.17.0 build, HAMCP-709,
-#724). Its content landed through item pull requests #726, #727 and #728
-into the `release/2.17.1` integration branch, created from `main` at
-284d0ea1. Nothing is published or deployed. The final release pull request
-into `main` (#729) binds the final head's integration review, Evidence tier
-and release CI (see Evidence).
+**Status: released and accepted (D37, 2026-12-13).** Engineering
+2.4.2-beta.22 is the 2.17.1 hotfix. It builds on 2.4.2-beta.21 (the 2.17.0
+build, HAMCP-709, #724). Its content landed through item pull requests #726,
+#727 and #728 into the `release/2.17.1` integration branch, created from
+`main` at 284d0ea1. Release pull request #729 merged it to `main` as
+01da738d on 2026-12-13. It is published as tag `v2.4.2-beta.22` (a
+prerelease) and image
+`sha256:09be10ec08e7da90794bee97c281a0f6869f28b991760e500db9d8d853e8836c`.
+Josh installed it on Core 2026.12.2 and accepted it as installed (D37); both
+fixes are proven live (see Evidence).
 
 The owner authorized the hotfix when accepting 2.4.2-beta.21 with notes
 (D30), and named its version (D32) and its release name (D33). It addresses
@@ -30,6 +33,9 @@ Per-release records: [release index](RELEASES.md).
 Both planned items and the version declaration have landed. The repository
 tracker for the release pull request and these notes is HAMCP-744; the
 version declaration is HAMCP-741 (#727, owner decisions D32 and D33).
+Release pull request #729 merged `release/2.17.1` (head 0a960001) to `main`
+as 01da738d127561222e3d710e6950260cdf24181c. The tag `v2.4.2-beta.22` points
+at that commit.
 
 As in beta.21, ha-mcp 9.2.0 stays installed and three delegated reads stay
 behind the Engineering endpoint until 2.18. ha-mcp 9.4.0 and the
@@ -58,7 +64,7 @@ behind the Engineering endpoint until 2.18. ha-mcp 9.4.0 and the
 | HAMCP-741 | Version declaration 2.4.2-beta.22 (D32, D33) | landed (#727) |
 | HAMCP-736 | Bounded governance read for `handoff_generation` (D30, D31) | landed (#726) |
 | HAMCP-739 | Approval panel skips the projection index rebuild (D34, P1) | landed (#728) |
-| HAMCP-744 | These release notes, the acceptance and the release pull request | in progress |
+| HAMCP-744 | These release notes, the acceptance and the release pull request | landed (#730, #729) |
 
 Not in this hotfix (2.18): the stuck-records page (`/records`) and
 `list_change_plans`, which still rebuild the projection index (HAMCP-738;
@@ -141,6 +147,11 @@ rulings are not Josh's words; they are listed separately below.
   `_ensure_projection_index_current()` calls in `pending_external_reviews`
   and `pending_external_review` are deleted, with tests. P2 (`/records`) and
   `list_change_plans` are not included (2.18, HAMCP-738).
+- D36, "J30 B": Core evidence for 2.17.1 is recorded as not applicable and
+  the readiness sweep reads 2 of 3, with no `core-release-evidence.yml`
+  dispatch (see Evidence).
+- D37, "Yes": 2.17.1 (Engineering 2.4.2-beta.22) is accepted as installed,
+  with the installed acceptance's smaller items noted for 2.18.
 
 Architect rulings this document carries (labelled as rulings, not Josh's
 decisions):
@@ -176,10 +187,21 @@ decisions):
   - contract-v1 records still skip the stored-plan safety re-scan (they
     still use the byte budget);
   - building the service and the startup health check still scan the store.
-- **Not proven live yet.** The fixes are proven only in source and offline
-  tests. The beta.21 failures they address (the `handoff_generation` timeout
-  and the governed backup refused before dispatch) are retested in the
-  installed acceptance (acceptance, section 4).
+- **Installed-acceptance notes (2.18, D37).** The installed acceptance
+  passed, and noted these for 2.18 (acceptance, section 4):
+  - applied, verified change plans are listed in the handoff as "pending:
+    not verified completed work", with `items_by_status` showing 0 verified
+    (HAMCP-745, Medium; read from the source, beta.21 does the same: the
+    handoff counts only a `passed` verification, which governed operational
+    plans and contract-v2 applies never write);
+  - the `governance_plans` row counts failed items from the store-wide
+    projection index, so it can read as 27 failed of 20 plans (HAMCP-743);
+  - a governed backup is marked verified at the next reconcile, about 2
+    minutes after Home Assistant finished (HAMCP-743);
+  - reprobes and verification attempts rose during the backup, and
+    `lease_commits` exceeds `lease_attempts`, with no retirement (HAMCP-743);
+  - the handoff's runtime health is read from cached health, without an
+    active Home Assistant probe (likely by design).
 - **beta.21's limitations stay**, except the two this hotfix addresses: see
   the [2.4.2-beta.21 release notes](V2_4_2_BETA21_RELEASE_NOTES.md), Known
   limitations.
@@ -187,10 +209,38 @@ decisions):
 ## Evidence
 
 The acceptance, section 1, binds each item pull request's last head, merge
-commit, CI run and review record. On the final head: **pending** (integration
-review, Evidence tier, release pull request CI, Core evidence, full-tier
-`ci.yml` dispatch and readiness sweep). The release pull request records
-them, and the post-release docs carry them here.
+commit, CI run and review record. On the final head (0a960001):
+- integration review: Cursor READY_WITH_FOLLOW_UP, round 1, on 984d2513, no
+  runtime defect; its one Low finding (R729-01, docs that said the items had
+  not landed) was fixed by docs pull request #730, which the architect
+  checked (self-family, no delta round);
+- Evidence tier: 18/18 steps, with the unit suite reused from CI run
+  49199657468 (19,434 results, 21 skipped; HAMCP-365);
+- release pull request CI 49199657468 attempt 1: 21 of 21 jobs;
+- full-tier `ci.yml` dispatch 49201042229: 22 of 22 jobs, including the
+  Real HA rollback lane on Core 2026.12.1;
+- Core evidence: not applicable (D36). No path in the pull-request filter of
+  `core-release-evidence.yml` changed, so no run exists for this head; the
+  last Core evidence run of the runtime base is 2.17.0's 49122401154. No
+  `core-release-evidence.yml` dispatch was run;
+- readiness sweep: 2 of 3 (support window and contract matrix ready; Core
+  evidence not applicable, D36).
+
+Publication: publish run 49206008800 attempt 1 (32 of 32 jobs), tag
+`v2.4.2-beta.22` on 01da738d, watchdog runs 49209255560 and 49209325162
+succeeded (acceptance, section 3).
+
+Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it as
+installed (D37, 2026-12-13). Steps 0-5 of the post-release verify passed,
+with no Core authority retirement throughout:
+- `handoff_generation` took 2.8-2.9 s server-side (beta.21: 46.5 s, and a
+  timeout after 89.9 s), and its page walk was complete with no
+  `stale_cursor` (HAMCP-736);
+- Josh reported that the approval inbox opened near-instantly (40+ s on
+  beta.21) (HAMCP-739);
+- a governed backup applied right after approval reached
+  `succeeded_verified` in 3 min 57 s. This proves HAMCP-713 (2.17.0) live.
+See the acceptance, section 4, and Known limitations for the 2.18 notes.
 
 Item evidence carried from the item pull requests:
 - **#726 (HAMCP-736).**
