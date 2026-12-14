@@ -196,8 +196,36 @@ staleness, diagnostics rows, withheld values, the deadline, the budget trim,
 the contract rows, the tool envelope, and the topology read against a
 loopback peer).
 
+## Real-Core lane (ruling E0 (i))
+
+`scripts/thread_matter_topology_contract_acceptance.py` also runs the
+registered `get_system_health` tool with `include_radios=true` and
+`radio="thread"` on the
+thread_matter_topology lane's disposable Core, on the same seeded store. It
+runs under its own `core.basic_websocket_read` lease, taken from the static
+route (`static_tool_requirements`). The lease is acquired before the tool,
+consumed on the first send, revalidated on each later send and closed with the
+request.
+
+A recording wrapper around Engineering's own WebSocket client lists each Core
+command the session sends. The lane requires:
+
+- exactly the four declared reads, in order, with no command outside the lease;
+- both seeded datasets, with the marked source withheld as text;
+- `otbr/info` refused as `integration_not_loaded` (the lane has no OTBR entry);
+- a router browse that ends inside the window (`window`, `quiet` or `cap`);
+- no canary anywhere in the reply;
+- the store unchanged after the read.
+
+The receipt's `radio_health` key records the commands sent, each part's
+status, the dataset count, the routers seen, the window end and the outcomes.
+The routers seen are recorded, not required: the lane has no Thread radio.
+
+On a pull request, the workflow runs this on the newest eligible Core release
+(2026.12.2 at the time of writing). The lane's own offline tests are in
+`tests/test_core_thread_matter_topology_local.py` (`RadioStep`).
+
 ## Not in this unit
 
 HTTP `diagnostics.py` and the OTBR REST API. Z-Wave and Zigbee (A3), and the
-config entry id (A3). Paging beyond the 200 projected Matter nodes. The CI
-real-Core lane for these reads follows in its own PR.
+config entry id (A3). Paging beyond the 200 projected Matter nodes.

@@ -154,6 +154,19 @@ Checks through route admission:
 - no never-sent command (including `thread/add_dataset_tlv`) is sent by
   Engineering, and `fallback_count` is 0.
 
+HAMCP-747 (ruling E0 (i)) adds one step after these checks. On the same seeded
+store, the lane runs the registered `get_system_health` tool with
+`include_radios=true` and `radio="thread"` under its own
+`core.basic_websocket_read` lease. It
+requires exactly the four declared reads (`system_health/info`,
+`thread/list_datasets`, `otbr/info`, `thread/discover_routers`), in order and
+inside the lease; `otbr/info` refused as `integration_not_loaded`; a router
+window that ends as `window`, `quiet` or `cap`; no canary in the reply; and the
+store unchanged afterwards. The receipt records the result under
+`radio_health`. `docs/HAMCP_747_RADIO_HEALTH.md` describes the step. The
+committed receipts in this directory predate it and carry no `radio_health`
+key. They are not re-run for HAMCP-747.
+
 The lane is local-only. It refuses unless the checkout is clean and committed,
 the run directory is new and under `.artifacts/`, and the container names and
 port are free. Failure is WITHHELD. Cleanup must read back absence.
