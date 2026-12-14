@@ -284,6 +284,16 @@ router browse makes Core send mDNS queries on the local network (disclosed as
 read. No write is reachable; the tool count is unchanged. See
 [`docs/HAMCP_747_RADIO_HEALTH.md`](docs/HAMCP_747_RADIO_HEALTH.md).
 
+Unit A2 (2.18) adds Matter: `radio="matter"` sends one
+`matter/network_topology` read (`refresh` false, admin only in Core; its own
+connection, an 8 MiB frame, 30 s, parsed off the event loop) and returns
+counts and partitions derived from the reported Thread links (never Thread
+partition ids). `detail="nodes"` with a `cursor` pages the projected nodes, 16
+a page, each with its links and one `matter/node_diagnostics` read (one at a
+time, 20 s in all). Fabric ids, IP and MAC addresses and the Thread network
+name are read but never returned. A Matter Server below schema 13 is
+`schema_below_13`, not a fault. Same lease; no write; tool count unchanged.
+
 ## Zone list and to-do list list (2.14.0 build, HAMCP-591)
 
 `list_zones` and `list_todo_lists` are native, read-only, Engineering-owned

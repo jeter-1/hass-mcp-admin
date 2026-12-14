@@ -1,7 +1,7 @@
-# HAMCP-747: radio health in `get_system_health` (2.18, unit A1: Thread)
+# HAMCP-747: radio health in `get_system_health` (2.18, units A1: Thread and A2: Matter)
 
-Release 2.18.0, Builder A, unit A1. HAMCP-333 (the delegated twin's
-`error_class`) is folded in. Later units add Matter (A2) and Z-Wave and
+Release 2.18.0, Builder A, units A1 (Thread) and A2 (Matter). HAMCP-333 (the
+delegated twin's `error_class`) is folded in. A later unit adds Z-Wave and
 Zigbee (A3) to the same section.
 
 ## Shape
@@ -90,6 +90,91 @@ nothing scales with the number of plans, tasks, entities or devices.
 `get_system_health` without `include_radios` sends what it sent before
 (only `system_health/info`).
 
+## Matter (unit A2)
+
+`radio="matter"` (or `include_radios=true` alone, which reads both radios)
+adds a `matter` radio. `detail="nodes"` (only with `radio="matter"`) adds a
+page of node rows; `cursor` continues it. Without `include_radios`, `radio`,
+`detail` and `cursor` are refused, as is a `cursor` without
+`detail="nodes"`. No tool is added.
+
+```text
+matter: outcome, source "core_websocket", read_at, complete, completeness [...],
+        withheld_text_count, upstream_activity [...],
+        topology: status, graph_assembled_at, observation_age, coverage,
+                  connection_semantics,
+                  nodes {total, summarized, by_kind, by_role, by_network_type,
+                         availability, identity},
+                  links {total, summarized, unresolved, by_network, by_strength},
+                  partitions {basis "derived_from_links",
+                              method "connected_thread_links",
+                              caveat "not_thread_partition_ids",
+                              items [{ref, nodes, border_routers, ext_pan_ids}],
+                              total, truncated},
+                  nodes (detail="nodes" only): {items, next_cursor, ...}
+```
+
+- The topology is projected with the HAMCP-231 allowlist
+  (`thread_matter_topology.project_topology`, imported and unchanged): at most
+  200 nodes and 800 links are summarised. Counts are capped at 16 keys a
+  field, the rest under `_other`.
+- Partitions (ruling E5) are connected groups of Thread nodes over the
+  reported Thread links. A link between two extended PAN ids does not join
+  them. They are numbered per response, at most 32, largest first, with at
+  most 4 extended PAN ids each. They are derived, never a Thread partition id.
+- `detail="nodes"` (ruling E4): 16 nodes a page, in projection order. Each
+  row is the projected node, its partition reference, up to 8 links (peer,
+  network, strength, both directions, route-table flag, path cost) and one
+  `matter/node_diagnostics` read: network and node type, availability, the
+  active fabric index and up to 8 fabrics (index, vendor id, vendor name,
+  label). `fabric_id`, `ip_addresses`, `mac_address` and `network_name` are
+  read but never returned; they are observed, so kept text carrying one is
+  withheld. A node without a Home Assistant device is `no_ha_device`; one
+  not reached before the deadline is `not_read_deadline`. The page cursor is
+  bound to the set of projected node ids: a changed set or order makes it
+  stale; a changed link does not. Rows that do not fit the reply budget are
+  cut whole and come on the next page.
+- Outcomes: `schema_below_13` (Matter Server below schema 13) and
+  `integration_not_loaded` are not faults, so the radios outcome stays `ok`.
+  A non-admin caller gets `admin_required`. Any other failure is `read_error`,
+  with the part status naming it (`malformed_upstream_response`,
+  `upstream_response_too_large`). Capped nodes, links or partitions, a failed
+  diagnostics row or the deadline make the radio `partial`;
+  `links_unresolved` alone does not.
+- No watch (ruling E3): the read sends `refresh` false, so it returns Matter
+  Server's cached graph. `graph_assembled_at` and `observation_age` say how
+  old it is.
+
+### Reads and transport (A2)
+
+Two rows in `search/core_contracts.py`, `websocket` and
+`core.basic_websocket_read`, inside the existing lease: `matter_topology`
+(`matter/network_topology`, admin only in Core 2026.12.2) and the existing
+`matter_node_diagnostics` (not admin only), which only `detail="nodes"` sends.
+`unknown_command` maps to `integration_not_loaded` and `not_supported` to
+`schema_below_13`; error text is never read.
+
+A large house's graph passes the shared client's 1 MiB read cap, so
+`clients/websocket.py` `read_matter_topology` opens its own connection, sends
+one command (no retry), caps the result frame at 8 MiB
+(`upstream_response_too_large`), waits at most 30 s, and parses the frame with
+the strict JSON hooks (no duplicate keys, NaN or infinity) in a worker thread.
+Authority is checked before the connection and after auth.
+
+### Load (A2)
+
+- The frame is parsed and projected in worker threads, not on the event loop.
+  The HAMCP-231 projection caps upstream at 4096 nodes and 16384 links before
+  it keeps 200 nodes.
+- Diagnostics are read one node at a time, at most 16 a page, and stop 20 s
+  after the topology read began. The worst case is 20 s plus one command
+  timeout.
+- House-scale fixture (~450 plans, ~350 tasks): unchanged. No store, plan or
+  task is read.
+- A large house: the graph is bounded by the 8 MiB frame and the projection
+  caps; a bigger graph refuses as `upstream_response_too_large` or is summarised
+  as `nodes_capped`. It is never slower than the caps allow.
+
 ## HAMCP-333: delegated `error_class`
 
 The delegated twin `ha_get_system_health` keeps `{"error":
@@ -105,8 +190,14 @@ leaves.
 redacted text, each failure class, admin split, budget trim, lease sends, the
 tool envelope, and the router window against a loopback peer) and
 `tests/test_hamcp333_delegated_health_error_class.py`.
+`tests/test_hamcp747_matter_health.py` (A2: the gate, summary counts and
+derived partitions, each outcome and part status, node pages and cursor
+staleness, diagnostics rows, withheld values, the deadline, the budget trim,
+the contract rows, the tool envelope, and the topology read against a
+loopback peer).
 
 ## Not in this unit
 
-HTTP `diagnostics.py` and the OTBR REST API. Matter (A2), Z-Wave and Zigbee
-(A3). The CI real-Core lane for these reads follows in its own PR.
+HTTP `diagnostics.py` and the OTBR REST API. Z-Wave and Zigbee (A3), and the
+config entry id (A3). Paging beyond the 200 projected Matter nodes. The CI
+real-Core lane for these reads follows in its own PR.

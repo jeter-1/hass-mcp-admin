@@ -5681,7 +5681,7 @@
      "purpose_binding": "system_health_read_v2",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns ha_get_system_health's platform shape: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8). HAMCP-707: every reply states withheld_sections. HAMCP-747 (2.18): with include_radios=true (radio=\"thread\" optional) a radios section adds Thread health from three plain Core websocket commands under the same lease (search.core_contracts thread_datasets, otbr_info, thread_routers; all admin only in Core): the dataset store (no TLVs, no network key), otbr/info (active_dataset_tlvs and url dropped before projection) and one bounded thread/discover_routers mDNS browse (clients/websocket.py read_thread_routers: 4 s window, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, the connection closed on every exit; coverage routers_seen_in_window). Extended addresses and border agent ids become per-response x<k>/b<k> references (opaque_per_response_v1); kept text that holds one is withheld. A non-admin caller gets radios.outcome radios_admin_required and the rest of the reply. Without include_radios nothing radio is read; withheld_sections then names the matter, thread, zha and zwave_js sections and the opt-in. Matter, Z-Wave and Zigbee come in later 2.18 units; until then they stay withheld and come from ha_get_system_health's radio-network section.",
+     "detail": "HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns ha_get_system_health's platform shape: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8). HAMCP-707: every reply states withheld_sections. HAMCP-747 (2.18): with include_radios=true (radio=\"thread\" optional) a radios section adds Thread health from three plain Core websocket commands under the same lease (search.core_contracts thread_datasets, otbr_info, thread_routers; all admin only in Core): the dataset store (no TLVs, no network key), otbr/info (active_dataset_tlvs and url dropped before projection) and one bounded thread/discover_routers mDNS browse (clients/websocket.py read_thread_routers: 4 s window, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, the connection closed on every exit; coverage routers_seen_in_window). Extended addresses and border agent ids become per-response x<k>/b<k> references (opaque_per_response_v1); kept text that holds one is withheld. A non-admin caller gets radios.outcome radios_admin_required and the rest of the reply. Without include_radios nothing radio is read; withheld_sections then names the matter, thread, zha and zwave_js sections and the opt-in. HAMCP-747 A2: radio=\"matter\" (or no radio) adds Matter health from one matter/network_topology read with refresh false (search.core_contracts matter_topology; admin only in Core; clients/websocket.py read_matter_topology: one command, 8 MiB frame, strict JSON parsed off the event loop, the connection closed on every exit; ruling E3: no watch). It reuses thread_matter_topology.project_topology (4096 nodes, 16384 links upstream, 200 summarized): node counts by kind, role, network type, availability and identity, link counts by network and strength, and partitions derived from the reported Thread links (basis derived_from_links, never Thread partition ids; ruling E5). Nodes are per-response g<k> references. schema_below_13 means Matter Server is older than schema 13. detail=\"nodes\" pages at most 16 nodes (ruling E4; signed cursor, a changed node set is STALE_CURSOR), each with its links (8) and one matter/node_diagnostics read for a node with an HA device, read one at a time under a 20 s deadline; fabric_id, IP and MAC addresses and the network name are never returned. Z-Wave and Zigbee come in a later 2.18 unit; until then they stay withheld and come from ha_get_system_health's radio-network section.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5702,6 +5702,14 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/radio_health.py",
        "anchor": "def thread_section("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/websocket.py",
+       "anchor": "async def read_matter_topology("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/radio_health.py",
+       "anchor": "def matter_section("
       }
      ]
     },
@@ -7433,7 +7441,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "c075f9893c7a72d7cb5a051eb232c24907047085748eafb679b523457dc03260",
+   "fingerprint": "7bfefa984e6a550b6a618e02c26325dba53d9ddcd59e14bb9dedb7ed58731cf7",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7531,7 +7539,7 @@
     "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "412bc37b6842917e",
     "provider_matrix:get_statistics": "97ad865bb913b950",
-    "provider_matrix:get_system_health": "42818443671520af",
+    "provider_matrix:get_system_health": "ab2278d2a81b822b",
     "provider_matrix:get_todo_items": "3d7b78fca759e2d4",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
