@@ -322,20 +322,22 @@ class ProbeFailDecisionTests(unittest.TestCase):
         return {"max_block_ms": block, "counts": counts}
 
     def test_a_bounded_path_over_the_hard_bound_fails(self) -> None:
-        with mock.patch.dict(BOUNDS, {self.NAME: 0}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
             failures = probe_failures({self.NAME: self.row(HARD_BOUND_MS + 0.1)})
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("hard bound", failures[0])
 
     def test_a_pinned_path_over_the_hard_bound_does_not_fail(self) -> None:
-        self.assertNotIn(self.NAME, BOUNDS)
-        self.assertEqual(
-            probe_failures({self.NAME: self.row(HARD_BOUND_MS * 5, plan_full_history_scans=1)}),
-            [],
-        )
+        with mock.patch.dict(BOUNDS, {}, clear=True):
+            self.assertEqual(
+                probe_failures(
+                    {self.NAME: self.row(HARD_BOUND_MS * 5, plan_full_history_scans=1)}
+                ),
+                [],
+            )
 
     def test_a_bounded_path_over_the_count_bound_fails(self) -> None:
-        with mock.patch.dict(BOUNDS, {self.NAME: 2}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 2}, clear=True):
             failures = probe_failures(
                 {self.NAME: self.row(plan_records_deserialized=PAGE_LIMIT + 1,
                                      task_records_deserialized=2)}
@@ -345,13 +347,13 @@ class ProbeFailDecisionTests(unittest.TestCase):
 
     def test_a_bounded_path_with_a_full_history_scan_fails(self) -> None:
         for key in ("plan_full_history_scans", "task_full_history_scans"):
-            with self.subTest(key), mock.patch.dict(BOUNDS, {self.NAME: 0}):
+            with self.subTest(key), mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
                 failures = probe_failures({self.NAME: self.row(**{key: 1})})
                 self.assertEqual(len(failures), 1, failures)
                 self.assertIn(key, failures[0])
 
     def test_a_bounded_path_within_both_bounds_passes(self) -> None:
-        with mock.patch.dict(BOUNDS, {self.NAME: 2}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 2}, clear=True):
             self.assertEqual(
                 probe_failures(
                     {self.NAME: self.row(HARD_BOUND_MS, plan_records_deserialized=PAGE_LIMIT,
@@ -361,7 +363,7 @@ class ProbeFailDecisionTests(unittest.TestCase):
             )
 
     def test_a_bounded_path_not_measured_fails(self) -> None:
-        with mock.patch.dict(BOUNDS, {self.NAME: 0}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
             self.assertEqual(
                 probe_failures({}), [f"{self.NAME}: bounded path was not measured"]
             )
@@ -369,7 +371,7 @@ class ProbeFailDecisionTests(unittest.TestCase):
     def test_the_row_cannot_declare_itself_pinned(self) -> None:
         row = self.row(HARD_BOUND_MS + 1)
         row["count_bounded"] = False
-        with mock.patch.dict(BOUNDS, {self.NAME: 0}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
             self.assertTrue(probe_failures({self.NAME: row}))
 
 
@@ -398,7 +400,7 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(module, "template_composition",
                                   lambda template: (HOUSE.plans, HOUSE.applies)), \
                 mock.patch.object(module, "REPORT", report), \
-                mock.patch.dict(BOUNDS, {self.NAME: 0}), \
+                mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True), \
                 mock.patch("builtins.print"):
             await LoopBlockProbe("test_max_loop_block_per_path").test_max_loop_block_per_path()
         return report
@@ -428,18 +430,22 @@ class VerifyReportTests(unittest.TestCase):
 
     def test_a_report_over_a_bound_fails(self) -> None:
         path = self.write({"paths": {self.NAME: {"max_block_ms": HARD_BOUND_MS + 1, "counts": {}}}})
-        with mock.patch.dict(BOUNDS, {self.NAME: 0}):
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
             self.assertEqual(len(verify_report(path)), 1)
-        self.assertEqual(verify_report(path), [])  # pinned again: reported only
+        with mock.patch.dict(BOUNDS, {}, clear=True):
+            self.assertEqual(verify_report(path), [])  # pinned again: reported only
 
     def test_an_unreadable_report_fails_closed(self) -> None:
         for payload in ({}, {"paths": None}, []):
-            with self.subTest(payload=payload), mock.patch.dict(BOUNDS, {self.NAME: 0}):
+            with self.subTest(payload=payload), \
+                    mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
                 self.assertTrue(verify_report(self.write(payload)))
         self.assertTrue(verify_report(Path(tempfile.gettempdir()) / "hamcp738-no-such-report.json"))
 
     def test_the_module_entry_point_exits_on_the_decision(self) -> None:
-        passing = self.write({"paths": {self.NAME: {"max_block_ms": 1.0, "counts": {}}}})
+        # The subprocess reads the real BOUNDS, so the passing report measures each.
+        rows = {name: {"max_block_ms": 1.0, "counts": {}} for name in (self.NAME, *BOUNDS)}
+        passing = self.write({"paths": rows})
         failing = self.write({})
         for path, code in ((passing, 0), (failing, 1)):
             with self.subTest(code=code):
