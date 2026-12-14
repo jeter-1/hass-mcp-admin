@@ -305,12 +305,13 @@ and deadline ceilings are unchanged:
   bisection steps), never by the window's length. A 7-day window locates at
   the cost of a 6-hour window that starts 7 days back, which the 6-hour cap
   already allowed.
-- `tests/test_hamcp751_incident_log_window.py` walks Core and `addon:self`
-  over a full 7-day window at about 1,000, 10,000, 60,000 and 200,000
-  entries a source, counting every request at the loopback peer. Every call
-  stays within 24 requests and 16 per source, both sources are located by the
-  second call (in these walks, on the first), and the walks return exactly
-  the window's entries in order.
+- `tests/test_hamcp751_incident_log_window.py` reads Core and `addon:self`
+  over a 7-day window, counting every request at the loopback peer. It walks
+  the whole window at about 1,000 and 10,000 entries a source, and the first
+  four calls at about 60,000 and 200,000. Every call stays within 24
+  requests and 16 per source, both sources are located by the second call
+  (in these walks, on the first), full walks return exactly the window's
+  entries in order, and partial walks an exact prefix.
 - Beyond the farthest probe (262,144 entries between the tail and the start),
   the start is not located and the `start_not_located` gap is disclosed, as
   before.
