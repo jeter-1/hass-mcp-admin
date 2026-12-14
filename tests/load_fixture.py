@@ -587,14 +587,24 @@ _SHARED: dict[Composition, HouseTemplate] = {}
 def shared_house_template(composition: Composition = HOUSE) -> HouseTemplate:
     """One build per process, shared by every module that asks for it.
 
-    The house build takes about ten minutes, so the count pins and the
-    Evidence probe use the same template when they run in one process. Callers
-    copy it and never change it; it is removed at exit.
+    The house build takes about ten minutes, so every module in one process
+    that asks for the same composition gets the same template. Callers copy it
+    and never change it. Each caller's module or class teardown calls
+    ``release_shared_house_template``: the CI shard runner fails a shard on
+    scratch left when its tests finish, before ``atexit`` runs.
     """
 
     if composition not in _SHARED:
         _SHARED[composition] = house_template(composition)
     return _SHARED[composition]
+
+
+def release_shared_house_template(composition: Composition = HOUSE) -> None:
+    """Remove the shared template for ``composition`` now, if one was built."""
+
+    template = _SHARED.pop(composition, None)
+    if template is not None:
+        template.cleanup()
 
 
 @atexit.register
@@ -615,5 +625,6 @@ __all__ = [
     "house_template",
     "large_automation",
     "lifted_time_budgets",
+    "release_shared_house_template",
     "shared_house_template",
 ]

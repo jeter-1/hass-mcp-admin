@@ -43,7 +43,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tests.load_fixture import HOUSE, shared_house_template  # noqa: E402
+from tests.load_fixture import (  # noqa: E402
+    HOUSE,
+    release_shared_house_template,
+    shared_house_template,
+)
 from tests.test_hamcp738_load_counts import (  # noqa: E402
     BOUNDS,
     MEASURED,
@@ -102,6 +106,7 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        release_shared_house_template(HOUSE)
         logging.disable(logging.NOTSET)
 
     async def test_max_loop_block_per_path(self) -> None:

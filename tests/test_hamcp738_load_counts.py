@@ -52,10 +52,13 @@ from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.governance import storage as storage_module  # noqa: E402
+from tests import load_fixture  # noqa: E402
 from tests.load_fixture import (  # noqa: E402
     CI_HOUSE,
+    Composition,
     House,
     HouseTemplate,
+    release_shared_house_template,
     shared_house_template,
     lifted_time_budgets,
 )
@@ -229,7 +232,8 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    # The template is shared per process and removed at exit.
+    # Before the CI shard runner checks for leftover scratch.
+    release_shared_house_template(CI_HOUSE)
     logging.disable(logging.NOTSET)
 
 
@@ -356,6 +360,31 @@ class _HouseCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bound_violations(name, delta), [], name)
         else:
             self.assertEqual(delta, PINS[name], name)
+
+
+class SharedTemplateReleaseTests(unittest.TestCase):
+    """A shared template is removed at module teardown, not only at exit.
+
+    The CI shard runner fails a shard on scratch left when its tests finish,
+    and ``atexit`` runs after that check.
+    """
+
+    def test_release_removes_the_template_now(self) -> None:
+        composition = Composition(pending=1)  # no module builds this one
+        directory = tempfile.TemporaryDirectory(prefix="hamcp738-house-")
+        load_fixture._SHARED[composition] = HouseTemplate(directory, state=None)
+        release_shared_house_template(composition)
+        self.assertFalse(Path(directory.name).exists())
+        self.assertNotIn(composition, load_fixture._SHARED)
+        release_shared_house_template(composition)  # nothing left to remove
+
+    def test_module_teardown_releases_the_ci_template(self) -> None:
+        with mock.patch(
+            f"{__name__}.release_shared_house_template"
+        ) as release:
+            tearDownModule()
+        logging.disable(logging.CRITICAL)
+        release.assert_called_once_with(CI_HOUSE)
 
 
 class HouseCompositionTests(_HouseCase):
