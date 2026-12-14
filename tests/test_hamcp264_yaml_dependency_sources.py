@@ -663,6 +663,11 @@ class BoundTests(unittest.IsolatedAsyncioTestCase):
         reasons = {item[3] for item in result.terminals}
         self.assertLessEqual({"yaml_template_source_limit_exceeded", "yaml_script_source_limit_exceeded"}, reasons)
         self.assertEqual(result.profile["template_sources"], 2)
+        # HAMCP-749 r2 (HAMCP749-TEMPLATE-CAP): the slice, not only the profile, stops at the cap.
+        self.assertEqual(result.template_coverage.evidence_count, 2)
+        template_ids = {item.source_id for item in result.findings if item.source_type == "template"}
+        self.assertEqual(template_ids, {"template[0].sensor[0]", "template[1].sensor[0]"})
+        self.assertNotIn("template[2].sensor[0]", template_ids)
         self.assertEqual(len(result.script_ids), 2)
         for row in (result.template_coverage, result.script_coverage):
             self.assertEqual(row.completeness, "partial")
