@@ -1,11 +1,13 @@
 # Engineering 2.4.2-beta.22 acceptance
 
-**Status: items landed; stages 2-4 pending.** This contract covers the
-2.17.1 hotfix, released as 2.4.2-beta.22. It follows 2.4.2-beta.21 (the
-2.17.0 build, HAMCP-709, #724). Its content landed through item pull
-requests #726, #727 and #728 into the `release/2.17.1` integration branch.
-The final release pull request into `main` (#729) completes every section
-marked **pending** before it is offered for review.
+**Status: released and accepted (D37, Josh, 2026-12-13).** This contract
+covers the 2.17.1 hotfix, released as 2.4.2-beta.22. It follows
+2.4.2-beta.21 (the 2.17.0 build, HAMCP-709, #724). Its content landed through
+item pull requests #726, #727 and #728 into the `release/2.17.1` integration
+branch. Release pull request #729 merged it to `main` as 01da738d on
+2026-12-13, and it is published (section 3). The publication and
+installed-acceptance records, and the Core evidence record (D36), were
+filled in after release by the post-release documentation pull request.
 
 See also the release notes:
 [`V2_4_2_BETA22_RELEASE_NOTES.md`](V2_4_2_BETA22_RELEASE_NOTES.md).
@@ -17,17 +19,18 @@ decision record kept outside this repository. The change to `config.yaml`
 and `version.py` is a protected-file edit, limited to the version line, and
 D32 names it. "2.17.1" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.21
-(#724), and CI validates every pull request against `origin/main`, whatever
-its base (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`):
-a pull request that changes Engineering runtime files must carry a version
-newer than `main`. So 2.4.2-beta.22 is materialized once on
-`release/2.17.1`, created from `main` at 284d0ea1, and item pull requests
-carry no version change of their own.
+**Why the version was materialized up front.** When `release/2.17.1` was
+cut from `main` at 284d0ea1, `main` carried 2.4.2-beta.21 (#724). CI
+validates every pull request against `origin/main`, whatever its base
+(`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`): a pull
+request that changes Engineering runtime files must carry a version newer
+than `main`. So 2.4.2-beta.22 was materialized once on `release/2.17.1`, and
+item pull requests carried no version change of their own.
 
 The version is materialized in all three version authorities
 (`config.yaml`, `version.py` and `scripts/validate_addon_metadata.py`), with
-no staged declaration left. Nothing is published or deployed.
+no staged declaration left. It is published (section 3) and installed
+(section 4).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -112,25 +115,77 @@ HAMCP736-R1-NOT-FOUND-ITEM (Medium); r2 found both resolved.
 
 ### Final release head
 
-**Pending.** The final release pull request into `main` binds the final head:
-its Cursor integration review over `main..release/2.17.1`, the single
-Evidence tier log, the readiness sweep and `2.4.2-beta.22` materialized with
-exact document resolution.
+Head 0a960001 (the `release/2.17.1` tip, tree bdaf1a47). Every row below is
+for that head unless it says otherwise.
+- Integration review over `main..release/2.17.1`: Cursor (grok-4.7-xhigh-fast,
+  hardened launcher), READY_WITH_FOLLOW_UP, round 1, on 984d2513 (the tip
+  after #728). It found no runtime defect. One finding, R729-01 (Low,
+  non-blocking): the changelog, these notes and this acceptance still said
+  HAMCP-736 and HAMCP-739 had not landed. Docs pull request #730 (HAMCP-744)
+  corrected it and completed the release notes, and merged into
+  `release/2.17.1` as 0a960001. #730 changes documentation only
+  (`984d2513..0a960001`). The architect reported checking it, a self-family
+  check; no Cursor round was run on #730 and there was no delta round on
+  #729. Copy:
+  `cursor-hass-mcp-admin-729-r1.md` in the architect review store.
+- Evidence tier: local Evidence passed 18/18 steps. The unit suite was reused
+  from the release pull request CI run 49199657468 attempt 1 for tree
+  bdaf1a47 (HAMCP-365): 19,434 results over 11 shards, 21 skipped, no unit
+  test run locally (validation.json sha256 prefix 07f4a59a). Five protected
+  paths were declared: `config.yaml`, `version.py`, `handoff/provider.py`,
+  `governance/storage.py` and `governance/service.py`. The image build,
+  multi-architecture build, real Home Assistant lanes and exact-image lanes
+  are CI evidence.
+- Release pull request CI, run 49199657468 attempt 1: 21 of 21 jobs
+  succeeded. Policy locks runs 49199653624 and 49203696653, both
+  `pull_request_target` runs on head 0a960001, succeeded.
+- Full-tier `ci.yml` run 49201042229, dispatched by Josh on
+  `release/2.17.1`: 22 of 22 jobs succeeded, including Real HA ha-2026-12-2
+  (current) and Real HA ha-2026-12-1 (rollback), and both exact-image lanes
+  with the manifest gate.
+- Core evidence: **not applicable** (D36). `main..release/2.17.1` changes no
+  path in the pull-request path filter of `core-release-evidence.yml`, so no
+  Core evidence run exists for this head. The runtime change is covered by
+  the release pull request CI run 49199657468 (Real HA ha-2026-12-2 and both
+  exact-image lanes) and the full-tier dispatch 49201042229 (current Core
+  2026.12.2 and rollback Core 2026.12.1). The last Core evidence run of the
+  runtime base is 2.17.0's run 49122401154 (on d232173d, succeeded). No
+  `core-release-evidence.yml` dispatch was run.
+- Readiness sweep (`release-planning`, `release_readiness.py` with the
+  contract run 49201042229): 2 of 3. The support window (Core 2026.12.2,
+  ha-mcp 9.2.0) and the contract matrix are ready; Core evidence reports no
+  run of this head, recorded as not applicable (D36).
+- `2.4.2-beta.22` is materialized with exact document resolution
+  (`scripts/codex-context.py` at 0a960001: active acceptance this document,
+  118 tools, no inconsistencies).
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Met.** Release pull request #729 (head 0a960001) ran CI
+run 49199657468 attempt 1 (21 of 21 jobs) and the dispatched full-tier run
+49201042229 (22 of 22); it merged to `main` as
+01da738d127561222e3d710e6950260cdf24181c on 2026-12-13.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.** Publish run 49206008800 attempt 1 succeeded
+(32 of 32 jobs). It published tag `v2.4.2-beta.22` (tag object
+dd190bc4d4b59fed32f224dd03d707927916ce69) on 01da738d, the prerelease "HA MCP
+Engineering Server 2.4.2-beta.22" and image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+`sha256:09be10ec08e7da90794bee97c281a0f6869f28b991760e500db9d8d853e8836c`
+(image tags `2.4.2-beta.22` and `sha-01da738d127561222e3d710e6950260cdf24181c`).
+The second publish run, 49206034782 (`workflow_run`), succeeded with its
+publishing jobs skipped; a third, 49206016650, was cancelled by the
+workflow's concurrency group. The post-publication watchdog runs 49209255560
+and 49209325162 succeeded.
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** It is the architect's post-release verify, run by the
+release. **Accepted (D37).** It is the architect's post-release verify, run by the
 Home Assistant admin session and reported back to Josh, with identifiers
 withheld. Every step is a read, except the optional step 5:
 0. **Server health.** Engineering 2.4.2-beta.22, the Core version and
@@ -158,6 +213,67 @@ withheld. Every step is a read, except the optional step 5:
    HAMCP-713 and HAMCP-739 live.
 
 `list_change_plans` is not called in this run: it is not fixed (HAMCP-738).
+
+**Results.** The Home Assistant admin session observed Engineering
+2.4.2-beta.22 (build 01da738d) installed on Core 2026.12.2, and Josh
+accepted that installed release on 2026-12-13 (D37, "Yes"). The
+results below come from the Home Assistant admin session's report and the
+architect's record; this document does not re-observe them. The verify ran
+on 2026-12-13, 22:08-22:16 CST. Every step passed:
+- Step 0: Engineering 2.4.2-beta.22, build 01da738d; Core 2026.12.2; Core
+  authority 41 compatible and 0 withheld; 118 tools (115 and 3). Retirements
+  0, index generation 1 (the startup reconcile at 22:07:15).
+- Step 1 (HAMCP-736): the first call took 2,790 ms server-side (3,272 ms in
+  the audit log; beta.21 took 46.5 s, and timed out after 89.9 s in the read
+  sweep), with no Home Assistant request. Page 1 was 59,860 characters with
+  20 of 25 items; page 2 returned the other 5 in 14 ms with `has_more` false.
+  The walk returned 25 unique items, none twice, and no `stale_cursor`. The
+  second call took 2,935 ms. The `governance_plans` row was partial, with
+  only the reason `governance_projection_failure` (`items_examined` 20,
+  `failed_items` 27; see the notes below). No new retirement after the calls.
+- Step 2: one real plan and one made-up id returned in 2,143 ms with 7
+  items: the real plan, and exactly one "Requested change plan was not
+  found" item, naming only the made-up id.
+- Step 3 (HAMCP-739): Josh reported that the approval inbox opened
+  near-instantly (40+ s on beta.21). No new retirement after it.
+- Step 4: one Core authority reconcile only (the startup one); no
+  `failure_retry`.
+- Step 5 (run; Josh approved the test backup in the panel): the governed
+  `create_backup_plan` plan was created at 22:11:11, approved at 22:11:25,
+  applied at 22:11:35 and dispatched at 22:11:38, and reached
+  `succeeded_verified` at 22:15:31 (3 min 57 s). The backup inventory went
+  from 9 to 10 with the exact name. No retirement before or after. This
+  proves HAMCP-713 (2.17.0) and HAMCP-739 live: beta.21's same test was
+  refused before dispatch.
+
+Not read: the panel load time (Josh's report only) and the byte sizes of
+page 2 and of step 2's reply.
+
+Unexpected observations, accepted as 2.18 notes (D37), none of which blocks
+acceptance:
+1. The `governance_plans` row counts 27 failed items against a 20-plan
+   window. By design, projection failures come from the store-wide
+   projection index (see the release notes, What changed), but the row
+   reads as if 27 of 20 plans failed (HAMCP-743).
+2. Applied, verified change plans are listed in the handoff as "pending: not
+   verified completed work", and `items_by_status` shows 0 verified,
+   including for a plan whose verification is `verified` (HAMCP-745,
+   Medium). It is not new: read from the source, beta.21's handoff counts a
+   plan as verified only when its verification status is `passed`, which
+   governed operational plans and contract-v2 applies never write.
+3. The runtime health in the handoff was captured without an active Home
+   Assistant probe. This matches the source: the handoff records runtime
+   health as captured without an active Home Assistant probe, with cached
+   coverage (`handoff/provider.py`).
+4. The backup task was observed for 3 min 51 s although Home Assistant had
+   finished by 22:13:35; it was verified at the next reconcile, about 2
+   minutes later (the existing cadence; HAMCP-743).
+5. Reprobes went from 0 to 5 and verification attempts from 1 to 6 during
+   the backup; recovery stayed stable, with no retirement (HAMCP-743).
+6. `lease_commits` (40) exceeds `lease_attempts` (35) (HAMCP-743).
+
+The failed beta.21 test backup plan is still shown as a failed, unconsumed
+plan. That is accurate, and needs no action.
 
 ## Rollback
 
