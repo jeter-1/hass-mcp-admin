@@ -10774,7 +10774,6 @@ class ChangeGovernanceService:
     def pending_external_reviews(self) -> list[dict[str, Any]]:
         started = time.monotonic()
         plan_metrics = self.repository.navigation_metrics()
-        self._ensure_projection_index_current()
         reviews: list[dict[str, Any]] = []
         candidate_ids = self.repository.approval_candidate_ids()
         plans, _failures = self._resolved_plan_ids(candidate_ids)
@@ -10798,7 +10797,6 @@ class ChangeGovernanceService:
 
         started = time.monotonic()
         plan_metrics = self.repository.navigation_metrics()
-        self._ensure_projection_index_current()
         try:
             plans, _failures = self._resolved_plan_ids((plan_id,))
         except GovernanceError as exc:
