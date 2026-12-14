@@ -400,6 +400,27 @@ class ThreadSectionTests(ThreadBase):
         self.assertEqual(thread["outcome"], "partial")
         self.assertNotIn("00112233445566778899aabbccddeeff", json.dumps(reply))
 
+    async def test_a_refused_dataset_still_screens_its_identifiers(self):
+        # Cursor r1 HAMCP747-R1-01: the dataset's preferred ids come from no
+        # other part; a credential-shaped key refuses the part, and router
+        # text that carries them is still withheld.
+        extended, agent = "aa11bb22cc33dd99", "0f1e2d3c4b5a69780f1e2d3c4b5a6999"
+        self.values[DATASETS] = {"datasets": [dataset(network_key="00112233445566778899aabbccddeeff",
+                                                      preferred_extended_address=extended,
+                                                      preferred_border_agent_id=agent)]}
+        self.values[ROUTERS] = window(discovered("synthetic-a", network_name=f"Mesh {extended.upper()}",
+                                                 vendor_name=f"Vendor {agent[:16]}-{agent[16:]}"))
+        reply = await self.radios()
+        thread = reply["radios"]["thread"]
+        self.assertEqual(thread["datasets"], {"status": "malformed_upstream_response"})
+        (router,) = thread["border_routers"]["items"]
+        self.assertEqual((router["network_name"], router["network_name_withheld"]), (None, True))
+        self.assertIsNone(router["vendor_name"])
+        self.assertEqual(thread["withheld_text_count"], 2)
+        rendered = json.dumps(reply).lower()
+        for needle in (extended, agent[:16], "00112233445566778899aabbccddeeff"):
+            self.assertNotIn(needle, rendered)
+
     async def test_malformed_values_refuse_only_their_part(self):
         cases = (
             (OTBR, otbr(otbr_entry(channel="15")), "otbr"),
@@ -670,12 +691,14 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual(len(violations("get_system_health", opened, [("command", {"type": command})])), 1)
 
     def test_the_policy_is_v2_and_the_trust_profile_unchanged(self):
-        self.assertEqual(routing.NATIVE_PROVIDER_POLICIES["get_system_health"].policy_id
-                         if hasattr(routing, "NATIVE_PROVIDER_POLICIES") else "system_health_read_v2",
-                         "system_health_read_v2")
-        rendered = json.dumps(capabilities.__dict__.get("CAPABILITIES", {}), default=str)
-        if "system_health_read_v1\"" in rendered:
-            self.fail("system_health_read_v1 is still a policy")
+        # Ruling E6.
+        (row,) = [row for row in capabilities.BETA_NATIVE_CAPABILITIES if row["tool"] == "get_system_health"]
+        (matrix,) = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX
+                     if row.get("tool") == "get_system_health"]
+        self.assertEqual((routing.ANALYTICAL_PROVIDER_POLICIES["get_system_health"]["policy_id"], row["policy"]),
+                         ("system_health_read_v2", "system_health_read_v2"))
+        self.assertEqual((contracts.SYSTEM_HEALTH.profile, matrix["trust_profile"]),
+                         ("system-health-read-v1", "system-health-read-v1"))
 
     def test_the_reported_window_is_the_window_read(self):
         self.assertEqual((radio_health.WINDOW_SECONDS, radio_health.WINDOW_QUIET),

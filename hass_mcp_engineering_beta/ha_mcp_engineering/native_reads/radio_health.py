@@ -143,6 +143,17 @@ def _observe(aliases, rows) -> None:
         aliases.observe(row.get("border_agent_id"))
 
 
+def _observe_datasets(aliases, value) -> None:
+    # ``project_datasets`` observes these too, but only after its credential
+    # check: a refused dataset part must still screen its ids out of the
+    # other parts' text. At most ``core_reads.THREAD_MAX_DATASETS`` records.
+    records = value.get("datasets") if type(value) is dict else None
+    for record in records if type(records) is list else ():
+        if type(record) is dict:
+            aliases.observe(record.get("preferred_extended_address"))
+            aliases.observe(record.get("preferred_border_agent_id"))
+
+
 def thread_section(datasets, otbr, routers, *, read_at: str, known_secrets: tuple) -> tuple[dict, Any]:
     """The Thread radio and its screen summary (``SanitizationResult``).
 
@@ -160,6 +171,8 @@ def thread_section(datasets, otbr, routers, *, read_at: str, known_secrets: tupl
         statuses[name] = _part_status(result)
         drift = drift or "field_drift" in result.partial
     # Every identifier first, so the screen below knows them all.
+    if statuses["datasets"] == "ok":
+        _observe_datasets(aliases, datasets.value)
     if statuses["otbr"] == "ok":
         _observe(aliases, otbr.value)
     if statuses["border_routers"] == "ok":
@@ -167,7 +180,6 @@ def thread_section(datasets, otbr, routers, *, read_at: str, known_secrets: tupl
     otbr_addresses = {topology.normalize_identifier(row["extended_address"]) for row in otbr.value
                       if type(row.get("extended_address")) is str} if statuses["otbr"] == "ok" else set()
     builders = {
-        # ``project_datasets`` observes its own identifiers before any text.
         "datasets": lambda: topology.project_datasets(datasets.value, aliases, screen),
         "otbr": lambda: _otbr_rows(otbr.value, aliases, screen),
         "border_routers": lambda: _router_rows(routers.value, otbr_addresses, aliases, screen),
