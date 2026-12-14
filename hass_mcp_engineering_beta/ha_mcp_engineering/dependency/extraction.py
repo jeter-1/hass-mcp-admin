@@ -1495,7 +1495,7 @@ MAX_TARGET_STEPS = 10_000
 MAX_TARGET_IDS_PER_STEP = 1_000
 #: Core 2026.12.2 ``TargetKey`` names, entity first.
 _TARGET_KEYS = (("entity", "entity_id"), *((kind, f"{kind}_id") for kind in TARGET_KINDS))
-#: Core ``ENTITY_MATCH_NONE``: a value that matches nothing.
+#: Core ``ENTITY_MATCH_NONE``: as a whole value (not a list item) it matches nothing.
 _MATCH_NONE = "none"
 #: Codes about an exclude block alone: they never make a step on their own.
 _EXCLUDE_CODES = frozenset({"exclude_templated", "exclude_malformed"})
@@ -1522,7 +1522,8 @@ def _target_values(
             dynamic.add("malformed")
         elif any(marker in item for marker in _TEMPLATE_MARKERS):
             dynamic.add(f"{kind}_templated")
-        elif item != _MATCH_NONE:
+        else:
+            # Core 2026.12.2 ``_has_match``: "none" in a list is a literal id.
             found.append(item)
     return found
 
@@ -1578,7 +1579,8 @@ def extract_target_steps(
             for kind, name in _TARGET_KEYS[1:]
             for item in _target_values(merged.get(name), kind, dynamic, gap)
         ]
-        # An entity id is read only for its dynamic codes here.
+        # An entity id is read only for its id-cap gap here: its templated ids
+        # are the entity extractor's, and a literal one has its own finding.
         _target_values(merged.get("entity_id"), "entity", set(), gap)
         excludes: list[tuple[str, str]] = []
         exclude = merged.get("exclude")

@@ -154,6 +154,14 @@ class ExtractionTests(unittest.TestCase):
         )
         self.assertEqual((steps, gaps), ([], {}))
 
+    def test_none_in_a_list_is_a_literal_id_as_in_core(self):
+        # Core 2026.12.2 _has_match: only the whole value "none" matches nothing.
+        steps, gaps = extract({"action": "light.turn_on", "target": {
+            "area_id": ["none", "a1"], "exclude": {"label_id": ["none"]}}})
+        self.assertEqual(gaps, {})
+        self.assertEqual(steps[0].selections, (("area", "none"), ("area", "a1")))
+        self.assertEqual(steps[0].excludes, (("label", "none"),))
+
     def test_templated_and_malformed_targets_are_named_never_rendered(self):
         cases = [
             ({"target": "{{ area_entities('a1') }}"}, ("target_templated",)),
