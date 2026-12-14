@@ -201,6 +201,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-710 is undone next: it is the newest change to render_template.
         from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
         current = without_hamcp710_descriptor_changes(self, current)
+        # HAMCP-748 is undone next: it is the newest change to configuration_integrity_analysis.
+        from hamcp748_descriptor_changes import without_hamcp748_descriptor_changes  # + HAMCP-748
+        current = without_hamcp748_descriptor_changes(self, current)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         current = without_hamcp592_descriptor_changes(self, current)
