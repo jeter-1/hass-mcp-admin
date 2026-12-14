@@ -75,6 +75,23 @@ def limit_error(reason, limit):
     )
 
 
+def oversized_error(error, item, window):
+    """HAMCP-751 (G4): the earliest unread sub-window is MIN_SPLIT and still over a bound.
+
+    Nothing was read in this call. The refusal keeps its reason and limit and
+    carries a continuation that starts after the skipped sub-window, naming it,
+    so following continuations never repeats the same call.
+    """
+    if item[1] is None:
+        return error
+    low = window["start"] if item[0] is None else item[0]
+    details = {**error.details, "continuation": {
+        "start_time": (item[1] - CONTINUATION_MARGIN).isoformat(), "end_time": window["end"].isoformat(),
+        "overlap_possible": False, "reason": "oversized_sub_window_skipped",
+        "skipped_start_time": low.isoformat(), "skipped_end_time": item[1].isoformat()}}
+    return GovernanceError(ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED, details=details)
+
+
 def invalid_response():
     return HomeAssistantApiError("Home Assistant returned an invalid logbook response.",
                                  details={"endpoint_category": "logbook"})
@@ -668,7 +685,8 @@ class LogbookReader:
         A sub-window is ``(low, high)`` in owned time (None is the outer
         bound, open for ownership). Stops at MAX_SPLIT_GETS, the MAX_SECONDS
         deadline, a full reply, or a MIN_SPLIT sub-window still over a bound.
-        A call that read no sub-window refuses with the bound error, as before.
+        A call that read no sub-window refuses with the bound error, as before;
+        when that sub-window is the reason, the refusal's continuation skips it.
         """
         start, end = window["start"], window["end"]
         pending = _parts((None, None), window)
@@ -706,6 +724,8 @@ class LogbookReader:
                 if children is not None:
                     pending.extend(children)
                     continue
+                if frontier == start:
+                    raise oversized_error(limit, item, window) from None
                 pending.append(item)
                 stop = "sub_window_limit"
                 break

@@ -75,11 +75,15 @@ HAMCP751_PROPERTY = ("name_only", {"default": False, "title": "Name Only", "type
 HAMCP751_TEXT = (
     "\n\n"
     "    HAMCP-751: name_only=true keeps only lines with no entity_id (with name,\n"
-    "    those whose own name contains it); it cannot be combined with entity_id or\n"
-    "    entity_ids and reads no states. A window over the 1 MiB or record caps is\n"
-    "    read as smaller sub-windows, earliest first (at most 8 logbook reads and 30\n"
-    "    seconds); a partial reply has truncated true, a window_split object and a\n"
-    "    continuation from just before the first unread time."
+    "    those whose own name contains it); alone it selects this windowed mode, it\n"
+    "    cannot be combined with entity_id or entity_ids, and it reads no states. A\n"
+    "    window over the 1 MiB, record or structure-item caps is read as smaller\n"
+    "    sub-windows, earliest first: quarters, then halves, never under 60 seconds\n"
+    "    (at most 8 logbook reads and 30 seconds). A partial reply has truncated\n"
+    "    true, a window_split object and a continuation from just before the first\n"
+    "    unread time. If a 60-second sub-window is still over a cap and nothing was\n"
+    "    read, the limit error's details.continuation starts after it and names it\n"
+    "    in skipped_start_time and skipped_end_time."
 )
 
 

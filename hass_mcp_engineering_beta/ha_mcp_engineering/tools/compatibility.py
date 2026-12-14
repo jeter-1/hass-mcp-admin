@@ -1277,11 +1277,15 @@ async def get_logbook(
     Whether the reply is complete is in metadata.source_coverage[].completeness.
 
     HAMCP-751: name_only=true keeps only lines with no entity_id (with name,
-    those whose own name contains it); it cannot be combined with entity_id or
-    entity_ids and reads no states. A window over the 1 MiB or record caps is
-    read as smaller sub-windows, earliest first (at most 8 logbook reads and 30
-    seconds); a partial reply has truncated true, a window_split object and a
-    continuation from just before the first unread time."""
+    those whose own name contains it); alone it selects this windowed mode, it
+    cannot be combined with entity_id or entity_ids, and it reads no states. A
+    window over the 1 MiB, record or structure-item caps is read as smaller
+    sub-windows, earliest first: quarters, then halves, never under 60 seconds
+    (at most 8 logbook reads and 30 seconds). A partial reply has truncated
+    true, a window_split object and a continuation from just before the first
+    unread time. If a 60-second sub-window is still over a cap and nothing was
+    read, the limit error's details.continuation starts after it and names it
+    in skipped_start_time and skipped_end_time."""
     return await LOGBOOK.read(
         REST_CLIENT, hours=hours, entity_id=entity_id,
         response_limit=SETTINGS.response_size_limit,

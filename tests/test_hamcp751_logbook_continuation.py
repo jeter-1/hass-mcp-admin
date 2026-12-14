@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from tests.test_logbook_bounds import NOW, Clock, logbook
 from ha_mcp_engineering.errors import (
-    ErrorCode, GovernanceError, HomeAssistantUnavailableError,
+    ERROR_CATALOG, ErrorCode, GovernanceError, HomeAssistantUnavailableError,
 )
 
 ONE_US = timedelta(microseconds=1)
@@ -115,6 +115,14 @@ class SplitCase(unittest.IsolatedAsyncioTestCase):
 
 
 class SplitTests(SplitCase):
+    def test_the_get_ceiling_is_the_eight_the_description_promises(self):
+        # Cursor r1 F751-1: every other test reads the constant, so pin it here.
+        self.assertEqual(logbook.MAX_SPLIT_GETS, 8)
+
+    def test_the_error_catalog_declares_the_skipped_sub_window_continuation(self):
+        fields = ERROR_CATALOG[ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED].safe_detail_fields
+        self.assertEqual(fields, ("reason", "limit", "endpoint_category", "continuation"))
+
     async def test_a_fitting_window_is_one_get_and_has_no_split_disclosure(self):
         rows = spread(8)
         client = Core(rows)
@@ -152,7 +160,8 @@ class SplitTests(SplitCase):
                 rows = spread(60)
                 seen, gets, last = await self.walk(rows, cap=cap)
                 self.assertEqual(seen, [r["message"] for r in rows])
-                self.assertTrue(all(count <= logbook.MAX_SPLIT_GETS for count in gets))
+                # The description promises 8; pin the literal, not the constant.
+                self.assertTrue(all(count <= 8 for count in gets))
                 self.assertFalse(last["truncated"])
 
     async def test_a_dense_burst_is_read_without_a_gap(self):
@@ -206,9 +215,13 @@ class SplitTests(SplitCase):
         with self.assertRaises(GovernanceError) as raised:
             await self.read(client, start_time=start.isoformat())
         self.assertEqual(raised.exception.code, ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED)
-        self.assertLessEqual(len(client.calls), logbook.MAX_SPLIT_GETS)
+        self.assertLessEqual(len(client.calls), 8)
         low, high, _ = client.windows[-1]
         self.assertLess(high - low, 2 * logbook.MIN_SPLIT)
+        continuation = raised.exception.details["continuation"]
+        self.assertEqual(continuation["reason"], "oversized_sub_window_skipped")
+        self.assertEqual(continuation["skipped_end_time"], high.isoformat())
+        self.assertEqual(continuation["start_time"], (high - ONE_US).isoformat())
 
     async def test_a_168_hour_window_reads_its_first_readable_minimum_sub_window(self):
         start = NOW - timedelta(hours=168)
@@ -227,10 +240,71 @@ class SplitTests(SplitCase):
         with self.assertRaises(GovernanceError) as raised:
             await self.read(client, reader=reader)
         self.assertEqual(raised.exception.code, ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED)
-        self.assertEqual(raised.exception.details["reason"], "response_bytes")
-        self.assertLessEqual(len(client.calls), logbook.MAX_SPLIT_GETS)
+        details = raised.exception.details
+        self.assertEqual(details["reason"], "response_bytes")
+        self.assertEqual(details["limit"], logbook.MAX_BYTES)
+        self.assertLessEqual(len(client.calls), 8)
         shortest = min(high - low for low, high, _ in client.windows)
         self.assertGreaterEqual(shortest + ONE_US, timedelta(seconds=logbook.MIN_SPLIT_SECONDS))
+        # G4: the refusal says plainly which sub-window it skipped as oversized
+        # and continues after it, so the next call cannot repeat this one.
+        continuation = details["continuation"]
+        skipped_low = datetime.fromisoformat(continuation["skipped_start_time"])
+        skipped_high = datetime.fromisoformat(continuation["skipped_end_time"])
+        self.assertEqual(skipped_low, START)
+        self.assertGreaterEqual(skipped_high - skipped_low, logbook.MIN_SPLIT)
+        self.assertLess(skipped_high - skipped_low, 2 * logbook.MIN_SPLIT)
+        self.assertEqual(continuation, {
+            "start_time": (skipped_high - ONE_US).isoformat(), "end_time": NOW.isoformat(),
+            "overlap_possible": False, "reason": "oversized_sub_window_skipped",
+            "skipped_start_time": START.isoformat(), "skipped_end_time": skipped_high.isoformat()})
+        self.assertTrue(all(skipped_low <= datetime.fromisoformat(r["when"]) < skipped_high for r in burst))
+        later = await self.read(Core(burst, cap=5), start_time=continuation["start_time"])
+        self.assertEqual(later["entries"], [])
+        self.assertIsNone(later["continuation"])
+
+    async def test_following_continuations_past_an_oversized_sub_window_discloses_it_and_reads_the_rest(self):
+        early = spread(12, span=timedelta(hours=6))
+        stuck_at = START + timedelta(hours=12)
+        burst = [row(stuck_at + timedelta(milliseconds=10 * i + 1), 100 + i) for i in range(50)]
+        late = spread(12, start=START + timedelta(hours=18), span=timedelta(hours=6))
+        rows = early + burst + late
+        seen, skipped, arguments = [], [], {}
+        for _ in range(40):
+            client = Core(rows, cap=5)
+            try:
+                result = await self.read(client, **arguments)
+            except GovernanceError as refusal:
+                continuation = refusal.details["continuation"]
+                skipped.append((datetime.fromisoformat(continuation["skipped_start_time"]),
+                                datetime.fromisoformat(continuation["skipped_end_time"])))
+            else:
+                seen.extend(entry["message"] for entry in result["entries"])
+                continuation = result["continuation"]
+                if continuation is None:
+                    break
+            arguments = {"start_time": continuation["start_time"], "end_time": continuation["end_time"]}
+        else:
+            self.fail("continuations did not converge")
+        self.assertEqual(len(skipped), 1)
+        low, high = skipped[0]
+        self.assertLessEqual(low, stuck_at)
+        self.assertLess(high - low, 2 * logbook.MIN_SPLIT)
+        # Every row is returned once, or lies inside the one disclosed skipped sub-window.
+        self.assertEqual(seen, [r["message"] for r in early + late])
+        self.assertTrue(all(low <= datetime.fromisoformat(r["when"]) < high for r in burst))
+
+    async def test_an_oversized_sub_window_is_not_skipped_while_it_can_still_split(self):
+        # The GET budget runs out above MIN_SPLIT: refuse with no continuation.
+        start = NOW - timedelta(hours=168)
+        rows = [row(start + timedelta(seconds=2 * i + 1), i) for i in range(3000)]
+        client = Core(rows, cap=1)
+        with patch.object(logbook, "MAX_SPLIT_GETS", 4):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.read(client, start_time=start.isoformat())
+        self.assertEqual(len(client.calls), 4)
+        self.assertNotIn("continuation", raised.exception.details)
+        self.assertEqual(raised.exception.details["reason"], "response_bytes")
 
     async def test_a_minimum_sub_window_after_read_rows_returns_them_and_stops_there(self):
         early = [row(START + timedelta(seconds=5 + i), i) for i in range(3)]
