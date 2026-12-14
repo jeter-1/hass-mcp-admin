@@ -1355,17 +1355,29 @@ try {
         Invoke-NativeStep -Label "Compile repository Python" -Executable $PythonExecutable -Arguments @(
             "-m", "compileall", "-q", "hass_mcp_admin", "hass_mcp_engineering_beta", "scripts", "tests"
         )
-        if ($ReuseCiRun) {
-            Invoke-ReusedUnitTestStep
+        # HAMCP-738 D0: the event-loop block probe measures wall clock, so it
+        # runs only in a local Evidence unit run (serial or sharded); it is
+        # skipped in Full, in CI and under -ReuseCiRun.
+        $previousLoopBlockProbe = $env:HAMCP738_LOOP_BLOCK_PROBE
+        if ($Tier -eq "Evidence") { $env:HAMCP738_LOOP_BLOCK_PROBE = "1" }
+        else { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue }
+        try {
+            if ($ReuseCiRun) {
+                Invoke-ReusedUnitTestStep
+            }
+            elseif ($Parallel) {
+                Invoke-ShardedUnitTestStep
+            }
+            else {
+                Invoke-NativeStep -Label "Run complete unittest suite" -Executable $PythonExecutable -Arguments @(
+                    "-m", "unittest", "discover", "-s", "tests", "-v"
+                )
+                $script:UnitTestExecution.executed = $true
+            }
         }
-        elseif ($Parallel) {
-            Invoke-ShardedUnitTestStep
-        }
-        else {
-            Invoke-NativeStep -Label "Run complete unittest suite" -Executable $PythonExecutable -Arguments @(
-                "-m", "unittest", "discover", "-s", "tests", "-v"
-            )
-            $script:UnitTestExecution.executed = $true
+        finally {
+            if ($null -eq $previousLoopBlockProbe) { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue }
+            else { $env:HAMCP738_LOOP_BLOCK_PROBE = $previousLoopBlockProbe }
         }
         Invoke-NativeStep -Label "Validate add-on metadata" -Executable $PythonExecutable -Arguments @(
             "scripts/validate_addon_metadata.py", "--repo-root", ".", "--base-ref", $script:VersionCheckBaseSha
