@@ -156,6 +156,30 @@ def kind_of(path: str) -> str:
     return "action"
 
 
+def reached_keys(trace: Any) -> list[str]:
+    """HAMCP-750 (C1a): the trace keys of steps a run reached, in Core's order.
+
+    ``trace`` is Core's path-to-elements mapping. A condition key (a choose
+    option's or an if's conditions, a repeat's while or until, the
+    automation's own conditions) is a test the run evaluated, not a step it
+    reached, so it is left out (design G16); so is a key of no known root.
+    A taken branch whose sequence is empty leaves no key under it. Anything
+    but a mapping reached nothing.
+    """
+
+    if not isinstance(trace, dict):
+        return []
+    return [key for key in trace if isinstance(key, str) and kind_of(key) in ("trigger", "action")]
+
+
+def reaches(trace: Any, path_filter: Iterable[str]) -> bool:
+    """HAMCP-750 (C1a): whether a reached step is a filter path or under it, by whole segments."""
+
+    paths = tuple(path_filter)
+    return any(key == path or key.startswith(path + "/")
+               for key in reached_keys(trace) for path in paths)
+
+
 def _structure(paths: Iterable[str]) -> dict[str, str]:
     """Each path that has choose or if children: ``choose`` or ``if``."""
 
