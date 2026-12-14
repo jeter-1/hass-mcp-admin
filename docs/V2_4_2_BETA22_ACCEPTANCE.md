@@ -123,8 +123,10 @@ for that head unless it says otherwise.
   non-blocking): the changelog, these notes and this acceptance still said
   HAMCP-736 and HAMCP-739 had not landed. Docs pull request #730 (HAMCP-744)
   corrected it and completed the release notes, and merged into
-  `release/2.17.1` as 0a960001. #730 changes documentation only; the
-  architect checked it (a self-family check, no delta round). Copy:
+  `release/2.17.1` as 0a960001. #730 changes documentation only
+  (`984d2513..0a960001`). The architect reported checking it, a self-family
+  check; no Cursor round was run on #730 and there was no delta round on
+  #729. Copy:
   `cursor-hass-mcp-admin-729-r1.md` in the architect review store.
 - Evidence tier: local Evidence passed 18/18 steps. The unit suite was reused
   from the release pull request CI run 49199657468 attempt 1 for tree
@@ -135,8 +137,8 @@ for that head unless it says otherwise.
   multi-architecture build, real Home Assistant lanes and exact-image lanes
   are CI evidence.
 - Release pull request CI, run 49199657468 attempt 1: 21 of 21 jobs
-  succeeded. Policy locks runs 49199653624 and 49203696653 (after a
-  pull-request body edit, same head) succeeded.
+  succeeded. Policy locks runs 49199653624 and 49203696653, both
+  `pull_request_target` runs on head 0a960001, succeeded.
 - Full-tier `ci.yml` run 49201042229, dispatched by Josh on
   `release/2.17.1`: 22 of 22 jobs succeeded, including Real HA ha-2026-12-2
   (current) and Real HA ha-2026-12-1 (rollback), and both exact-image lanes
@@ -212,8 +214,9 @@ withheld. Every step is a read, except the optional step 5:
 
 `list_change_plans` is not called in this run: it is not fixed (HAMCP-738).
 
-**Results.** Josh installed 2.4.2-beta.22 (build 01da738d) on Core
-2026.12.2 and accepted it as installed on 2026-12-13 (D37, "Yes"). The
+**Results.** The Home Assistant admin session observed Engineering
+2.4.2-beta.22 (build 01da738d) installed on Core 2026.12.2, and Josh
+accepted that installed release on 2026-12-13 (D37, "Yes"). The
 results below come from the Home Assistant admin session's report and the
 architect's record; this document does not re-observe them. The verify ran
 on 2026-12-13, 22:08-22:16 CST. Every step passed:
@@ -259,7 +262,9 @@ acceptance:
    plan as verified only when its verification status is `passed`, which
    governed operational plans and contract-v2 applies never write.
 3. The runtime health in the handoff was captured without an active Home
-   Assistant probe; likely by design (the handoff reads cached health).
+   Assistant probe. This matches the source: the handoff records runtime
+   health as captured without an active Home Assistant probe, with cached
+   coverage (`handoff/provider.py`).
 4. The backup task was observed for 3 min 51 s although Home Assistant had
    finished by 22:13:35; it was verified at the next reconcile, about 2
    minutes later (the existing cadence; HAMCP-743).

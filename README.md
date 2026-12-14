@@ -20,7 +20,7 @@ The current release is **2.4.2-beta.22**, the 2.17.1 hotfix for slow
 `handoff_generation` on a large house (HAMCP-736) and slow approval-panel
 loads (HAMCP-739). Release pull request #729 merged it to `main` as
 01da738d, and it was published on 2026-12-13 with tag `v2.4.2-beta.22`
-(HAMCP-744). Josh installed it and accepted it (D37). Its catalog is 118
+(HAMCP-744). Josh accepted it as installed (D37). Its catalog is 118
 tools (115 registered by Engineering and 3 delegated reads). Read the
 [2.4.2-beta.22 release notes](docs/V2_4_2_BETA22_RELEASE_NOTES.md) and the
 [2.4.2-beta.22 acceptance contract](docs/V2_4_2_BETA22_ACCEPTANCE.md).

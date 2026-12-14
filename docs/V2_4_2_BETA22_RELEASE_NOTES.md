@@ -8,7 +8,8 @@ build, HAMCP-709, #724). Its content landed through item pull requests #726,
 01da738d on 2026-12-13. It is published as tag `v2.4.2-beta.22` (a
 prerelease) and image
 `sha256:09be10ec08e7da90794bee97c281a0f6869f28b991760e500db9d8d853e8836c`.
-Josh installed it on Core 2026.12.2 and accepted it as installed (D37); both
+The Home Assistant admin session observed it installed on Core 2026.12.2,
+and Josh accepted it as installed (D37); both
 fixes are proven live (see Evidence).
 
 The owner authorized the hotfix when accepting 2.4.2-beta.21 with notes
@@ -201,7 +202,8 @@ decisions):
   - reprobes and verification attempts rose during the backup, and
     `lease_commits` exceeds `lease_attempts`, with no retirement (HAMCP-743);
   - the handoff's runtime health is read from cached health, without an
-    active Home Assistant probe (likely by design).
+    active Home Assistant probe (as the source records it,
+    `handoff/provider.py`).
 - **beta.21's limitations stay**, except the two this hotfix addresses: see
   the [2.4.2-beta.21 release notes](V2_4_2_BETA21_RELEASE_NOTES.md), Known
   limitations.
@@ -212,8 +214,9 @@ The acceptance, section 1, binds each item pull request's last head, merge
 commit, CI run and review record. On the final head (0a960001):
 - integration review: Cursor READY_WITH_FOLLOW_UP, round 1, on 984d2513, no
   runtime defect; its one Low finding (R729-01, docs that said the items had
-  not landed) was fixed by docs pull request #730, which the architect
-  checked (self-family, no delta round);
+  not landed) was fixed by docs pull request #730 (documentation only),
+  which the architect reported checking (a self-family check; no Cursor
+  round on #730);
 - Evidence tier: 18/18 steps, with the unit suite reused from CI run
   49199657468 (19,434 results, 21 skipped; HAMCP-365);
 - release pull request CI 49199657468 attempt 1: 21 of 21 jobs;
@@ -230,9 +233,10 @@ Publication: publish run 49206008800 attempt 1 (32 of 32 jobs), tag
 `v2.4.2-beta.22` on 01da738d, watchdog runs 49209255560 and 49209325162
 succeeded (acceptance, section 3).
 
-Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it as
-installed (D37, 2026-12-13). Steps 0-5 of the post-release verify passed,
-with no Core authority retirement throughout:
+Installed acceptance: the Home Assistant admin session observed it installed
+on Core 2026.12.2, and Josh accepted it as installed (D37, 2026-12-13).
+Steps 0-5 of the post-release verify passed, with no Core authority
+retirement throughout:
 - `handoff_generation` took 2.8-2.9 s server-side (beta.21: 46.5 s, and a
   timeout after 89.9 s), and its page walk was complete with no
   `stale_cursor` (HAMCP-736);
