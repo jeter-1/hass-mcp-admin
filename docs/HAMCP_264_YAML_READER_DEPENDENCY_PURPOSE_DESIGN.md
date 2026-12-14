@@ -3,6 +3,16 @@
 Status: design for review, written before code. Base `release/2.6.0` at
 `4b8db82b`. Read-only analysis only.
 
+Superseded in part by HAMCP-749 (2.18.0). The collector now sends two reads,
+`template` and `script`, and the native reader returns each as Core 2026.12.2
+loads it: in-mount includes (`scripts.yaml` among them), packages merged by
+Core's rule and labeled keys. The `homeassistant.packages` and `homeassistant`
+reads, the second package parse and `MAX_YAML_PACKAGES` are gone; packages
+are bounded by the reader's 1,000-file limit and the per-source caps. A row
+is `complete` when no gap was counted and no `!secret`/`!env_var` value was
+withheld. The purpose's allowed paths are unchanged. The limits below are the
+2.6.0 design.
+
 ## Objective (owner-approved, quoted)
 
 > The dependency index can read YAML-defined template entities, packages and

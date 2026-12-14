@@ -2345,7 +2345,118 @@ def _merge_shapes(ctx: _Context, base: Any, package: Any) -> tuple[Any, str | No
     return base, ("duplicate_key" if duplicate is not None else None)
 
 
-def _read_path(ctx: _Context, segments: list[str], bases: tuple[tuple[str, str], ...]) -> tuple[bool, Any, list[str], list[str], _Plain]:
+# HAMCP-749: Core 2026.12.2 (9bb855bb) per domain. The first part names the
+# top-level keys Core reads: "template" is template/config.py's own rule
+# (every key that starts with "template" and splits into more than one
+# word), "platform" is config_per_platform (``<domain> <label>`` keys; script
+# validates its keys the same way), "exact" is the domain key only (a
+# CONFIG_SCHEMA validates it and ignores other keys). The second part is how
+# merge_packages_config merges a package into a key: "list" (PACKAGE_MERGE_HINT
+# "list", a PLATFORM_SCHEMA, or a CONFIG_SCHEMA that keys the domain to a
+# list) or "dict". A domain not listed keeps the exact key and the merge shape
+# inferred from the values.
+_CORE_DOMAIN_RULES = {
+    "template": ("template", "list"),
+    "automation": ("platform", "list"),
+    "script": ("platform", "dict"),
+    "sensor": ("platform", "list"),
+    "binary_sensor": ("platform", "list"),
+    "sql": ("exact", "list"),
+    "zone": ("exact", "list"),
+    **dict.fromkeys((
+        "group", "utility_meter", "recorder", "input_boolean", "input_button",
+        "input_datetime", "input_number", "input_select", "input_text",
+        "counter", "timer", "schedule",
+    ), ("exact", "dict")),
+}
+SHAPE_INFERRED = "package_merge_shape_inferred"
+LABELED_KEYS_NOT_READ = "labeled_keys_not_read"
+DUPLICATE_OBJECT_ID_SKIPPED = "script_duplicate_object_id_skipped"
+
+
+def _template_key(key: Any) -> bool:
+    return (
+        isinstance(key, str)
+        and key.startswith("template")
+        and (key == "template" or len(key.split()) > 1)
+    )
+
+
+def _core_key(rule: str, domain: str, key: Any) -> bool:
+    if rule == "template":
+        return _template_key(key)
+    if rule == "platform":
+        return _domain_key(key) == domain
+    return key == domain
+
+
+def _merge_by_hint(
+    ctx: _Context, hint: str, base: Any, package: Any
+) -> tuple[Any, str | None]:
+    """merge_packages_config for one key with the domain's hint, on plain trees."""
+
+    if hint == "list":
+        return _remove_falsy(_ensure_list(base) + _ensure_list(package)), None
+    package = {} if package is None else package
+    base = {} if base is None else base
+    # Core logs a non-mapping package value, or key, and skips it.
+    if type(package) is not dict or type(base) is not dict:
+        return base, "not_mergeable"
+    try:
+        duplicate = _recursive_merge(ctx, base, package)
+    except (AttributeError, TypeError, RecursionError):
+        raise _SourceFailed("package_merge") from None
+    return base, ("duplicate_key" if duplicate is not None else None)
+
+
+def _combine(
+    domain: str, rule: str, keys: dict[Any, Any], limitations: list[str],
+    informational: set[str],
+) -> tuple[bool, Any]:
+    """The domain's configuration as its integration reads the merged keys."""
+
+    if rule == "exact":
+        return (True, keys[domain]) if domain in keys else (False, None)
+    if rule == "template":
+        return True, [
+            item for key, value in keys.items() if _template_key(key)
+            for item in _ensure_list(value)
+        ]
+    if domain != "script":
+        return True, _per_platform(keys, domain)
+    scripts: dict[Any, Any] = {}
+    for p_config in _per_platform(keys, domain):
+        if type(p_config) is not dict:
+            limitations.append("script_section_not_mergeable")
+            continue
+        for object_id, conf in p_config.items():
+            if object_id in scripts:
+                informational.add(DUPLICATE_OBJECT_ID_SKIPPED)
+                continue
+            scripts[object_id] = conf
+    if DUPLICATE_OBJECT_ID_SKIPPED in informational:
+        limitations.append(DUPLICATE_OBJECT_ID_SKIPPED)
+    return True, scripts
+
+
+def _walk_plain(
+    value: Any, segments: list[str], limitations: list[str]
+) -> tuple[bool, Any]:
+    for segment in segments:
+        if type(value) is list:
+            limitations.append("path_through_list_unsupported")
+            return False, None
+        if type(value) is not dict:
+            return False, None
+        present, value = _lookup(value, segment)
+        if not present:
+            return False, None
+    return True, value
+
+
+def _read_path(
+    ctx: _Context, segments: list[str], bases: tuple[tuple[str, str], ...]
+) -> tuple[bool, Any, list[str], list[str], _Plain, frozenset[str]]:
     _probe_root(ctx, bases)
     try:
         config = _load_file(
@@ -2364,10 +2475,24 @@ def _read_path(ctx: _Context, segments: list[str], bases: tuple[tuple[str, str],
     plain = _Plain(ctx)
     limitations: list[str] = []
     merged: list[str] = []
+    informational: set[str] = set()
     domain = segments[0]
-    present, value = _lookup(config, domain)
+    rule, hint = _CORE_DOMAIN_RULES.get(domain, (None, None))
+    labeled = False
 
-    contributions: list[tuple[str, Any]] = []
+    # Root keys Core reads for the domain, in file order.
+    if rule is None:
+        present, value = _lookup(config, domain)
+        keys: dict[Any, Any] = {domain: value} if present else {}
+    else:
+        keys = {key: value for key, value in config.items() if _core_key(rule, domain, key)}
+    if domain != "homeassistant":
+        labeled = rule is None and any(
+            _domain_key(key) == domain and key != domain for key in config
+        )
+
+    # Package parts, each merged into the key it is written under.
+    contributions: list[tuple[str, Any, Any]] = []
     core = _shallow(ctx, config.get("homeassistant"))
     packages = _shallow(ctx, core.get("packages"), "package") if type(core) is dict else None
     if type(packages) is dict and domain != "homeassistant":
@@ -2380,47 +2505,72 @@ def _read_path(ctx: _Context, segments: list[str], bases: tuple[tuple[str, str],
             package = _shallow(ctx, packages[name], "package")
             if type(package) is not dict:
                 continue
-            has, part = _lookup(package, domain)
-            if has and part is not None:
-                contributions.append((str(name), part))
+            if rule is None:
+                has, part = _lookup(package, domain)
+                if has and part is not None:
+                    contributions.append((str(name), domain, part))
+                labeled = labeled or any(
+                    _domain_key(comp) == domain and comp != domain for comp in package
+                )
+                continue
+            for comp, part in package.items():
+                # Core merges a part under its key as written, then the
+                # integration reads the keys of its rule.
+                if _domain_key(comp) != domain or part is None:
+                    continue
+                if rule == "exact" and comp != domain:
+                    continue
+                contributions.append((str(name), comp, part))
+    if labeled:
+        limitations.append(LABELED_KEYS_NOT_READ)
 
-    if contributions:
-        base = plain.build(_resolve_deep(ctx, value, None)) if present else None
-        for name, part in contributions:
-            tree = plain.build(_resolve_deep(ctx, part, None))
-            base, problem = _merge_shapes(ctx, base, tree)
-            merged.append(name)
-            if problem is not None:
-                limitations.append(f"package_merge_{problem}:{name}")
-        limitations.append("package_merge_shape_inferred")
-        present, value = True, base
+    lazy = not contributions and (rule is None or list(keys) in ([], [domain]))
+    if lazy:
+        present, value = (True, keys[domain]) if domain in keys else (False, None)
+        if not present:
+            return False, None, limitations, merged, plain, frozenset(informational)
         for segment in segments[1:]:
+            value = _shallow(ctx, value)
+            if type(value) is SkippedRef:
+                limitations.append("include_not_read_on_path")
+                return False, None, limitations, merged, plain, frozenset(informational)
             if type(value) is list:
                 limitations.append("path_through_list_unsupported")
-                return False, None, limitations, merged, plain
+                return False, None, limitations, merged, plain, frozenset(informational)
             if type(value) is not dict:
-                return False, None, limitations, merged, plain
+                return False, None, limitations, merged, plain, frozenset(informational)
             present, value = _lookup(value, segment)
             if not present:
-                return False, None, limitations, merged, plain
-        return True, value, limitations, merged, plain
+                return False, None, limitations, merged, plain, frozenset(informational)
+        return (True, plain.build(_resolve_deep(ctx, value, None)), limitations, merged,
+                plain, frozenset(informational))
 
+    trees = {key: plain.build(_resolve_deep(ctx, value, None)) for key, value in keys.items()}
+    for name, comp, part in contributions:
+        tree = plain.build(_resolve_deep(ctx, part, None))
+        if rule is None:
+            trees[comp], problem = _merge_shapes(ctx, trees.get(comp), tree)
+        else:
+            trees[comp], problem = _merge_by_hint(ctx, hint, trees.get(comp), tree)
+        if name not in merged:
+            merged.append(name)
+        if problem is not None:
+            limitations.append(f"package_merge_{problem}:{name}")
+    if contributions:
+        # The note stays for every merge (HAMCP-676 treats it as whole); for a
+        # domain of the table the merge is Core's own rule, so it is not a
+        # partial cause (E2c).
+        limitations.append(SHAPE_INFERRED)
+        if rule is not None:
+            informational.add(SHAPE_INFERRED)
+    if rule is None:
+        present, value = True, trees[domain]
+    else:
+        present, value = _combine(domain, rule, trees, limitations, informational)
     if not present:
-        return False, None, limitations, merged, plain
-    for segment in segments[1:]:
-        value = _shallow(ctx, value)
-        if type(value) is SkippedRef:
-            limitations.append("include_not_read_on_path")
-            return False, None, limitations, merged, plain
-        if type(value) is list:
-            limitations.append("path_through_list_unsupported")
-            return False, None, limitations, merged, plain
-        if type(value) is not dict:
-            return False, None, limitations, merged, plain
-        present, value = _lookup(value, segment)
-        if not present:
-            return False, None, limitations, merged, plain
-    return True, plain.build(_resolve_deep(ctx, value, None)), limitations, merged, plain
+        return False, None, limitations, merged, plain, frozenset(informational)
+    found, value = _walk_plain(value, segments[1:], limitations)
+    return found, value, limitations, merged, plain, frozenset(informational)
 
 
 def read_yaml_path(
@@ -2447,9 +2597,12 @@ def read_yaml_path(
     ctx = _Context(clock, proc_dir, _loader_class(loader_base or _DEFAULT_LOADER_BASE))
     found, value, limitations, merged = False, None, [], []
     plain: _Plain | None = None
+    informational: frozenset[str] = frozenset()
     outcome, cause = "read", None
     try:
-        found, value, limitations, merged, plain = _read_path(ctx, segments, tuple(bases))
+        found, value, limitations, merged, plain, informational = _read_path(
+            ctx, segments, tuple(bases)
+        )
     except _SourceFailed as exc:
         outcome, cause = "source_failed", exc.cause
     except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
@@ -2465,6 +2618,7 @@ def read_yaml_path(
         ctx, clock, yaml_path, known_secrets, max_string,
         outcome=outcome, cause=cause, found=found, value=value,
         limitations=limitations, merged=merged, plain=plain,
+        informational=informational,
     )
 
 
@@ -2482,8 +2636,14 @@ def _yaml_result(
     limitations: list[str],
     merged: list[str],
     plain: "_Plain | None",
+    informational: frozenset[str] = frozenset(),
 ) -> YamlPathResult:
-    """One read's value through the shared redaction pipeline (HAMCP-642)."""
+    """One read's value through the shared redaction pipeline (HAMCP-642).
+
+    A limitation in ``informational`` is reported but does not make the read
+    partial: it names how the value was built, not something left out
+    (HAMCP-749, E2c).
+    """
 
     redacted, categories, failed, partial = 0, (), False, False
     if outcome == "source_failed":
@@ -2512,7 +2672,8 @@ def _yaml_result(
         if plain.unread:
             names.add("unreadable")
             limitations.append(f"include_not_read:{plain.unread}")
-    if names & {"outside_mount", "unreadable"} or limitations or redacted:
+    causes = [name for name in limitations if name not in informational]
+    if names & {"outside_mount", "unreadable"} or causes or redacted:
         partial = True
     audit = ConfigFilesAudit(
         basis=ctx.basis,
@@ -2641,6 +2802,7 @@ _NATIVE_SEAL_VOCABULARY = BASE_SEAL_VOCABULARY | frozenset({
     "files_read", "packages_merged", "not_read",
     ROOT_FILE, NATIVE_YAML_SOURCE, "complete", "partial",
     "package_merge_shape_inferred", "path_through_list_unsupported",
+    LABELED_KEYS_NOT_READ, DUPLICATE_OBJECT_ID_SKIPPED, "script_section_not_mergeable",
     "include_not_read_on_path", "include_not_followed_truncated",
     *NOT_READ_NAMES,
 })
