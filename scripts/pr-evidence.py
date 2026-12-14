@@ -25,6 +25,9 @@ PASSED_EVIDENCE_STEPS = (
     "Bound scratch Git discovery",
     "Compile repository Python",
     "Run complete unittest suite",
+    # HAMCP-738 D0: the event-loop block probe and its head-bound report.
+    "Run HAMCP-738 event-loop block probe",
+    "Verify HAMCP-738 probe report",
     "Validate add-on metadata",
     "Parse repository YAML",
     "Check installed dependency consistency",

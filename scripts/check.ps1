@@ -512,6 +512,49 @@ function Invoke-ReusedUnitTestStep {
     Add-Result -Name $label -Command $commandText -Status $status -ExitCode $exitCode -DurationSeconds $timer.Elapsed.TotalSeconds -TestCount $testCount -Note $note
 }
 
+function Invoke-LoopBlockProbeStep {
+    # HAMCP-738 D0: the probe runs on every Evidence run, with or without
+    # -ReuseCiRun, and Evidence fails unless this run's probe wrote its report
+    # for this head. A skipped or absent probe writes no report, and a report
+    # left by an earlier run carries another nonce, so the gate is never
+    # passed silently.
+    $label = "Run HAMCP-738 event-loop block probe"
+    $reportPath = Join-Path $RepoRoot ".artifacts/hamcp738-loop-block.json"
+    Remove-Item -LiteralPath $reportPath -Force -ErrorAction SilentlyContinue
+    $nonce = [guid]::NewGuid().ToString("N")
+    $previousProbe = $env:HAMCP738_LOOP_BLOCK_PROBE
+    $previousNonce = $env:HAMCP738_LOOP_BLOCK_PROBE_NONCE
+    $env:HAMCP738_LOOP_BLOCK_PROBE = "1"
+    $env:HAMCP738_LOOP_BLOCK_PROBE_NONCE = $nonce
+    try {
+        Invoke-NativeStep -Label $label -Executable $PythonExecutable -Arguments @(
+            "-m", "unittest", "-v", "tests.test_hamcp738_loop_block_probe.LoopBlockProbe"
+        )
+    }
+    finally {
+        if ($null -eq $previousProbe) { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue }
+        else { $env:HAMCP738_LOOP_BLOCK_PROBE = $previousProbe }
+        if ($null -eq $previousNonce) { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE_NONCE -ErrorAction SilentlyContinue }
+        else { $env:HAMCP738_LOOP_BLOCK_PROBE_NONCE = $previousNonce }
+    }
+    Invoke-LocalStep -Label "Verify HAMCP-738 probe report" -CommandText "require .artifacts/hamcp738-loop-block.json from this probe run, for the Evidence head" -Action {
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            throw "the event-loop block probe did not execute: no report was written"
+        }
+        # A missing field throws under StrictMode, so it fails closed.
+        $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
+        if ([string]$report.run_nonce -cne $nonce) {
+            throw "the event-loop block probe report is not from this run"
+        }
+        if (-not $script:ResolvedHeadSha -or [string]$report.head_sha -cne $script:ResolvedHeadSha) {
+            throw "the event-loop block probe report is not for the Evidence head"
+        }
+        if (@($report.paths.PSObject.Properties).Count -eq 0) {
+            throw "the event-loop block probe report measured no path"
+        }
+    }
+}
+
 function Invoke-LocalStep {
     param(
         [string]$Label,
@@ -1355,12 +1398,11 @@ try {
         Invoke-NativeStep -Label "Compile repository Python" -Executable $PythonExecutable -Arguments @(
             "-m", "compileall", "-q", "hass_mcp_admin", "hass_mcp_engineering_beta", "scripts", "tests"
         )
-        # HAMCP-738 D0: the event-loop block probe measures wall clock, so it
-        # runs only in a local Evidence unit run (serial or sharded); it is
-        # skipped in Full, in CI and under -ReuseCiRun.
+        # HAMCP-738 D0: the event-loop block probe measures wall clock, so the
+        # unit suite (serial, sharded, or reused from CI) never runs it; on
+        # Evidence it runs alone afterwards, as its own step.
         $previousLoopBlockProbe = $env:HAMCP738_LOOP_BLOCK_PROBE
-        if ($Tier -eq "Evidence") { $env:HAMCP738_LOOP_BLOCK_PROBE = "1" }
-        else { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue }
+        Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue
         try {
             if ($ReuseCiRun) {
                 Invoke-ReusedUnitTestStep
@@ -1378,6 +1420,9 @@ try {
         finally {
             if ($null -eq $previousLoopBlockProbe) { Remove-Item Env:HAMCP738_LOOP_BLOCK_PROBE -ErrorAction SilentlyContinue }
             else { $env:HAMCP738_LOOP_BLOCK_PROBE = $previousLoopBlockProbe }
+        }
+        if ($Tier -eq "Evidence") {
+            Invoke-LoopBlockProbeStep
         }
         Invoke-NativeStep -Label "Validate add-on metadata" -Executable $PythonExecutable -Arguments @(
             "scripts/validate_addon_metadata.py", "--repo-root", ".", "--base-ref", $script:VersionCheckBaseSha

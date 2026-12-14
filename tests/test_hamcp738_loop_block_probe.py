@@ -11,8 +11,11 @@ pins.
 
 Wall clock depends on the host, so this never runs in CI or in the unit suite:
 it is skipped unless ``HAMCP738_LOOP_BLOCK_PROBE=1``, which only the Evidence
-tier of ``scripts/check.ps1`` sets. Evidence runs on the final release head,
-so this is a release gate. A path bounded in
+tier of ``scripts/check.ps1`` sets, in its own step after the unit suite (also
+under ``-ReuseCiRun``). The report records that step's
+``HAMCP738_LOOP_BLOCK_PROBE_NONCE`` and the checked-out head, and Evidence
+fails unless both match, so a skipped probe cannot pass the gate. Evidence runs
+on the final release head, so this is a release gate. A path bounded in
 ``tests.test_hamcp738_load_counts.BOUNDS`` fails it on the full house when it:
 
 - blocks the loop for more than the 1,000 ms hard bound (the target is 250 ms;
@@ -30,6 +33,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -181,6 +185,14 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
         REPORT.write_text(
             json.dumps(
                 {
+                    "run_nonce": os.environ.get("HAMCP738_LOOP_BLOCK_PROBE_NONCE"),
+                    "head_sha": subprocess.run(
+                        ["git", "rev-parse", "HEAD"],
+                        cwd=ROOT,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip(),
                     "hard_bound_ms": HARD_BOUND_MS,
                     "target_ms": TARGET_MS,
                     "sample_ms": SAMPLE_SECONDS * 1000,

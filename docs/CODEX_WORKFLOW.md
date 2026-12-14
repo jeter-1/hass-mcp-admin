@@ -169,6 +169,16 @@ Keep publication eligibility/scheduling changes separate from action updates.
    described in **Local sharded unit tests** below, for example
    `.\scripts\check.ps1 -Tier Evidence -Parallel 4`.
 
+   Evidence also runs the HAMCP-738 event-loop block probe
+   (`tests/test_hamcp738_loop_block_probe.py`) as its own step after the unit
+   suite, alone, in every mode including `-ReuseCiRun`; the suite itself never
+   runs it. The step sets `HAMCP738_LOOP_BLOCK_PROBE=1` and a fresh
+   `HAMCP738_LOOP_BLOCK_PROBE_NONCE`. `Verify HAMCP-738 probe report` then fails
+   Evidence unless `.artifacts/hamcp738-loop-block.json` was written by that run
+   (the nonce matches) for the Evidence head and measured at least one path, so
+   a skipped or missing probe cannot pass silently. `scripts/pr-evidence.py`
+   requires both steps in a passed Evidence record.
+
    If the external task explicitly names a protected file or subtree, declare
    that exact repository-relative scope on any tier, for example:
 
@@ -647,7 +657,8 @@ committed copies; pull requests rely on the committed fixtures and their tests.
 ### Reusing CI unit-shard results (HAMCP-365)
 
 `check.ps1 -Tier Evidence -ReuseCiRun <run-id>` runs every other Evidence step
-locally but runs no unit test. In place of the unittest step,
+locally but runs no unit test except the HAMCP-738 event-loop block probe
+(above). In place of the unittest step,
 `Reuse CI unittest shard results` takes the unit-suite result from that
 `ci.yml` run. The option is opt-in; without it Evidence runs the suite as
 before. It is rejected on Fast and Full and beside `-Parallel`, and the run ID
