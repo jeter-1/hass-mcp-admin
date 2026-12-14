@@ -34,16 +34,19 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
 from ha_mcp_engineering.dependency import yaml_sources as ys  # noqa: E402
 from ha_mcp_engineering.native_reads import projections  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
+from ha_mcp_engineering.search import yaml_redaction  # noqa: E402
+from support import loop_gap  # noqa: E402
 
 SECRET_VALUE = "SYNTHETIC-NOT-A-REAL-SECRET-0749"
 OUTSIDE_VALUE = "SYNTHETIC-OUTSIDE-MOUNT-0749"
@@ -579,6 +582,144 @@ class DependencyIndex(MountCase):
         self.assertEqual(template.completeness, "complete", template.warnings)
         self.assertFalse([item for item in template.warnings if item.startswith("secret_or_env")])
         self.assertEqual(sources.profile["references_withheld"], 1)
+
+
+# ---------------------------------------------------------------------------
+# Package volume (architect ruling 2 on #738). The HAMCP-358 bound of 200
+# inline packages went with the second package parse. What bounds a read now:
+# the reader's file, byte, node, depth and deadline limits (each fails the
+# read closed), its 4,000-node value cap (partial) and the collector's
+# per-source caps (partial). The reads, the seal and the extraction all run
+# off the event loop.
+
+
+def packages(count: int) -> dict[str, str]:
+    files = {"configuration.yaml": "homeassistant:\n  packages: !include_dir_named packages\n"}
+    for index in range(count):
+        files[f"packages/p{index}.yaml"] = (
+            "template:\n" + TEMPLATE.format(name=f"p{index}")
+            + "script:\n" + SCRIPT.format(name=f"p{index}_script")
+        )
+    return files
+
+
+def failed_closed(case: unittest.TestCase, sources) -> None:
+    case.assertEqual(sources.findings, ())
+    case.assertEqual(sources.script_ids, ())
+    for row in (sources.template_coverage, sources.script_coverage):
+        case.assertEqual(row.completeness, "unavailable", row.warnings)
+        case.assertEqual(row.evidence_count, 0)
+
+
+class PackageVolume(MountCase):
+    collect = DependencyIndex.collect
+
+    def collect_on_a_watched_loop(self, files: dict[str, str]):
+        """Collect while a 5 ms heartbeat runs; return the sources, longest gap and bound."""
+        mount = self.mount(files)
+        native = config_files.native_yaml_config_reader(purpose="dependency_index", bases=mount.bases)
+
+        async def run():
+            baseline = await loop_gap.unstalled_gap(0.005)
+            gaps: list[float] = []
+            done = False
+
+            async def beat() -> None:
+                last = time.perf_counter()
+                while not done:
+                    await asyncio.sleep(0.005)
+                    now = time.perf_counter()
+                    gaps.append(now - last)
+                    last = now
+
+            task = asyncio.create_task(beat())
+            await asyncio.sleep(0)
+            began = time.perf_counter()
+            try:
+                sources = await ys.collect_yaml_sources(native, [], registry_complete=True, secret="")
+            finally:
+                done = True
+                await task
+            return sources, time.perf_counter() - began, max(gaps), loop_gap.gap_bound(baseline, 0.25)
+
+        return asyncio.run(run())
+
+    def test_250_packages_are_all_indexed_and_both_rows_are_complete(self) -> None:
+        sources, paths = self.collect(packages(250))
+        self.assertEqual(paths, ["template", "script"])
+        self.assertEqual(sources.profile["template_sources"], 250)
+        self.assertEqual(len(sources.script_ids), 250)
+        self.assertEqual(len(sources.findings), 500)
+        self.assertEqual(sources.template_coverage.completeness, "complete", sources.template_coverage.warnings)
+        self.assertEqual(sources.script_coverage.completeness, "complete", sources.script_coverage.warnings)
+
+    def test_250_packages_do_not_block_the_event_loop(self) -> None:
+        sources, elapsed, gap, bound = self.collect_on_a_watched_loop(packages(250))
+        self.assertEqual(len(sources.findings), 500)
+        self.assertLess(gap, bound, f"longest loop gap {gap:.3f}s; collect took {elapsed:.3f}s")
+
+    def test_the_largest_readable_package_set_does_not_block_the_event_loop(self) -> None:
+        """999 package files plus configuration.yaml: the file bound's last readable size."""
+        sources, elapsed, gap, bound = self.collect_on_a_watched_loop(packages(999))
+        self.assertEqual(sources.profile["template_sources"], 999)
+        self.assertLess(gap, bound, f"longest loop gap {gap:.3f}s; collect took {elapsed:.3f}s")
+
+    def test_the_seal_and_the_extraction_run_off_the_loop_thread(self) -> None:
+        threads: dict[str, set[int]] = {"seal": set(), "extract": set()}
+        seal, extract = config_files.native_yaml_envelope, ys.extract_document_with_obligations
+
+        def sealing(*args, **kwargs):
+            threads["seal"].add(threading.get_ident())
+            return seal(*args, **kwargs)
+
+        def extracting(*args, **kwargs):
+            threads["extract"].add(threading.get_ident())
+            return extract(*args, **kwargs)
+
+        loop_thread = threading.get_ident()
+        with mock.patch.object(config_files, "native_yaml_envelope", sealing), \
+                mock.patch.object(ys, "extract_document_with_obligations", extracting):
+            sources, _paths = self.collect(packages(3))
+        self.assertEqual(len(sources.findings), 6)
+        self.assertTrue(threads["seal"] and threads["extract"], threads)
+        self.assertNotIn(loop_thread, threads["seal"] | threads["extract"])
+
+    def test_more_than_1000_files_fails_both_rows_closed(self) -> None:
+        sources, paths = self.collect(packages(1000))
+        self.assertEqual(paths, ["template", "script"])
+        failed_closed(self, sources)
+
+    def test_the_byte_bound_fails_both_rows_closed(self) -> None:
+        with mock.patch.object(config_files, "MAX_SEARCH_BYTES", 2_000):
+            sources, _paths = self.collect(packages(20))
+        failed_closed(self, sources)
+
+    def test_the_parse_node_bound_fails_both_rows_closed(self) -> None:
+        with mock.patch.object(config_files, "MAX_SEARCH_NODES", 200):
+            sources, _paths = self.collect(packages(20))
+        failed_closed(self, sources)
+
+    def test_the_reader_deadline_fails_both_rows_closed(self) -> None:
+        mount = self.mount(packages(20))
+        ticks = iter(range(10_000))
+
+        def clock() -> float:
+            return float(next(ticks)) * (config_files.DEADLINE_SECONDS / 5)
+
+        native = config_files.native_yaml_config_reader(purpose="dependency_index", bases=mount.bases, clock=clock)
+        sources = asyncio.run(ys.collect_yaml_sources(native, [], registry_complete=True, secret=""))
+        failed_closed(self, sources)
+
+    def test_the_value_node_cap_is_partial_never_complete(self) -> None:
+        """More inline templates than the reader returns: truncated, so partial."""
+        count = yaml_redaction.MAX_NODES // 4
+        sources, _paths = self.collect({
+            "configuration.yaml": "template:\n" + "".join(TEMPLATE.format(name=f"t{i}") for i in range(count)),
+        })
+        template = sources.template_coverage
+        self.assertEqual(template.completeness, "partial")
+        self.assertIn("template_value_truncated: 1", template.warnings)
+        self.assertLess(len(sources.findings), count)
 
 
 if __name__ == "__main__":

@@ -2897,7 +2897,8 @@ async def read_native_yaml_path(
         code = _FAILURE_BY_CAUSE.get(result.cause or "", "yaml_read_failed")
         return _failed(code, "source_failed"), "failed_or_cancelled", files
     try:
-        data = native_yaml_envelope(result, yaml_path, known_secrets)
+        # Sealing 1,000 file names takes about 135 ms; it stays off the loop.
+        data = await asyncio.to_thread(native_yaml_envelope, result, yaml_path, known_secrets)
     except NativeEnvelopeFailed:
         return _failed("yaml_read_failed", "sanitization_failed"), "failed_or_cancelled", files
     outcome = {

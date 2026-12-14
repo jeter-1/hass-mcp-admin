@@ -7,8 +7,11 @@ Superseded in part by HAMCP-749 (2.18.0). The collector now sends two reads,
 `template` and `script`, and the native reader returns each as Core 2026.12.2
 loads it: in-mount includes (`scripts.yaml` among them), packages merged by
 Core's rule and labeled keys. The `homeassistant.packages` and `homeassistant`
-reads, the second package parse and `MAX_YAML_PACKAGES` are gone; packages
-are bounded by the reader's 1,000-file limit and the per-source caps. A row
+reads, the second package parse and `MAX_YAML_PACKAGES` are gone. Package
+volume is bounded by the reader: per read, 1,000 files, 8 MiB and 1,000,000
+parse nodes fail closed, and more than 4,000 returned nodes makes the row
+partial. The per-source caps still apply after the reader. The reply seal and
+the extraction run in worker threads, off the event loop. A row
 is `complete` when no gap was counted and no `!secret`/`!env_var` value was
 withheld. The purpose's allowed paths are unchanged. The limits below are the
 2.6.0 design.

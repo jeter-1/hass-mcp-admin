@@ -385,90 +385,99 @@ async def collect_yaml_sources(
                            profile={"read_attempts": reads, "read_time_ms": read_time,
                                     "reason": "provider_authority_changed"})
 
-    template_docs: list[tuple[str, dict, Any, str | None]] = []
-    script_docs: list[tuple[str, dict]] = []
-    if template_env is not None:
-        _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
-        if template_env["found"]:
-            template_docs.extend(_template_documents(
-                withhold_references(template_env["value"], withheld[TEMPLATE_PATH]), "", template_gaps,
-            ))
-    if script_env is not None:
-        _envelope_gaps(script_env, SCRIPT_PATH, script_gaps)
-        if script_env["found"]:
-            script_docs.extend(_script_documents(withhold_references(script_env["value"], withheld[SCRIPT_PATH]), script_gaps))
-    del template_env, script_env
+    # Extraction is CPU work of about 1 ms per source, up to the per-source caps
+    # (2,000 sources), so it runs in a worker thread, not on the event loop
+    # (HAMCP-749, the 2.17 load rule). It touches only this call's locals.
+    def analyse_all(template_env: dict | None, script_env: dict | None) -> tuple:
+        template_docs: list[tuple[str, dict, Any, str | None]] = []
+        script_docs: list[tuple[str, dict]] = []
+        if template_env is not None:
+            _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
+            if template_env["found"]:
+                template_docs.extend(_template_documents(
+                    withhold_references(template_env["value"], withheld[TEMPLATE_PATH]), "", template_gaps,
+                ))
+        if script_env is not None:
+            _envelope_gaps(script_env, SCRIPT_PATH, script_gaps)
+            if script_env["found"]:
+                script_docs.extend(_script_documents(withhold_references(script_env["value"], withheld[SCRIPT_PATH]), script_gaps))
 
-    findings: list[DependencyFinding] = []
-    terminals: list[tuple[str, str, str | None, str]] = []
-    documents: list[tuple[str, str, str]] = []
-    findings_bounded = False
-    service_refs: list[ServiceReference] = []
-    service_gaps: Counter = Counter()
-    service_documents: Counter = Counter()
+        findings: list[DependencyFinding] = []
+        terminals: list[tuple[str, str, str | None, str]] = []
+        documents: list[tuple[str, str, str]] = []
+        findings_bounded = False
+        service_refs: list[ServiceReference] = []
+        service_gaps: Counter = Counter()
+        service_documents: Counter = Counter()
 
-    def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
-                name: str | None, gaps: Counter) -> None:
-        nonlocal findings_bounded
-        try:
-            extracted, unresolved, obligations = extract_document_with_obligations(
-                source_type=source_type, source_id=source_id, config=config,
-                source_entity_id=entity, source_name=name, secret=secret,
+        def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
+                    name: str | None, gaps: Counter) -> None:
+            nonlocal findings_bounded
+            try:
+                extracted, unresolved, obligations = extract_document_with_obligations(
+                    source_type=source_type, source_id=source_id, config=config,
+                    source_entity_id=entity, source_name=name, secret=secret,
+                )
+            except Exception:
+                gaps[f"{source_type}_extraction_failed"] += 1
+                return
+            refs, ref_gaps = extract_service_references(
+                config, source_type=source_type, source_id=source_id, source_entity_id=entity,
             )
-        except Exception:
-            gaps[f"{source_type}_extraction_failed"] += 1
-            return
-        refs, ref_gaps = extract_service_references(
-            config, source_type=source_type, source_id=source_id, source_entity_id=entity,
-        )
-        room = MAX_SERVICE_REFERENCES - len(service_refs)
-        service_refs.extend(refs[:room])
-        if len(refs) > room:
-            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
-        service_gaps.update(ref_gaps)
-        if source_type != "script" or isinstance(config.get("sequence"), list):
-            service_documents[source_type] += 1
-        documents.append((source_type, source_id, _digest(config)))
-        if unresolved:
-            gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
-        failures = sorted({str(item.reason_code) for item in obligations
-                           if item.outcome == "coverage_failure"})
-        if failures:
-            gaps[f"{source_type}_extraction_coverage_failure"] += 1
-            terminals.extend((source_type, source_id, entity, reason) for reason in failures)
-        for item in extracted:
-            if len(findings) >= MAX_YAML_FINDINGS:
-                findings_bounded = True
-                break
-            findings.append(item)
+            room = MAX_SERVICE_REFERENCES - len(service_refs)
+            service_refs.extend(refs[:room])
+            if len(refs) > room:
+                service_gaps["service_reference_limit_exceeded"] += len(refs) - room
+            service_gaps.update(ref_gaps)
+            if source_type != "script" or isinstance(config.get("sequence"), list):
+                service_documents[source_type] += 1
+            documents.append((source_type, source_id, _digest(config)))
+            if unresolved:
+                gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
+            failures = sorted({str(item.reason_code) for item in obligations
+                               if item.outcome == "coverage_failure"})
+            if failures:
+                gaps[f"{source_type}_extraction_coverage_failure"] += 1
+                terminals.extend((source_type, source_id, entity, reason) for reason in failures)
+            for item in extracted:
+                if len(findings) >= MAX_YAML_FINDINGS:
+                    findings_bounded = True
+                    break
+                findings.append(item)
 
-    if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
-        template_gaps["yaml_template_source_limit_exceeded"] += 1
-        terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
-    for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
-        entity = _single(templates_by_uid, uid, registry_complete)
-        analyse("template", source_id, config, entity, name, template_gaps)
-    seen: set[str] = set()
-    script_ids: list[str] = []
-    unique_scripts = []
-    for key, config in script_docs:
-        if key in seen:
-            script_gaps["script_duplicate_key"] += 1
-            continue
-        seen.add(key)
-        unique_scripts.append((key, config))
-    if len(unique_scripts) > MAX_YAML_SCRIPT_SOURCES:
-        script_gaps["yaml_script_source_limit_exceeded"] += 1
-        terminals.append(("script", "dependency_provider", None, "yaml_script_source_limit_exceeded"))
-    for key, config in unique_scripts[:MAX_YAML_SCRIPT_SOURCES]:
-        entity = _single(scripts_by_uid, key, registry_complete)
-        alias = config.get("alias") if isinstance(config.get("alias"), str) else None
-        analyse("script", key, config, entity, alias, script_gaps)
-        script_ids.append(key)
-    if findings_bounded:
-        for source_type, gaps in (("template", template_gaps), ("script", script_gaps)):
-            gaps["yaml_finding_limit_exceeded"] += 1
-            terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
+        if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
+            template_gaps["yaml_template_source_limit_exceeded"] += 1
+            terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
+        for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
+            entity = _single(templates_by_uid, uid, registry_complete)
+            analyse("template", source_id, config, entity, name, template_gaps)
+        seen: set[str] = set()
+        script_ids: list[str] = []
+        unique_scripts = []
+        for key, config in script_docs:
+            if key in seen:
+                script_gaps["script_duplicate_key"] += 1
+                continue
+            seen.add(key)
+            unique_scripts.append((key, config))
+        if len(unique_scripts) > MAX_YAML_SCRIPT_SOURCES:
+            script_gaps["yaml_script_source_limit_exceeded"] += 1
+            terminals.append(("script", "dependency_provider", None, "yaml_script_source_limit_exceeded"))
+        for key, config in unique_scripts[:MAX_YAML_SCRIPT_SOURCES]:
+            entity = _single(scripts_by_uid, key, registry_complete)
+            alias = config.get("alias") if isinstance(config.get("alias"), str) else None
+            analyse("script", key, config, entity, alias, script_gaps)
+            script_ids.append(key)
+        if findings_bounded:
+            for source_type, gaps in (("template", template_gaps), ("script", script_gaps)):
+                gaps["yaml_finding_limit_exceeded"] += 1
+                terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
+        return (findings, terminals, documents, service_refs, service_gaps,
+                service_documents, script_ids, len(template_docs))
+
+    (findings, terminals, documents, service_refs, service_gaps, service_documents,
+     script_ids, template_count) = await asyncio.to_thread(analyse_all, template_env, script_env)
+    del template_env, script_env
     if not registry_complete:
         template_gaps["entity_registry_incomplete"] += 1
         script_gaps["entity_registry_incomplete"] += 1
@@ -521,7 +530,7 @@ async def collect_yaml_sources(
         tuple(sorted(set(terminals), key=lambda item: (item[0], item[1], item[2] or "", item[3]))),
         tuple(script_ids),
         {"read_attempts": reads, "read_time_ms": round(read_time, 3),
-         "template_sources": min(len(template_docs), MAX_YAML_TEMPLATE_SOURCES),
+         "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
          "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
          "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
