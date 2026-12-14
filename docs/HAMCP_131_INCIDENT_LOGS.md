@@ -288,7 +288,7 @@ Inputs (raw-validated before SDK coercion; `additionalProperties: false`):
 | Input | Bound |
 |---|---|
 | `sources` | 1-4 distinct tokens: `core`, `supervisor`, `host`, `addon:<slug>` |
-| `start`, `end` | ISO 8601 with offset, at most millisecond precision; `[start, end)`; **maximum span 6 hours**; `end` defaults to now and at most 120 s in the future |
+| `start`, `end` | ISO 8601 with offset, at most millisecond precision; `[start, end)`; **maximum span 7 days** (6 hours before HAMCP-751); `end` defaults to now and at most 120 s in the future |
 | `min_level` | `debug`, `info`, `warning`, `error`, `critical` |
 | `text` | case-insensitive literal match, 1-128 characters, no control characters, matched against **sanitized** text only |
 | `limit` | 1-200, default 100 |
@@ -296,6 +296,27 @@ Inputs (raw-validated before SDK coercion; `additionalProperties: false`):
 
 The slug in `addon:<slug>` must pass the HAMCP-200 `path_segment` guard and
 `[a-z0-9][a-z0-9_-]{0,63}`. Anything else is refused before any request.
+
+HAMCP-751 widened the span from 6 hours to 7 days for every source, so 18
+days of retention is three windows rather than 72. The per-call request, byte
+and deadline ceilings are unchanged:
+- Locating a window start costs requests by the number of entries between the
+  journal tail and the start (tail, head, up to six probes, up to eight
+  bisection steps), never by the window's length. A 7-day window locates at
+  the cost of a 6-hour window that starts 7 days back, which the 6-hour cap
+  already allowed.
+- `tests/test_hamcp751_incident_log_window.py` walks Core and `addon:self`
+  over a full 7-day window at about 1,000, 10,000, 60,000 and 200,000
+  entries a source, counting every request at the loopback peer. Every call
+  stays within 24 requests and 16 per source, both sources are located by the
+  second call (in these walks, on the first), and the walks return exactly
+  the window's entries in order.
+- Beyond the farthest probe (262,144 entries between the tail and the start),
+  the start is not located and the `start_not_located` gap is disclosed, as
+  before.
+- A longer window means more pages, not bigger calls. The zone-offset
+  comparison (about 10,000 samples over 7 days) and the reply's sanitizing
+  and building run in worker threads, so the event loop is not held.
 
 Output:
 
