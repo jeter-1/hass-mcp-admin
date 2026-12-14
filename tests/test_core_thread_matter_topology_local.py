@@ -390,7 +390,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
     """Exercise the script with a synthetic Core/transport; never Core evidence."""
 
     async def run_acceptance(self, *, predecessor_available=False, matter_loaded=False, store_extra=None,
-                             echo_source=False):
+                             echo_source=False, radio_adds_dataset=False):
         created, sent_frames, store = [], [], []
 
         class Runtime:
@@ -473,6 +473,11 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
                 return {"success": False, "error": {"code": "unknown_command"}}
             raise AssertionError(kind)
 
+        async def radio_step(*_args):
+            if radio_adds_dataset:  # a radio read that wrote to the store
+                store.append(dict(store[0], dataset_id="01JSYNTHETICRADIO0000"))
+            return RADIO_SUMMARY
+
         registry = SimpleNamespace(refresh=AsyncMock(return_value=True))
         # The raw client refuses any socket but its lane's own (HAMCP-364); its command is patched below.
         configured = SimpleNamespace(websocket_url=acceptance.RAW_CORE_URL, ha_token="synthetic-token",
@@ -486,7 +491,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
                 patch.object(acceptance, "canonical_json", return_value=b"{}"), \
                 patch.object(acceptance.TopologyReader, "read", new=read), \
                 patch.object(acceptance.RawCore, "command", new=raw), \
-                patch.object(acceptance, "radio_health", new=AsyncMock(return_value=RADIO_SUMMARY)) as radios, \
+                patch.object(acceptance, "radio_health", new=AsyncMock(side_effect=radio_step)) as radios, \
                 patch.object(acceptance, "close_disposable_authority", new=AsyncMock()) as close:
             result = await acceptance.run(configured, {"version": "2026.11.0", "capabilities": refs},
                                           Path(directory), mode="local")
@@ -520,6 +525,10 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["profile"], acceptance.reference())
         self.assertEqual(result["radio_health"], RADIO_SUMMARY)
         self.assertFalse(result["production_authority"])
+
+    async def test_a_store_changed_by_the_radio_step_fails_the_lane(self):
+        with self.assertRaises(AssertionError):
+            await self.run_acceptance(radio_adds_dataset=True)
 
     async def test_predecessor_admission_fails_the_lane(self):
         with self.assertRaises(AssertionError):
@@ -698,6 +707,32 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
         self.assertIn("config/entity_registry/list", self.core.received)
         self.assertEqual(self.runtime.released, [])
         self.assertEqual(len(self.runtime.finished), 1)  # the lease still closes
+
+    async def test_a_repeated_declared_send_fails(self):
+        # Inside the lease and declared, but not the one send per read the step expects.
+        class Twice(acceptance.CoreReadSession):
+            async def thread_datasets(self):
+                await super().thread_datasets()
+                return await super().thread_datasets()
+        with patch.object(acceptance, "CoreReadSession", Twice), \
+                self.assertRaisesRegex(AssertionError, "health_commands_sent"):
+            await self.step()
+        self.assertEqual(self.core.received.count("thread/list_datasets"), 2)
+
+    async def test_a_dispatch_never_authorized_releases_the_lease(self):
+        # No dispatch consumed the lease, so it is released, not finished.
+        self.runtime.consume = lambda lease: None
+        with self.assertRaisesRegex(AssertionError, "health_tool_failed"):
+            await self.step()
+        self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released), ([], [], ["lease"]))
+
+    async def test_each_router_window_end_passes(self):
+        # core_reads refuses any other end before projection; each kept end passes here.
+        for end in sorted(acceptance.ROUTER_WINDOW_ENDS):
+            with self.subTest(end=end):
+                self.core, self.runtime = RadioCore(), LeaseRuntime()
+                self.core.replies["thread/discover_routers"]["end"] = end
+                self.assertEqual((await self.step())["router_window_end"], end)
 
     async def test_a_loaded_otbr_fails_the_lane(self):
         self.core.replies["otbr/info"] = {}
