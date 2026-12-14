@@ -661,6 +661,8 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
         commands = ["system_health/info", "thread/list_datasets", "otbr/info", "thread/discover_routers"]
         self.assertEqual(self.core.received, commands)
         self.assertEqual(summary["commands_sent"], commands)
+        # The step names its radio, so a later radio in the tool is not read here.
+        self.assertEqual(summary["arguments"], {"include_radios": True, "radio": "thread"})
         self.assertEqual(self.runtime.acquired, [acceptance.HEALTH_LEASE])
         self.assertEqual((self.runtime.finished, self.runtime.released), ([("commit",)], []))
         self.assertEqual(summary["parts"], {"datasets": "ok", "otbr": "integration_not_loaded",

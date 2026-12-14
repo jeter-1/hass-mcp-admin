@@ -109,7 +109,8 @@ tool envelope, and the router window against a loopback peer) and
 ## Real-Core lane (ruling E0 (i))
 
 `scripts/thread_matter_topology_contract_acceptance.py` also runs the
-registered `get_system_health` tool with `include_radios=true` on the
+registered `get_system_health` tool with `include_radios=true` and
+`radio="thread"` on the
 thread_matter_topology lane's disposable Core, on the same seeded store. It
 runs under its own `core.basic_websocket_read` lease, taken from the static
 route (`static_tool_requirements`). The lease is acquired before the tool,

@@ -156,7 +156,8 @@ Checks through route admission:
 
 HAMCP-747 (ruling E0 (i)) adds one step after these checks. On the same seeded
 store, the lane runs the registered `get_system_health` tool with
-`include_radios=true` under its own `core.basic_websocket_read` lease. It
+`include_radios=true` and `radio="thread"` under its own
+`core.basic_websocket_read` lease. It
 requires exactly the four declared reads (`system_health/info`,
 `thread/list_datasets`, `otbr/info`, `thread/discover_routers`), in order and
 inside the lease; `otbr/info` refused as `integration_not_loaded`; a router

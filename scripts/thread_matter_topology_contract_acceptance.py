@@ -19,7 +19,7 @@ Matter Server stub (HAMCP-297) and is not run here, so A2 signing evidence is
 incomplete until it runs.
 
 HAMCP-747 (ruling E0 (i)): the registered native ``get_system_health`` tool with
-``include_radios=true`` also runs here, under its own ``core.basic_websocket_read``
+``include_radios=true`` and ``radio="thread"`` also runs here, under its own ``core.basic_websocket_read``
 lease, on the same seeded store. Every command it sends is recorded and must be
 a read its session declared under that lease. The lane expects the datasets
 read to succeed, ``otbr/info`` to be refused as not loaded (no OTBR entry) and
@@ -88,7 +88,9 @@ INVALID_ARGUMENTS = ({"refresh": False}, {"refresh": True}, {"sections": []}, {"
                      {"sections": [TOPOLOGY, TOPOLOGY]}, {"device_id": "synthetic"}, {"sections": "datasets"})
 # HAMCP-747 (E0 (i)): the native radio read this lane runs, its lease and the reads it may open.
 HEALTH_TOOL = "get_system_health"
-HEALTH_ARGUMENTS = {"include_radios": True}
+# radio="thread" names the radio this lane step covers, so a later radio in the
+# same tool (A2 Matter) is neither read here nor needed by this lane.
+HEALTH_ARGUMENTS = {"include_radios": True, "radio": "thread"}
 HEALTH_LEASE = ("core.basic_websocket_read",)
 HEALTH_READS = ("system_health", *core_contracts.RADIO_READS)
 HEALTH_CALLER = "hamcp747-disposable-admin"
@@ -231,10 +233,10 @@ def lease_violations(lease, opened, sent):
 
 @diagnostics.checked("operation", "operation_dispatch")
 async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWebSocketClient):
-    """Run the registered get_system_health tool with include_radios=true once,
-    composed as ``application.py`` composes it, under the static route's own
-    lease (acquired before the tool, consumed on the first dispatch,
-    revalidated on each later one and closed with the request)."""
+    """Run the registered get_system_health tool with include_radios=true and
+    radio="thread" once, composed as ``application.py`` composes it, under the
+    static route's own lease (acquired before the tool, consumed on the first
+    dispatch, revalidated on each later one and closed with the request)."""
     lease = tuple(static_tool_requirements(HEALTH_TOOL, dict(HEALTH_ARGUMENTS)))
     assert lease == HEALTH_LEASE, "health_lease_mismatch"
     opened, sent = [], []
