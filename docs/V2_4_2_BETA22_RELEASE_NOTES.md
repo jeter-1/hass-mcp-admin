@@ -99,9 +99,11 @@ and names why in its reasons:
 
 The row's warnings give counts; they name no plan ids. An unknown,
 unreadable or unsafe plan is counted and omitted instead of failing the
-section. The "Requested change plan was not found" item is emitted only for
-a requested id that has no stored record (Cursor r1 finding
-HAMCP736-R1-NOT-FOUND-ITEM, corrected before r2).
+section. A requested plan that was withheld, unreadable or over the budget
+no longer also gets the "Requested change plan was not found" item (Cursor
+r1 finding HAMCP736-R1-NOT-FOUND-ITEM, corrected before r2). A requested plan
+that fails projection validation still gets it, as in beta.21 (see Known
+limitations).
 
 In `governance/storage.py`, two read-only methods were added: one returns the
 newest plan ids from the navigation index without a rebuild, and one returns
@@ -162,6 +164,18 @@ decisions):
   Opening the approval inbox no longer quarantines corrupt records that are
   not approval candidates (a side effect of the removed whole-store read);
   the startup background validation and health still detect them.
+- **Handoff residuals, accepted in the HAMCP-736 design** (listed by the
+  #729 integration review, read from the source):
+  - a requested plan that fails projection validation is still reported as
+    "Requested change plan was not found", as in beta.21 (HAMCP-743);
+  - ids after a budget stop are counted as over the budget without checking
+    that they exist;
+  - a requested-id read of a record whose index entry changed can refresh
+    the navigation index token, so files added from outside can be missing
+    from a later newest list until the index is next invalidated;
+  - contract-v1 records still skip the stored-plan safety re-scan (they
+    still use the byte budget);
+  - building the service and the startup health check still scan the store.
 - **Not proven live yet.** The fixes are proven only in source and offline
   tests. The beta.21 failures they address (the `handoff_generation` timeout
   and the governed backup refused before dispatch) are retested in the

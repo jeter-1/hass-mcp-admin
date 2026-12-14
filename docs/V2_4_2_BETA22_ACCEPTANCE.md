@@ -76,7 +76,8 @@ reachability:
   - unsafe, unreadable, absent and over-budget plans counted under their own
     reasons;
   - a requested plan outside the newest page;
-  - the "not found" item only for an absent id;
+  - no "not found" item for a requested plan that was withheld, unreadable
+    or over the budget;
   - a safety-detector exception on one stored plan withholds only that plan
     while its siblings still read (r1 finding HAMCP736-R1-CRASH-TEST);
   - the withheld marker is never serialized

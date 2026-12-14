@@ -19,8 +19,9 @@ and release CI.
   (`governance_byte_budget`, `withheld_unsafe_record`,
   `governance_navigation_not_current`, `governance_projection_not_current`,
   `requested_plan_not_found`, `newest_plan_not_found`,
-  `requested_plan_unreadable`, `newest_plan_unreadable`). "Requested change
-  plan was not found" now names only ids with no stored record.
+  `requested_plan_unreadable`, `newest_plan_unreadable`). A requested plan
+  that was withheld, unreadable or over the budget is no longer also
+  reported as "Requested change plan was not found".
 - The approval panel's review inbox and review page no longer rebuild the
   plan projection index before they load (HAMCP-739, #728; D34). Every
   candidate is still validated through `_load_for_projection`. The
