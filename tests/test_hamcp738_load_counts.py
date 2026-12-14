@@ -555,5 +555,41 @@ class UncountedLoadMutantTests(_HouseCase):
             self.assertPinned("list_change_plans cold", await self.measure(_list_plans()))
 
 
+class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
+    """The Evidence probe's measurement, run here on ``CI_HOUSE``.
+
+    ``measure_paths`` is the function the probe runs on the full house. With
+    the budgets lifted, its counts on this house must be the pins, so the
+    probe's "cold" is the first ``list_plans`` after startup, not a rebuild
+    left by a size check on the measured copy.
+    """
+
+    async def test_probe_counts_are_the_pins(self) -> None:
+        if _TEMPLATE is None:
+            self.skipTest("the house template was not built")
+        # Imported here: the probe module imports this one.
+        from tests.test_hamcp738_loop_block_probe import (
+            measure_paths,
+            template_composition,
+        )
+
+        self.assertEqual(
+            template_composition(_TEMPLATE), (CI_HOUSE.plans, CI_HOUSE.applies)
+        )
+        with lifted_time_budgets(), tempfile.TemporaryDirectory(
+            prefix="hamcp738-probe-ci-"
+        ) as scratch:
+            _blocks, counts = await measure_paths(_TEMPLATE, Path(scratch) / "house")
+        self.assertEqual(set(counts), set(MEASURED))
+        # The R734-01 property, stated alone: no full-history scan on cold.
+        self.assertEqual(counts["list_change_plans cold"], PINS["list_change_plans cold"])
+        for name in MEASURED:
+            with self.subTest(name):
+                if name in BOUNDS:
+                    self.assertEqual(bound_violations(name, counts[name]), [], name)
+                else:
+                    self.assertEqual(counts[name], PINS[name], name)
+
+
 if __name__ == "__main__":
     unittest.main()

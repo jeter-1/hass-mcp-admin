@@ -176,8 +176,12 @@ Keep publication eligibility/scheduling changes separate from action updates.
    `HAMCP738_LOOP_BLOCK_PROBE_NONCE`. `Verify HAMCP-738 probe report` then fails
    Evidence unless `.artifacts/hamcp738-loop-block.json` was written by that run
    (the nonce matches) for the Evidence head and measured at least one path, so
-   a skipped or missing probe cannot pass silently. `scripts/pr-evidence.py`
-   requires both steps in a passed Evidence record.
+   a skipped or missing probe cannot pass silently. It then runs the probe's own
+   fail decision on the report (`python -m tests.test_hamcp738_loop_block_probe
+   --verify-report <report>`, which calls `probe_failures`), so a bounded path
+   over 1,000 ms or over its count bound fails Evidence even if the probe test
+   stopped asserting it. `scripts/pr-evidence.py` requires both steps in a
+   passed Evidence record.
 
    If the external task explicitly names a protected file or subtree, declare
    that exact repository-relative scope on any tier, for example:
