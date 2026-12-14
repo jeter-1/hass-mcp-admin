@@ -44,6 +44,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
+from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.providers import upstream_platform_reads as twin  # noqa: E402
@@ -180,7 +181,8 @@ class HealthBase(Base):
     async def read(self, budget=BUDGET, factory=None):
         request = contracts.validate_list_arguments({}, HEALTH)
         return await service.get_system_health(request, session_factory=factory or self.factory,
-                                               known_secrets=(SECRET, ID_SECRET), budget=budget)
+                                               known_secrets=(SECRET, ID_SECRET), budget=budget,
+                                               codec=CursorCodec(HEALTH.name))
 
     async def refused(self, reason, **kwargs):
         with self.assertRaises(GovernanceError) as error:
@@ -574,12 +576,14 @@ class ArgumentTests(unittest.TestCase):
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        # HAMCP-747: two optional filters; the radios' reads are opened only
-        # with include_radios=true (tests/test_hamcp747_thread_health.py).
+        # HAMCP-747: four optional filters; the radios' reads are opened only
+        # with include_radios=true (tests/test_hamcp747_thread_health.py), and
+        # detail/cursor page Matter nodes (tests/test_hamcp747_matter_health.py).
         self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.paged),
                          (("system_health",), (core.BASIC_WEBSOCKET,), False))
         self.assertEqual([(rule.name, rule.required, rule.boolean) for rule in HEALTH.filters],
-                         [("include_radios", False, True), ("radio", False, False)])
+                         [("include_radios", False, True), ("radio", False, False), ("detail", False, False),
+                          ("cursor", False, False)])
         self.assertEqual(HEALTH.partial_reasons, {
             "field_drift", "malformed_domains", "stream_unfinished", "values_pending", "domain_failed",
             "other_domains_truncated", "redacted_by_policy", "truncated_text",
@@ -647,12 +651,16 @@ class RegistrationTests(unittest.TestCase):
     def test_schema_and_annotations(self):
         tool = tool_module.registered_system_health_tool()
         self.assertEqual(tool.name, HEALTH.name)
-        # HAMCP-747: two optional parameters, both strict.
+        # HAMCP-747: four optional parameters, all strict; A2 adds matter,
+        # detail and the shared 2048-character list cursor.
         self.assertEqual(tool.parameters["properties"], {
             "include_radios": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None,
                                "title": "Include Radios"},
-            "radio": {"anyOf": [{"const": "thread", "type": "string"}, {"type": "null"}], "default": None,
-                      "title": "Radio"},
+            "radio": {"anyOf": [{"enum": ["thread", "matter"], "type": "string"}, {"type": "null"}],
+                      "default": None, "title": "Radio"},
+            "detail": {"anyOf": [{"enum": ["summary", "nodes"], "type": "string"}, {"type": "null"}],
+                       "default": None, "title": "Detail"},
+            "cursor": {"default": "", "maxLength": 2048, "title": "Cursor", "type": "string"},
         })
         self.assertNotIn("required", tool.parameters)
         self.assertFalse(tool.parameters["additionalProperties"])

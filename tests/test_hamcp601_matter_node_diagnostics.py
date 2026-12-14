@@ -312,7 +312,8 @@ class TableTests(unittest.TestCase):
         methods = ("matter_node_diagnostics", "zha_device_rows", "zwave_node_status",
                    "service_translations")
         allowed: dict[str, frozenset[str]] = {name: frozenset() for name in methods}
-        allowed["matter_node_diagnostics"] = frozenset({"tools/compatibility.py"})
+        # HAMCP-747 A2: get_system_health detail=nodes (at most 16 a page).
+        allowed["matter_node_diagnostics"] = frozenset({"tools/compatibility.py", "native_reads/service.py"})
         allowed["service_translations"] = frozenset({"tools/compatibility.py"})
         package = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
         found: dict[str, set[str]] = {name: set() for name in methods}
