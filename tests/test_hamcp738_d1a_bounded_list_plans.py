@@ -277,10 +277,10 @@ class RebuildJobTests(_Store):
         real = ChangeGovernanceService._projection_failure_for_plan
         calls = []
 
-        def wrapped(service, plan):
+        def wrapped(service, plan, *values):
             calls.append(plan.plan_id)
             hook(len(calls), plan)
-            return real(service, plan)
+            return real(service, plan, *values)
 
         return patch.object(
             ChangeGovernanceService, "_projection_failure_for_plan", wrapped
@@ -346,12 +346,12 @@ class RebuildJobTests(_Store):
 
         real = ChangeGovernanceService._projection_failure_for_plan
 
-        def failing_projection(service, plan):
+        def failing_projection(service, plan, *values):
             hook(len(seen) + 1, plan)
             seen.append(plan.plan_id)
             if plan.plan_id in failing:
                 return MISMATCH
-            return real(service, plan)
+            return real(service, plan, *values)
 
         seen = []
         with patch.object(
@@ -498,7 +498,7 @@ class RebuildJobTests(_Store):
         rebuild_clock = [100.0]
         self.service._projection_rebuild_clock = lambda: rebuild_clock[0]
 
-        def broken(service, plan):
+        def broken(service, plan, *values):
             raise RuntimeError("synthetic projection failure")
 
         with patch.object(
@@ -526,8 +526,10 @@ class RebuildJobTests(_Store):
         failing = {_plan_id(4)}
         real = ChangeGovernanceService._projection_failure_for_plan
 
-        def projection(service, plan):
-            return MISMATCH if plan.plan_id in failing else real(service, plan)
+        def projection(service, plan, *values):
+            if plan.plan_id in failing:
+                return MISMATCH
+            return real(service, plan, *values)
 
         with patch.object(
             ChangeGovernanceService, "_projection_failure_for_plan", projection
