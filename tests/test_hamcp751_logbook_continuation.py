@@ -255,6 +255,40 @@ class SplitTests(SplitCase):
         self.assertEqual(result["window_split"]["stop_reason"], "time_budget")
         self.assertEqual(result["continuation"]["reason"], "window_split")
 
+    async def test_no_sub_get_is_started_after_the_deadline(self):
+        clock, attempts = Monotonic(), []
+
+        class Counted(Core):
+            # A plain call records the attempt even if the GET is never awaited.
+            def request(self, *args, **kwargs):
+                attempts.append(clock.now)
+                return super().request(*args, **kwargs)
+
+        client = Counted(spread(60), cap=10, tick=12.0, clock=clock)
+        with patch.object(logbook, "_monotonic", clock):
+            result = await self.read(client)
+        self.assertEqual(len(attempts), 3)
+        self.assertTrue(all(at < 1000.0 + logbook.MAX_SECONDS for at in attempts))
+        self.assertEqual(result["window_split"]["logbook_gets"], 3)
+        self.assertEqual(result["window_split"]["stop_reason"], "time_budget")
+
+    async def test_a_hanging_sub_get_is_cut_at_the_call_deadline(self):
+        class Hang(Core):
+            async def request(self, *args, **kwargs):
+                if len(self.calls) == 2:
+                    self.calls.append(None)
+                    await asyncio.Event().wait()
+                return await super().request(*args, **kwargs)
+
+        rows = spread(30)
+        with patch.object(logbook, "MAX_SECONDS", 0.3):
+            result = await asyncio.wait_for(self.read(Hang(rows, cap=10)), 5)
+        self.assertEqual(result["window_split"]["stop_reason"], "time_budget")
+        self.assertEqual(result["window_split"]["logbook_gets"], 3)
+        self.assertEqual(result["entries"], rows[:len(result["entries"])])
+        self.assertTrue(result["entries"])
+        self.assertEqual(result["continuation"]["reason"], "window_split")
+
     async def test_record_count_and_structure_item_limits_split_too(self):
         for reason in ("record_count", "structure_items"):
             with self.subTest(reason=reason):
@@ -305,7 +339,9 @@ class SplitTests(SplitCase):
         rows = [row(START + timedelta(minutes=10 * i + 1), i, message="x" * 400) for i in range(140)]
         client = Core(rows, cap=40)
         result = await self.read(client, response_limit=8_000)
-        self.assertLess(len(client.calls), logbook.MAX_SPLIT_GETS)
+        # The whole window, then the first quarter fills the reply: no more GETs.
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(result["window_split"]["stop_reason"], "response_budget")
         self.assertTrue(result["truncated"])
         self.assertTrue(result["continuation"]["overlap_possible"])
 
