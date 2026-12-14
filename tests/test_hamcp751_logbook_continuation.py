@@ -119,6 +119,11 @@ class SplitTests(SplitCase):
         # Cursor r1 F751-1: every other test reads the constant, so pin it here.
         self.assertEqual(logbook.MAX_SPLIT_GETS, 8)
 
+    def test_the_time_and_sub_window_limits_are_the_ones_the_description_promises(self):
+        # The same class as F751-1: the description says 30 seconds and 60 seconds.
+        self.assertEqual(logbook.MAX_SECONDS, 30)
+        self.assertEqual(logbook.MIN_SPLIT_SECONDS, 60)
+
     def test_the_error_catalog_declares_the_skipped_sub_window_continuation(self):
         fields = ERROR_CATALOG[ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED].safe_detail_fields
         self.assertEqual(fields, ("reason", "limit", "endpoint_category", "continuation"))
