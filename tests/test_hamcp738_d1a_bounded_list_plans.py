@@ -733,6 +733,125 @@ class InRowYieldTests(_Store):
         self.assertIs(page["partial"], True)
         self.assertEqual(page["returned"], 5)
 
+    def at_first_summary_check(self, edit):
+        """Run ``edit`` from the loop exactly at the first row's second
+        in-row yield, the one after the summary's full record check."""
+
+        loop = asyncio.get_running_loop()
+        first = _plan_id(1)
+        events = self.watch()
+        real = ChangeGovernanceService._require_v2_persisted_plan_safe
+
+        def check(service, plan):
+            real(service, plan)
+            if plan.plan_id == first and events[-1:] == [("summary", first)]:
+                events.append(("summary check", first))
+                loop.call_soon(edit)
+
+        active = patch.object(
+            ChangeGovernanceService, "_require_v2_persisted_plan_safe", check
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        return first, events
+
+    def assert_dropped_in_summary(self, victim: str, events, page) -> None:
+        # The summary started and passed the record check; the row is still
+        # dropped, not finished from the copy checked before the yield.
+        self.assertIn(("summary check", victim), events)
+        self.assertNotIn(victim, [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["moved_candidates"], 1)
+        self.assertIs(page["partial"], True)
+        self.assertEqual(page["returned"], 5)
+
+    async def test_a_quarantine_at_the_summary_yield_drops_the_row(self) -> None:
+        first, events = self.at_first_summary_check(
+            lambda: self.quarantine(_plan_id(1))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_a_rewrite_at_the_summary_yield_drops_the_row(self) -> None:
+        def rewrite() -> None:
+            _write_record(self.root, _plan_id(1), title="synthetic rewritten")
+
+        first, events = self.at_first_summary_check(rewrite)
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+        self.assertNotIn(
+            "synthetic rewritten", [row["title"] for row in page["plans"]]
+        )
+
+    async def test_a_save_of_another_plan_at_the_summary_yield_drops_the_row(
+        self,
+    ) -> None:
+        repository = self.service.repository
+        first, events = self.at_first_summary_check(
+            lambda: repository.save(repository.get(_plan_id(20)))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_the_manual_walk_yields_after_the_summary_record_check(
+        self,
+    ) -> None:
+        # By hand: the first yield follows the load, the second the
+        # summary's record check; a quarantine there drops the row.
+        first, events = self.at_first_summary_check(lambda: None)
+        walk = self.service._plan_page_walk("", 5, cursor="", page_budget_chars=None)
+        next(walk)
+        self.assertEqual(events, [("load", first)])
+        next(walk)
+        self.assertEqual(
+            events,
+            [("load", first), ("summary", first), ("summary check", first)],
+        )
+        self.quarantine(first)
+        while True:
+            try:
+                next(walk)
+            except StopIteration as stop:
+                page = stop.value
+                break
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_closing_the_walk_at_the_summary_yield_closes_the_row(
+        self,
+    ) -> None:
+        rows = []
+        real = ChangeGovernanceService._fenced_plan_list_row
+
+        def fenced(service, *args):
+            rows.append(real(service, *args))
+            return (yield from rows[-1])
+
+        with patch.object(
+            ChangeGovernanceService, "_fenced_plan_list_row", fenced
+        ):
+            walk = self.service._plan_page_walk(
+                "", 5, cursor="", page_budget_chars=None
+            )
+            next(walk)
+            next(walk)
+            self.assertIsNotNone(rows[0].gi_frame)
+            walk.close()
+        self.assertIsNone(rows[0].gi_frame)
+
+    async def test_the_sync_view_is_the_same_code_in_one_call(self) -> None:
+        plan = self.service._load(_plan_id(1))
+        steps = self.service._public_steps(plan, include_configs=False)
+        self.assertIsNone(next(steps))  # stops once, after the check
+        with self.assertRaises(StopIteration) as done:
+            next(steps)
+        self.assertEqual(
+            done.exception.value,
+            self.service._public(plan, include_configs=False),
+        )
+        self.assertEqual(
+            service_module._run_steps(self.service._summary_steps(plan)),
+            self.service._summary(plan),
+        )
+
     async def test_a_quarantine_at_the_in_row_yield_drops_the_row(self) -> None:
         first, events = self.at_first_row(lambda: self.quarantine(_plan_id(1)))
         page = await self.service.async_list_plans("", 5)

@@ -113,14 +113,15 @@ def _freeze_clock(test):
 def _advance_per_row(clock, seconds):
     """Make every built row cost ``seconds`` on ``clock``; returns the patch."""
 
-    real = ChangeGovernanceService._summary
+    # HAMCP-738 D1a: the list builds rows through the step form.
+    real = ChangeGovernanceService._summary_steps
 
     def timed(service, plan):
-        row = real(service, plan)
+        row = yield from real(service, plan)
         clock.now += seconds
         return row
 
-    return patch.object(ChangeGovernanceService, "_summary", timed)
+    return patch.object(ChangeGovernanceService, "_summary_steps", timed)
 
 
 class _Counts:
@@ -131,21 +132,23 @@ class _Counts:
         self.publics = 0
 
     def __enter__(self):
-        summary = ChangeGovernanceService._summary
-        public = ChangeGovernanceService._public
+        # HAMCP-738 D1a: _summary and _public run these step forms, as the
+        # list does, so every build is counted once.
+        summary = ChangeGovernanceService._summary_steps
+        public = ChangeGovernanceService._public_steps
         counts = self
 
         def counting_summary(service, plan):
             counts.summaries += 1
-            return summary(service, plan)
+            return (yield from summary(service, plan))
 
         def counting_public(service, *args, **kwargs):
             counts.publics += 1
-            return public(service, *args, **kwargs)
+            return (yield from public(service, *args, **kwargs))
 
         self._patches = [
-            patch.object(ChangeGovernanceService, "_summary", counting_summary),
-            patch.object(ChangeGovernanceService, "_public", counting_public),
+            patch.object(ChangeGovernanceService, "_summary_steps", counting_summary),
+            patch.object(ChangeGovernanceService, "_public_steps", counting_public),
         ]
         for item in self._patches:
             item.start()
@@ -330,15 +333,15 @@ class ConfigurationShapeStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(pages, 1)
 
     async def test_a_projection_failure_is_still_reported_and_does_not_stop_the_walk(self):
-        real = ChangeGovernanceService._summary
+        real = ChangeGovernanceService._summary_steps
         victim = self.all_ids[0]
 
         def failing(service, plan):
             if plan.plan_id == victim:
                 raise GovernanceError(ErrorCode.APPROVAL_AUTHORITY_MISMATCH)
-            return real(service, plan)
+            return (yield from real(service, plan))
 
-        with patch.object(ChangeGovernanceService, "_summary", failing):
+        with patch.object(ChangeGovernanceService, "_summary_steps", failing):
             page = self._page(100)
         ids = [row["plan_id"] for row in page["plans"]]
         self.assertNotIn(victim, ids)
@@ -354,8 +357,9 @@ class ConfigurationShapeStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unexpected_error_still_propagates(self):
         def failing(service, plan):
             raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
+            yield  # a step form, as the list builds rows
 
-        with patch.object(ChangeGovernanceService, "_summary", failing):
+        with patch.object(ChangeGovernanceService, "_summary_steps", failing):
             with self.assertRaises(GovernanceError) as raised:
                 self._page(100)
         self.assertEqual(raised.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
@@ -456,17 +460,17 @@ class ConfigurationShapeStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(page["page_limit_reason"])
 
     async def test_a_projection_failure_is_still_reported_on_a_time_stopped_page(self):
-        real = ChangeGovernanceService._summary
+        real = ChangeGovernanceService._summary_steps
         victim = self.all_ids[0]
 
         def failing(service, plan):
             if plan.plan_id == victim:
                 raise GovernanceError(ErrorCode.APPROVAL_AUTHORITY_MISMATCH)
-            row = real(service, plan)
+            row = yield from real(service, plan)
             self.clock.now += 1.1
             return row
 
-        with patch.object(ChangeGovernanceService, "_summary", failing):
+        with patch.object(ChangeGovernanceService, "_summary_steps", failing):
             page = self.service.list_plans(status="applied", limit=100)
         ids = [row["plan_id"] for row in page["plans"]]
         self.assertEqual(ids, self.all_ids[1:3])

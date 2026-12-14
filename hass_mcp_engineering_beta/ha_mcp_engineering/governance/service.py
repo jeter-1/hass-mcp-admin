@@ -1121,6 +1121,24 @@ class _VanishedCandidate(Exception):
     """HAMCP-738 D1a: a stale index listed a record that has since gone."""
 
 
+# HAMCP-738 D1a: a listed record that moved across an in-row yield.
+_MOVED_ROW = object()
+
+
+def _run_steps(steps: Generator[None, None, Any]) -> Any:
+    """HAMCP-738 D1a: run a step generator to its result in one call.
+
+    The synchronous form of a computation that ``async_list_plans`` splits
+    at the generator's yields; the code run is the same either way.
+    """
+
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
+
+
 class ChangeGovernanceService:
     # HAMCP-626: the clock and budget list_plans measures a page against; a
     # test replaces the clock instead of waiting.
@@ -3965,7 +3983,31 @@ class ChangeGovernanceService:
         include_configs: bool = True,
         dispatch_facts: DispatchFacts | None = None,
     ) -> dict[str, Any]:
+        return _run_steps(
+            self._public_steps(
+                plan,
+                include_configs=include_configs,
+                dispatch_facts=dispatch_facts,
+            )
+        )
+
+    def _public_steps(
+        self,
+        plan: ChangePlan,
+        *,
+        include_configs: bool = True,
+        dispatch_facts: DispatchFacts | None = None,
+    ) -> Generator[None, None, dict[str, Any]]:
+        """The public view of ``plan``, in two steps.
+
+        HAMCP-738 D1a: the one yield follows the full stored-record check,
+        about half the view's cost. The plan list lets the loop run there and
+        re-checks the record's fence before the rest; ``_public`` runs both
+        steps in one call.
+        """
+
         self._require_v2_persisted_plan_safe(plan)
+        yield
         value = plan.to_dict()
         prohibited = self._is_effectively_prohibited_plan(plan)
         if prohibited:
@@ -4333,6 +4375,12 @@ class ChangeGovernanceService:
 
     def _summary(self, plan: ChangePlan) -> dict[str, Any]:
         """Return bounded plan inventory; get_change_plan is the detail path."""
+        return _run_steps(self._summary_steps(plan))
+
+    def _summary_steps(
+        self, plan: ChangePlan
+    ) -> Generator[None, None, dict[str, Any]]:
+        """``_summary`` in the steps of ``_public_steps`` (HAMCP-738 D1a)."""
         value = {
             "plan_id": plan.plan_id,
             "plan_hash": self.plan_hash(plan),
@@ -4371,14 +4419,11 @@ class ChangeGovernanceService:
             "created_at": plan.created_at,
             "updated_at": plan.updated_at,
             "expires_at": plan.expires_at,
-            # HAMCP-626: the public view rescans the stored plan, so it is built
-            # once per row and also feeds execution_task below.
-            "apply_allowed": bool(
-                (public := self._public(plan, include_configs=False))[
-                    "apply_allowed"
-                ]
-            ),
         }
+        # HAMCP-626: the public view rescans the stored plan, so it is built
+        # once per row and also feeds execution_task below.
+        public = yield from self._public_steps(plan, include_configs=False)
+        value["apply_allowed"] = bool(public["apply_allowed"])
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
                 {
@@ -10574,17 +10619,45 @@ class ChangeGovernanceService:
         self,
         plan: ChangePlan,
         failures: list[tuple[ChangePlan, ErrorCode]],
-    ) -> dict[str, Any] | None:
-        """The page row for a listed plan; a projection failure is appended
-        to ``failures`` instead."""
+    ) -> Generator[None, None, dict[str, Any] | None]:
+        """The page row for a listed plan, in the steps of ``_summary_steps``;
+        a projection failure is appended to ``failures`` instead."""
 
         try:
-            return self._summary(plan)
+            return (yield from self._summary_steps(plan))
         except GovernanceError as exc:
             if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                 raise
             failures.append((plan, exc.code))
             return None
+
+    def _fenced_plan_list_row(
+        self,
+        plan_id: str,
+        plan: ChangePlan,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+    ) -> Generator[None, None, Any]:
+        """HAMCP-738 D1a: the row for a loaded plan, built between in-row
+        yields; ``_MOVED_ROW`` if the record moved across any of them.
+
+        The first yield follows the load, the next ones are the row's own
+        steps. After every yield the record's fence is compared with the one
+        taken at the load before ``plan`` is used again, so no part of the
+        row is built from a copy that is no longer the stored record.
+        """
+
+        fence = self.repository.record_fence(plan_id)
+        steps = None
+        while True:
+            yield
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                return _MOVED_ROW
+            if steps is None:
+                steps = self._plan_list_summary(plan, failures)
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return stop.value
 
     def list_plans(
         self,
@@ -10648,11 +10721,12 @@ class ChangeGovernanceService:
         """The page walk for both entry points; each bare ``yield`` is a
         point where ``async_list_plans`` lets the loop run.
 
-        HAMCP-738 D1a: one yield sits inside a row, after the plan is loaded
-        and validated and before its summary is built. Across it another
-        task can quarantine, retire, rewrite or move that record, so the row
-        is summarised only if ``record_fence`` is unchanged; otherwise it is
-        dropped, counted in ``moved_candidates`` and the page is partial.
+        HAMCP-738 D1a: two yields sit inside a row: after the plan is loaded
+        and validated, and after the summary's full stored-record check.
+        Across either, another task can quarantine, retire, rewrite or move
+        that record, so the row is built on only while ``record_fence`` is
+        unchanged; otherwise it is dropped, counted in ``moved_candidates``
+        and the page is partial.
         """
 
         started = time.monotonic()
@@ -10733,13 +10807,13 @@ class ChangeGovernanceService:
                 vanished += 1
                 plan = None
             if plan is not None:
-                fence = self.repository.record_fence(plan_id)
-                yield
-                if fence is None or self.repository.record_fence(plan_id) != fence:
-                    # Never summarised from the object loaded before the yield.
+                row = yield from self._fenced_plan_list_row(
+                    plan_id, plan, failures
+                )
+                if row is _MOVED_ROW:
+                    # Never summarised from the object loaded before a yield.
                     moved += 1
-                else:
-                    row = self._plan_list_summary(plan, failures)
+                    row = None
             if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
