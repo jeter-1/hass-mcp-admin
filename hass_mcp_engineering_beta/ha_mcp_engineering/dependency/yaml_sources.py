@@ -16,9 +16,13 @@ reads, ``template`` and ``script``.
   (``template x:``, ``script x:``) read. Anything the reader could not read
   (an include outside the mount, an unreadable file, a merge Core would
   refuse) makes the row partial, never absent; a row with no gap is complete.
-- UI template helpers are not read (their only configuration path is an
-  options flow that can write); a non-zero registry count keeps the template
-  row partial.
+- HAMCP-580 (D54, ruling E3a): a UI template helper is read from the stored
+  config-entry options file (``native_reads.options_reader``), never through an
+  options flow, and built by Core's rule (``ui_template_helpers``). It shares
+  the template source cap. The read is made once, in a worker thread, only
+  when a helper exists and the YAML template read succeeded. A helper that
+  cannot be read, or a run with no options reader, is counted and keeps the
+  template row partial.
 
 The result joins the HAMCP-227 diagnostic partition: it never enters the
 governance-bound snapshot findings or fingerprint.
@@ -36,6 +40,7 @@ import time
 from typing import Any, Callable
 
 from ..recorder_settings.projection import gateway_envelope
+from ..native_reads.options_reader import OptionsRead
 from ..search.config_files import NATIVE_YAML_PROVIDER
 from .extraction import (
     MAX_SERVICE_REFERENCES,
@@ -43,6 +48,7 @@ from .extraction import (
     extract_service_references,
 )
 from .models import DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem
+from .ui_template_helpers import registry_helpers, ui_helper_documents
 
 READER_PURPOSE = "dependency_index"
 YAML_PROVIDER = NATIVE_YAML_PROVIDER
@@ -70,14 +76,15 @@ TEMPLATE_SHARED_KEYS = (
 SCOPE_WARNINGS = {
     "template": ("Template entities are read as Core loads them: configuration.yaml, its "
                  "includes inside the configuration mount, packages and labeled "
-                 "'template <label>:' keys. UI template helpers are not read."),
+                 "'template <label>:' keys. UI template helpers are read from stored entry "
+                 "options, never an options flow."),
     "script": ("Scripts are read as Core loads them: configuration.yaml, scripts.yaml and "
                "other includes inside the configuration mount, packages and labeled "
                "'script <label>:' keys."),
 }
 UI_HELPER_WARNING = (
-    "{count} UI template helper{plural} not read; their only configuration path is "
-    "an options flow that can write."
+    "{count} UI template helper{plural} in the entity registry; a helper's configuration "
+    "is read only from the stored config-entry options file, never an options flow."
 )
 TEMPLATE_COUNT_WARNING = (
     "{count} template-platform entity registry entr{suffix} observed; this is a lower "
@@ -314,11 +321,33 @@ def _script_documents(value: Any, gaps: Counter) -> list[tuple[str, dict]]:
     return documents
 
 
+async def _read_options(options_reader: Callable[[], Any], timeout: float) -> OptionsRead:
+    """The stored config-entry options read (HAMCP-580): blocking, so in a worker
+    thread, as ``search.engine._read_options``. It never raises; a timeout, an
+    exception or a result of another type is a failed read with a closed cause."""
+
+    if timeout <= 0:
+        return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(options_reader), timeout)
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError:
+        return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
+        return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
+    if type(result) is not OptionsRead:
+        return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
+    return result
+
+
 async def collect_yaml_sources(
     reader: Any, registry: list, *, registry_complete: bool, secret: str,
     clock: Callable[[], float] = time.monotonic,
+    options_reader: Callable[[], Any] | None = None,
 ) -> YamlSources:
-    """Read and analyse YAML template and script definitions (at most two reads)."""
+    """Read and analyse YAML template and script definitions (at most two reads),
+    and the UI template helpers from one stored-options read (HAMCP-580)."""
 
     started = clock()
     templates_by_uid, scripts_by_uid, ui_helpers, template_rows = _registry_maps(registry)
@@ -385,6 +414,24 @@ async def collect_yaml_sources(
                            profile={"read_attempts": reads, "read_time_ms": read_time,
                                     "reason": "provider_authority_changed"})
 
+    # HAMCP-580: UI template helpers, read only when one exists and the template
+    # read succeeded (a failed template row is unavailable whatever they hold).
+    ui_documents = []
+    if ui_helpers:
+        if options_reader is None or template_failure is not None:
+            template_gaps["ui_template_helpers_not_read"] += ui_helpers
+        else:
+            options_read = await _read_options(
+                options_reader, min(YAML_READ_SECONDS, deadline - clock()))
+            helpers, invalid = registry_helpers(registry)
+            if invalid:
+                template_gaps["ui_template_helper_entry_id_invalid"] += invalid
+            ui_documents = ui_helper_documents(
+                options_read, helpers, registry_complete=registry_complete,
+                reference_withheld=REFERENCE_WITHHELD, gaps=template_gaps,
+            )
+            del options_read, helpers
+
     # Extraction is CPU work of about 1 ms per source, up to the per-source caps
     # (2,000 sources), so it runs in a worker thread, not on the event loop
     # (HAMCP-749, the 2.17 load rule). It touches only this call's locals.
@@ -445,11 +492,15 @@ async def collect_yaml_sources(
                     break
                 findings.append(item)
 
-        if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
+        # YAML documents first, then UI helpers, under one cap (HAMCP-580).
+        template_sources = [
+            (source_id, config, _single(templates_by_uid, uid, registry_complete), name)
+            for source_id, config, uid, name in template_docs
+        ] + [(item.source_id, item.config, item.entity_id, item.name) for item in ui_documents]
+        if len(template_sources) > MAX_YAML_TEMPLATE_SOURCES:
             template_gaps["yaml_template_source_limit_exceeded"] += 1
             terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
-        for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
-            entity = _single(templates_by_uid, uid, registry_complete)
+        for source_id, config, entity, name in template_sources[:MAX_YAML_TEMPLATE_SOURCES]:
             analyse("template", source_id, config, entity, name, template_gaps)
         seen: set[str] = set()
         script_ids: list[str] = []
@@ -473,7 +524,7 @@ async def collect_yaml_sources(
                 gaps["yaml_finding_limit_exceeded"] += 1
                 terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
         return (findings, terminals, documents, service_refs, service_gaps,
-                service_documents, script_ids, len(template_docs))
+                service_documents, script_ids, len(template_sources))
 
     (findings, terminals, documents, service_refs, service_gaps, service_documents,
      script_ids, template_count) = await asyncio.to_thread(analyse_all, template_env, script_env)
@@ -481,8 +532,6 @@ async def collect_yaml_sources(
     if not registry_complete:
         template_gaps["entity_registry_incomplete"] += 1
         script_gaps["entity_registry_incomplete"] += 1
-    if ui_helpers:
-        template_gaps["ui_template_helpers_not_read"] += ui_helpers
     findings.sort(key=lambda item: item.evidence_id)
     duration = (clock() - started) * 1000
     policy = (f"{reader.provenance}; purpose {READER_PURPOSE}; template and script as Core "
@@ -532,6 +581,7 @@ async def collect_yaml_sources(
         {"read_attempts": reads, "read_time_ms": round(read_time, 3),
          "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
          "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
+         "ui_template_helpers_read": len(ui_documents),
          "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
     )

@@ -858,13 +858,16 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         }
     )
 
-    def __init__(self, rest_client, websocket_client, *, secret: str = "", concurrency: int = 8, timeout: float = 60.0, script_reader_factory=None, dashboard_reader_factory=None, yaml_reader_factory=None):
+    def __init__(self, rest_client, websocket_client, *, secret: str = "", concurrency: int = 8, timeout: float = 60.0, script_reader_factory=None, dashboard_reader_factory=None, yaml_reader_factory=None, options_reader_factory=None):
         self.script_reader_factory = script_reader_factory
         # HAMCP-227: the reviewed dashboard reader; None reports dashboards unavailable.
         self.dashboard_reader_factory = dashboard_reader_factory
         # HAMCP-264: the reviewed YAML reader captured for the dependency_index
         # purpose; None reports YAML templates and scripts unavailable.
         self.yaml_reader_factory = yaml_reader_factory
+        # HAMCP-580: the stored config-entry options read for UI template
+        # helpers; None counts each helper not read (today's behaviour).
+        self.options_reader_factory = options_reader_factory
         self.rest_client = rest_client
         self.websocket_client = websocket_client
         self.secret = secret
@@ -2141,6 +2144,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         yaml_sources = await collect_yaml_sources(
             create_script_reader(self.yaml_reader_factory), registry,
             registry_complete=entity_registry_complete, secret=self.secret,
+            options_reader=create_script_reader(self.options_reader_factory),
         )
         if yaml_sources.profile["read_attempts"]:
             request_counts["yaml_configuration"] += yaml_sources.profile["read_attempts"]
