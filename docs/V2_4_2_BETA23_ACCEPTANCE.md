@@ -14,8 +14,8 @@ named this version for the 2.18.0 build: decision D45 (Josh, 2026-12-14,
 "Yes"), and approved the plan that starts the build: decision D48 (Josh,
 2026-12-14, "Yes"). Both are recorded in the owner decision record kept
 outside this repository. The change to `config.yaml` and `version.py` is a
-protected-file edit and waits for the owner's named decision; it is not in
-this commit. "2.18.0" names the build, not the version string.
+protected-file edit, limited to the version line, and D45 names it.
+"2.18.0" names the build, not the version string.
 
 **Why the version is materialized now.** `main` carries 2.4.2-beta.22
 (#729), and CI validates every pull request against `origin/main`, whatever
@@ -24,6 +24,10 @@ a pull request that changes Engineering runtime files must carry a version
 newer than `main`. So 2.4.2-beta.23 is materialized once on
 `release/2.18.0`, created from `main` at 6e7f7acf, and item pull requests
 carry no version change of their own.
+
+The version is materialized in all three version authorities
+(`config.yaml`, `version.py` and `scripts/validate_addon_metadata.py`), with
+no staged declaration left.
 
 The contract has four stages:
 1. source and offline acceptance;
