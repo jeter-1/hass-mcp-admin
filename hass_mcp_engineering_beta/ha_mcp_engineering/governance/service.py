@@ -550,6 +550,16 @@ PLAN_PROJECTION_FAILURE_CODES = frozenset(
         ErrorCode.APPROVAL_SEQUENCE_FAILURE,
     }
 )
+
+
+# HAMCP-736: set only by the load-time safety re-scan, on the detector's own
+# GovernanceError. Its type, code, details and message are unchanged, so every
+# existing caller, client error name and log behaves as it did; a read-only
+# projection can count the record as withheld instead of mistaking an
+# integrity signal for an I/O error. Nothing serializes the attribute.
+UNSAFE_PERSISTED_PLAN_MARKER = "unsafe_persisted_plan"
+
+
 PROVIDER_RESPONSE_EVIDENCE_INCONSISTENT = (
     "provider_response_evidence_inconsistent"
 )
@@ -1403,6 +1413,24 @@ class ChangeGovernanceService:
             self._health_cache = None
         # A projection-only rebuild cannot certify the health aggregate:
         # it may have discovered changed records. Never retag old health data.
+
+    def projection_index_status(self) -> dict[str, Any]:
+        """HAMCP-736: read the projection index state without rebuilding it.
+
+        The failed plan ids are reported only while the index is current; a
+        stale index returns None so callers disclose it instead of scanning.
+        """
+
+        current = (
+            self._observed_plan_index_rebuild_count
+            == self.repository.index_rebuild_count
+        )
+        return {
+            "current": current,
+            "failure_plan_ids": (
+                frozenset(self._projection_failure_index) if current else None
+            ),
+        }
 
     def _ensure_projection_index_current(
         self, *, invalidate_health: bool = True
@@ -3148,7 +3176,11 @@ class ChangeGovernanceService:
         Contract-v1 behavior is intentionally unchanged.
         """
 
-        _require_safe_persisted_plan(plan, self.sensitive_values)
+        try:
+            _require_safe_persisted_plan(plan, self.sensitive_values)
+        except GovernanceError as exc:
+            setattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, True)
+            raise
 
     def _project_plan_event_to_task(
         self,
@@ -10742,7 +10774,6 @@ class ChangeGovernanceService:
     def pending_external_reviews(self) -> list[dict[str, Any]]:
         started = time.monotonic()
         plan_metrics = self.repository.navigation_metrics()
-        self._ensure_projection_index_current()
         reviews: list[dict[str, Any]] = []
         candidate_ids = self.repository.approval_candidate_ids()
         plans, _failures = self._resolved_plan_ids(candidate_ids)
@@ -10766,7 +10797,6 @@ class ChangeGovernanceService:
 
         started = time.monotonic()
         plan_metrics = self.repository.navigation_metrics()
-        self._ensure_projection_index_current()
         try:
             plans, _failures = self._resolved_plan_ids((plan_id,))
         except GovernanceError as exc:

@@ -1,13 +1,63 @@
 # Changelog
 
-## 2.4.2-beta.21 - 2.17.0 build, items landed, not published (HAMCP-709)
+## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
+
+Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). Items landed in
+`release/2.17.1` through #726, #727 and #728. Not published: the release
+pull request #729 binds the final head's integration review, Evidence tier
+and release CI.
+
+- Version materialized on `release/2.17.1`, created from `main` at
+  284d0ea1, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.21 to 2.4.2-beta.22 (HAMCP-741, #727; owner
+  decisions D32 and D33).
+- `handoff_generation` no longer scans the governance plan history on the
+  event loop (HAMCP-736, #726; D30, D31). It lists the 20 newest plans from
+  the navigation index only while it is current, or loads the requested
+  `change_plan_ids` directly, and loads at most 2 MiB of stored records. The
+  `governance_plans` coverage row counts what it left out under new reasons
+  (`governance_byte_budget`, `withheld_unsafe_record`,
+  `governance_navigation_not_current`, `governance_projection_not_current`,
+  `requested_plan_not_found`, `newest_plan_not_found`,
+  `requested_plan_unreadable`, `newest_plan_unreadable`). A requested plan
+  that was withheld, unreadable or over the budget is no longer also
+  reported as "Requested change plan was not found".
+- The approval panel's review inbox and review page no longer rebuild the
+  plan projection index before they load (HAMCP-739, #728; D34). Every
+  candidate is still validated through `_load_for_projection`. The
+  stuck-records page and `list_change_plans` still rebuild it (HAMCP-738,
+  2.18).
+- Known limitations: `list_change_plans` is still about 45 s on a large
+  house (HAMCP-738); a contract-v2 persistence-unsafe approval candidate
+  still fails the panel page, as before (HAMCP-743); opening the approval
+  inbox no longer quarantines corrupt records that are not approval
+  candidates, which the startup background validation and health still
+  detect.
+- Tool catalog unchanged: 118 tools (115 registered by Engineering and 3
+  delegated reads).
+- Rollback: restore the pre-deploy backup or VM snapshot to 2.4.2-beta.21
+  (`v2.4.2-beta.21`, 0b8dd9a4). No stored format changes; beta.22 writes
+  nothing under `/data` that beta.21 does not already write.
+
+## 2.4.2-beta.21 - 2.17.0 build, released and accepted with notes (HAMCP-709)
 
 Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). Every item pull
-request into `release/2.17.0` has merged (#694-#722) except B11 (HAMCP-711,
+request into `release/2.17.0` merged (#694-#722) except B11 (HAMCP-711,
 #713), which moved to 2.18 under D26. #698 merged to `main` and reached
-`release/2.17.0` through the main-sync pull request #707. Nothing is published or deployed. The
-final head's integration review, Evidence tier and release CI are pending;
-the final release pull request completes this entry and binds them.
+`release/2.17.0` through the main-sync pull request #707. The release pull
+request #724 merged to `main` as 0b8dd9a4 and bound the final head's
+integration review, Evidence tier and release CI. Published as GitHub
+pre-release `v2.4.2-beta.21` (tag object 0c509834) on 2026-12-13 (17:09
+UTC). Accepted with notes after install (D30); the notes include slow
+`handoff_generation` on a large house (HAMCP-736), the subject of the
+2.17.1 hotfix. Found after D30: the installed acceptance's governed test
+backup (item 12) failed pre-dispatch with `dispatch_authority_unavailable`
+and created no backup. It is traced to HAMCP-739, also in 2.17.1: loading
+the approval page rebuilt the plan projection index on the event loop,
+the Home Assistant connection missed its heartbeat, Core authority retired,
+and the apply ran inside that window. This is inferred from the code and
+the owner's report that the page took over 40 s to load; it was not
+measured.
 
 - Version materialized on `release/2.17.0`, created from `main` at 1732732e,
   so item pull requests carry no version change. The release transition is

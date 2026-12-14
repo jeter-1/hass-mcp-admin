@@ -282,11 +282,16 @@ not re-observe them.
   refused at apply preflight with `dispatch_authority_unavailable` (check
   `dispatch_authority`) about 2 s after the apply started. The task ended
   `failed_pre_dispatch` with no provider attempt. Nothing was sent, no backup
-  was created, and the approval was not consumed. No Core authority
-  retirement was recorded around the apply. HAMCP-713's outcome, a governed
+  was created, and the approval was not consumed. A later health read showed
+  Core authority retired at 12:13:05 and restored at 12:13:27 CST, and the
+  apply ran inside that window; the audit log does not record retirements
+  (HA Admin's follow-up, 2026-12-13). HAMCP-713's outcome, a governed
   backup apply that succeeds on real Core, is therefore not proven live.
-  Which of the preflight's refusal points fired, and whether other governed
-  writes are refused the same way, is not yet known.
+  The refusal came from the dispatch-authority check that every governed
+  write shares, not from anything specific to backups: any governed apply
+  made inside a Core authority retirement window is refused the same way.
+  Which of that check's internal refusal points fired is not recorded on the
+  task.
 
 ## Rollback
 
