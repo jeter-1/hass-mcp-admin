@@ -17,7 +17,7 @@ import re
 import secrets
 import stat
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Generator
 import uuid
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -1093,6 +1093,18 @@ class AutomationGateway:
         return await self.client.request("POST", rest_path("/config/core/check_config"))
 
 
+async def _yield_to_due_work() -> None:
+    """HAMCP-738 D1a: end one cooperative slice.
+
+    Two yields: after one, this task is queued ahead of the I/O and timers
+    that came due during the slice, so they would wait for the next slice
+    too. The second lets them run first.
+    """
+
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+
 class _VanishedCandidate(Exception):
     """HAMCP-738 D1a: a stale index listed a record that has since gone."""
 
@@ -1593,11 +1605,7 @@ class ChangeGovernanceService:
         historical: dict[str, HistoricalPolicyProjectionMatch] = {}
         for plan in plans:
             self._index_projection(plan, failures, historical)
-            # Two yields: after one, this task is queued ahead of the I/O and
-            # timers that came due during the slice, so they would wait for
-            # the next slice too. The second lets them run first.
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            await _yield_to_due_work()
         # Final section: no await from here to the publish.
         if not values_current() or not repository.records_unmoved(
             evidence, fence
@@ -10515,15 +10523,16 @@ class ChangeGovernanceService:
             )
         return plans
 
-    def _plan_list_row(
+    def _plan_list_candidate(
         self,
         plan_id: str,
         status: str,
         failures: list[tuple[ChangePlan, ErrorCode]],
         *,
         rebuilding: bool,
-    ) -> dict[str, Any] | None:
-        """The page row for one candidate, or None when it is not listed.
+    ) -> ChangePlan | None:
+        """The loaded, validated plan for one candidate, or None when it is
+        not listed.
 
         A projection failure is appended to ``failures``. On a page served
         from a stale index (``rebuilding``) a candidate whose record has gone
@@ -10542,8 +10551,24 @@ class ChangeGovernanceService:
         plan = plans[0]
         try:
             effective_status = self._effective_plan_status(plan)
-            if status and effective_status != status:
-                return None
+        except GovernanceError as exc:
+            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                raise
+            failures.append((plan, exc.code))
+            return None
+        if status and effective_status != status:
+            return None
+        return plan
+
+    def _plan_list_summary(
+        self,
+        plan: ChangePlan,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+    ) -> dict[str, Any] | None:
+        """The page row for a listed plan; a projection failure is appended
+        to ``failures`` instead."""
+
+        try:
             return self._summary(plan)
         except GovernanceError as exc:
             if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
@@ -10559,6 +10584,67 @@ class ChangeGovernanceService:
         cursor: str = "",
         page_budget_chars: int | None = None,
     ) -> dict[str, Any]:
+        """One page of plan summaries, built in a single call.
+
+        HAMCP-738 D1a: on the event loop this blocks it for the whole page;
+        ``async_list_plans`` builds the same page in slices.
+        """
+
+        walk = self._plan_page_walk(
+            status, limit, cursor=cursor, page_budget_chars=page_budget_chars
+        )
+        while True:
+            try:
+                next(walk)
+            except StopIteration as stop:
+                return stop.value
+
+    async def async_list_plans(
+        self,
+        status: str = "",
+        limit: int = 20,
+        *,
+        cursor: str = "",
+        page_budget_chars: int | None = None,
+    ) -> dict[str, Any]:
+        """HAMCP-738 D1a: ``list_plans``, yielding the event loop inside and
+        between rows, so the loop is blocked for about half a row at a time.
+
+        The page budget stays wall-clock time, so other work that runs while
+        this yields also uses it.
+        """
+
+        walk = self._plan_page_walk(
+            status, limit, cursor=cursor, page_budget_chars=page_budget_chars
+        )
+        try:
+            while True:
+                try:
+                    next(walk)
+                except StopIteration as stop:
+                    return stop.value
+                await _yield_to_due_work()
+        finally:
+            walk.close()
+
+    def _plan_page_walk(
+        self,
+        status: str,
+        limit: int,
+        *,
+        cursor: str,
+        page_budget_chars: int | None,
+    ) -> Generator[None, None, dict[str, Any]]:
+        """The page walk for both entry points; each bare ``yield`` is a
+        point where ``async_list_plans`` lets the loop run.
+
+        HAMCP-738 D1a: one yield sits inside a row, after the plan is loaded
+        and validated and before its summary is built. Across it another
+        task can quarantine, retire, rewrite or move that record, so the row
+        is summarised only if ``record_fence`` is unchanged; otherwise it is
+        dropped, counted in ``moved_candidates`` and the page is partial.
+        """
+
         started = time.monotonic()
         # HAMCP-528 (PC-1): the cursor is checked before the read. The match
         # set is the navigation index's candidates for the status filter, in
@@ -10623,17 +10709,27 @@ class ChangeGovernanceService:
         deadline = self._plan_list_clock() + self._plan_list_time_budget
         time_stopped = False
         vanished = 0
+        moved = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
+            row = None
             try:
-                row = self._plan_list_row(
+                plan = self._plan_list_candidate(
                     plan_id, status, failures, rebuilding=rebuilding
                 )
             except _VanishedCandidate:
                 vanished += 1
-                row = None
+                plan = None
+            if plan is not None:
+                fence = self.repository.record_fence(plan_id)
+                yield
+                if fence is None or self.repository.record_fence(plan_id) != fence:
+                    # Never summarised from the object loaded before the yield.
+                    moved += 1
+                else:
+                    row = self._plan_list_summary(plan, failures)
             if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
@@ -10651,6 +10747,7 @@ class ChangeGovernanceService:
             ):
                 time_stopped = True
                 break
+            yield
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -10691,6 +10788,18 @@ class ChangeGovernanceService:
         }
         if rebuilding:
             projection_index["vanished_candidates"] = vanished
+        extra: dict[str, Any] = {
+            "projection_failures": projected_failures,
+            "projection_failures_listed_on_this_page": list_failures,
+            "projection_failure_count": len(indexed_failures),
+            "projection_failures_truncated": failures_truncated,
+            # HAMCP-738 D1a: partial also covers a stale failure set, and a
+            # row dropped because its record moved while the page yielded.
+            "partial": bool(indexed_failures) or rebuilding or moved > 0,
+            "projection_index": projection_index,
+        }
+        if moved:
+            extra["moved_candidates"] = moved
         page = paging.fill_page(
             selected,
             codec=codec,
@@ -10702,15 +10811,7 @@ class ChangeGovernanceService:
             identity="plan_id",
             budget=page_budget_chars,
             legacy_truncated=False,
-            extra={
-                "projection_failures": projected_failures,
-                "projection_failures_listed_on_this_page": list_failures,
-                "projection_failure_count": len(indexed_failures),
-                "projection_failures_truncated": failures_truncated,
-                # HAMCP-738 D1a: partial also covers a stale failure set.
-                "partial": bool(indexed_failures) or rebuilding,
-                "projection_index": projection_index,
-            },
+            extra=extra,
             positions=positions,
             scan_end=index,
         )

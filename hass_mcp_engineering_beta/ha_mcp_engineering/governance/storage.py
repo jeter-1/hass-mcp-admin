@@ -888,6 +888,43 @@ class ChangePlanRepository:
                 return False
             return True
 
+    def record_fence(self, plan_id: str) -> tuple[Any, ...] | None:
+        """HAMCP-738 D1a: what one listed record must still show after a
+        page yields inside its row.
+
+        The store's generation and quarantine generation, the record's path
+        and its ``(st_ino, st_size, st_mtime_ns, st_ctime_ns)``. ``None`` when
+        the record is missing, ambiguous or cannot be stat'ed; a caller treats
+        ``None`` as moved. Like ``records_unmoved`` this is an optimistic fence
+        against supported writers plus a per-file stamp, not an atomic
+        snapshot against an arbitrary external writer.
+        """
+
+        paths = self._read_paths(plan_id)
+        if paths is None:
+            return None
+        with self._lock:
+            found = []
+            for path in paths:
+                try:
+                    found.append((path, os.stat(path)))
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return None
+            if len(found) != 1:
+                return None
+            path, state = found[0]
+            return (
+                self.generation,
+                self.quarantine_generation,
+                str(path),
+                state.st_ino,
+                state.st_size,
+                state.st_mtime_ns,
+                state.st_ctime_ns,
+            )
+
     def navigation_current(self) -> bool:
         """HAMCP-738 D1a: whether the navigation index is current, without
         rebuilding it (directory stats and in-memory checks only)."""

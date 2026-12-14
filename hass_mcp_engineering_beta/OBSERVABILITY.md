@@ -21,6 +21,13 @@ object:
   page whose record had gone since the index was published. They are skipped,
   not returned, and do not fail the call.
 
+A page built in slices, which lets the event loop run inside and between rows,
+re-checks each record after the pause inside its row. If the record was moved,
+quarantined, retired or rewritten, or the store changed generation, during that
+pause, the row is dropped rather than summarised from the copy read before it.
+The page then carries `moved_candidates` (the number of rows dropped this way)
+and `partial: true`; call again for a fresh page.
+
 `partial: true` also covers a stale failure set: it is true when any plan fails
 its projection check, as before, and also whenever `projection_index.status` is
 `"rebuilding"`, because `projection_failures`, `projection_failure_count` and
