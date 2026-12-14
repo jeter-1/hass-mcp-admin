@@ -2,22 +2,41 @@
 
 ## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
 
-Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). In progress: its
-items land in `release/2.17.1`; the final release pull request completes this
-entry with its Evidence and release CI.
+Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). Items landed in
+`release/2.17.1` through #726, #727 and #728. Not published: the release
+pull request #729 binds the final head's integration review, Evidence tier
+and release CI.
 
 - Version materialized on `release/2.17.1`, created from `main` at
   284d0ea1, so item pull requests carry no version change. The release
-  transition is from 2.4.2-beta.21 to 2.4.2-beta.22 (HAMCP-741; owner
+  transition is from 2.4.2-beta.21 to 2.4.2-beta.22 (HAMCP-741, #727; owner
   decisions D32 and D33).
-- Planned: `handoff_generation` reads a bounded set of governance plans
-  instead of the whole history on the event loop (HAMCP-736, D30, D31). Not
-  landed yet.
-- Planned: the approval panel's review inbox and review page no longer
-  rebuild the plan projection index on the event loop before they load
-  (HAMCP-739, D34). Not landed yet.
-- New in-progress `V2_4_2_BETA22` release notes and acceptance contract.
-- Rollback: pending; stated by the final release pull request.
+- `handoff_generation` no longer scans the governance plan history on the
+  event loop (HAMCP-736, #726; D30, D31). It lists the 20 newest plans from
+  the navigation index only while it is current, or loads the requested
+  `change_plan_ids` directly, and loads at most 2 MiB of stored records. The
+  `governance_plans` coverage row counts what it left out under new reasons
+  (`governance_byte_budget`, `withheld_unsafe_record`,
+  `governance_navigation_not_current`, `governance_projection_not_current`,
+  `requested_plan_not_found`, `newest_plan_not_found`,
+  `requested_plan_unreadable`, `newest_plan_unreadable`). "Requested change
+  plan was not found" now names only ids with no stored record.
+- The approval panel's review inbox and review page no longer rebuild the
+  plan projection index before they load (HAMCP-739, #728; D34). Every
+  candidate is still validated through `_load_for_projection`. The
+  stuck-records page and `list_change_plans` still rebuild it (HAMCP-738,
+  2.18).
+- Known limitations: `list_change_plans` is still about 45 s on a large
+  house (HAMCP-738); a contract-v2 persistence-unsafe approval candidate
+  still fails the panel page, as before (HAMCP-743); opening the approval
+  inbox no longer quarantines corrupt records that are not approval
+  candidates, which the startup background validation and health still
+  detect.
+- Tool catalog unchanged: 118 tools (115 registered by Engineering and 3
+  delegated reads).
+- Rollback: restore the pre-deploy backup or VM snapshot to 2.4.2-beta.21
+  (`v2.4.2-beta.21`, 0b8dd9a4). No stored format changes; beta.22 writes
+  nothing under `/data` that beta.21 does not already write.
 
 ## 2.4.2-beta.21 - 2.17.0 build, released and accepted with notes (HAMCP-709)
 
