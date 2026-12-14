@@ -293,8 +293,8 @@ async def _with_the_job_held(house: House, call) -> Any:
 
 
 def _list_plans(status: str = "", cursor: str = ""):
-    # HAMCP-738 D1a (option C): the page built in slices. The tool still
-    # calls the sync page until it is wired to this one (J-D1a).
+    # HAMCP-738 D1a (option C): the page built in slices, which the
+    # list_change_plans tool awaits (J-D1a).
     async def step(house: House, _client) -> Any:
         return await _with_the_job_held(
             house,

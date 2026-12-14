@@ -1205,14 +1205,36 @@ class DueWorkHopTests(_Store):
 class ToolBoundaryTests(_Store):
     """G12: the tool path returns the page on the loop, without a scan."""
 
-    async def test_run_structured_serves_a_stale_list_at_once(self) -> None:
+    async def test_the_tool_serves_a_stale_list_at_once(self) -> None:
+        # J-D1a: the served tool awaits the page built in slices.
+        from ha_mcp_engineering.tools import governance as tools
+
         self.stale_projection()
         scans = self.service.repository.full_history_scan_count
-        text = await run_structured(
-            "list_change_plans",
-            "synthetic",
-            lambda: self.service.list_plans("", 5),
-        )
+        sync_calls = []
+        real_sync = self.service.list_plans
+
+        def sync_page(*args, **kwargs):
+            sync_calls.append(args)
+            return real_sync(*args, **kwargs)
+
+        # The page yields, so the rebuild job it starts would scan inside
+        # the call; it is held until the call returns.
+        release = asyncio.Event()
+        run = self.service._run_projection_rebuild
+
+        async def held() -> None:
+            await release.wait()
+            await run()
+
+        with patch.object(tools.GOVERNANCE, "require", lambda: self.service), \
+                patch.object(self.service, "list_plans", sync_page), \
+                patch.object(self.service, "_run_projection_rebuild", held):
+            try:
+                text = await tools.list_change_plans(limit=5)
+            finally:
+                release.set()
+        self.assertEqual(sync_calls, [])
         self.assertEqual(self.service.repository.full_history_scan_count, scans)
         data = json.loads(text)["data"]
         self.assertEqual(data["projection_index"]["status"], "rebuilding")

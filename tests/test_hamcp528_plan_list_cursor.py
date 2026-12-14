@@ -113,7 +113,8 @@ class PlanListWalkTests(PlanListHarness):
         calls = []
 
         class Recorder:
-            def list_plans(self, **arguments):
+            # HAMCP-738 D1a: the tool awaits the page built in slices.
+            async def async_list_plans(self, **arguments):
                 calls.append(arguments)
                 return {"count": 0, "plans": []}
 
