@@ -231,7 +231,7 @@ Release 2.18.0 adds two optional inputs and makes compact walks shorter
   `counts_only` issues none.
 - **Audit.** The tool's audit arguments do not record `counts_only` or
   `group_by` (nor `severities`, as before). The allowlist lives in
-  `providers/routing.py`, outside this item's file scope; this is a
+  `ha_mcp_engineering/routing.py`, outside this item's file scope; this is a
   follow-up.
 - **Catalog and descriptors.** Tool count, category, risk, route, provider
   and policy are unchanged. The descriptor gains the two inputs and four
