@@ -20,6 +20,7 @@ import core_thread_matter_topology_local as lane
 import thread_matter_topology_contract_acceptance as acceptance
 from core_release_evidence import groups, manifest, passing_subset
 from ha_mcp_engineering.errors import HomeAssistantApiError
+from ha_mcp_engineering.native_reads import service as native_service
 from ha_mcp_engineering.thread_matter_topology import (
     DATASETS, LIST_DATASETS_COMMAND, NETWORK_TOPOLOGY_COMMAND, PAYLOADS, TOPOLOGY, SectionOutcome,
     TopologyError)
@@ -665,9 +666,24 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unavailable_lease_fails_before_any_send(self):
         self.runtime = LeaseRuntime(available=())
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "health_lease_unavailable"):
             await self.step()
-        self.assertEqual(self.core.received, [])
+        self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released), ([], [], []))
+
+    async def test_a_route_wider_than_the_lease_fails_before_acquiring(self):
+        wider = (*acceptance.HEALTH_LEASE, "core.non_device_registry_read")
+        with patch.object(acceptance, "static_tool_requirements", return_value=wider), \
+                self.assertRaisesRegex(AssertionError, "health_lease_mismatch"):
+            await self.step()
+        self.assertEqual((self.runtime.acquired, self.core.received), ([], []))
+
+    async def test_an_extra_read_opened_but_never_sent_fails(self):
+        # Inside the lease and never sent, but not the declared set.
+        extra = (*acceptance.core_contracts.RADIO_READS, "search_related")
+        with patch.dict(native_service.RADIO_READS, {"thread": extra}), \
+                self.assertRaisesRegex(AssertionError, "health_opened_reads"):
+            await self.step()
+        self.assertEqual(self.core.received[0], "system_health/info")
 
     async def test_a_send_outside_the_declared_reads_fails(self):
         # Engineering's own session sending an undeclared command is recorded and refused.
@@ -676,7 +692,8 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
                 await self.client.command({"type": "config/entity_registry/list"})
                 return await super().thread_datasets()
         self.core.replies["config/entity_registry/list"] = []
-        with patch.object(acceptance, "CoreReadSession", Stray), self.assertRaises(AssertionError):
+        with patch.object(acceptance, "CoreReadSession", Stray), \
+                self.assertRaisesRegex(AssertionError, "health_lease_violation .*command_outside_lease"):
             await self.step()
         self.assertIn("config/entity_registry/list", self.core.received)
         self.assertEqual(self.runtime.released, [])
@@ -684,24 +701,24 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_loaded_otbr_fails_the_lane(self):
         self.core.replies["otbr/info"] = {}
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "health_otbr_status"):
             await self.step()
 
     async def test_a_refused_router_browse_fails_the_lane(self):
         self.core.replies["thread/discover_routers"] = HomeAssistantApiError(
             details={"provider_error_code": "unknown_command"})
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "health_router_window"):
             await self.step()
 
     async def test_a_leaked_canary_fails_the_lane(self):
         # Any canary found in the reply fails the lane; a returned field stands in for one.
         self.canaries = (*self.canaries, "Synthetic Model")
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "health_canary_leak"):
             await self.step()
 
     async def test_a_failed_tool_reply_fails_the_lane(self):
         self.core.replies["system_health/info"] = HomeAssistantApiError()
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "health_tool_failed"):
             await self.step()
 
     def test_lease_violations_names_each_escape(self):

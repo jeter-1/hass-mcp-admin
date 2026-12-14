@@ -236,7 +236,7 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
     lease (acquired before the tool, consumed on the first dispatch,
     revalidated on each later one and closed with the request)."""
     lease = tuple(static_tool_requirements(HEALTH_TOOL, dict(HEALTH_ARGUMENTS)))
-    assert lease == HEALTH_LEASE
+    assert lease == HEALTH_LEASE, "health_lease_mismatch"
     opened, sent = [], []
 
     def session(reads):
@@ -245,7 +245,7 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
                                runtime, reads)
     native_search.SEARCH.configure(configured, session_factory=session)
     authority = runtime.acquire(lease)
-    assert authority is not None, "get_system_health lease unavailable"
+    assert authority is not None, "health_lease_unavailable"
     commits = None
 
     def authorize():
@@ -266,12 +266,13 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
         else:
             runtime.release(authority)
         end_request(token)
-    assert reply.get("success") is True, reply.get("error_code")
+    assert reply.get("success") is True, f"health_tool_failed {reply.get('error_code')}"
     data = reply["data"]
     assert (reply["metadata"]["completeness"], data["completeness"]) == ("partial", "partial")
-    assert opened == [HEALTH_READS]
-    assert sent == [core_contracts.READS[name].command for name in HEALTH_READS]
-    assert lease_violations(lease, opened, sent) == []
+    violations = lease_violations(lease, opened, sent)
+    assert violations == [], f"health_lease_violation {violations}"
+    assert opened == [HEALTH_READS], "health_opened_reads"
+    assert sent == [core_contracts.READS[name].command for name in HEALTH_READS], "health_commands_sent"
     radios = data["radios"]
     assert (radios["schema"], radios["requested"]) == ("radio-health-v1", ["thread"])
     thread = radios["thread"]
@@ -280,9 +281,9 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
     assert datasets["status"] == "ok" and datasets["total"] == 2 and datasets["truncated"] is False
     assert sorted(item["network_name"] for item in datasets["items"]) == ["HAMCP-231-A", "HAMCP-231-B"]
     # No OTBR entry on the lane: Core refuses otbr/info before acting.
-    assert thread["otbr"] == {"status": "integration_not_loaded"}
+    assert thread["otbr"] == {"status": "integration_not_loaded"}, "health_otbr_status"
     routers = thread["border_routers"]
-    assert routers["status"] == "ok" and routers["window"]["end"] in ROUTER_WINDOW_ENDS
+    assert routers["status"] == "ok" and routers["window"]["end"] in ROUTER_WINDOW_ENDS, "health_router_window"
     assert (routers["coverage"], routers["discovery"]) == ("routers_seen_in_window", "mdns_browse")
     assert thread["withheld_text_count"] == 1 and "text_withheld" in thread["completeness"]
     assert (thread["outcome"], radios["outcome"]) == ("partial", "partial")
@@ -292,7 +293,7 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
     assert data["withheld_sections"] == [{"section": "radio_networks", "domains": ["matter", "zha", "zwave_js"],
                                           "reason": "opt_in_include_radios",
                                           "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true"}]
-    assert leaks(reply, canaries) == []
+    assert leaks(reply, canaries) == [], "health_canary_leak"
     return {"tool": HEALTH_TOOL, "arguments": dict(HEALTH_ARGUMENTS), "lease": list(lease),
             "opened": [list(reads) for reads in opened], "commands_sent": sent, "lease_violations": 0,
             "parts": {name: thread[name]["status"] for name in RADIO_PARTS},
