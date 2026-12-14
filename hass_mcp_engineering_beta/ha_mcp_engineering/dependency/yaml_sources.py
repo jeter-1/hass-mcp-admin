@@ -325,8 +325,11 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float) -> Op
     """The stored config-entry options read (HAMCP-580): blocking, so in a worker
     thread, as ``search.engine._read_options``. It never raises; a timeout, an
     exception or a result of another type is a failed read with a closed cause.
-    A spent deadline is a timeout: ``wait_for`` cancels the worker before it starts."""
+    A spent deadline is a timeout that never starts the read; the early return
+    keeps that from resting on ``wait_for`` internals."""
 
+    if timeout <= 0:
+        return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     try:
         result = await asyncio.wait_for(asyncio.to_thread(options_reader), timeout)
     except asyncio.CancelledError:
