@@ -695,9 +695,12 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("open world, disclosed", matrix["security_justification"])
         self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], (core.BASIC_WEBSOCKET,))
 
-    def test_no_cursor_audit_entry(self):
-        self.assertNotIn(HEALTH.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
-        self.assertNotIn(HEALTH.name, tool_routing.CONTINUATION_CURSOR_MAX_CHARS)
+    def test_cursor_audit_entry(self):
+        # HAMCP-747 A2 adds the Matter node-page cursor (D60b J-A3): audit keeps
+        # only cursor_present, and the schema caps the cursor at 2048 characters.
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_ARGUMENTS[HEALTH.name], ("cursor",))
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_MAX_CHARS[HEALTH.name], 2048)
+        self.assertNotIn(HEALTH.name, tool_routing.NULLABLE_CONTINUATION_CURSOR_TOOLS)
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         allowed = routing.routing_for_tool(HEALTH.name)
