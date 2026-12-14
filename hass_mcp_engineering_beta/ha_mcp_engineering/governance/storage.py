@@ -751,8 +751,8 @@ class ChangePlanRepository:
         )
         return evidence
 
-    def _ensure_navigation_index(self) -> None:
-        if (
+    def _navigation_stale(self) -> bool:
+        return (
             self._observed_directory_token != self._directory_token()
             or self._empty_index_has_persisted_records()
             or len(self._ordered_keys) != len(self._entries)
@@ -789,9 +789,55 @@ class ChangePlanRepository:
                 {plan_id for _, plan_id in self._recovery_candidate_keys}
             )
             != self._expected_recovery_signature
-        ):
+        )
+
+    def _ensure_navigation_index(self) -> None:
+        if self._navigation_stale():
             self.index_invalidation_count += 1
             self.rebuild_navigation_index()
+
+    def current_navigation_plan_ids(
+        self, *, limit: int
+    ) -> tuple[str, ...] | None:
+        """HAMCP-736: newest-first ids, or None when the index is stale.
+
+        Unlike ``navigation_plan_ids`` this never rebuilds the index, so a
+        caller on the event loop never pays a full history scan here.
+        """
+
+        with self._lock:
+            if self._navigation_stale():
+                return None
+            keys = self._ordered_keys[: max(0, int(limit))]
+            return tuple(key[1] for key in keys)
+
+    def stored_record_size(self, plan_id: str) -> int | None:
+        """HAMCP-736: the stored record's size in bytes, or None if absent.
+
+        Stat only: the record is never opened, loaded or indexed, so a caller
+        can bound its reads before paying for them. The size is an estimate;
+        the file can change before a later load.
+        """
+
+        paths = self._read_paths(plan_id)
+        if paths is None:
+            return None
+        with self._lock:
+            sizes = []
+            for path in paths:
+                try:
+                    sizes.append(path.stat().st_size)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise ChangePlanStorageError(
+                        "Governance record size could not be read"
+                    ) from exc
+            if len(sizes) > 1:
+                raise ChangePlanStorageError(
+                    "Ambiguous governance record identifier"
+                )
+            return sizes[0] if sizes else None
 
     def navigation_plan_ids(
         self,
