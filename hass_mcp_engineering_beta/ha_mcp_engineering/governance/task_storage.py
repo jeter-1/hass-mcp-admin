@@ -66,6 +66,7 @@ class TaskNavigationEntry:
     terminal: bool
     event_count: int
     execution_authority: str | None
+    terminal_outcome: str | None = None
 
     @property
     def order_key(self) -> tuple[float, str]:
@@ -151,6 +152,7 @@ class ExecutionTaskRepository:
                 is not None
                 else None
             ),
+            terminal_outcome=task.terminal_outcome,
         )
 
     @staticmethod
@@ -383,6 +385,116 @@ class ExecutionTaskRepository:
                 task_id for _, task_id in self._f3_nonterminal_keys
             )
 
+    def f3_task_ids(self) -> tuple[str, ...]:
+        """HAMCP-738 D2 (D2-3): every F3-authority parent, terminal or not.
+
+        Navigation only, from the index (rebuilt once when stale), in
+        ``task_id`` order. Callers reload each task before use.
+        """
+
+        with self._lock:
+            self._ensure_navigation_index()
+            return tuple(sorted(
+                task_id for task_id, entry in self._entries.items()
+                if entry.execution_authority == F3_EXECUTION_AUTHORITY
+            ))
+
+    def indexed_tasks(
+        self, *, f3: bool = False, nonterminal: bool = False,
+    ) -> list[ExecutionTask]:
+        """HAMCP-738 D2: the indexed tasks a ``list()`` caller filtered for.
+
+        Only the rows the filters name are read, in ``task_id`` order. A
+        record that no longer reads is skipped as ``list()`` skips it: a
+        corrupt one is quarantined, an unreadable or vanished one is left
+        out. Callers keep their own filters on the tasks read.
+        """
+
+        with self._lock:
+            self._ensure_navigation_index()
+            entries = sorted(
+                (
+                    entry for entry in self._entries.values()
+                    if (
+                        not f3
+                        or entry.execution_authority == F3_EXECUTION_AUTHORITY
+                    )
+                    and (not nonterminal or not entry.terminal)
+                ),
+                key=lambda entry: entry.task_id,
+            )
+            tasks = []
+            for entry in entries:
+                self.rehydration_attempts += 1
+                try:
+                    task = self._load(
+                        self._path(entry.task_id, plan_id=entry.plan_id)
+                    )
+                except ExecutionTaskStorageError:
+                    continue
+                if task is not None:
+                    tasks.append(task)
+            return tasks
+
+    def select_listed(
+        self, *, state: str = "", terminal_outcome: str = "",
+        plan_id: str = "",
+    ) -> tuple[TaskNavigationEntry, ...]:
+        """HAMCP-738 D2: the index rows a task list matches, in list order.
+
+        The order is ``list()``'s: the stored ``created_at`` string
+        descending, then ``task_id`` ascending. No record is read; a stale
+        index is rebuilt first, and that rebuild refuses ambiguous
+        ownership as ``list()`` does.
+        """
+
+        with self._lock:
+            self._ensure_navigation_index()
+            rows = [
+                entry for entry in self._entries.values()
+                if (not state or entry.state == state)
+                and (
+                    not terminal_outcome
+                    or entry.terminal_outcome == terminal_outcome
+                )
+                and (not plan_id or entry.plan_id == plan_id)
+            ]
+        rows.sort(key=lambda entry: entry.task_id)
+        rows.sort(key=lambda entry: entry.created_at, reverse=True)
+        return tuple(rows)
+
+    def load_listed(self, entry: TaskNavigationEntry) -> ExecutionTask | None:
+        """HAMCP-738 D2: read one row ``select_listed`` returned.
+
+        ``None`` when the row no longer reads as the task the index named:
+        the file is gone, or it is corrupt, in which case it is quarantined
+        and dropped from the index exactly as ``list()`` would. The caller
+        then selects again.
+        """
+
+        with self._lock:
+            self.rehydration_attempts += 1
+            try:
+                task = self._load(
+                    self._path(entry.task_id, plan_id=entry.plan_id)
+                )
+            except ExecutionTaskStorageError as exc:
+                if isinstance(exc.__cause__, OSError):
+                    raise
+                return None
+            if task is None:
+                # Gone since the index was read: the next selection must not
+                # trust this row again.
+                self._remove_entry(entry.task_id)
+                self.generation += 1
+                self.index_invalidation_count += 1
+                return None
+            if task.task_id != entry.task_id or task.plan_id != entry.plan_id:
+                raise ExecutionTaskStorageError(
+                    "Execution-task record identity changed"
+                )
+            return task
+
     def list_nonterminal(self) -> list[ExecutionTask]:
         tasks: list[ExecutionTask] = []
         for task_id in self.nonterminal_task_ids():
@@ -566,6 +678,14 @@ class ExecutionTaskRepository:
             )
 
     def _require_unique(self, task: ExecutionTask) -> None:
+        """New ownership must be unique (HAMCP-738 D2, ruling D2-1).
+
+        The plan-id filename globs over the store root and the quarantine
+        always run: a filename reserves its plan even when the payload no
+        longer decodes. Beyond them a current index answers from its maps;
+        only a stale index falls back to reading every record.
+        """
+
         ownership_paths = sorted(
             self.root.glob(f"{task.plan_id}.*.json")
         ) + sorted(self.quarantine.glob(f"{task.plan_id}.*.corrupt"))
@@ -578,6 +698,15 @@ class ExecutionTaskRepository:
             raise ExecutionTaskStorageError(
                 "Execution-task ownership is already reserved"
             )
+        if not self._navigation_index_stale():
+            if self._task_by_plan.get(task.plan_id, task.task_id) != task.task_id or (
+                self._task_by_idempotency.get(task.idempotency_key, task.task_id)
+                != task.task_id
+            ):
+                raise ExecutionTaskStorageError(
+                    "Execution-task ownership is not unique"
+                )
+            return
         for candidate in self._list_unlocked():
             if candidate.task_id == task.task_id:
                 continue
@@ -631,6 +760,43 @@ class ExecutionTaskRepository:
             ):
                 raise ExecutionTaskStorageError(
                     "Execution-task identifier is quarantined"
+                )
+            return task
+
+    def plan_task_for_inspection(self, plan_id: str) -> ExecutionTask | None:
+        """HAMCP-760: a plan's task as stored, with no side effects.
+
+        For read-only callers that must establish that a plan owns no task.
+        Unlike ``get_for_plan`` this never quarantines a corrupt record and
+        never reads, rebuilds or writes the navigation index: the files are
+        resolved by the plan-id filename globs over the store root and the
+        quarantine. ``None`` means no file names this plan. A quarantined,
+        ambiguous, unreadable or mismatched file is a storage error, never
+        absence.
+        """
+
+        if not PLAN_ID.fullmatch(plan_id):
+            return None
+        with self._lock:
+            if any(self.quarantine.glob(f"{plan_id}.*.corrupt")):
+                raise ExecutionTaskStorageError(
+                    "Execution-task plan ownership is quarantined"
+                )
+            paths = sorted(self.root.glob(f"{plan_id}.*.json"))
+            if not paths:
+                return None
+            if len(paths) > 1:
+                raise ExecutionTaskStorageError(
+                    "Execution-task plan ownership is ambiguous"
+                )
+            task = self._load(paths[0], quarantine_corrupt=False)
+            if (
+                task is None
+                or task.plan_id != plan_id
+                or paths[0] != self._path(task.task_id, plan_id=plan_id)
+            ):
+                raise ExecutionTaskStorageError(
+                    "Execution-task plan ownership is corrupt"
                 )
             return task
 

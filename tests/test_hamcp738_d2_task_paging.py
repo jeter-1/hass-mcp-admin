@@ -23,6 +23,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -259,24 +260,51 @@ class TaskPagingTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, ErrorCode.INVALID_REQUEST)
         self.assertEqual(self.tasks.records_deserialized, before)
 
-    def test_a_record_damaged_in_place_is_skipped_and_quarantined_as_today(self):
+    def damage(self, victim, *services) -> None:
         # Provenance: one stored task overwritten in place with bytes that no
         # longer decode. An in-place write leaves the directory unchanged,
         # so the index is still current when the page reaches the row.
-        victim = self.items[0]
-        new, old = self.twin("new"), self.twin("old")
-        for service in (new, old):
+        for service in services:
             path = service.task_repository.root / (
                 f"{victim.plan_id}.{victim.task_id}.json"
             )
             path.write_text("{not json", encoding="utf-8")
-        actual = walk(new.list_execution_tasks, limit=3)
-        expected = walk(lambda **kw: reference_list(old, **kw), limit=3)
-        self.assertEqual(actual, expected)
-        for service in (new, old):
+
+    def assert_quarantined_once(self, *services) -> None:
+        for service in services:
             self.assertEqual(
                 len(list(service.task_repository.quarantine.glob("*.corrupt"))), 1
             )
+
+    def test_a_damaged_row_on_the_first_page_is_skipped_and_quarantined_as_today(self):
+        # items[7] (14:00+02:00, lowest task_id of that time) is the first row.
+        new, old = self.twin("new"), self.twin("old")
+        self.damage(self.items[7], new, old)
+        self.assertEqual(
+            walk(new.list_execution_tasks, limit=3),
+            walk(lambda **kw: reference_list(old, **kw), limit=3),
+        )
+        self.assert_quarantined_once(new, old)
+
+    def test_a_damaged_row_on_a_later_page_breaks_that_walk_then_matches(self):
+        # The full scan saw the damage on the first page; the index sees it
+        # only when a page reaches the row (row 9 here: items[0] is the
+        # lowest task_id at 12:00+00:00, after eight +02:00 rows). The row is
+        # quarantined as today and the cursor issued over the old set fails
+        # its set check, as after any change between pages. A restarted walk
+        # equals the full-scan walk.
+        new, old = self.twin("new"), self.twin("old")
+        self.damage(self.items[0], new, old)
+        first = new.list_execution_tasks(limit=3)
+        second = new.list_execution_tasks(limit=3, cursor=first["next_cursor"])
+        with self.assertRaises(GovernanceError) as raised:
+            new.list_execution_tasks(limit=3, cursor=second["next_cursor"])
+        self.assertEqual(raised.exception.code, ErrorCode.STALE_CURSOR)
+        self.assertEqual(
+            walk(new.list_execution_tasks, limit=3),
+            walk(lambda **kw: reference_list(old, **kw), limit=3),
+        )
+        self.assert_quarantined_once(new, old)
 
     def test_ambiguous_ownership_is_a_storage_error_as_today(self):
         # Provenance: a second, valid record for an existing plan written by
@@ -292,6 +320,31 @@ class TaskPagingTests(unittest.TestCase):
         self.assertEqual(
             raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
         )
+
+    def test_an_unreadable_page_row_is_a_storage_error_left_in_place(self):
+        # Accepted behaviour change (architect, D2): the full scan skipped a
+        # record it could not read; a page that reaches one now reports
+        # EXECUTION_TASK_STORAGE_ERROR. Nothing is quarantined or removed,
+        # and the walk serves the row once it reads again.
+        victim = self.items[7]  # the first row of the unfiltered list
+        path = self.tasks.root / f"{victim.plan_id}.{victim.task_id}.json"
+        expected = walk(self.service.list_execution_tasks, limit=3)
+        real = Path.read_text
+
+        def read_text(self_path, *args, **kwargs):
+            if self_path == path:
+                raise PermissionError("synthetic unreadable record")
+            return real(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", read_text):
+            with self.assertRaises(GovernanceError) as raised:
+                self.service.list_execution_tasks(limit=3)
+        self.assertEqual(
+            raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+        )
+        self.assertTrue(path.exists())
+        self.assertEqual(list(self.tasks.quarantine.glob("*.corrupt")), [])
+        self.assertEqual(walk(self.service.list_execution_tasks, limit=3), expected)
 
     # T1 ---------------------------------------------------------------
 

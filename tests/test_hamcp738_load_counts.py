@@ -93,12 +93,13 @@ PINS: dict[str, dict[str, int]] = {
         "task_full_history_scans": 1,
         "task_index_rebuilds": 1,
     },
+    # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
+    # what remains is each F3 parent's own read (ruling D2-3).
     "startup: runtime recovery and first pass": {
         "plan_records_deserialized": 4,
         "plan_terminal_records_deserialized": 4,
-        "task_records_deserialized": 590,
-        "task_terminal_records_deserialized": 560,
-        "task_full_history_scans": 6,
+        "task_records_deserialized": 310,
+        "task_terminal_records_deserialized": 288,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
@@ -145,21 +146,6 @@ PINS: dict[str, dict[str, int]] = {
     },
     # J-D1a (D56): on the loop a stale index is reported, never scanned.
     "GET /records after rebuild": {},
-    "list_execution_tasks": {
-        "task_records_deserialized": 70,
-        "task_terminal_records_deserialized": 68,
-        "task_full_history_scans": 1,
-    },
-    "list_execution_tasks state": {
-        "task_records_deserialized": 70,
-        "task_terminal_records_deserialized": 68,
-        "task_full_history_scans": 1,
-    },
-    "list_execution_tasks terminal_outcome": {
-        "task_records_deserialized": 70,
-        "task_terminal_records_deserialized": 68,
-        "task_full_history_scans": 1,
-    },
     # HAMCP-738 D1a: the projection rebuild job above already checked every
     # plan record through the same health collector, so the plan side reads
     # only the records its memo does not cover.
@@ -176,20 +162,18 @@ PINS: dict[str, dict[str, int]] = {
         "task_records_deserialized": 2,
         "task_full_history_scans": 1,
     },
-    "list_execution_tasks plan_id": {
-        "task_records_deserialized": 70,
-        "task_terminal_records_deserialized": 68,
-        "task_full_history_scans": 1,
-    },
     "create plan": {
         "plan_records_deserialized": 15,
     },
+    # HAMCP-738 D2: ownership uniqueness answers from a current task index
+    # (ruling D2-1) and the legacy conflict check reads only nonterminal
+    # tasks. Not a page, so it stays pinned (reported, not gated, by the
+    # Evidence probe).
     "apply (new task save)": {
         "plan_records_deserialized": 6,
         "plan_terminal_records_deserialized": 1,
-        "task_records_deserialized": 165,
-        "task_terminal_records_deserialized": 144,
-        "task_full_history_scans": 1,
+        "task_records_deserialized": 27,
+        "task_terminal_records_deserialized": 8,
     },
     "30 s pass 1": {
         "plan_records_deserialized": 4,
@@ -203,6 +187,12 @@ PINS: dict[str, dict[str, int]] = {
     },
 }
 
+# Pinned paths whose full-house count the Evidence probe compares with the
+# CI_HOUSE pin. Reported only: a difference means the path scales with the
+# house and goes back to the architect (D2 condition for keeping apply
+# pinned rather than bounded).
+WATCHED_PINS = ("apply (new task save)",)
+
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
 # Empty at D0; each D PR moves its own path here from PINS.
 BOUNDS: dict[str, int] = {
@@ -211,6 +201,12 @@ BOUNDS: dict[str, int] = {
     # row's own execution tasks (78 for the first CI_HOUSE page, about 4 per
     # row; that per-row read is unchanged by D1a).
     "list_change_plans after rebuild": 4 * PAGE_LIMIT,
+    # HAMCP-738 D2: the task list pages from the task navigation index and
+    # reads only the page's records (20, 4, 20 and 1 on CI_HOUSE).
+    "list_execution_tasks": 0,
+    "list_execution_tasks state": 0,
+    "list_execution_tasks terminal_outcome": 0,
+    "list_execution_tasks plan_id": 0,
 }
 
 
@@ -513,7 +509,12 @@ class WritePathCountTests(_HouseCase):
 
         house.tick()
         with self.subTest("apply (new task save)"):
-            self.assertPinned("apply (new task save)", await self.measure(apply))
+            delta = await self.measure(apply)
+            self.assertPinned("apply (new task save)", delta)
+            # Architect condition on keeping apply pinned (D2): no
+            # whole-history scan, stated apart from the exact pin.
+            for key in ("plan_full_history_scans", "task_full_history_scans"):
+                self.assertEqual(delta.get(key, 0), 0, key)
 
         for index in range(2):
             house.tick(30)
@@ -546,6 +547,8 @@ class PinTableTests(unittest.TestCase):
         self.assertEqual(set(PINS) | set(BOUNDS), set(MEASURED))
         self.assertEqual(set(PINS) & set(BOUNDS), set())
         self.assertTrue(all(k >= 0 for k in BOUNDS.values()))
+        # A watched path is compared with its pin, so it must have one.
+        self.assertLessEqual(set(WATCHED_PINS), set(PINS))
 
 
 class BoundCatchesWholeStoreReadTests(_HouseCase):
