@@ -433,8 +433,22 @@ READS = MappingProxyType({
         # list stays as it is.
         CoreRead("matter_node_diagnostics", "websocket", "matter/node_diagnostics", BASIC_WEBSOCKET,
                  False, "matter_node_diagnostics", argument=ROW_ID),
+        # HAMCP-747 (2.18 A1, ruling E0): the Thread radio health reads of
+        # ``get_system_health`` with ``include_radios=true``, plain Core websocket
+        # only. All three are admin only in Core 2026.12.2: a non-admin token is
+        # refused. No argument. ``thread/discover_routers`` is a subscription
+        # that starts an mDNS browse; ``clients/websocket.py``
+        # ``read_thread_routers`` bounds it and always closes the connection.
+        CoreRead("thread_datasets", "websocket", "thread/list_datasets", BASIC_WEBSOCKET, False,
+                 "thread_datasets"),
+        CoreRead("otbr_info", "websocket", "otbr/info", BASIC_WEBSOCKET, False, "otbr_info"),
+        CoreRead("thread_routers", "websocket", "thread/discover_routers", BASIC_WEBSOCKET, False,
+                 "thread_routers"),
     )
 })
+# HAMCP-747: the reads ``get_system_health`` adds, in dispatch order, only
+# with ``include_radios=true``.
+RADIO_READS = ("thread_datasets", "otbr_info", "thread_routers")
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,6 +592,9 @@ UNAVAILABLE_REASONS = frozenset({
     "permission_failure", "timeout", "home_assistant_unavailable", "command_failed",
     "source_unavailable", "invalid_response", "inventory_bound_exceeded",
     "response_too_large",
+    # HAMCP-747: a radio read's Core code, for the radio commands only
+    # (``unknown_command``/``not_loaded``, and ``otbr_info_failed``).
+    "integration_not_loaded", "provider_failure",
 })
 PARTIAL_REASONS = frozenset({
     "malformed_rows", "duplicate_rows", "field_drift", "item_failures",

@@ -4,14 +4,16 @@ Design ``docs/HAMCP_264_YAML_READER_DEPENDENCY_PURPOSE_DESIGN.md``. These
 tests prove, through the real reviewed YAML reader route of
 ``UpstreamReadGateway`` over a synthetic in-memory transport:
 
-* the ``dependency_index`` purpose reads only its four fixed paths, under its
-  own audit event, and refuses every other path before dispatch; the other
+* the ``dependency_index`` purpose reads only its fixed paths, under its
+  own audit event (since HAMCP-749 the collector sends two: ``template`` and
+  ``script``), and refuses every other path before dispatch; the other
   purposes refuse its paths, and the collector refuses a reader captured for
   any other purpose with zero reads;
 * a ``!secret`` or ``!env_var`` canary never appears in the analysis output,
   the snapshot fingerprints, the logs or the audit events;
 * an oversize file is refused and the row is ``unavailable``; a
-  truncated result is ``partial``; no row is ever ``complete``;
+  truncated result is ``partial``; a row is ``complete`` only when no gap
+  was counted (HAMCP-749);
 * an absent, retired or failing reader gives a truthful ``unavailable`` row;
 * UI template helpers are counted, never read, and keep the row partial;
 * template and YAML script references appear in entity_dependency_analysis,
@@ -332,6 +334,11 @@ class SecretCanaryTests(YamlGatewayCase):
                     self.assertNotIn(canary.lower(), text.lower())
         template = sources.coverage_for("template")
         self.assertIn("secret_or_env_references_withheld: 2", template.warnings)
+        # HAMCP-749: a withheld value may hide a reference, so it keeps its own
+        # row partial; the script row holds none and says none.
+        self.assertEqual(template.completeness, "partial")
+        script = sources.coverage_for("script")
+        self.assertFalse([item for item in script.warnings if item.startswith("secret_or_env")])
         # The analysis still ran on the withheld document.
         self.assertTrue(any(item.target_entity_id == TEMPLATE_TARGET for item in sources.findings))
 
@@ -350,29 +357,34 @@ class SecretCanaryTests(YamlGatewayCase):
 
 
 class TruthfulCompletenessTests(YamlGatewayCase):
-    """Unavailable is never complete; the rows are at most partial."""
+    """Unavailable is never complete; a row is complete only without a gap."""
 
-    async def test_successful_reads_are_partial_with_four_fixed_reads(self):
-        factory = await self.gateway_reader()
+    async def test_successful_reads_without_a_gap_are_complete_with_two_reads(self):
+        # No withheld reference and no trigger-bound (dynamic) template: no gap.
+        plain = [{"sensor": [{"name": "Synthetic plain", "unique_id": "synthetic_sum",
+                              "state": "{{ states('" + TEMPLATE_TARGET + "') }}"}]}]
+        factory = await self.gateway_reader({**DOCUMENTS, "template": plain})
         _, snapshot, _, _ = await build(home(), factory)
-        self.assertEqual(self.sent_paths(), ["template", "script", "homeassistant.packages"])
+        self.assertEqual(self.sent_paths(), ["template", "script"])
         sources = snapshot.global_sources
         for source_type in YAML_SOURCE_TYPES:
             with self.subTest(source_type=source_type):
                 row = sources.coverage_for(source_type)
-                self.assertEqual((row.provider, row.completeness), ("mounted_configuration", "partial"))
-                self.assertIn(ys.LABELED_KEYS_WARNING.format(key=source_type), row.warnings)
+                self.assertEqual((row.provider, row.completeness), ("mounted_configuration", "complete"))
+                self.assertEqual(row.failed_item_count, 0)
+                self.assertFalse(hasattr(ys, "LABELED_KEYS_WARNING"))
                 self.assertIn(ys.SCOPE_WARNINGS[source_type], row.warnings)
                 self.assertIn("purpose dependency_index", row.policy)
 
-    async def test_homeassistant_is_read_only_to_classify_absent_packages(self):
+    async def test_absent_packages_need_no_homeassistant_read(self):
+        """HAMCP-749: the reader merges packages, so neither package path is read."""
         documents = {"template": TEMPLATE_YAML, "script": SCRIPT_YAML,
                      "homeassistant": {"name": "Synthetic home"}}
         factory = await self.gateway_reader(documents)
         _, snapshot, _, _ = await build(home(), factory)
-        self.assertEqual(self.sent_paths(), ["template", "script", "homeassistant.packages", "homeassistant"])
-        self.assertEqual(len(self.audit_events()), 4)
-        self.assertEqual(snapshot.global_sources.coverage_for("template").completeness, "partial")
+        self.assertEqual(self.sent_paths(), ["template", "script"])
+        self.assertEqual(len(self.audit_events()), 2)
+        self.assertEqual(snapshot.global_sources.coverage_for("script").completeness, "complete")
 
     async def test_no_reader_is_unavailable_never_complete(self):
         _, snapshot, _, _ = await build(home(), None)
@@ -409,7 +421,7 @@ class TruthfulCompletenessTests(YamlGatewayCase):
         self.assertFalse([item for item in sources.findings if item.source_type == "template"])
         self.assertNotIn("lorem ipsum", repr(sources))
         # The other row keeps its own read.
-        self.assertEqual(sources.coverage_for("script").completeness, "partial")
+        self.assertEqual(sources.coverage_for("script").completeness, "complete")
 
     async def test_truncated_result_is_partial_with_a_counted_gap(self):
         wide = {**SCRIPT_YAML, "synthetic_wide": {"sequence": [{"delay": 1}], "variables": {"v": [0] * 4100}}}
@@ -511,7 +523,7 @@ class UiTemplateHelperTests(YamlGatewayCase):
         # No config-entry, options-flow or helper configuration request was sent.
         self.assertFalse([kind for kind in websocket.ha.ws_counts
                           if "config_entries" in kind or "options" in kind or "flow" in kind])
-        self.assertEqual(self.sent_paths(), ["template", "script", "homeassistant.packages"])
+        self.assertEqual(self.sent_paths(), ["template", "script"])
         # A UI helper gets no YAML finding and no registry identity.
         self.assertFalse([item for item in snapshot.global_sources.findings
                           if item.source_entity_id == UI_HELPER])
@@ -534,7 +546,8 @@ class ConsumerTests(YamlGatewayCase):
         expected = {
             TEMPLATE_TARGET: ("template", "template[0].sensor[0]", TEMPLATE_ENTITY),
             TRIGGER_TARGET: ("template", "template[1]", None),
-            PACKAGE_TARGET: ("template", "packages.synthetic_pkg.template[0].switch[0]", None),
+            # HAMCP-749: the package section is the third of Core's merged list.
+            PACKAGE_TARGET: ("template", "template[2].switch[0]", None),
             SCRIPT_TARGET: ("script", "synthetic_yaml_only", None),
             PACKAGE_SCRIPT_TARGET: ("script", "synthetic_pkg_script", None),
         }
@@ -547,9 +560,11 @@ class ConsumerTests(YamlGatewayCase):
                 finding = next(item for item in dependency["findings"]
                                if (item["source_type"], item["source_id"]) == (source_type, source_id))
                 self.assertEqual(finding.get("source_entity_id"), source_entity)
-                self.assertFalse(dependency["overview"]["coverage_complete"])
+                # The template fixture holds withheld references and a
+                # trigger-bound template, so only the script row is complete.
+                expected_completeness = "partial" if source_type == "template" else "complete"
                 row = coverage_row(dependency["source_coverage"], source_type)
-                self.assertEqual(row["completeness"], "partial")
+                self.assertEqual(row["completeness"], expected_completeness)
                 self.assertIn("mounted_configuration", row["provider"])
                 affected = {(item["affected_object_type"], item["affected_object_id"])
                             for item in impact["findings"] if item["rule_id"] == "remove_orphaned_consumer"}
@@ -557,7 +572,7 @@ class ConsumerTests(YamlGatewayCase):
                 self.assertIn((source_type, source_entity or f"{source_type}:{source_id}"), affected)
                 self.assertEqual(impact["final_assessment"], "review_required")
                 impact_row = coverage_row(impact["source_coverage_matrix"], source_type)
-                self.assertEqual(impact_row["completeness"], "partial")
+                self.assertEqual(impact_row["completeness"], expected_completeness)
                 self.assertEqual(impact_row["provider"], "mounted_configuration")
 
     async def test_source_types_filter_excludes_yaml_references(self):
@@ -569,9 +584,8 @@ class ConsumerTests(YamlGatewayCase):
         block = grd.disclose(lambda: self.snapshot, (TEMPLATE_TARGET,))
         self.assertEqual(block["status"], "read")
         self.assertEqual(block["completeness"]["template"], "partial")
-        self.assertEqual(block["completeness"]["script"], "partial")
+        self.assertEqual(block["completeness"]["script"], "complete")
         self.assertIn("template", block["reasons"])
-        self.assertIn("script", block["reasons"])
         (child,) = block["children"]
         self.assertEqual([(item["type"], item["id"]) for item in child["items"]],
                          [("template", "template[0].sensor[0]")])
@@ -644,12 +658,16 @@ class BoundTests(unittest.IsolatedAsyncioTestCase):
                                                     "target": {"entity_id": "light.synthetic_x"}}]}
                    for i in range(3)}
         with patch.object(ys, "MAX_YAML_TEMPLATE_SOURCES", 2), patch.object(ys, "MAX_YAML_SCRIPT_SOURCES", 2):
-            reader, result = await self.collect({"template": sections, "script": scripts,
-                                                 "homeassistant.packages": {}})
-        self.assertEqual(reader.reads, ["template", "script", "homeassistant.packages"])
+            reader, result = await self.collect({"template": sections, "script": scripts})
+        self.assertEqual(reader.reads, ["template", "script"])
         reasons = {item[3] for item in result.terminals}
         self.assertLessEqual({"yaml_template_source_limit_exceeded", "yaml_script_source_limit_exceeded"}, reasons)
         self.assertEqual(result.profile["template_sources"], 2)
+        # HAMCP-749 r2 (HAMCP749-TEMPLATE-CAP): the slice, not only the profile, stops at the cap.
+        self.assertEqual(result.template_coverage.evidence_count, 2)
+        template_ids = {item.source_id for item in result.findings if item.source_type == "template"}
+        self.assertEqual(template_ids, {"template[0].sensor[0]", "template[1].sensor[0]"})
+        self.assertNotIn("template[2].sensor[0]", template_ids)
         self.assertEqual(len(result.script_ids), 2)
         for row in (result.template_coverage, result.script_coverage):
             self.assertEqual(row.completeness, "partial")
@@ -659,60 +677,28 @@ class BoundTests(unittest.IsolatedAsyncioTestCase):
                                                     "target": {"entity_id": f"light.synthetic_{i}"}}]}
                    for i in range(5)}
         with patch.object(ys, "MAX_YAML_FINDINGS", 2):
-            _, result = await self.collect({"script": scripts, "homeassistant.packages": {}})
+            _, result = await self.collect({"script": scripts})
         self.assertLessEqual(len(result.findings), 2)
         self.assertIn("yaml_finding_limit_exceeded", {item[3] for item in result.terminals})
         self.assertIn("yaml_finding_limit_exceeded: 1", result.script_coverage.warnings)
 
-    async def test_package_bound_reads_200_inline_packages_and_reports_the_201st(self):
-        """HAMCP-358 (8): the 201st inline package is not read and both rows say so."""
+    async def test_packages_are_never_read_a_second_time(self):
+        """HAMCP-749 (HAMCP-484): packages reach the index only through the merged read."""
+        package_script = {"synthetic_pkg_script": {"sequence": [{"action": "light.turn_on",
+                                                                 "target": {"entity_id": "light.synthetic_pkg"}}]}}
+        reader, result = await self.collect({"script": dict(SCRIPT_YAML),
+                                             "homeassistant.packages": {"synthetic_pkg": {"script": package_script}}})
+        self.assertEqual(reader.reads, ["template", "script"])
+        self.assertNotIn("synthetic_pkg_script", result.script_ids)
+        self.assertNotIn("light.synthetic_pkg", {item.target_entity_id for item in result.findings})
+        self.assertFalse(hasattr(ys, "MAX_YAML_PACKAGES"))
 
-        def packages(count):
-            return {f"synthetic_pkg_{i:03d}": {"script": {f"synthetic_pkg_script_{i:03d}": {
-                "sequence": [{"action": "light.turn_on",
-                              "target": {"entity_id": f"light.synthetic_pkg_{i:03d}"}}]}}}
-                    for i in range(count)}
-
-        self.assertEqual(ys.MAX_YAML_PACKAGES, 200)
-        warning = "package_limit_exceeded: 1"
-        # At the bound every package is read and nothing is reported.
-        _, result = await self.collect({"homeassistant.packages": packages(200)})
-        self.assertEqual(result.profile["inline_packages"], 200)
-        self.assertEqual(len(result.script_ids), 200)
-        for row in (result.template_coverage, result.script_coverage):
-            self.assertNotIn(warning, row.warnings)
-        # One past the bound: packages are taken in name order, whatever order
-        # the mapping holds them in, so the last name is the one left out.
-        ascending = packages(201)
-        descending = dict(reversed(list(ascending.items())))
-        # The premise: the mapping reaches the collector in the order it was built.
-        self.assertEqual(list(ys.withhold_references(descending, Counter()))[:2],
-                         ["synthetic_pkg_200", "synthetic_pkg_199"])
-        for order, mapping in (("ascending", ascending), ("descending", descending)):
-            with self.subTest(insertion_order=order):
-                reader, result = await self.collect({"homeassistant.packages": mapping})
-                self.assertEqual(list(reader.documents["homeassistant.packages"]), list(mapping))
-                self.assertEqual(result.profile["inline_packages"], 200)
-                self.assertEqual(len(result.script_ids), 200)
-                self.assertIn("synthetic_pkg_script_000", result.script_ids)
-                self.assertIn("synthetic_pkg_script_199", result.script_ids)
-                self.assertNotIn("synthetic_pkg_script_200", result.script_ids)
-                targets = {item.target_entity_id for item in result.findings}
-                self.assertEqual(len(targets), 200)
-                self.assertIn("light.synthetic_pkg_000", targets)
-                self.assertIn("light.synthetic_pkg_199", targets)
-                self.assertNotIn("light.synthetic_pkg_200", targets)
-                for row in (result.template_coverage, result.script_coverage):
-                    self.assertEqual(row.completeness, "partial")
-                    self.assertIn(warning, row.warnings)
-
-    async def test_includes_and_non_inline_packages_are_partial_never_absent(self):
-        _, result = await self.collect({"template": "!include templates.yaml",
-                                        "script": "!include scripts.yaml",
-                                        "homeassistant.packages": "!include_dir_named packages"})
+    async def test_unfollowed_includes_are_partial_never_absent(self):
+        reader, result = await self.collect({"template": "!include templates.yaml",
+                                             "script": "!include scripts.yaml"})
+        self.assertEqual(reader.reads, ["template", "script"])
         self.assertIn("template_include_not_followed: 1", result.template_coverage.warnings)
         self.assertIn("script_include_not_followed: 1", result.script_coverage.warnings)
-        self.assertIn("packages_unreadable: 1", result.template_coverage.warnings)
         self.assertEqual(result.findings, ())
         for row in (result.template_coverage, result.script_coverage):
             self.assertEqual(row.completeness, "partial")

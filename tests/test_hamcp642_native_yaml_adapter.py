@@ -131,7 +131,11 @@ class EnvelopeShape(unittest.TestCase):
         self.assertEqual(envelope["value"], {"purge_keep_days": 3})
         self.assertFalse([item for item in envelope["limitations"] if item.startswith("include_not")])
 
-    def test_package_merge_is_disclosed_and_partial(self) -> None:
+    def test_a_package_merge_by_core_rule_is_disclosed_and_whole(self) -> None:
+        # HAMCP-749 (E2c): recorder merges by Core's own dict rule, so the
+        # note stays but the read is whole. A domain outside the rule table
+        # staying partial is tested in tests.test_hamcp642_yaml_config_tool
+        # (this purpose admits recorder paths only).
         files = {
             "configuration.yaml": "homeassistant:\n  packages: !include_dir_named packages\nrecorder:\n  purge_keep_days: 5\n",
             "packages/db.yaml": "recorder:\n  commit_interval: 30\n",
@@ -139,7 +143,7 @@ class EnvelopeShape(unittest.TestCase):
         envelope, _ = gateway_envelope(_read(files, "recorder"), "recorder")
         self.assertEqual(envelope["value"], {"purge_keep_days": 5, "commit_interval": 30})
         self.assertIn("package_merge_shape_inferred", envelope["limitations"])
-        self.assertEqual(envelope["completeness"], "partial")
+        self.assertEqual(envelope["completeness"], "complete")
 
     def test_unread_include_is_a_gap_the_dependency_index_counts(self) -> None:
         files = {"configuration.yaml": "template: !include missing.yaml\n"}

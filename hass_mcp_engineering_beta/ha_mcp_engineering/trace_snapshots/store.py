@@ -68,6 +68,10 @@ SIDECAR_KEYS = STATE_KEYS | {"model", "generation", "index_sha256"}
 # HAMCP-546 (PR C): present only in a v2 slot, and then never empty.
 CONDITION_KEY = "condition_capture"
 CONDITION_MAX = c.MAX_WATCHES + c.LAPSED_MAX
+# HAMCP-750 (C1a, design G20): present only in a v3 slot, and then never
+# empty; one row per active or lapsed watch with a path_filter, by watch ID.
+FILTER_KEY = "watch_filter"
+FILTER_ROW_KEYS = frozenset({"watch_id", "path_filter", "filter_failures"})
 META_KEYS = frozenset({"watch_id", "priority", "renewed_at_ms"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 LAPSED_KEYS = frozenset({
@@ -94,7 +98,7 @@ def empty_state():
 
 
 def empty_lifecycle():
-    return {"watch_meta": [], "lapsed": [], "lapsed_dropped": 0, CONDITION_KEY: []}
+    return {"watch_meta": [], "lapsed": [], "lapsed_dropped": 0, CONDITION_KEY: [], FILTER_KEY: []}
 
 
 def _text(value, limit, *, optional=False):
@@ -207,9 +211,25 @@ def v1_snapshot_ids(entries):
     return kept
 
 
+def _valid_filter_row(row):
+    return (type(row) is dict and set(row) == FILTER_ROW_KEYS and _match(c.WATCH_ID, row["watch_id"])
+            and c.valid_path_filter(row["path_filter"]) and type(row["filter_failures"]) is bool)
+
+
 def validate_sidecar(value):
     """The closed slot shape; any other value is damage (reset, never trusted)."""
 
+    if type(value) is dict and FILTER_KEY in value:
+        rows = value[FILTER_KEY]
+        if (value.get("model") != c.SIDECAR_MODEL_FILTER
+                or type(rows) is not list or not 0 < len(rows) <= CONDITION_MAX
+                or not all(_valid_filter_row(r) for r in rows)
+                or [r["watch_id"] for r in rows] != sorted({r["watch_id"] for r in rows})):
+            raise StoreError("store_invalid")
+        inner = c.SIDECAR_MODEL_CONDITIONS if CONDITION_KEY in value else c.SIDECAR_MODEL
+        validate_sidecar({key: (inner if key == "model" else item)
+                          for key, item in value.items() if key != FILTER_KEY})
+        return value
     if type(value) is dict and CONDITION_KEY in value:
         ids = value[CONDITION_KEY]
         if (set(value) != SIDECAR_KEYS | {CONDITION_KEY}
@@ -418,8 +438,9 @@ class TraceSnapshotStore:
         state = empty_state()
         if committed is not None:
             state = {key: valid[committed][key] for key in STATE_KEYS}
-            if CONDITION_KEY in valid[committed]:
-                state[CONDITION_KEY] = valid[committed][CONDITION_KEY]
+            for key in (CONDITION_KEY, FILTER_KEY):
+                if key in valid[committed]:
+                    state[key] = valid[committed][key]
         return state, {
             "index_raw": index_raw, "committed": committed, "present": present,
             "generation": max((value["generation"] for value in valid.values()), default=0),
@@ -493,6 +514,7 @@ class TraceSnapshotStore:
         lifecycle["watch_meta"] = [m for m in lifecycle["watch_meta"] if m["watch_id"] in ids]
         known = ids | {r["watch_id"] for r in lifecycle["lapsed"]}
         lifecycle[CONDITION_KEY] = [i for i in state.get(CONDITION_KEY, []) if i in known]
+        lifecycle[FILTER_KEY] = [r for r in state.get(FILTER_KEY, []) if r["watch_id"] in known]
         lifecycle["recovered"] = recovered
         if dropped:
             # Rewrite the sidecar without the dropped entries.
@@ -536,7 +558,8 @@ class TraceSnapshotStore:
                 pass
 
     def _slot_raw(self, generation, index_raw, state):
-        model = c.SIDECAR_MODEL_CONDITIONS if CONDITION_KEY in state else c.SIDECAR_MODEL
+        model = (c.SIDECAR_MODEL_FILTER if FILTER_KEY in state
+                 else c.SIDECAR_MODEL_CONDITIONS if CONDITION_KEY in state else c.SIDECAR_MODEL)
         value = validate_sidecar({"model": model, "generation": generation,
                                   "index_sha256": c.sha256(index_raw or b""), **state})
         raw = c.canonical(value)
@@ -588,6 +611,11 @@ class TraceSnapshotStore:
         flagged = sorted({i for i in lifecycle.get(CONDITION_KEY, []) if i in known})
         if flagged:
             state[CONDITION_KEY] = flagged
+        # HAMCP-750 (C1a): the same for filters, so a state with none is v2 or v1 bytes.
+        filters = sorted((r for r in lifecycle.get(FILTER_KEY, []) if r["watch_id"] in known),
+                         key=lambda r: r["watch_id"])
+        if filters:
+            state[FILTER_KEY] = filters
         state_raw = c.canonical(state)
         disk = self._disk
         if disk is None:

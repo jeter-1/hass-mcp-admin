@@ -2,16 +2,20 @@
 
 The only reader is the reviewed ``ha_config_get_yaml`` route captured for the
 ``dependency_index`` purpose (``UpstreamReadGateway.yaml_config_reader``),
-which fixes the readable paths (``template``, ``script``,
-``homeassistant.packages``, ``homeassistant``) and its own audit event. A
-reader captured for any other purpose is refused before any read.
+which fixes the readable paths and its own audit event. A reader captured
+for any other purpose is refused before any read. The collector makes two
+reads, ``template`` and ``script``.
 
-- ``!secret`` and ``!env_var`` are never resolved (the reader reads
-  ``configuration.yaml`` only). Their reference markers are replaced by a
-  constant before extraction, and only a count is kept: no reference name is
-  emitted, logged, audited or hashed.
-- Includes, package directories and labeled top-level keys (``template x:``)
-  are not read; each makes the row partial, never absent.
+- ``!secret`` and ``!env_var`` are never resolved and ``secrets.yaml`` is never
+  opened. Their reference markers are replaced by a constant before
+  extraction, and only a count is kept: no reference name is emitted, logged,
+  audited or hashed.
+- HAMCP-749: the reader returns each domain as Core 2026.12.2 loads it:
+  includes followed inside the mount (``scripts.yaml`` among them), packages
+  merged by the domain's own rule, and labeled top-level keys
+  (``template x:``, ``script x:``) read. Anything the reader could not read
+  (an include outside the mount, an unreadable file, a merge Core would
+  refuse) makes the row partial, never absent; a row with no gap is complete.
 - UI template helpers are not read (their only configuration path is an
   options flow that can write); a non-zero registry count keeps the template
   row partial.
@@ -31,9 +35,8 @@ import re
 import time
 from typing import Any, Callable
 
-from ..recorder_settings.projection import gateway_envelope, packages_status
+from ..recorder_settings.projection import gateway_envelope
 from ..search.config_files import NATIVE_YAML_PROVIDER
-from ..untrusted_text import screen
 from .extraction import (
     MAX_SERVICE_REFERENCES,
     extract_document_with_obligations,
@@ -45,9 +48,6 @@ READER_PURPOSE = "dependency_index"
 YAML_PROVIDER = NATIVE_YAML_PROVIDER
 TEMPLATE_PATH = "template"
 SCRIPT_PATH = "script"
-PACKAGES_PATH = "homeassistant.packages"
-CORE_PATH = "homeassistant"
-MAX_YAML_PACKAGES = 200
 MAX_YAML_TEMPLATE_SOURCES = 1_000
 MAX_YAML_SCRIPT_SOURCES = 1_000
 MAX_YAML_FINDINGS = 10_000
@@ -68,15 +68,13 @@ TEMPLATE_SHARED_KEYS = (
     "actions", "action", "variables",
 )
 SCOPE_WARNINGS = {
-    "template": ("Only template entities in configuration.yaml and its inline packages are read; "
-                 "included files and UI template helpers are not."),
-    "script": ("Only scripts in configuration.yaml and its inline packages are read here; "
-               "scripts.yaml and other included files are not followed."),
+    "template": ("Template entities are read as Core loads them: configuration.yaml, its "
+                 "includes inside the configuration mount, packages and labeled "
+                 "'template <label>:' keys. UI template helpers are not read."),
+    "script": ("Scripts are read as Core loads them: configuration.yaml, scripts.yaml and "
+               "other includes inside the configuration mount, packages and labeled "
+               "'script <label>:' keys."),
 }
-LABELED_KEYS_WARNING = (
-    "Labeled top-level keys ('{key} <label>:') cannot be named by the reader's "
-    "path form, so their absence is not proven."
-)
 UI_HELPER_WARNING = (
     "{count} UI template helper{plural} not read; their only configuration path is "
     "an options flow that can write."
@@ -227,16 +225,6 @@ def _single(mapping: dict[str, list[str]], key: Any, enabled: bool) -> str | Non
     return matches[0] if len(matches) == 1 else None
 
 
-def _domain_values(document: dict, domain: str) -> list[Any]:
-    """Values of ``domain`` and ``domain <label>`` keys of an inline package."""
-
-    values = []
-    for key in sorted(k for k in document if isinstance(k, str)):
-        if key == domain or key.startswith(f"{domain} "):
-            values.append(document[key])
-    return values
-
-
 def _template_documents(
     value: Any, origin: str, gaps: Counter,
 ) -> list[tuple[str, dict, Any, str | None]]:
@@ -330,7 +318,7 @@ async def collect_yaml_sources(
     reader: Any, registry: list, *, registry_complete: bool, secret: str,
     clock: Callable[[], float] = time.monotonic,
 ) -> YamlSources:
-    """Read and analyse YAML template and script definitions (at most four reads)."""
+    """Read and analyse YAML template and script definitions (at most two reads)."""
 
     started = clock()
     templates_by_uid, scripts_by_uid, ui_helpers, template_rows = _registry_maps(registry)
@@ -380,17 +368,13 @@ async def collect_yaml_sources(
             return None, "provider_authority_changed"
         return gateway_envelope(result, path)
 
-    counter: Counter = Counter()
+    # Withheld references are counted per row: a withheld value may hide a
+    # reference, so it keeps that row partial (HAMCP-749).
+    withheld = {TEMPLATE_PATH: Counter(), SCRIPT_PATH: Counter()}
     template_gaps: Counter = Counter()
     script_gaps: Counter = Counter()
     template_env, template_failure = await read(TEMPLATE_PATH)
     script_env, script_failure = await read(SCRIPT_PATH)
-    packages_env, packages_failure = await read(PACKAGES_PATH)
-    core_env, core_failure = None, None
-    if packages_env is not None and not packages_env["found"]:
-        core_env, core_failure = await read(CORE_PATH)
-    package_state = packages_status(packages_env, packages_failure, core_env, core_failure)
-    del core_env
     if lost_authority:
         template_row, script_row = unavailable_rows(
             "provider_authority_changed", ui_helpers=ui_helpers, registry_templates=template_rows,
@@ -401,127 +385,99 @@ async def collect_yaml_sources(
                            profile={"read_attempts": reads, "read_time_ms": read_time,
                                     "reason": "provider_authority_changed"})
 
-    template_docs: list[tuple[str, dict, Any, str | None]] = []
-    script_docs: list[tuple[str, dict]] = []
-    if template_env is not None:
-        _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
-        if template_env["found"]:
-            template_docs.extend(_template_documents(
-                withhold_references(template_env["value"], counter), "", template_gaps,
-            ))
-    if script_env is not None:
-        _envelope_gaps(script_env, SCRIPT_PATH, script_gaps)
-        if script_env["found"]:
-            script_docs.extend(_script_documents(withhold_references(script_env["value"], counter), script_gaps))
-    del template_env, script_env
+    # Extraction is CPU work of about 1 ms per source, up to the per-source caps
+    # (2,000 sources), so it runs in a worker thread, not on the event loop
+    # (HAMCP-749, the 2.17 load rule). It touches only this call's locals.
+    def analyse_all(template_env: dict | None, script_env: dict | None) -> tuple:
+        template_docs: list[tuple[str, dict, Any, str | None]] = []
+        script_docs: list[tuple[str, dict]] = []
+        if template_env is not None:
+            _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
+            if template_env["found"]:
+                template_docs.extend(_template_documents(
+                    withhold_references(template_env["value"], withheld[TEMPLATE_PATH]), "", template_gaps,
+                ))
+        if script_env is not None:
+            _envelope_gaps(script_env, SCRIPT_PATH, script_gaps)
+            if script_env["found"]:
+                script_docs.extend(_script_documents(withhold_references(script_env["value"], withheld[SCRIPT_PATH]), script_gaps))
 
-    # Packages: only an inline mapping of inline package mappings is read.
-    packages_read = 0
-    if package_state == "present" and packages_env is not None:
-        value = withhold_references(packages_env["value"], counter)
-        package_gaps: Counter = Counter()
-        _envelope_gaps(packages_env, "packages", package_gaps)
-        if not isinstance(value, dict):
-            package_gaps["packages_not_inline"] += 1
-            value = {}
-        names = sorted(name for name in value if isinstance(name, str))
-        if len(value) > len(names):
-            package_gaps["package_name_invalid"] += len(value) - len(names)
-        if len(names) > MAX_YAML_PACKAGES:
-            package_gaps["package_limit_exceeded"] += 1
-        for position, name in enumerate(names[:MAX_YAML_PACKAGES]):
-            package = value[name]
-            label = (f"packages.{name}" if _LABEL.fullmatch(name) and screen(name, (secret,) if secret else ()) is None
-                     else f"packages[{position}]")
-            if not isinstance(package, dict):
-                package_gaps["package_not_inline"] += 1
-                continue
-            packages_read += 1
-            # ``template`` and ``template <label>`` sections, numbered as one list
-            # (Core merges them), so positional ids stay distinct.
-            sections = [item for value in _domain_values(package, "template") if value is not None
-                        for item in (value if isinstance(value, list) else [value])]
-            template_docs.extend(_template_documents(sections or None, label, template_gaps))
-            for section in _domain_values(package, "script"):
-                script_docs.extend(_script_documents(section, script_gaps))
-        template_gaps.update(package_gaps)
-        script_gaps.update(package_gaps)
-    elif package_state != "absent":
-        reason = "packages_unreadable" if package_state == "unreadable" else "packages_not_determined"
-        template_gaps[reason] += 1
-        script_gaps[reason] += 1
-    del packages_env
+        findings: list[DependencyFinding] = []
+        terminals: list[tuple[str, str, str | None, str]] = []
+        documents: list[tuple[str, str, str]] = []
+        findings_bounded = False
+        service_refs: list[ServiceReference] = []
+        service_gaps: Counter = Counter()
+        service_documents: Counter = Counter()
 
-    findings: list[DependencyFinding] = []
-    terminals: list[tuple[str, str, str | None, str]] = []
-    documents: list[tuple[str, str, str]] = []
-    findings_bounded = False
-    service_refs: list[ServiceReference] = []
-    service_gaps: Counter = Counter()
-    service_documents: Counter = Counter()
-
-    def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
-                name: str | None, gaps: Counter) -> None:
-        nonlocal findings_bounded
-        try:
-            extracted, unresolved, obligations = extract_document_with_obligations(
-                source_type=source_type, source_id=source_id, config=config,
-                source_entity_id=entity, source_name=name, secret=secret,
+        def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
+                    name: str | None, gaps: Counter) -> None:
+            nonlocal findings_bounded
+            try:
+                extracted, unresolved, obligations = extract_document_with_obligations(
+                    source_type=source_type, source_id=source_id, config=config,
+                    source_entity_id=entity, source_name=name, secret=secret,
+                )
+            except Exception:
+                gaps[f"{source_type}_extraction_failed"] += 1
+                return
+            refs, ref_gaps = extract_service_references(
+                config, source_type=source_type, source_id=source_id, source_entity_id=entity,
             )
-        except Exception:
-            gaps[f"{source_type}_extraction_failed"] += 1
-            return
-        refs, ref_gaps = extract_service_references(
-            config, source_type=source_type, source_id=source_id, source_entity_id=entity,
-        )
-        room = MAX_SERVICE_REFERENCES - len(service_refs)
-        service_refs.extend(refs[:room])
-        if len(refs) > room:
-            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
-        service_gaps.update(ref_gaps)
-        if source_type != "script" or isinstance(config.get("sequence"), list):
-            service_documents[source_type] += 1
-        documents.append((source_type, source_id, _digest(config)))
-        if unresolved:
-            gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
-        failures = sorted({str(item.reason_code) for item in obligations
-                           if item.outcome == "coverage_failure"})
-        if failures:
-            gaps[f"{source_type}_extraction_coverage_failure"] += 1
-            terminals.extend((source_type, source_id, entity, reason) for reason in failures)
-        for item in extracted:
-            if len(findings) >= MAX_YAML_FINDINGS:
-                findings_bounded = True
-                break
-            findings.append(item)
+            room = MAX_SERVICE_REFERENCES - len(service_refs)
+            service_refs.extend(refs[:room])
+            if len(refs) > room:
+                service_gaps["service_reference_limit_exceeded"] += len(refs) - room
+            service_gaps.update(ref_gaps)
+            if source_type != "script" or isinstance(config.get("sequence"), list):
+                service_documents[source_type] += 1
+            documents.append((source_type, source_id, _digest(config)))
+            if unresolved:
+                gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
+            failures = sorted({str(item.reason_code) for item in obligations
+                               if item.outcome == "coverage_failure"})
+            if failures:
+                gaps[f"{source_type}_extraction_coverage_failure"] += 1
+                terminals.extend((source_type, source_id, entity, reason) for reason in failures)
+            for item in extracted:
+                if len(findings) >= MAX_YAML_FINDINGS:
+                    findings_bounded = True
+                    break
+                findings.append(item)
 
-    if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
-        template_gaps["yaml_template_source_limit_exceeded"] += 1
-        terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
-    for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
-        entity = _single(templates_by_uid, uid, registry_complete)
-        analyse("template", source_id, config, entity, name, template_gaps)
-    seen: set[str] = set()
-    script_ids: list[str] = []
-    unique_scripts = []
-    for key, config in script_docs:
-        if key in seen:
-            script_gaps["script_duplicate_key"] += 1
-            continue
-        seen.add(key)
-        unique_scripts.append((key, config))
-    if len(unique_scripts) > MAX_YAML_SCRIPT_SOURCES:
-        script_gaps["yaml_script_source_limit_exceeded"] += 1
-        terminals.append(("script", "dependency_provider", None, "yaml_script_source_limit_exceeded"))
-    for key, config in unique_scripts[:MAX_YAML_SCRIPT_SOURCES]:
-        entity = _single(scripts_by_uid, key, registry_complete)
-        alias = config.get("alias") if isinstance(config.get("alias"), str) else None
-        analyse("script", key, config, entity, alias, script_gaps)
-        script_ids.append(key)
-    if findings_bounded:
-        for source_type, gaps in (("template", template_gaps), ("script", script_gaps)):
-            gaps["yaml_finding_limit_exceeded"] += 1
-            terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
+        if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
+            template_gaps["yaml_template_source_limit_exceeded"] += 1
+            terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
+        for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
+            entity = _single(templates_by_uid, uid, registry_complete)
+            analyse("template", source_id, config, entity, name, template_gaps)
+        seen: set[str] = set()
+        script_ids: list[str] = []
+        unique_scripts = []
+        for key, config in script_docs:
+            if key in seen:
+                script_gaps["script_duplicate_key"] += 1
+                continue
+            seen.add(key)
+            unique_scripts.append((key, config))
+        if len(unique_scripts) > MAX_YAML_SCRIPT_SOURCES:
+            script_gaps["yaml_script_source_limit_exceeded"] += 1
+            terminals.append(("script", "dependency_provider", None, "yaml_script_source_limit_exceeded"))
+        for key, config in unique_scripts[:MAX_YAML_SCRIPT_SOURCES]:
+            entity = _single(scripts_by_uid, key, registry_complete)
+            alias = config.get("alias") if isinstance(config.get("alias"), str) else None
+            analyse("script", key, config, entity, alias, script_gaps)
+            script_ids.append(key)
+        if findings_bounded:
+            for source_type, gaps in (("template", template_gaps), ("script", script_gaps)):
+                gaps["yaml_finding_limit_exceeded"] += 1
+                terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
+        return (findings, terminals, documents, service_refs, service_gaps,
+                service_documents, script_ids, len(template_docs))
+
+    (findings, terminals, documents, service_refs, service_gaps, service_documents,
+     script_ids, template_count) = await asyncio.to_thread(analyse_all, template_env, script_env)
+    del template_env, script_env
     if not registry_complete:
         template_gaps["entity_registry_incomplete"] += 1
         script_gaps["entity_registry_incomplete"] += 1
@@ -529,27 +485,27 @@ async def collect_yaml_sources(
         template_gaps["ui_template_helpers_not_read"] += ui_helpers
     findings.sort(key=lambda item: item.evidence_id)
     duration = (clock() - started) * 1000
-    policy = (f"{reader.provenance}; purpose {READER_PURPOSE}; configuration.yaml and its inline "
-              "packages only; !secret and !env_var never resolved; no fallback")
+    policy = (f"{reader.provenance}; purpose {READER_PURPOSE}; template and script as Core "
+              "loads them, inside the configuration mount; !secret and !env_var never "
+              "resolved; no fallback")
 
     def row(source_type: str, env_failure: str | None, gaps: Counter,
             extra: list[str]) -> SourceCoverageItem:
         count = sum(1 for item in findings if item.source_type == source_type)
+        references = withheld[source_type]["references_withheld"]
         if env_failure is not None:
             completeness = "unavailable"
             gaps[f"{source_type}_read_{env_failure}"] += 1
         else:
-            # Labeled top-level keys cannot be excluded, so a row is at most partial.
-            completeness = "partial"
+            completeness = "partial" if gaps or references else "complete"
         warnings = [
             *([f"{source_type} read failed: {env_failure}"] if env_failure else []),
             SCOPE_WARNINGS[source_type],
-            LABELED_KEYS_WARNING.format(key=source_type),
             *extra,
             *(f"{key}: {value}" for key, value in sorted(gaps.items())),
         ]
-        if counter["references_withheld"]:
-            warnings.append(f"secret_or_env_references_withheld: {counter['references_withheld']}")
+        if references:
+            warnings.append(f"secret_or_env_references_withheld: {references}")
         return SourceCoverageItem(
             source_type, YAML_PROVIDER if env_failure is None else "none",
             "template_configuration" if source_type == "template" else "script_yaml_configuration",
@@ -574,9 +530,8 @@ async def collect_yaml_sources(
         tuple(sorted(set(terminals), key=lambda item: (item[0], item[1], item[2] or "", item[3]))),
         tuple(script_ids),
         {"read_attempts": reads, "read_time_ms": round(read_time, 3),
-         "template_sources": min(len(template_docs), MAX_YAML_TEMPLATE_SOURCES),
-         "script_sources": len(script_ids), "inline_packages": packages_read,
-         "package_state": package_state, "ui_template_helpers": ui_helpers,
-         "references_withheld": counter["references_withheld"]},
+         "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
+         "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
+         "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
     )
