@@ -444,6 +444,22 @@ READS = MappingProxyType({
         CoreRead("otbr_info", "websocket", "otbr/info", BASIC_WEBSOCKET, False, "otbr_info"),
         CoreRead("thread_routers", "websocket", "thread/discover_routers", BASIC_WEBSOCKET, False,
                  "thread_routers"),
+        # HAMCP-747 (2.18 A2): Matter Server's cached network graph, ``refresh``
+        # always false (``clients/websocket.py`` ``read_matter_topology``). Admin
+        # only in Core 2026.12.2. ``get_system_health`` with ``radio="matter"``
+        # and ``detail="nodes"`` also reads ``matter_node_diagnostics`` for the
+        # nodes of one page, at most ``radio_health.MATTER_PAGE_NODES``.
+        CoreRead("matter_topology", "websocket", "matter/network_topology", BASIC_WEBSOCKET, False,
+                 "matter_topology"),
+        # HAMCP-675 (2.18 A3): one Z-Wave JS network's client and controller
+        # state, for one loaded ``zwave_js`` config entry: the only one, or the
+        # one the caller's ``entry_id`` names after it is found in
+        # ``config_entries/get`` (an id not found sends nothing). Admin only in Core
+        # 2026.12.2. ``get_system_health`` with ``include_radios=true`` also reads
+        # ``zha_devices`` above, through ``clients/websocket.py``
+        # ``read_zha_devices``.
+        CoreRead("zwave_network_status", "websocket", "zwave_js/network_status", BASIC_WEBSOCKET, False,
+                 "zwave_network_status", argument=CONFIG_ENTRY_ID),
     )
 })
 # HAMCP-747: the reads ``get_system_health`` adds, in dispatch order, only
@@ -595,6 +611,13 @@ UNAVAILABLE_REASONS = frozenset({
     # HAMCP-747: a radio read's Core code, for the radio commands only
     # (``unknown_command``/``not_loaded``, and ``otbr_info_failed``).
     "integration_not_loaded", "provider_failure",
+    # HAMCP-747 (A2): ``matter/network_topology``'s ``not_supported``, a Matter
+    # Server whose schema is below 13.
+    "schema_below_13",
+    # HAMCP-675 (A3): ``unknown_command`` from ``zwave_js/network_status`` or
+    # ``zha/devices`` while the entry is loaded: the command is not there.
+    # ``zwave_js/network_status``'s ``not_found``: Core has no such entry.
+    "command_unavailable", "entry_not_found",
 })
 PARTIAL_REASONS = frozenset({
     "malformed_rows", "duplicate_rows", "field_drift", "item_failures",
@@ -754,6 +777,16 @@ def zwave_node_status_payload(device_id) -> dict:
     if type(device_id) is not str or read.argument.fullmatch(device_id) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "device_id": device_id}
+
+
+def zwave_network_status_payload(entry_id) -> dict:
+    """HAMCP-675: one ``zwave_js/network_status`` read for one config entry
+    id; refuses any other value."""
+
+    read = READS["zwave_network_status"]
+    if type(entry_id) is not str or read.argument.fullmatch(entry_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entry_id": entry_id}
 
 
 def matter_node_diagnostics_payload(device_id) -> dict:
