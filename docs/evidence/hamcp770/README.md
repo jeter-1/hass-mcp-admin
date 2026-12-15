@@ -45,7 +45,7 @@ The Thread handler's same-component closure (5 files from
 
 ### Files a bound release lacks
 
-Three of the 21 Matter files are missing from older bound releases:
+Two of the 21 Matter files are missing from older bound releases:
 
 | Version | Absent Matter files |
 |---|---|
@@ -55,8 +55,10 @@ Three of the 21 Matter files are missing from older bound releases:
 
 The records hold them by omission, as they already do for other paths: the
 generator hashes only archive members that exist
-(`docs/evidence/hamcp290/lane/generate_source_records.py:40-61`) and lists the
-rest in `manifest-compatibility.json` `missing_paths` (`:82`). The manifest
+(`docs/evidence/hamcp290/lane/generate_source_records.py:40-61`) and, for the
+releases `manifest-compatibility.json` covers (2026.10.3 and 2026.11.0), lists
+the rest in its `missing_paths` (`:82`). For 2026.11.3 the absence is the
+omission from its source record, which `compare_sources` reads. The manifest
 guard requires only that each path is present in at least one bound record
 (`scripts/core_release_evidence.py:94-98`); `semantic_tags.py`'s witnesses are
 the three 2026.12 records. Two absences compare equal, and an absence against a
