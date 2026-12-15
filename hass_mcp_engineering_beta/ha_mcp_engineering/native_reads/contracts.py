@@ -583,8 +583,16 @@ SYSTEM_HEALTH = ListContract(
         "other_domains_truncated",  # more than MAX_OTHER_DOMAINS other domains
         "redacted_by_policy",
         "truncated_text",
+        # HAMCP-747: only with include_radios=true.
+        "radios_partial",           # a requested radio is partial or failed
+        "radios_admin_required",    # every requested radio needs an admin caller
+        "radios_truncated",         # border routers were cut to fit the reply
     }),
     paged=False,
+    # HAMCP-747 (ruling E1): the radios are read only when asked for; ``radio``
+    # without ``include_radios=true`` is refused before any read.
+    filters=(Filter("include_radios", BOOLEAN, False, boolean=True),
+             Filter("radio", re.compile(r"(?:thread)\Z"), False)),
 )
 SCENE_CONFIG = ListContract(
     name="get_scene_config",
