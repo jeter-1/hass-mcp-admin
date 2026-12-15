@@ -134,6 +134,50 @@ class CoreAuthorityBeforeAlreadySatisfiedTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(self.helper.dispatch_count, 0)
         self.assert_settled()
 
+    async def test_authority_withdrawn_after_entry_never_becomes_already_satisfied(self):
+        # HAMCP-742-b: the window is closed at entry, then Core authority is
+        # withdrawn before preflight.  The refused lease must still end the
+        # task pre-dispatch and never as "already satisfied".
+        plan = await self.planned()
+        self.helper.set_observed_state("on", self.clock)
+        runtime = self.service.f3_runtime
+        entry_check = runtime._refuse_core_recovery_window
+
+        def withdraw_after_entry():
+            entry_check()
+            # Degrade Core: the signed registry entry expires.
+            self.registry_case.clock += timedelta(days=2)
+
+        before = self.counters()
+        network_before = len(self.network.calls)
+        with patch.object(runtime, "_refuse_core_recovery_window",
+                          withdraw_after_entry):
+            result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        child = _child(self.runtime, result["task_id"])
+
+        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
+        self.assertFalse(result["provider_dispatch_occurred"])
+        self.assertEqual(child.normalized_outcome, "provider_unavailable_pre_dispatch")
+        self.assertTrue(any(
+            "dispatch_authority_unavailable" in event["diagnostic_codes"]
+            for event in child.events), child.events)
+        self.assertNotIn("preflight_noop_verified", _events(child))
+        self.assertFalse(any(
+            "desired_state_already_reached" in event["diagnostic_codes"]
+            for event in child.events))
+        self.assertFalse(child.preflight_completed)
+        self.assertEqual(self.reads, [])
+        self.assertEqual(len(self.network.calls), network_before)
+        self.assertEqual(self.helper.dispatch_count, 0)
+        self.assertEqual(self.service._load(plan["plan_id"]).approval.state,
+                         ApprovalState.APPROVED)
+        self.assertGreater(self.counters()["lease_attempts"], before["lease_attempts"])
+        self.assertGreater(self.counters()["lease_failures"], before["lease_failures"])
+        await self.runtime.recover_once("synthetic_after_refusal")
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.helper.dispatch_count, 0)
+        self.assert_settled()
+
     async def test_admitted_core_already_reached_verifies_under_current_authority(self):
         plan = await self.planned()
         self.helper.set_observed_state("on", self.clock)
