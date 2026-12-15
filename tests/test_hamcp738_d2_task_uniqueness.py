@@ -306,6 +306,29 @@ class UnreadableRecordIndexTests(unittest.TestCase):
             [entry.task_id for entry in self.tasks.select_listed()],
         )
 
+    def test_names_out_of_step_with_the_entries_keep_the_index_stale(self):
+        # The names set alone cannot see a second name entry that repeats a
+        # file name, so the check also needs one name per entry. No public
+        # path builds that state today (``_put_entry`` and ``_remove_entry``
+        # write both maps); this pins the check if one ever does.
+        first, second = task(), task()
+        self.tasks.save(first)
+        self.tasks.save(second)
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.tasks._indexed_names["synthetic-extra-entry"] = (
+            self.tasks._indexed_names[first.task_id]
+        )
+        self.assertEqual(
+            set(self.tasks._indexed_names.values()), self.tasks._record_names()
+        )
+        self.assertTrue(self.tasks._navigation_index_stale())
+        self.assertEqual(
+            sorted(entry.task_id for entry in self.tasks.select_listed()),
+            sorted((first.task_id, second.task_id)),
+        )
+        self.assertNotIn("synthetic-extra-entry", self.tasks._indexed_names)
+        self.assertFalse(self.tasks._navigation_index_stale())
+
     def test_each_staleness_check_lists_the_names_once(self):
         # Cost, reported in the load_counts pins: one listing of the store
         # root's names per check, and no record read.

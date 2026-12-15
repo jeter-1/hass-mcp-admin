@@ -518,6 +518,10 @@ class TaskPagingTests(unittest.TestCase):
              {"state": State.CANCELLED_PRE_DISPATCH.value}),
             ("outcome", 2, (SHAPES[2][0], State.FAILED_PRE_DISPATCH, "expired"),
              {"terminal_outcome": "rejected"}),
+            # A nonterminal state move with no outcome either side: only the
+            # state differs from the index.
+            ("nonterminal state", 1, (SHAPES[1][0], State.CREATED, None),
+             {"state": State.PREFLIGHT.value}),
             ("order", 6,
              ("2026-08-01T15:00:00+02:00", State.SUCCEEDED_VERIFIED, "verified"),
              {}),
