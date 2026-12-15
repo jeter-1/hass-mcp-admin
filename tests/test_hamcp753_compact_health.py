@@ -26,7 +26,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
@@ -218,6 +218,28 @@ class CompactHealthTests(unittest.TestCase):
                 self.assertFalse(payload["success"], payload)
                 self.assertEqual(payload["error_code"], "invalid_request")
                 self.assertEqual(len(self.snapshot_calls), calls)
+
+    def test_an_unknown_detail_is_refused_before_the_home_assistant_probe(self):
+        # Added in the r1 correction (Cursor 759-R1-F1): with the default
+        # check_ha=True, a refused detail reads nothing from Home Assistant.
+        for detail in ("summary", None):
+            with self.subTest(detail=detail):
+                calls = len(self.snapshot_calls)
+                with patch.object(compatibility, "rest", new=AsyncMock()) as rest, \
+                        patch.object(compatibility, "ws_command", new=AsyncMock()) as ws:
+                    payload = json.loads(run(compatibility.get_server_health(detail=detail)))
+                self.assertFalse(payload["success"], payload)
+                self.assertEqual(payload["error_code"], "invalid_request")
+                rest.assert_not_called()
+                ws.assert_not_called()
+                self.assertEqual(len(self.snapshot_calls), calls)
+        # The same patches see the probe when detail is valid.
+        with patch.object(compatibility, "rest", new=AsyncMock(return_value={})) as rest, \
+                patch.object(compatibility, "ws_command", new=AsyncMock(return_value={})) as ws:
+            payload = json.loads(run(compatibility.get_server_health(detail="compact")))
+        self.assertTrue(payload["success"], payload)
+        rest.assert_called_once()
+        ws.assert_called_once()
 
     def test_the_schema_offers_exactly_full_and_compact(self):
         (tool,) = [

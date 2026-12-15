@@ -303,6 +303,32 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
                 await self.collect(registry(LARGE, middle=[target_entry()]))
         self.assertEqual(refused.exception.code, ErrorCode.ANALYSIS_UNAVAILABLE)
 
+    async def test_a_target_entry_whose_sanitization_fails_inside_the_list_fails_closed(self):
+        # Added in the r1 correction (Cursor 759-R1-F2): a field-level
+        # sanitizer failure sets failed_closed and still returns the list,
+        # with the target entry in it. The flag alone must refuse.
+        real = provider_module.sanitize_untrusted_data
+        seen = []
+
+        def failing(value, **kwargs):
+            if TARGET in registry_entries_in(value):
+                result = real(value, **kwargs)
+                self.assertIsInstance(result.value, list)
+                seen.append(registry_entries_in(result.value))
+                return SanitizationResult(
+                    value=result.value,
+                    redacted_field_count=result.redacted_field_count,
+                    redaction_categories=result.redaction_categories,
+                    failed_closed=True,
+                )
+            return real(value, **kwargs)
+
+        with patch.object(provider_module, "sanitize_untrusted_data", failing):
+            with self.assertRaises(GovernanceError) as refused:
+                await self.collect(registry(LARGE, middle=[target_entry()]))
+        self.assertEqual(refused.exception.code, ErrorCode.ANALYSIS_UNAVAILABLE)
+        self.assertEqual(seen, [[TARGET]])
+
     async def test_a_non_target_entry_that_fails_sanitization_no_longer_fails_the_analysis(self):
         # Ruling (754 addendum, point 1, accepted and disclosed): a malformed
         # non-target registry entry no longer fails the whole analysis. It is

@@ -2,7 +2,7 @@
 
 HAMCP-753 adds one optional input to ``get_server_health``: ``detail``
 (``"full"``, the default, or ``"compact"``). The full answer is unchanged.
-The description gains five lines after the ``deep_storage_audit`` sentence.
+The description gains six lines after the ``deep_storage_audit`` sentence.
 No other tool, input, default or output schema changes. Historical
 descriptor pins undo this first (it is the newest change to
 ``get_server_health``): the input and text must equal the reviewed ones
@@ -20,11 +20,12 @@ HAMCP753_ANCHOR = (
     "    re-validate every persisted plan record (slower; read-only).\n"
 )
 HAMCP753_TEXT = (
-    "    detail=\"compact\" returns only server identity, uptime, the Home Assistant\n"
-    "    connection, Core authority state and recovery, governance counts with F3\n"
-    "    readiness and faults, delegation status and error counts, each equal to\n"
-    "    the full answer's value, plus full_detail_available. The default \"full\"\n"
-    "    is the whole answer.\n"
+    "    detail=\"compact\" returns only server identity, runtime, uptime, the Home\n"
+    "    Assistant connection, configuration, Core authority state and recovery,\n"
+    "    governance counts with F3 readiness and faults, delegation status, error\n"
+    "    counts, and the tool call, retry and timeout counts, each equal to the\n"
+    "    full answer's value, plus full_detail_available. The default \"full\" is\n"
+    "    the whole answer.\n"
 )
 
 

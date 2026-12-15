@@ -339,11 +339,12 @@ async def get_server_health(
     Set check_ha=False to skip the live read-only Home Assistant probe.
     Set deep_storage_audit=True to discard the in-memory safety verdicts and
     re-validate every persisted plan record (slower; read-only).
-    detail="compact" returns only server identity, uptime, the Home Assistant
-    connection, Core authority state and recovery, governance counts with F3
-    readiness and faults, delegation status and error counts, each equal to
-    the full answer's value, plus full_detail_available. The default "full"
-    is the whole answer.
+    detail="compact" returns only server identity, runtime, uptime, the Home
+    Assistant connection, configuration, Core authority state and recovery,
+    governance counts with F3 readiness and faults, delegation status, error
+    counts, and the tool call, retry and timeout counts, each equal to the
+    full answer's value, plus full_detail_available. The default "full" is
+    the whole answer.
 
     home_assistant_core_authority carries projection_degraded and
     projection_reason_code only when Engineering refuses an inconsistent Core
