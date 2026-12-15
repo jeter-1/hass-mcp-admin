@@ -60,6 +60,8 @@ from tests.test_hamcp580_ui_template_helpers import (  # noqa: E402
 
 ALARM_SERVICE = "synthetic_domain_580.alarm_trigger"
 SECTION_SERVICE = "synthetic_domain_580.section_action"
+# A service-shaped key on a section trigger entry: walking the trigger list would report it (R2-01).
+TRIGGER_SERVICE = "synthetic_domain_580.hidden_in_trigger"
 UNKNOWN = "service_reference_template_platform_unknown"
 BLUEPRINT = "service_reference_template_blueprint_not_walked"
 BLUEPRINT_SECTION = {
@@ -160,6 +162,7 @@ class AlarmTriggerCollision(HelperCase):
         "  - trigger:\n"
         "      - trigger: time\n"
         "        at: \"00:00:00\"\n"
+        f"        action: {TRIGGER_SERVICE}\n"
         "    action:\n"
         f"      - action: {SECTION_SERVICE}\n"
         "    sensor:\n"
@@ -192,6 +195,7 @@ class AlarmTriggerCollision(HelperCase):
             [(PRESENT_SERVICE, "template[1].alarm_control_panel[0]", "$.disarm[0].action"),
              (ALARM_SERVICE, "template[1].alarm_control_panel[0]", "$.trigger[0].action"),
              (SECTION_SERVICE, "template[0]", "$.action[0].action")])
+        self.assertNotIn(TRIGGER_SERVICE, {item.service for item in stored.references})
         self.assertNotIn("service_reference_root_ambiguous", stored.gaps)
         self.assertEqual(stored.gaps, {})
         self.assertEqual(stored.documents.get("template"), 3)

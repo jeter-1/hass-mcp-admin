@@ -18,7 +18,9 @@ completeness (HAMCP-267). None of these changes a governance binding.
   ``dependency_index`` purpose (``yaml_sources``). UI template helpers are
   built from their stored config-entry options when the stored-options reader
   is wired (HAMCP-580), never through an options flow, and are otherwise
-  counted. A row is ``complete`` when no gap was counted, else ``partial``.
+  counted. A row is ``unavailable`` when its read failed. After a successful
+  read it is ``complete`` only when no gap was counted and no ``!secret`` or
+  ``!env_var`` reference was withheld, else ``partial``.
 
 A source is ``complete`` only when every item was enumerated, read and parsed.
 """
