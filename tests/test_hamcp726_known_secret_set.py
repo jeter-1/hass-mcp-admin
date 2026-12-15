@@ -615,7 +615,9 @@ class StartupTests(unittest.TestCase):
                         return True
             return False
 
+        # A helper is found per module: two modules may define the same name.
         helpers: set[str] = set()
+        found: set[tuple[str, str]] = set()
         building: set[str] = set()
         grew = True
         while grew:
@@ -623,11 +625,17 @@ class StartupTests(unittest.TestCase):
             for module, tree in trees.items():
                 for node in tree.body:
                     if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                            and node.name not in helpers | {"tearDownModule"}
+                            and node.name != "tearDownModule"
+                            and (module, node.name) not in found
                             and builds(node, targets | helpers)):
+                        found.add((module, node.name))
                         helpers.add(node.name)
                         building.add(module)
                         grew = True
+        direct = {module for module, tree in trees.items() for node in tree.body
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and node.name != "tearDownModule" and builds(node, targets)}
+        self.assertLessEqual(direct, building)
         building.discard(Path(__file__).stem)
         self.assertGreaterEqual(len(building), 14)
         for module in sorted(building):
