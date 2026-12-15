@@ -596,8 +596,8 @@ async def list_change_plans(
     partial is true when the page may be incomplete: a plan failed its
     projection check, projection_index.status is "rebuilding" (the page comes
     from the last published index while it is rebuilt), or moved_candidates
-    counts rows dropped because their record changed while the page was
-    built. Call again for a fresh page."""
+    counts plans that changed while the page was built (a row dropped, or a
+    plan that joined or left the list). Call again for a fresh page."""
     return await run_structured(
         "list_change_plans",
         "Returned bounded governed change-plan summaries.",

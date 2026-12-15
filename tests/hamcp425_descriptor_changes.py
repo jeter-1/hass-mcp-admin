@@ -105,8 +105,8 @@ HAMCP738_APPENDED_LINES = (
     "    partial is true when the page may be incomplete: a plan failed its\n"
     "    projection check, projection_index.status is \"rebuilding\" (the page comes\n"
     "    from the last published index while it is rebuilt), or moved_candidates\n"
-    "    counts rows dropped because their record changed while the page was\n"
-    "    built. Call again for a fresh page."
+    "    counts plans that changed while the page was built (a row dropped, or a\n"
+    "    plan that joined or left the list). Call again for a fresh page."
 )
 # The docstring text each description had after the lines, at the base.
 HAMCP528_DESCRIPTION_TAILS = {

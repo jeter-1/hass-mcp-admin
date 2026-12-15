@@ -26,8 +26,14 @@ re-checks each record after each pause inside its row (one after the record is
 read, one after its full stored-record check). If the record was moved,
 quarantined, retired or rewritten, or the store changed generation, during a
 pause, the row is dropped rather than finished from the copy read before it.
-The page then carries `moved_candidates` (the number of rows dropped this way)
-and `partial: true`; call again for a fresh page.
+After the walk's last pause, every row already on the page is checked the same
+way and dropped if its record changed after it was added. If a plan joined or
+left the list during the walk, the page is not complete either: the page says
+`"rebuilding"` when the index is no longer current, and otherwise counts each
+such plan. The page then carries `moved_candidates` (the number of plans that
+moved during the walk: rows dropped, plus plans that joined or left the list)
+and `partial: true`; call again for a fresh page. `"current"` with
+`partial: false` means nothing moved while the page was built.
 
 `partial: true` also covers a stale failure set: it is true when any plan fails
 its projection check, as before, and also whenever `projection_index.status` is

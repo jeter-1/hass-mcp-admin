@@ -36,7 +36,7 @@ from ..trace_normalization import (
 from ..sanitization import ReferenceMarkerRegistry
 from .. import trace_path_summary
 from . import contracts as c
-from .store import CONDITION_KEY, StoreError, TraceSnapshotStore
+from .store import CONDITION_KEY, FILTER_KEY, StoreError, TraceSnapshotStore
 
 
 _RECORD_PASSES = 3
@@ -146,6 +146,13 @@ def header_matches(mode, header, conditions=False):
     return header.script_execution != "failed_conditions" and not header.not_triggered
 
 
+def is_failure(header):
+    """HAMCP-750 (G17): a failure stop, an error field or a failed_conditions run."""
+
+    return (header.script_execution in c.FAILURE_EXECUTIONS or header.error not in (None, "")
+            or header.script_execution == "failed_conditions")
+
+
 def record_signature(record, entry):
     """HAMCP-546 (C4): ``(branch signature, is failure)`` of one stored record.
 
@@ -253,6 +260,10 @@ class TraceSnapshotService:
         # HAMCP-389 (B6), kept the same way: watch ID -> recent
         # ``failures_protected`` refusals ``((at_ms, count), ...)``.
         self.recent_protections = {}
+        # HAMCP-750 (C1a), kept the same way: watch ID -> runs read and not
+        # stored because they reached no step under the path_filter
+        # ``((at_ms, count), ...)``.
+        self.recent_filtered = {}
         # HAMCP-546 (C4): snapshot ID -> ``record_signature`` of a watch
         # snapshot, set at capture and, after a restart, read again from the
         # record when an eviction first needs it. Used only inside store
@@ -499,6 +510,36 @@ class TraceSnapshotService:
             lifecycle[CONDITION_KEY] = rows
             lifecycle["dirty"] = True
 
+    @staticmethod
+    def _filter(index, watch_id):
+        """HAMCP-750 (C1a): the watch's ``(path_filter, filter_failures)``, or ``None``."""
+
+        for row in index["lifecycle"].get(FILTER_KEY, ()):
+            if row["watch_id"] == watch_id:
+                return list(row["path_filter"]), row["filter_failures"]
+        return None
+
+    @staticmethod
+    def _set_filter(index, watch_id, path_filter, filter_failures):
+        """Set or clear the filter; a lapsed watch keeps it, as it keeps the condition flag."""
+
+        lifecycle = index["lifecycle"]
+        current = list(lifecycle.get(FILTER_KEY, []))
+        rows = [r for r in current if r["watch_id"] != watch_id]
+        if path_filter is not None:
+            rows.append({"watch_id": watch_id, "path_filter": list(path_filter),
+                         "filter_failures": filter_failures})
+        rows.sort(key=lambda r: r["watch_id"])
+        if rows != current:
+            lifecycle[FILTER_KEY] = rows
+            lifecycle["dirty"] = True
+
+    @classmethod
+    def _filter_fields(cls, index, watch_id):
+        found = cls._filter(index, watch_id)
+        return {"path_filter": None if found is None else found[0],
+                "filter_failures": False if found is None else found[1]}
+
     @classmethod
     def _record_lapse(cls, index, watch, reason, at_ms):
         """Record an ended watch once (idempotent by ``watch_id``); one per automation."""
@@ -617,8 +658,8 @@ class TraceSnapshotService:
             "lifecycle_store": "reset" if self.store.lifecycle_reset else "ok",
         }
 
-    @staticmethod
-    def _public_lapsed(index):
+    @classmethod
+    def _public_lapsed(cls, index):
         held = {}
         for entry in index["snapshots"]:
             held[entry["watch_id"]] = held.get(entry["watch_id"], 0) + 1
@@ -628,6 +669,7 @@ class TraceSnapshotService:
             "expired_at": c.utc_text(r["expired_at_ms"] / 1000), "reason": r["reason"],
             "captured_count": r["captured_count"], "snapshots_held": held.get(r["watch_id"], 0),
             "include_condition_failures": r["watch_id"] in index["lifecycle"].get(CONDITION_KEY, ()),
+            **cls._filter_fields(index, r["watch_id"]),
         } for r in sorted(index["lifecycle"]["lapsed"],
                           key=lambda r: (r["expired_at_ms"], r["watch_id"]), reverse=True)]
 
@@ -1426,6 +1468,7 @@ class TraceSnapshotService:
             "watch_id": watch["watch_id"], "automation_id": watch["automation_id"],
             "mode": watch["mode"], "priority": meta["priority"],
             "include_condition_failures": self._conditions(index, watch["watch_id"]),
+            **self._filter_fields(index, watch["watch_id"]),
             "created_by": watch["caller_id"],
             "created_at": c.utc_text(watch["created_at_ms"] / 1000),
             "expires_at": c.utc_text(watch["expires_at_ms"] / 1000),
@@ -1466,11 +1509,17 @@ class TraceSnapshotService:
             "recent_evicted_count": evicted,
             "churning": evicted >= c.CHURN_EVICTIONS,
             "recent_protected_count": self._recent_protected(watch_id, now_ms),
+            "filtered_out_count": self._recent_filtered(watch_id, now_ms),
         }
 
     def _recent_evicted(self, watch_id, now_ms):
         floor = now_ms - c.RECENT_SECONDS * 1000
         return sum(count for at_ms, count in self.recent_evictions.get(watch_id, ())
+                   if at_ms > floor)
+
+    def _recent_filtered(self, watch_id, now_ms):
+        floor = now_ms - c.RECENT_SECONDS * 1000
+        return sum(count for at_ms, count in self.recent_filtered.get(watch_id, ())
                    if at_ms > floor)
 
     def _recent_protected(self, watch_id, now_ms):
@@ -1552,6 +1601,11 @@ class TraceSnapshotService:
             self.recent_protections[watch_id] = self._recent_add(
                 self.recent_protections.get(watch_id, ()), (at_ms, count))
 
+    def _note_filtered(self, watch_id, count, at_ms):
+        if count:
+            self.recent_filtered[watch_id] = self._recent_add(
+                self.recent_filtered.get(watch_id, ()), (at_ms, count))
+
     def _keep_recent(self, keep):
         """Drop the runtime-only counts of watches not in ``keep`` (on the loop)."""
 
@@ -1560,6 +1614,7 @@ class TraceSnapshotService:
         self.last_skips = {k: v for k, v in self.last_skips.items() if k in keep}
         self.recent_evictions = {k: v for k, v in self.recent_evictions.items() if k in keep}
         self.recent_protections = {k: v for k, v in self.recent_protections.items() if k in keep}
+        self.recent_filtered = {k: v for k, v in self.recent_filtered.items() if k in keep}
         self.unreadable_evictions = {k: v for k, v in self.unreadable_evictions.items() if k in keep}
         self.ring_sizes = {k: v for k, v in self.ring_sizes.items() if k in keep}
         self.duplicate_blocked = {k: v for k, v in self.duplicate_blocked.items() if k in keep}
@@ -1603,7 +1658,8 @@ class TraceSnapshotService:
         }
 
     def _change_watch(self, action, automation_id, mode, hours, caller, request_id, now,
-                      priority=None, displace=False, conditions=False, drop=False):
+                      priority=None, displace=False, conditions=False, drop=False,
+                      path_filter=None, filter_failures=False, older_than_hours=None):
         now_ms = _ms(now)
         with self.store.transaction():
             index = self.store.load_index()
@@ -1636,6 +1692,8 @@ class TraceSnapshotService:
                                renewed_at_ms=now_ms if existing is not None else None)
                 # HAMCP-546 (PR C): a replacing add sets the flag, as it sets the mode.
                 self._set_conditions(index, changed["watch_id"], conditions)
+                # HAMCP-750 (C1a): and sets or clears the filter.
+                self._set_filter(index, changed["watch_id"], path_filter, filter_failures)
                 self._clear_lapse(index, automation_id)
                 if displaced is not None:
                     rows.append(self._change_audit(
@@ -1644,7 +1702,30 @@ class TraceSnapshotService:
                 rows.append(self._change_audit(
                     "add", changed, caller, request_id, replaced=existing is not None,
                     priority=self._meta(index, changed["watch_id"])["priority"],
-                    include_condition_failures=conditions))
+                    include_condition_failures=conditions, path_filter=path_filter,
+                    filter_failures=filter_failures))
+            elif action == "clear":
+                if existing is None:
+                    self._tidy_after(index, removed, expired)
+                    raise self._refusal("watch_not_found", index, now_ms)
+                changed = existing
+                # HAMCP-750 (Josh, D50): only this watch's own Engineering-local
+                # snapshots older than the cutoff, oldest first, at most the
+                # quota per call. The watch row, its counters, priority,
+                # filter and seen runs stay as they are.
+                cutoff = (None if older_than_hours is None
+                          else now_ms - older_than_hours * 3_600_000)
+                own = sorted((e for e in index["snapshots"]
+                              if e["origin"] == "trace_watch"
+                              and e["watch_id"] == existing["watch_id"]
+                              and (cutoff is None or e["captured_at_ms"] < cutoff)),
+                             key=capture_order)
+                dropped = sorted(e["snapshot_id"] for e in own[:c.WATCH_QUOTA])
+                gone = set(dropped)
+                index["snapshots"] = [e for e in index["snapshots"] if e["snapshot_id"] not in gone]
+                rows.append(self._change_audit("clear", changed, caller, request_id,
+                                               older_than_hours=older_than_hours,
+                                               cleared_snapshot_ids=dropped))
             elif action == "remove":
                 if existing is None:
                     self._tidy_after(index, removed, expired)
@@ -1774,7 +1855,8 @@ class TraceSnapshotService:
     async def watch(self, *, action, automation_id="", mode="failures",
                     duration_hours=c.WATCH_DEFAULT_HOURS,
                     priority=None, displace=False, include_lapsed=False,
-                    include_condition_failures=False, drop_snapshots=False):
+                    include_condition_failures=False, drop_snapshots=False,
+                    path_filter=None, filter_failures=False, older_than_hours=None):
         arguments = {"action": action}
         if action != "list" or automation_id:
             arguments["automation_id"] = automation_id
@@ -1792,6 +1874,14 @@ class TraceSnapshotService:
         if action == "remove" or drop_snapshots is not False:
             # HAMCP-389 (B6): a remove input only; refused on another action.
             arguments["drop_snapshots"] = drop_snapshots
+        # HAMCP-750 (C1a): passed only when set, so every other call keeps
+        # its exact argument set; validation refuses them off their action.
+        if path_filter is not None:
+            arguments["path_filter"] = path_filter
+        if filter_failures is not False:
+            arguments["filter_failures"] = filter_failures
+        if older_than_hours is not None:
+            arguments["older_than_hours"] = older_than_hours
         c.validate_watch(arguments)
         caller, request_id = _caller(), current_request_id()
         stored_id = self._persisted(automation_id) if automation_id else ""
@@ -1805,7 +1895,7 @@ class TraceSnapshotService:
             index, changed, displaced, dropped = await self._run(
                 self._change_watch, action, stored_id, mode, duration_hours, caller,
                 request_id, now, priority, displace, include_condition_failures,
-                drop_snapshots)
+                drop_snapshots, path_filter, filter_failures, older_than_hours)
         if stored_id != automation_id and action in {"add", "renew"}:
             # Known only after success; pruned below to held and lapsed IDs.
             self.watch_sources[stored_id] = automation_id
@@ -1823,8 +1913,9 @@ class TraceSnapshotService:
         now_ms = _ms(now)
         result = {
             "action": action,
-            "changed": changed is not None or any(item["outcome"] in {"renewed", "reinstated"}
-                                                  for item in renewed or ()),
+            "changed": (bool(dropped) if action == "clear" else
+                        changed is not None or any(item["outcome"] in {"renewed", "reinstated"}
+                                                   for item in renewed or ())),
             "watch": None if changed is None else self._public_watch(changed, index, now_ms),
             "watches": self._watch_list(index, now_ms),
             "lifecycle": self._lifecycle(index, now_ms),
@@ -1845,6 +1936,8 @@ class TraceSnapshotService:
             result["renewed"] = renewed
         if action == "remove":
             result["dropped_snapshot_count"] = len(dropped)
+        if action == "clear":
+            result["cleared_snapshot_count"] = len(dropped)
         if action == "add":
             result["displaced"] = (None if displaced is None else
                                    {"watch_id": displaced["watch_id"],
@@ -1901,7 +1994,8 @@ class TraceSnapshotService:
             share = (deadline - time.monotonic()) / (len(order) - position)
             if share <= 0 or not await self._poll_watch(
                     watch, authority, time.monotonic() + share, command=command,
-                    conditions=self._conditions(index, watch["watch_id"])):
+                    conditions=self._conditions(index, watch["watch_id"]),
+                    path_filter=self._filter(index, watch["watch_id"])):
                 # Out of time, or Core authority retired: nothing more is read
                 # or stored this tick; every watch not polled counts a skip.
                 rest = order[position + (0 if share <= 0 else 1):]
@@ -1965,7 +2059,7 @@ class TraceSnapshotService:
         return status.get("available") is True and status.get("generation") == authority[0]
 
     async def _poll_watch(self, watch, authority, watch_deadline=None, *, command=None,
-                          conditions=False):
+                          conditions=False, path_filter=None):
         """Poll one watch until ``watch_deadline``; ``False`` when authority retired.
 
         Reads finished before the deadline are kept, so a watch slower than
@@ -2007,7 +2101,7 @@ class TraceSnapshotService:
         matching = [h for h in fresh if header_matches(watch["mode"], h, conditions)]
         handled |= {stored[h.run_id] for h in fresh
                     if not header_matches(watch["mode"], h, conditions)}
-        prepared, failed, deferred = [], 0, False
+        prepared, failed, deferred, filtered = [], 0, False, 0
         now = self.clock()
         for header in matching[:c.MAX_CAPTURES]:
             try:
@@ -2024,6 +2118,17 @@ class TraceSnapshotService:
             if outcome != "captured":
                 failed += 1
                 continue
+            # HAMCP-750 (C1a): a run that reached no step under the filter is
+            # seen and counted, never sanitized or stored. A failure stays
+            # off the filter unless filter_failures (G17). The key scan runs
+            # off the event loop.
+            if path_filter is not None and (path_filter[1] or not is_failure(header)):
+                trace = detail.get("trace") if isinstance(detail, dict) else None
+                if not await asyncio.to_thread(trace_path_summary.reaches, trace, path_filter[0]):
+                    filtered += 1
+                    del detail, trace
+                    continue
+                del trace
             prepared.append(await asyncio.to_thread(
                 self.prepare, detail, automation_id=automation_id, run_id=stored[header.run_id],
                 origin="trace_watch", watch_id=watch_id, caller=watch["caller_id"],
@@ -2092,6 +2197,7 @@ class TraceSnapshotService:
         self._note_evictions(watch_id, len(committed[2]), at_ms)
         self._note_protections(watch_id, sum(1 for value in committed[0].values()
                                              if value == "failures_protected"), at_ms)
+        self._note_filtered(watch_id, filtered, at_ms)
         if committed[3]:
             self.unreadable_evictions[watch_id] = (self.unreadable_evictions.get(watch_id, 0)
                                                    + len(committed[3]))
