@@ -5,17 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .. import secret_set
+
 
 AUTOMATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-SENSITIVE_KEYS = {
-    "access_secret",
-    "authorization",
-    "cookie",
-    "password",
-    "token",
-    "api_key",
-    "webhook_id",
-}
+SENSITIVE_KEYS = set(secret_set.KEY_WORDS)
 # The top-level fields every shipped writer accepted before HAMCP-419.  Frozen:
 # persisted validation-failed records are recognized by re-running validation
 # with exactly this set, so their recorded error text never changes.
@@ -117,6 +111,8 @@ def sanitize_context(
 ) -> dict[str, Any]:
     if not context:
         return {}
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    sensitive_values = secret_set.union(tuple(sensitive_values))
     safe: dict[str, Any] = {}
     for key, value in context.items():
         if str(key).lower() in SENSITIVE_KEYS:

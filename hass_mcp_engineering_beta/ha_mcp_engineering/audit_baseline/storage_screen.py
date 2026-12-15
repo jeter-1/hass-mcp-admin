@@ -23,7 +23,7 @@ names its reason and, only when it is itself clean, the entity id, never a
 digest of the withheld text.
 """
 
-from .. import untrusted_text
+from .. import secret_set, untrusted_text
 from . import capture_contracts as c
 from .validation import BaselineValidationError, _new_baseline, _record
 
@@ -123,7 +123,8 @@ def _prior_summary(value):
 def screen_report(report, known_secrets=()):
     """The report to hash and store, every record and diagnostic screened."""
 
-    known = tuple(item for item in known_secrets if isinstance(item, str) and item)
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    known = secret_set.union(tuple(item for item in known_secrets if isinstance(item, str) and item))
     baseline, diagnostics = report["baseline"], report["diagnostics"]
     header = {key: value for key, value in baseline.items() if key != "records"}
     if _hits(header, known)[1] != 0:
