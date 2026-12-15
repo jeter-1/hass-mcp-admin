@@ -10674,11 +10674,12 @@ class ChangeGovernanceService:
         self,
         status: str,
         candidates: tuple[str, ...],
-        appended: list[tuple[str, tuple[Any, ...] | None]],
+        appended: list[tuple[str, tuple[Any, ...] | None, int]],
         selected: list[dict[str, Any]],
         positions: list[int],
         moved_ids: set[str],
         *,
+        own_bumps: int,
         rebuilding: bool,
     ) -> bool:
         """HAMCP-738 D1a (R1-01): compare the walk with the store after its
@@ -10687,16 +10688,23 @@ class ChangeGovernanceService:
         The yields between rows let the loop save, add or remove plans after
         a row was appended. A row whose fence changed since it was appended
         is dropped from ``selected`` and ``positions`` and added to
-        ``moved_ids``. An index that is no longer current makes the page
-        ``rebuilding`` (the single-flight job rule is unchanged). On a current
-        index whose candidate list changed, each id that joined or left it is
-        added to ``moved_ids``; when only the order changed, the first
-        candidate is. So ``current`` with ``partial: false`` means nothing
-        moved during the walk.
+        ``moved_ids``. The walk's own lifecycle saves after a row are not a
+        change to it: its fence must show the store generation it was
+        appended under plus exactly the walk's own bumps since then
+        (``own_bumps``, a running count each ``appended`` entry also holds),
+        so any other writer's bump still drops it. An index that is no
+        longer current makes the page ``rebuilding`` (the single-flight job
+        rule is unchanged). On a current index whose candidate list changed,
+        each id that joined or left it is added to ``moved_ids``; when only
+        the order changed, the first candidate is. So ``current`` with
+        ``partial: false`` means nothing moved during the walk other than
+        the walk's own lifecycle saves.
         """
 
         for position in range(len(appended) - 1, -1, -1):
-            plan_id, fence = appended[position]
+            plan_id, fence, bumps_before = appended[position]
+            if fence is not None:
+                fence = (fence[0] + own_bumps - bumps_before, *fence[1:])
             if fence is None or self.repository.record_fence(plan_id) != fence:
                 del selected[position]
                 del positions[position]
@@ -10848,15 +10856,23 @@ class ChangeGovernanceService:
         time_stopped = False
         vanished = 0
         moved_ids: set[str] = set()
-        appended: list[tuple[str, tuple[Any, ...] | None]] = []
+        appended: list[tuple[str, tuple[Any, ...] | None, int]] = []
+        # HAMCP-738 D1a (self-save ruling): the store generation bumps this
+        # walk caused itself, by resolving a candidate's lifecycle (an expiry
+        # or challenge invalidation is saved there).
+        own_bumps = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
             row = None
+            generation = self.repository.generation
             plan = self._plan_list_candidate(
                 plan_id, status, failures, rebuilding=rebuilding
             )
+            # No yield inside the call, and plans are saved only on the loop
+            # thread, so every bump across it is this walk's own.
+            own_bumps += self.repository.generation - generation
             if plan is _VANISHED:
                 vanished += 1
                 plan = None
@@ -10875,7 +10891,11 @@ class ChangeGovernanceService:
                     # No yield since the row's last in-row check, so this is
                     # the fence the row was built under.
                     appended.append(
-                        (plan_id, self.repository.record_fence(plan_id))
+                        (
+                            plan_id,
+                            self.repository.record_fence(plan_id),
+                            own_bumps,
+                        )
                     )
                 if page_budget_chars is not None:
                     size = len(
@@ -10895,7 +10915,7 @@ class ChangeGovernanceService:
         if on_loop:
             rebuilding = self._recheck_plan_page(
                 status, candidates, appended, selected, positions, moved_ids,
-                rebuilding=rebuilding,
+                own_bumps=own_bumps, rebuilding=rebuilding,
             )
         moved = len(moved_ids)
         indexed_failures = dict(self._projection_failure_index)
