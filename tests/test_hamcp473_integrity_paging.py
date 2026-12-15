@@ -99,7 +99,9 @@ class CompactWalkTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-579: each page also carried the ~570-character service_name_check
         # block (41 pages before). HAMCP-648: pages read with a cursor drop the
         # repeated analysis metadata, so the walk takes fewer pages (42 before).
-        self.assertEqual(len(pages), 27)
+        # HAMCP-748: compact rows omit their default values and continuation
+        # pages carry rows, cursor and counts only (27 before).
+        self.assertEqual(len(pages), 19)
         self.assertTrue(all(page["pagination"]["returned"] >= 45 for page in pages[1:-1]))
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(provider.value, original)
@@ -114,12 +116,13 @@ class CompactWalkTests(unittest.IsolatedAsyncioTestCase):
         data = response["data"]
         self.assertEqual(data["evidence_references"], [])
         for item in data["findings"]:
-            # The one key a compact record adds is the count of its paths.
+            # The one key a compact record adds is the count of its paths,
+            # present when paths were cut (HAMCP-748).
             self.assertLessEqual(set(item), {*COMPACT_FINDING_KEYS, "configuration_path_count"})
             self.assertNotIn("evidence_references", item)
             self.assertLessEqual(len(item.get("configuration_paths", [])), 3)
-            if "configuration_paths" in item:
-                self.assertGreaterEqual(item["configuration_path_count"], len(item["configuration_paths"]))
+            if "configuration_path_count" in item:
+                self.assertGreater(item["configuration_path_count"], len(item["configuration_paths"]))
         summary = data["dynamic_reference_summary"]
         self.assertIs(summary["review_items_omitted"], True)
         self.assertNotIn("review_items", summary)

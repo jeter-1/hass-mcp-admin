@@ -4762,7 +4762,7 @@
      "purpose_binding": "incident_logs_policy_allows_read; READABLE_ROUTES core",
      "admission": "native",
      "completeness": "partial",
-     "detail": "Bounded multi-source window reader (max 4 sources, 6 h window, limit 200); source 'core' maps to /core/logs. calibration mode returns counts only.",
+     "detail": "Bounded multi-source window reader (max 4 sources, 7-day window, limit 200); source 'core' maps to /core/logs. calibration mode returns counts only.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/incident_logs/contracts.py",
