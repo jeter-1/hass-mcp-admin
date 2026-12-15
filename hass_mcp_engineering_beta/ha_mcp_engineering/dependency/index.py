@@ -1074,7 +1074,7 @@ def target_reference_summary(
     names what keeps the read partial: a registry not read (its kind and
     status, such as a failed read, which is not re-sent in the build, are
     named in the warning), a dynamic target,
-    a walk gap, a device id no device has, a withheld YAML read,
+    a walk gap, a device id no listed device has, a withheld YAML read,
     ``reader_scripts`` script-reader scripts whose targets the caller does
     not use, or, when dashboards are requested, dashboard card actions, which
     are not read for targets (Q-B4-3; HAMCP-771 in 2.19).
@@ -1158,7 +1158,9 @@ _TARGET_REASON_WARNINGS = {
     "target_registry_not_read": "A registry these targets resolve by was not read ({unread}); a target through it can reach an entity with no finding.",
     "dynamic_target": "{dynamic_steps} service calls have a templated or malformed target, which is never rendered.",
     "target_walk_gap": "The action walk stopped early ({gaps}); a target past it is not read.",
-    "unknown_device_target": "A device target names a device id no device has; Core treats it as missing.",
+    # R1-M1: the device list carries no pre-migration composite id, which Core
+    # still resolves to its split devices.  Resolving one is HAMCP-786 (2.19).
+    "unknown_device_target": "A device target names a device id the device registry list does not have: a missing device, or a pre-migration composite id that Core still resolves to its split devices. This read cannot tell them apart.",
     "yaml_targets_withheld": "YAML {yaml_withheld} targets are withheld: the YAML read's authority changed.",
     "script_targets_not_read": "Targets in the {reader_scripts} scripts the script reader supplies are not read.",
     "dashboard_action_targets_not_read": "Dashboard card actions are not read for targets ({dashboards}); a card action through a device, area, floor or label can reach this entity with no finding.",

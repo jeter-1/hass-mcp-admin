@@ -459,6 +459,19 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("area", result["unknown"])
         self.assertNotIn("area", result["unknown_ids"])
 
+    def test_an_unlisted_device_id_is_not_called_missing_in_core(self):
+        # R1-M1: the list has the split device; the call names the pre-migration
+        # composite id, which Core still resolves.  Partial, and not called missing.
+        result = self.summary(step(("device", "synthetic_composite_619")))
+        self.assertEqual(result["reasons"], ["unknown_device_target"])
+        warnings = " ".join(target_summary_warnings(result))
+        self.assertNotIn("treats it as missing", warnings)
+        self.assertIn("pre-migration composite id that Core still resolves", warnings)
+        self.assertIn("This read cannot tell them apart.", warnings)
+        snapshot = SimpleNamespace(target_references=references(step(("device", "synthetic_composite_619"))),
+                                   script_diagnostics=None)
+        self.assertEqual(target_kinds_coverage(snapshot, {"automation"}, GlobalSources()).completeness, "partial")
+
     def test_the_warnings_are_capped_at_ten(self):
         summary = self.summary(
             step(("device", "x"), ("area", "x"), ("floor", "x"), ("label", "x"), dynamic=["malformed"]),

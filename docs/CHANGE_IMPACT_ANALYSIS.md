@@ -102,7 +102,9 @@ The required `target_kinds` row is:
 
 - `unavailable` when the index build did not read targets;
 - `partial` when a registry read failed, a target or its data is templated, the
-  walk hit a bound, a device target is not in the registry, YAML script or
+  walk hit a bound, a device target is not in the registry list (a missing
+  device, or a pre-migration composite id Core still resolves, which this read
+  cannot tell apart; HAMCP-786 in 2.19), YAML script or
   template targets are withheld, reader scripts were read without their targets,
   or dashboards were requested and the dashboard read was not a complete read of
   no document; and
