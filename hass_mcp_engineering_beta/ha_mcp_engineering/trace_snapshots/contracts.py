@@ -89,7 +89,7 @@ MAX_SEEN_RUNS = 100
 # Share of a tick spent on Core reads; the rest is the local commit reserve.
 READ_SHARE = 0.8
 WATCH_MODES = ("failures", "executed")
-WATCH_ACTIONS = ("add", "remove", "list", "renew")
+WATCH_ACTIONS = ("add", "remove", "list", "renew", "clear")
 WATCH_PRIORITIES = ("high", "normal")
 
 # HAMCP-296 lifecycle: at most 20 lapsed records are kept, each for at most
@@ -118,6 +118,16 @@ WATCH_PRIORITIES = ("high", "normal")
 # its snapshots (``tests/test_hamcp546_condition_blocked.py``).
 SIDECAR_MODEL = "trace-watch-sidecar-v1"
 SIDECAR_MODEL_CONDITIONS = "trace-watch-sidecar-v2"
+# HAMCP-750 (release 2.18.0, C1a, design G20): a watch added with a
+# ``path_filter`` keeps it in the sidecar's ``watch_filter`` rows (one per
+# active or lapsed watch, sorted by watch ID). The rows are written only
+# while one exists, and then the slot's model is ``SIDECAR_MODEL_FILTER``
+# (with or without the v2 ``condition_capture`` list); otherwise the slot is
+# the v2 or v1 shape as before. Shipped beta.22 rejects a v3 slot as damage:
+# a downgrade resets the sidecar state (filters and condition flags
+# included) and keeps the v1 index and its snapshots
+# (``tests/test_hamcp750_beta22_downgrade.py``).
+SIDECAR_MODEL_FILTER = "trace-watch-sidecar-v3"
 SIDECAR_BYTES = 4 * 1024 * 1024
 # The longest warning window (168 h, a term of 1,680 h or more).
 EXPIRY_WARNING_HOURS = 168
@@ -162,7 +172,22 @@ COUNTER_SCOPES = {
                                           "held their path; since Engineering started"),
     "recent_protected_count": ("matching runs refused as failures_protected in the last hour; "
                                "since Engineering started"),
+    "filtered_out_count": ("matching runs read and not stored because they reached no step "
+                           "under the watch's path_filter, in the last hour; since Engineering "
+                           "started"),
 }
+
+# HAMCP-750 (release 2.18.0, C1a): a watch's ``path_filter`` names 1 to 4
+# step paths as Core keys its trace (``trigger/0``, ``action/1/choose/0``,
+# ``action/2/else``). A run is captured only when a step it reached is the
+# path or under it, segment by segment. A condition a run evaluated is not a
+# reached step (design G16), so a path into a condition (``condition``,
+# ``conditions``, ``if``, ``while``, ``until``) could never match and is
+# refused.
+PATH_FILTER_MAX = 4
+PATH_FILTER_CHARS = 255
+PATH_FILTER = re.compile(r"(?:trigger|action)(?:/[a-z0-9_]+)*")
+PATH_FILTER_CONDITION_SEGMENTS = frozenset({"condition", "conditions", "if", "while", "until"})
 
 # HAMCP-524 (release 2.11.0 Lane C GO, 2026-11-27): why a watch poll was
 # skipped. The stored ``skipped_polls`` stays the lifetime count; the reasons,
@@ -291,10 +316,23 @@ def validate_get(arguments):
         raise TraceSnapshotError("invalid_arguments")
 
 
+def valid_path_filter(value):
+    """HAMCP-750: 1 to 4 distinct step paths, each a reachable Core trace key prefix."""
+
+    if type(value) is not list or not 1 <= len(value) <= PATH_FILTER_MAX:
+        return False
+    if any(type(item) is not str for item in value) or len(set(value)) != len(value):
+        return False
+    return all(len(item) <= PATH_FILTER_CHARS and PATH_FILTER.fullmatch(item)
+               and not PATH_FILTER_CONDITION_SEGMENTS.intersection(item.split("/"))
+               for item in value)
+
+
 def validate_watch(arguments):
     _closed(arguments, {"action", "automation_id", "mode", "duration_hours", "priority",
                         "displace", "include_lapsed", "include_condition_failures",
-                        "drop_snapshots"})
+                        "drop_snapshots", "path_filter", "filter_failures",
+                        "older_than_hours"})
     action = arguments.get("action")
     if type(action) is not str or action not in WATCH_ACTIONS:
         raise TraceSnapshotError("invalid_arguments")
@@ -313,6 +351,20 @@ def validate_watch(arguments):
     _strict_bool(arguments.get("drop_snapshots", False))
     include_lapsed = _strict_bool(arguments.get("include_lapsed", False))
     present = set(arguments) - {"action"}
+    # HAMCP-750: path_filter and filter_failures are add inputs only, and
+    # filter_failures needs a filter; older_than_hours is a clear input only.
+    if "path_filter" in present and not valid_path_filter(arguments["path_filter"]):
+        raise TraceSnapshotError("invalid_arguments")
+    if "filter_failures" in present:
+        _strict_bool(arguments["filter_failures"])
+        if "path_filter" not in present:
+            raise TraceSnapshotError("invalid_arguments")
+    if action != "add" and present & {"path_filter", "filter_failures"}:
+        raise TraceSnapshotError("invalid_arguments")
+    if "older_than_hours" in present:
+        older = arguments["older_than_hours"]
+        if action != "clear" or type(older) is not int or not 1 <= older <= WATCH_MAX_HOURS:
+            raise TraceSnapshotError("invalid_arguments")
     # HAMCP-389 (Josh, B6): drop_snapshots is a remove input only; sent on
     # another action, false included, it is refused rather than ignored.
     if action != "remove" and "drop_snapshots" in present:
@@ -333,6 +385,8 @@ def validate_watch(arguments):
                 raise TraceSnapshotError("invalid_arguments")
         return
     _automation_id(automation_id)
+    if action == "clear" and present - {"automation_id", "older_than_hours"}:
+        raise TraceSnapshotError("invalid_arguments")
     if action == "remove" and present - {"automation_id", "drop_snapshots"}:
         raise TraceSnapshotError("invalid_arguments")
     if action == "add" and "include_lapsed" in present:

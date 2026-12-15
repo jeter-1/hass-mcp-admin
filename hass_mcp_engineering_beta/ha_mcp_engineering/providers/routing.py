@@ -493,8 +493,8 @@ ANALYTICAL_PROVIDER_POLICIES = {
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_system_health": {
-        "policy_id": "system_health_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer",
+        "policy_id": "system_health_read_v2", "access": "read", "orchestrator": "engineering",
+        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer; with include_radios=true only (HAMCP-747), thread/list_datasets, otbr/info and one thread/discover_routers mDNS browse window (clients/websocket.py read_thread_routers: 4 s, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, always closed), admin only in Core, LAN identifiers as per-response x<k>/b<k> references, active_dataset_tlvs, url, instance names, addresses and host names never copied",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_overview": {
