@@ -111,7 +111,8 @@ The required `target_kinds` row is:
 The index also reads the targets in the scripts the script reader analysed.
 `entity_dependency_analysis` and the integrity note use them while that reader
 is current. This tool does not consume reader scripts, so its row keeps the
-reader-script reason above.
+reader-script reason above, also after that reader's authority is withdrawn: it
+then counts the reader scripts the index build read.
 
 Dashboard card actions are not read for targets yet (HAMCP-771). With
 dashboards requested, the row is `complete` only when a complete dashboard read

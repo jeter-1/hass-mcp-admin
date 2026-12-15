@@ -970,6 +970,27 @@ class ReaderScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.members(await self.analyze(index)), [])
         self.assertIsNone(index.snapshot.script_diagnostics.visible().target_references)
 
+    async def test_a_withdrawn_reader_keeps_the_impact_row_partial(self):
+        # R1-H1: impact never uses the reader's steps.  A withdrawn view names
+        # no script, so the row counts the build's documents instead.
+        index, reader = await self.build(reader_home())
+        requested = {"automation", "script"}
+        message = "Targets in the 1 scripts the script reader supplies are not read."
+        current = target_kinds_coverage(index.snapshot, requested, GlobalSources())
+        self.assertEqual(current.completeness, "partial")
+        self.assertIn(message, current.warnings)
+        reader.active = False
+        self.assertIsNone(target_reader_ids(index.snapshot))
+        self.assertEqual(index_module.target_reader_scripts(index.snapshot), 0)
+        withdrawn = target_kinds_coverage(index.snapshot, requested, GlobalSources())
+        self.assertEqual(withdrawn.completeness, "partial")
+        self.assertTrue(withdrawn.required_for_assessment)
+        self.assertFalse(withdrawn.assessment_complete)
+        self.assertIn(message, withdrawn.warnings)
+        # With scripts not requested, the reader's scripts are no reason.
+        self.assertEqual(target_kinds_coverage(index.snapshot, {"automation"}, GlobalSources()).completeness,
+                         "complete")
+
     async def test_with_no_reader_there_is_no_reader_step(self):
         index, _ = await self.build(reader_home(), active=False)
         self.assertEqual(index.snapshot.target_references.steps, ())

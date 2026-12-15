@@ -20,6 +20,7 @@ from ..dependency.index import (
     target_membership_findings,
     target_query_entities,
     target_dashboard_documents,
+    target_reader_ids,
     target_reader_scripts,
     target_reference_summary,
     target_step_visible,
@@ -93,10 +94,16 @@ def target_kinds_coverage(snapshot, requested, global_sources) -> ImpactSourceCo
                 "build: a call through one can reach this entity with no finding."
             ],
         )
+    # Impact never uses the script reader's steps.  A withdrawn reader's view
+    # names no script, but its steps stay on the snapshot: count them from the
+    # build's documents, as the integrity note does (HAMCP-619 R1-H1).
+    reader_scripts = target_reader_scripts(snapshot) or (
+        references.documents.get("script_reader", 0) if target_reader_ids(snapshot) is None else 0
+    )
     summary = target_reference_summary(
         references, requested,
         withheld=target_withheld_yaml(global_sources),
-        reader_scripts=target_reader_scripts(snapshot),
+        reader_scripts=reader_scripts,
         dashboard_documents=target_dashboard_documents(global_sources),
     )
     warnings = target_summary_warnings(summary)
