@@ -637,6 +637,51 @@ class HealthContextTests(_Health):
                 self.assertEqual(len(verifies), 2)
                 self.assertEqual(overlays, [])
 
+    async def test_a_projection_publish_in_the_last_await_is_superseded(self):
+        """761 R1-04: a publish that clears the aggregate during the last
+        await, with the context unchanged, is the superseded refusal (never
+        a TypeError); the next call serves."""
+
+        for warm in (False, True):
+            with self.subTest(warm=warm):
+                self.reset_store()
+                if warm:
+                    await self.service.async_health_summary()
+                overlays: list[int] = []
+                verifies: list[int] = []
+                original_verify = HealthScanFence.verify_files
+                original_overlay = S._health_summary_overlay
+
+                async def verify(fence, *args, **kwargs):
+                    result = await original_verify(fence, *args, **kwargs)
+                    verifies.append(1)
+                    if len(verifies) == 2:
+                        service = self.service
+                        # What the background projection pass publishes.
+                        service._publish_projection_index(
+                            dict(service._projection_failure_index),
+                            dict(service._historical_policy_projection_index),
+                            service._capture_validation_context(),
+                        )
+                    return result
+
+                def overlay(service, *args, **kwargs):
+                    overlays.append(1)
+                    return original_overlay(service, *args, **kwargs)
+
+                with patch.object(HealthScanFence, "verify_files", verify), \
+                        patch.object(S, "_health_summary_overlay", overlay):
+                    await self.refused()
+                self.assertEqual(
+                    self.service._health_incremental_last_run["assembly"],
+                    "reused" if warm else "rebuilt",
+                )
+                self.assertEqual(len(verifies), 2)
+                self.assertEqual(overlays, [])
+                self.assertIsNone(self.service._health_cache_key)
+                summary = await self.service.async_health_summary()
+                self.assertIn("plan_store_scaling", summary)
+
     async def test_rotation_after_overlay_refuses(self):
         """(f): nothing leaves under a context that moved after the overlay."""
 
@@ -1038,6 +1083,107 @@ class CapturedValuesScanTests(_Lifecycle):
                     walk, "_require_v2_persisted_plan_safe",
                     "_projection_failure_for_plan",
                 )
+
+class RecordStampTests(_Lifecycle):
+    """761 R1-01: a due record that changes in place after the scan's file
+    verification, under an unchanged context, is never overwritten."""
+
+    async def test_a_record_changed_before_the_lifecycle_save_is_preserved(self):
+        plan_id = await self.due_plan_expiry()
+        path = self.repository._path(plan_id)
+        edited: list[bytes] = []
+        original_resolve = S._resolve_lifecycle
+
+        def resolve(service, plan, **kwargs):
+            # After verify_files and checkpoint (c), before the hook: an
+            # in-place rewrite moves only this record's own stamp.
+            if plan.plan_id == plan_id and not edited:
+                path.write_bytes(path.read_bytes() + b"\n")
+                edited.append(path.read_bytes())
+            return original_resolve(service, plan, **kwargs)
+
+        ctx = self.service._capture_validation_context()
+        with self.hook_spy() as calls:
+            effects = SideEffects(self, self.service)
+            with patch.object(S, "_resolve_lifecycle", resolve):
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.async_health_summary()
+            effects.stack.close()
+        self.assert_refused(raised)
+        self.assertEqual(len(edited), 1)
+        self.assertEqual(calls, [plan_id])
+        self.assertEqual(effects.mutations(), {})
+        self.assertEqual(path.read_bytes(), edited[0])
+        self.assertTrue(self.service._context_current(ctx))
+        # The next call scans the record as it now stands and expires it.
+        await self.service.async_health_summary()
+        self.assertEqual(self.repository.get(plan_id).status, PlanStatus.EXPIRED)
+
+
+class DetectorInputMemoTests(_Lifecycle):
+    """761 R1-02: the terminal projection memo and the actionability memo
+    miss when one detector input moves and the record and task bytes do
+    not."""
+
+    TERMINAL = 3
+    INPUTS = ("values", "path_generation", "set_generation")
+
+    async def terminal_plans(self) -> list[str]:
+        plan_ids = []
+        for _ in range(self.TERMINAL):
+            plan_id = (await self.plan())["plan_id"]
+            stored = self.repository.get(plan_id)
+            stored.status = PlanStatus.REJECTED
+            self.repository.save(stored)
+            plan_ids.append(plan_id)
+        return plan_ids
+
+    def move(self, name: str) -> None:
+        if name == "values":
+            # Equal values keep the digest; the detector input must change.
+            self.service.sensitive_values = (
+                *self.service.sensitive_values, "d1h-synthetic-moved-value")
+        else:
+            rotate(self.service, name)
+
+    async def health(self) -> tuple[dict, dict, list[str]]:
+        evaluated: list[str] = []
+        original = S._approval_is_actionable
+
+        def actionable(service, plan, *args, **kwargs):
+            evaluated.append(plan.plan_id)
+            return original(service, plan, *args, **kwargs)
+
+        with patch.object(S, "_approval_is_actionable", actionable):
+            await self.service.async_health_summary()
+        return (
+            dict(self.service._health_incremental_last_run),
+            dict(self.service._health_actionable_run),
+            evaluated,
+        )
+
+    async def test_a_detector_input_change_misses_both_memos(self):
+        terminal = await self.terminal_plans()
+        for name in self.INPUTS:
+            with self.subTest(input=name):
+                self.reset_store()
+                await self.service.async_health_summary()
+                # Positive control under an unchanged context. A dropped
+                # assembly memo forces a rebuilt assembly, so the
+                # actionability memo is consulted (a reused one skips it).
+                self.service._health_assembly_memo = None
+                run, flags, evaluated = await self.health()
+                self.assertEqual(run["assembly"], "rebuilt")
+                self.assertEqual(run["projection_hits"], self.TERMINAL)
+                self.assertEqual(flags["hits"], self.TERMINAL)
+                self.assertFalse(set(terminal) & set(evaluated))
+                self.move(name)
+                run, flags, evaluated = await self.health()
+                self.assertEqual(run["assembly"], "rebuilt")
+                self.assertEqual(run["projection_hits"], 0)
+                self.assertGreaterEqual(run["projection_misses"], self.TERMINAL)
+                self.assertEqual(flags["hits"], 0)
+                self.assertTrue(set(terminal) <= set(evaluated))
 
 
 # L2: the warm/cold equivalence oracle (design note section 9). A path names
@@ -1661,6 +1807,41 @@ class ProjectionCurrencyTests(_ListStore):
         self.assertIs(page["partial"], True)
         self.assertTrue(flags)
         self.assertTrue(all(flags), flags)
+
+    async def test_records_decide_currency_once_per_call(self):
+        """761 R1-03: the index goes stale between the stuck list's check and
+        the records read; the loop still never reads every stored plan."""
+
+        for cause in self.CAUSES:
+            with self.subTest(cause=cause):
+                self.service = self.make_service()
+                self.service.list_plans("", 5)
+                self.assertTrue(self.service._projection_index_current())
+                fired: list[int] = []
+                reads: list[int] = []
+                original_current = S._projection_index_current
+                original_read = self.service.repository.read_all_for_inspection
+
+                def current(service):
+                    result = original_current(service)
+                    if not fired:
+                        fired.append(1)
+                        self.stale_by(cause)
+                    return result
+
+                def read(*args, **kwargs):
+                    reads.append(1)
+                    return original_read(*args, **kwargs)
+
+                with patch.object(S, "_projection_index_current", current), \
+                        patch.object(
+                            self.service.repository, "read_all_for_inspection",
+                            read):
+                    records = self.service.stuck_governance_records()
+                self.assertEqual(fired, [1])
+                self.assertFalse(self.service._projection_index_current())
+                self.assertEqual(reads, [])
+                self.assertNotIn("projection_failed_plans_status", records)
 
     async def test_a_secret_path_change_mid_pass_discards_the_pass(self):
         """G6c: the rebuild pass checks both generations as well as values."""

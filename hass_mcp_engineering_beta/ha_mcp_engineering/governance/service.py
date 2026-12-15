@@ -18670,8 +18670,10 @@ class ChangeGovernanceService:
 
         # HAMCP-768 D1h (M6): stale by the one currency predicate, which
         # ``_acknowledgement_health`` uses too, so the loop never reaches its
-        # read of every stored plan.
-        if not self._projection_index_current() and _on_running_loop():
+        # read of every stored plan. One decision per call (761 R1-03): the
+        # index may go stale between two observations.
+        current = self._projection_index_current()
+        if not current and _on_running_loop():
             status = (
                 "rebuilding" if self.projection_rebuild_job() is not None
                 else "stale"
@@ -18681,10 +18683,13 @@ class ChangeGovernanceService:
             )
             records["projection_failed_plans_status"] = status
             return records
-        return self._acknowledgement_health(storage_read_only=True)
+        return self._acknowledgement_health(
+            storage_read_only=True, index_current=current
+        )
 
     def _acknowledgement_health(
-        self, *, storage_read_only: bool = False, unlisted_plans: bool = False
+        self, *, storage_read_only: bool = False, unlisted_plans: bool = False,
+        index_current: bool | None = None,
     ) -> dict[str, Any]:
         # HAMCP-768 D1h: the screen and the memo key use one context.
         ctx = self._capture_validation_context()
@@ -18697,7 +18702,10 @@ class ChangeGovernanceService:
             # index stale; refresh it the same way the read paths do.
             self._ensure_projection_index_current(invalidate_health=False)
             plan_ids = sorted(self._projection_failure_index)
-        elif self._projection_index_current():
+        elif (
+            self._projection_index_current() if index_current is None
+            else index_current
+        ):
             plan_ids = sorted(self._projection_failure_index)
         else:
             # The Ingress list never rebuilds an index: a rebuild quarantines
@@ -19356,6 +19364,7 @@ class ChangeGovernanceService:
                     self._health_assembly_remember(fingerprint)
                     incremental["actionable_hits"] = self._health_actionable_run["hits"]
                     incremental["actionable_misses"] = self._health_actionable_run["misses"]
+                assembled = self._health_cache
                 phases["assembly_ms"] = (time.monotonic() - phase_started) * 1000.0
                 self._health_incremental_record(incremental)
                 phase_started = time.monotonic()
@@ -19369,6 +19378,10 @@ class ChangeGovernanceService:
                 self._require_context(ctx)
                 fence.check()
                 self._require_health_generations(plan_generation, task_generation)
+                # 761 R1-04: a projection publish during the await withdrew
+                # the assembled aggregate; never overlay another one.
+                if self._health_cache is not assembled:
+                    HealthScanFence.superseded(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
                 phases["overlay_ms"] = (time.monotonic() - phase_started) * 1000.0
                 result = self._health_summary_overlay(
                     started=started, plan_metrics=plan_metrics, task_metrics=task_metrics,
