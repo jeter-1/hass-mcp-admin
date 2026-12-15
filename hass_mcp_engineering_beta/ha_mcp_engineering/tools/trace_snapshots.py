@@ -164,6 +164,9 @@ async def set_automation_trace_watch(
     stopped runs matching the mode (failures: error, aborted, cancelled,
     failed_single, failed_max_runs, disallowed_recursion_detected or an error
     field; executed: every run except failed_conditions and not_triggered).
+    A watch skipped while Core authority was unavailable or retired is
+    polled in one catch-up poll as soon as authority returns, before the
+    other watches (high before normal within each group).
     include_condition_failures (add only, refused on another action; default
     false; a replacing add sets it again) also captures failed_conditions
     runs in either mode; such a run without an error field whose path the

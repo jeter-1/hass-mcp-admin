@@ -13,6 +13,13 @@ from typing import Any
 from ..clients.paths import rest_path
 from ..dependency.bounded_sources import bounded_source_entries
 from ..dependency.global_sources import GlobalBoundedTerminal
+from ..dependency.index import (
+    target_dashboard_documents,
+    target_reader_ids,
+    target_reference_summary,
+    target_summary_warnings,
+    target_withheld_yaml,
+)
 from ..dependency.models import SOURCE_TYPES
 from ..dependency.script_sources import _GAPS as SCRIPT_GAPS
 from ..dependency.service import partition_findings
@@ -426,6 +433,10 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 script_row=script_row,
             )
         )
+
+        note = _target_reference_note(snapshot, requested, visible_globals)
+        if note is not None:
+            coverage.append(note)
 
         # HAMCP-226: name each requested-scope source that hit a bound.
         bounded = bounded_source_entries(
@@ -909,6 +920,45 @@ def _diagnostic_identity(index) -> str:
     return _fold_identity(
         global_sources.visible() if global_sources is not None else None,
         scripts.visible() if scripts is not None else None,
+    )
+
+
+TARGET_REFERENCE_NOTE = "target_references"
+
+
+def _target_reference_note(snapshot, requested, visible_globals) -> IntegritySourceCoverage | None:
+    """HAMCP-619 (E4b C): a coverage note on the device, area, floor and label targets.
+
+    Integrity raises no finding for a target: the note carries the counts,
+    the reasons the read is partial and the unknown ids, for the service calls
+    in the requested scope.  It is not required for assessment and is kept out
+    of the evidence fingerprint.  No note when no such call is in scope.
+    """
+
+    references = getattr(snapshot, "target_references", None)
+    if references is None:
+        return None
+    # The current script reader's targets are read; a withdrawn reader's are not.
+    reader = target_reader_ids(snapshot)
+    summary = target_reference_summary(
+        references, requested,
+        withheld=target_withheld_yaml(visible_globals),
+        reader=reader,
+        reader_scripts=0 if reader is not None else references.documents.get("script_reader", 0),
+        dashboard_documents=target_dashboard_documents(visible_globals),
+    )
+    if not summary["steps"]:
+        return None
+    return IntegritySourceCoverage(
+        TARGET_REFERENCE_NOTE,
+        "dependency_index",
+        TARGET_REFERENCE_NOTE,
+        "partial" if summary["reasons"] else "complete",
+        requested=True,
+        required_for_assessment=False,
+        items_examined=summary["steps"],
+        failed_items=summary["dynamic_steps"],
+        warnings=target_summary_warnings(summary),
     )
 
 

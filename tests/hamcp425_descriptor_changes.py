@@ -17,6 +17,9 @@ HAMCP-528 adds the same optional ``cursor`` input to ``search_services``,
 and appends five lines to each description, before the trailing docstring
 indent of the second and third. Their other inputs are unchanged. The two
 helpers below undo it with HAMCP-425's.
+HAMCP-738 (D1a, J-D1a) appends five lines to ``list_change_plans``'s
+description, after the HAMCP-528 lines, saying when ``partial`` is true; its
+inputs are unchanged. The HAMCP-528 helper undoes them first.
 """
 
 import json
@@ -96,6 +99,15 @@ HAMCP528_APPENDED_LINES = {
         "    cursor, so start again without one."
     ),
 }
+HAMCP738_TOOL = "list_change_plans"
+HAMCP738_APPENDED_LINES = (
+    "\n"
+    "    partial is true when the page may be incomplete: a plan failed its\n"
+    "    projection check, projection_index.status is \"rebuilding\" (the page comes\n"
+    "    from the last published index while it is rebuilt), or moved_candidates\n"
+    "    counts plans that changed while the page was built (a row dropped, or a\n"
+    "    plan that joined or left the list). Call again for a fresh page."
+)
 # The docstring text each description had after the lines, at the base.
 HAMCP528_DESCRIPTION_TAILS = {
     "search_services": "", "get_unregistered_entities": "\n    ", "list_dashboards": "\n    ",
@@ -134,6 +146,10 @@ def without_hamcp528_descriptor_change(case, name, descriptor):
     descriptor["inputSchema"] = without_hamcp425_inputs(case, name, descriptor["inputSchema"])
     lines, tail = HAMCP528_APPENDED_LINES[name], HAMCP528_DESCRIPTION_TAILS[name]
     description = descriptor["description"]
+    if name == HAMCP738_TOOL:
+        case.assertEqual(description.count(HAMCP738_APPENDED_LINES), 1)
+        case.assertTrue(description.endswith(HAMCP738_APPENDED_LINES))
+        description = description[: -len(HAMCP738_APPENDED_LINES)]
     case.assertEqual(description.count(lines), 1)
     case.assertTrue(description.endswith(lines + tail))
     descriptor["description"] = description[: -len(lines + tail)] + tail
