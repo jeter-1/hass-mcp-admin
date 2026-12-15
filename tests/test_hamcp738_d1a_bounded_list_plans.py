@@ -1148,6 +1148,59 @@ class EndOfWalkTests(_Store):
         self.assertEqual(listed, [_plan_id(index) for index in range(2, 6)])
         self.assertEqual(page["moved_candidates"], 1)
 
+    async def test_a_fence_move_with_no_store_save_after_the_last_row_drops_the_row(
+        self,
+    ) -> None:
+        # The end-of-walk recheck compares the whole fence, not only the
+        # store generation. Each change below, on its own walk, leaves the
+        # store generation alone and still drops the row: an empty
+        # restoration moves only the quarantine generation; an external
+        # touch moves only the record file's stamp.
+        repository = self.service.repository
+        first = _plan_id(1)
+        path = self.root / f"{first}.json"
+
+        def restore() -> None:
+            self.assertEqual(
+                repository.restore_quarantined_records()["restored"], 0
+            )
+
+        def touch() -> None:
+            state = os.stat(path)
+            os.utime(
+                path, ns=(state.st_atime_ns, state.st_mtime_ns + 1_000_000_000)
+            )
+
+        edit = []
+        appended = self.after_first_append(lambda: edit[0]())
+        for name, change in (("quarantine", restore), ("stamp", touch)):
+            with self.subTest(change=name):
+                edit[:] = [change]
+                appended.clear()
+                before = (
+                    repository.generation,
+                    repository.quarantine_generation,
+                    os.stat(path).st_mtime_ns,
+                )
+                page = await self.service.async_list_plans("", 1)
+                after = (
+                    repository.generation,
+                    repository.quarantine_generation,
+                    os.stat(path).st_mtime_ns,
+                )
+                self.assertEqual(appended, [first])
+                self.assertEqual(after[0], before[0])
+                if name == "quarantine":
+                    self.assertGreater(after[1], before[1])
+                    self.assertEqual(after[2], before[2])
+                else:
+                    self.assertEqual(after[1], before[1])
+                    self.assertNotEqual(after[2], before[2])
+                self.assertEqual(page["projection_index"]["status"], "current")
+                self.assert_not_complete(page)
+                self.assertEqual(page["plans"], [])
+                self.assertEqual(page["moved_candidates"], 1)
+
     async def test_a_new_plan_file_after_the_last_row_says_rebuilding(
         self,
     ) -> None:
