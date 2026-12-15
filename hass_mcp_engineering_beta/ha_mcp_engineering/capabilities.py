@@ -341,7 +341,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
         "provider": "engineering", "data_providers": ["direct_ha_api"],
-        "fallback": "none", "policy": "system_health_read_v1", "direct_write_allowed": False,
+        "fallback": "none", "policy": "system_health_read_v2", "direct_write_allowed": False,
     },
     {
         "tool": "get_overview", "category": "evidence",
@@ -1475,11 +1475,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_system_health", "capability": "configuration_definitions",
-        "required_semantics": "The homeassistant, hassio and cloud system health values ha_get_system_health returns, typed values reduced to pending, failed or ok, with each domain's status and the other domains' names; pending values resolved by update events within a bounded read; partial when the stream is unfinished, a value is pending, a domain failed or a field drifts.",
+        "required_semantics": "ha_get_system_health's homeassistant, hassio and cloud values, typed values reduced to pending, failed or ok, each domain's status and other domains' names; pending values resolved by update events in a bounded read; partial when the stream is unfinished, a value pending, a domain failed or a field drifts. include_radios=true adds Thread health.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
-        "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
+        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health it starts Core's cloud and version reachability checks (open world, disclosed). include_radios=true only: admin-only thread/list_datasets, otbr/info and one bounded, closed thread/discover_routers window; LAN ids as per-response references; no TLVs or URLs.",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {

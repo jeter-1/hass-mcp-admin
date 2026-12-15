@@ -798,7 +798,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         result = await call(g, HEALTH, {"sections": ["zha_network"]})
         self.assertTrue(result["success"], result)
         self.assertNotIn(CANARY, json.dumps(result))
-        self.assertEqual(result["data"]["sections"]["zha_network"], {"error": "section_unavailable"})
+        # HAMCP-333: the closed class is added; the text still never leaves.
+        self.assertEqual(result["data"]["sections"]["zha_network"],
+                         {"error": "section_unavailable", "error_class": "unclassified"})
         # HAMCP-371 D5: on 9.2.0 every upstream warning is replaced and counted,
         # and the read becomes partial.
         self.assertEqual(result["data"]["warnings"], [REPLACED_WARNING_920])
