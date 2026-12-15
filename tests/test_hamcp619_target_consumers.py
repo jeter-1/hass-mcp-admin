@@ -39,6 +39,7 @@ from ha_mcp_engineering.dependency.extraction import (  # noqa: E402
     target_membership,
 )
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
+from ha_mcp_engineering.dependency import service as dependency_service  # noqa: E402
 from ha_mcp_engineering.dependency.index import (  # noqa: E402
     DependencyIndex,
     target_dashboard_documents,
@@ -746,6 +747,9 @@ class ReaderVisibilityTests(unittest.TestCase):
         withdrawn = target_step_visible(frozenset())
         self.assertEqual([withdrawn(item) for item in (reader_step, shadowed, unshadowed, template, automation)],
                          [False, True, True, True, True])
+        # The reader shadows YAML scripts only, never a template of the same id.
+        same_id_template = step(("area", "a1"), source_type="template", origin="yaml", source_id="s1")
+        self.assertTrue(target_step_visible(frozenset(), frozenset({"s1"}))(same_id_template))
         # A current reader that analysed no script hides no YAML script.
         self.assertTrue(target_step_visible(frozenset(), frozenset())(shadowed))
         self.assertTrue(target_step_visible(frozenset(), frozenset())(reader_step))
@@ -803,6 +807,41 @@ class ReaderScriptTests(unittest.IsolatedAsyncioTestCase):
         refs = index.snapshot.script_diagnostics.target_references
         self.assertEqual(len(refs.steps), 1)
         self.assertEqual(refs.gaps.get("target_reference_limit_exceeded"), 1)
+
+    async def test_the_reader_keeps_the_walk_gaps(self):
+        extract = script_sources.extract_target_steps
+
+        def with_gap(*args, **kwargs):
+            steps, gaps = extract(*args, **kwargs)
+            return steps, {**gaps, "target_synthetic_gap": 1}
+
+        with patch.object(script_sources, "extract_target_steps", side_effect=with_gap):
+            index, _ = await self.build(reader_home())
+        self.assertEqual(index.snapshot.script_diagnostics.target_references.gaps.get("target_synthetic_gap"), 1)
+        self.assertEqual(index.snapshot.target_references.gaps.get("target_synthetic_gap"), 1)
+
+    async def test_withheld_yaml_steps_lend_no_membership(self):
+        index, _ = await self.build(reader_home())
+        refs = index.snapshot.target_references
+        label = ("label", "synthetic_downstairs")
+        yaml_template = step(label, source_type="template", origin="yaml", source_id="synthetic_t619")
+        automation = step(label, source_id="synthetic_a619")
+        index.snapshot = replace(index.snapshot, target_references=build_target_references(
+            refs.steps + (yaml_template, automation), documents=refs.documents, gaps=refs.gaps,
+            registries=refs.registries, membership=refs.membership,
+        ))
+        # This harness has no global YAML sources: their steps stay withheld.
+        self.assertEqual(sorted(item[0] for item in self.members(await self.analyze(index))),
+                         sorted([READER_SCRIPT, "synthetic_a619"]))
+
+    async def test_the_query_scope_reaches_the_membership(self):
+        index, _ = await self.build(reader_home())
+        with patch.object(dependency_service, "target_query_entities",
+                          wraps=dependency_service.target_query_entities) as spy:
+            await self.analyze(index, include_indirect=False, max_depth=2)
+            await self.analyze(index, include_indirect=True, max_depth=3)
+        self.assertEqual([(call.kwargs["include_indirect"], call.kwargs["max_depth"])
+                          for call in spy.call_args_list], [(False, 2), (True, 3)])
 
     async def test_a_reader_script_target_is_a_dependency(self):
         index, _ = await self.build(reader_home())
