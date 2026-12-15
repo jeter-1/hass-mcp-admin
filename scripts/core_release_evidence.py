@@ -171,7 +171,7 @@ def bound_releases(raw):
                 and any(isinstance(node, ast.Name) and node.id == BINDINGS_NAME for node in ast.walk(statement))]
     if len(mentions) != 1:
         raise ValueError("reviewed bindings are not one module-level assignment")
-    (statement,) = mentions
+    statement = mentions[0]
     if (not isinstance(statement, ast.Assign) or len(statement.targets) != 1
             or not isinstance(statement.targets[0], ast.Name) or statement.targets[0].id != BINDINGS_NAME
             or not isinstance(statement.value, ast.Dict)):

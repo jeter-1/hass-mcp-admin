@@ -170,16 +170,15 @@ def rebound(version, runs):
     """``{version}`` when it is bound now and every refusal of it ran on a head without that binding.
 
     One contents read per distinct refusal head. Any doubt (no exact head, too many heads, a read or
-    parse failure) keeps the refusal terminal, as before, and says so in the summary.
+    parse failure) keeps the refusal terminal, as before, and says so in the summary. bindings_at
+    refuses a head that is not an exact commit before any read.
     """
     from core_lane_bindings import REVIEWED_CORE_BINDINGS
     heads = [r.get("head_sha") for r in runs if r.get("release") == version and r.get("outcome") == "refused"]
     if version not in REVIEWED_CORE_BINDINGS or not heads:
         return frozenset()
     try:
-        if not all(isinstance(head, str) and SHA.fullmatch(head) for head in heads):
-            raise ValueError("a refusal has no exact head commit")
-        distinct = sorted(set(heads))
+        distinct = sorted(set(heads), key=str)
         if len(distinct) > REBOUND_HEAD_BOUND:
             raise ValueError("more refusal heads than the read bound")
         if any(version in bindings_at(head) for head in distinct):

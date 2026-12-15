@@ -189,7 +189,8 @@ class BindingRetry(unittest.TestCase):
             'other path': {**good, 'path': 'scripts/other.py'},
             'size mismatch': {**good, 'size': good['size'] + 1},
             'size not int': {**good, 'size': str(good['size'])},
-            'oversize': bindings_file(bound=False, raw=b'#' * (1024 * 1024 + 1)),
+            # A readable unbound file, refused only for its size.
+            'oversize': bindings_file(bound=False, raw=BINDINGS + b'#' * (1024 * 1024)),
             'no content': {k: v for k, v in good.items() if k != 'content'},
             'not a mapping': [good],
             'not python': raw('REVIEWED_CORE_BINDINGS = {\n'),
@@ -257,6 +258,22 @@ class BindingRetry(unittest.TestCase):
         self.assertEqual(e.bound_releases(BINDINGS), frozenset(lanes.REVIEWED_CORE_BINDINGS))
         self.assertIn(RELEASE, e.bound_releases(base64.b64decode(bindings_file(bound=True)['content'])))
         self.assertNotIn(RELEASE, e.bound_releases(BINDINGS))
+
+    def test_the_parser_refuses_each_shape_it_cannot_read_exactly(self):
+        # Refused by the parser's own checks, not by an incidental error later.
+        for text in ('OTHER = {}\n', 'REVIEWED_CORE_BINDINGS = dict()\n',
+                     'REVIEWED_CORE_BINDINGS = sorted([])\n',
+                     'BASE = {}\nREVIEWED_CORE_BINDINGS = {**BASE}\n',
+                     'V = "x"\nREVIEWED_CORE_BINDINGS = {V: None}\n', 'REVIEWED_CORE_BINDINGS = {1: None}\n',
+                     'REVIEWED_CORE_BINDINGS = {}\nREVIEWED_CORE_BINDINGS = {}\n',
+                     'REVIEWED_CORE_BINDINGS = {"a": 1}\nREVIEWED_CORE_BINDINGS = {"b": 1}\n',
+                     'A = REVIEWED_CORE_BINDINGS = {}\n',
+                     'REVIEWED_CORE_BINDINGS = {}\nREVIEWED_CORE_BINDINGS["' + RELEASE + '"] = 1\n',
+                     'REVIEWED_CORE_BINDINGS = {}\nREVIEWED_CORE_BINDINGS.update(x=1)\n',
+                     'REVIEWED_CORE_BINDINGS: dict = {}\n'):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, 'reviewed binding'):
+                    e.bound_releases(text.encode())
 
     def test_observed_attempts_keep_the_run_head(self):
         jobs = [{'name': 'core-release-refused-' + RELEASE, 'conclusion': 'failure'}]
