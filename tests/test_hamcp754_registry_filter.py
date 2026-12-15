@@ -15,6 +15,10 @@ difference: reference-marker numbers can differ when a non-target entry held
 a secret. Disclosed and accepted (addendum point 1): a malformed non-target
 entry no longer fails the whole analysis. Unchanged (point 2): a matched entry
 whose sanitized id is not the requested id is not found, as today.
+Disclosed (architect, 754, with the marker-number note): ``items_examined``
+counts every well-formed registry id read, including one that holds a known
+secret; today the sanitizer rewrote such an id and it was skipped as
+malformed.
 
 Everything here is synthetic and offline: the fakes from
 ``tests/test_change_impact_analysis.py`` and generated registry entries.
@@ -112,6 +116,15 @@ def without_timings(value):
         }
     if isinstance(value, list):
         return [without_timings(item) for item in value]
+    return value
+
+
+def without_counts(value):
+    # The answer without timings or the registry's examined count.
+    value = without_timings(value)
+    for item in value["coverage"]:
+        if item["source_type"] == "entity_registry":
+            item["items_examined"] = None
     return value
 
 
@@ -322,8 +335,9 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
         # Ruling (754 addendum, point 2): matching moves to the raw lower-cased
         # id, but a matched entry whose sanitized id is not the requested id is
         # treated exactly as today. Today the sanitized registry was keyed by
-        # the sanitized id, so such an entry was not found and not counted:
-        # the answer equals one from a registry without that entry.
+        # the sanitized id, so such an entry was not found: the answer equals
+        # one from a registry without that entry, except the examined count
+        # (see the next test).
         # Here the provider's known secret is the target's object id, so the
         # sanitizer rewrites the entry's id (pinned on today's code,
         # release/2.18.0 0e41d81e).
@@ -333,13 +347,33 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
         )
         without = await self.collect(registry(10), secret=secret)
         self.assertFalse(redacted.target["registry_entry_exists"])
-        self.assertEqual(self.registry_coverage(redacted).items_examined, 10)
+        self.assertEqual(self.registry_coverage(redacted).items_examined, 11)
+        self.assertEqual(self.registry_coverage(without).items_examined, 10)
         self.assertEqual(
-            without_timings(asdict(redacted)), without_timings(asdict(without))
+            without_counts(asdict(redacted)), without_counts(asdict(without))
         )
         self.assertNotIn(
             "redacted", json.dumps(without_timings(asdict(redacted)), default=str)
         )
+
+    async def test_an_entry_whose_id_holds_a_known_secret_is_counted(self):
+        # Architect (754, disclosed in the same sentence as the marker-number
+        # note): items_examined counts every well-formed id read, including a
+        # non-target entry whose id holds a known secret. Today (release/2.18.0
+        # 0e41d81e) the whole-registry sanitize rewrote that id, the rewritten
+        # id was malformed and skipped, and the count was one less: 11 here,
+        # where the build gives 12. The entry is still never sanitized or
+        # output, and the target is found as before.
+        secret = "synthetic_secret_object"
+        answer = registry(
+            10, middle=[target_entry(), synthetic(99, entity_id=f"sensor.{secret}")]
+        )
+        result = await self.collect(answer, secret=secret)
+        self.assertEqual(self.registry_coverage(result).items_examined, len(answer))
+        self.assertEqual(len(answer), 12)
+        self.assertEqual(self.sanitized, [TARGET])
+        self.assertTrue(result.target["registry_entry_exists"])
+        self.assertNotIn(secret, json.dumps(without_timings(asdict(result)), default=str))
 
 
 if __name__ == "__main__":
