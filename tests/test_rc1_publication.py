@@ -3196,6 +3196,73 @@ class PublicationSummaryTruthTests(unittest.TestCase):
         self.assertNotIn("No source image was pushed", text)
         self.assertIn(f"- promoted_digest: {SUMMARY_BUILT}", text)
 
+    # HAMCP-324: verify-image's digest output is the source step's input
+    # digest, set before verification. The summary names it verified only when
+    # verify-image succeeded and reported the source image verified.
+    def test_failed_verification_does_not_print_the_input_digest_as_verified(self):
+        for result in ("failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                text = self.run_summary(
+                    _summary_needs(
+                        verify_image={"result": result, "outputs": {"digest": SUMMARY_BUILT}},
+                        promote={"result": "skipped", "outputs": {}},
+                    )
+                )
+                self.assertIn(f"- verified_digest: not-verified (verify-image: {result})\n", text)
+                self.assertNotIn(f"- verified_digest: {SUMMARY_BUILT}", text)
+                self.assertIn("- source_image_verified: false", text)
+
+    def test_success_without_a_verified_source_image_is_not_verified(self):
+        for flag in ("", "false", "unknown"):
+            with self.subTest(source_image_verified=flag or "missing"):
+                text = self.run_summary(
+                    _summary_needs(
+                        verify_image={
+                            "result": "success",
+                            "outputs": {"digest": SUMMARY_BUILT, "source_image_verified": flag},
+                        },
+                        promote={"result": "skipped", "outputs": {}},
+                    )
+                )
+                self.assertIn("- verified_digest: not-verified (verify-image: success)\n", text)
+                self.assertNotIn(f"- verified_digest: {SUMMARY_BUILT}", text)
+
+    def test_success_and_verified_without_a_digest_is_not_verified(self):
+        text = self.run_summary(
+            _summary_needs(
+                verify_image={"result": "success", "outputs": {"source_image_verified": "true"}},
+                promote={"result": "skipped", "outputs": {}},
+            )
+        )
+        self.assertIn("- verified_digest: not-verified (verify-image: success)\n", text)
+
+    def test_missing_verify_image_result_is_reported_unknown(self):
+        text = self.run_summary(
+            _summary_needs(verify_image={"outputs": {"digest": SUMMARY_BUILT}})
+        )
+        self.assertIn("- verified_digest: not-verified (verify-image: unknown)\n", text)
+
+    def test_verified_source_image_prints_the_verified_digest(self):
+        text = self.run_summary(_summary_needs())
+        self.assertIn(f"- verified_digest: {SUMMARY_BUILT}\n", text)
+
+    def test_digest_outputs_and_promote_binding_are_unchanged(self):
+        # HAMCP-324 is summary-only: verify-image's outputs and promote's
+        # APPROVED_DIGEST keep their reviewed sources.
+        workflow = load_workflow(PUBLISH_PATH)
+        outputs = workflow["jobs"]["verify-image"]["outputs"]
+        self.assertEqual(outputs["digest"], "${{ steps.source.outputs.digest }}")
+        self.assertEqual(
+            outputs["source_image_verified"],
+            "${{ steps.verify_source.outputs.source_image_verified }}",
+        )
+        approved = [
+            step["env"]["APPROVED_DIGEST"]
+            for step in workflow["jobs"]["promote"]["steps"]
+            if "APPROVED_DIGEST" in step.get("env", {})
+        ]
+        self.assertEqual(approved, ["${{ needs.verify-image.outputs.digest }}"])
+
     def test_complete_release_reports_promotion(self):
         text = self.run_summary(
             _summary_needs(
