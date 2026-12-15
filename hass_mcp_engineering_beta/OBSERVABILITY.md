@@ -38,6 +38,15 @@ last publish may be missing from the list and `total`; call again once the
 status is `"current"`. A caller without a running event loop still rebuilds in
 the call and always sees `"current"`.
 
+The Ingress stuck-records page (`GET /records`) never starts the rebuild job,
+never writes, and never reads every stored plan to replace a stale index. While
+the index is stale its "Plans that could not be projected" section lists no
+plans and says why: "Rebuilding" while the background job runs, otherwise
+"Index stale; the next plan list rebuilds it". Execution tasks are listed as
+before. If the list cannot be built at all, the page answers 503 and says only
+that the stuck-record list could not be built and that health reports the
+cause. Health itself still refreshes the index before it counts stuck plans.
+
 ## 2.16.0 `list_change_plans` lists projection failures once (HAMCP-633)
 
 The failures belong to the result set, not to a page. The first page (no

@@ -1093,6 +1093,16 @@ class AutomationGateway:
         return await self.client.request("POST", rest_path("/config/core/check_config"))
 
 
+def _on_running_loop() -> bool:
+    """True when called on a thread whose event loop is running."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 async def _yield_to_due_work() -> None:
     """HAMCP-738 D1a: end one cooperative slice.
 
@@ -18339,14 +18349,40 @@ class ChangeGovernanceService:
         return outcome
 
     def stuck_governance_records(self) -> dict[str, Any]:
-        """Projection-failed plans and manual-review tasks with their state."""
+        """Projection-failed plans and manual-review tasks with their state.
 
+        HAMCP-738 D1a (J-D1a): on the event loop a stale projection index is
+        never replaced by a read of every stored plan, and this list never
+        starts the rebuild job: it stays write-free. The plans are then not
+        listed, and ``projection_failed_plans_status`` says why: "rebuilding"
+        while the background job runs, otherwise "stale" (the next plan list
+        rebuilds it). Without a running loop the stored plans are read, as
+        before.
+        """
+
+        if (
+            self._observed_plan_index_rebuild_count
+            != self.repository.index_rebuild_count
+            and _on_running_loop()
+        ):
+            status = (
+                "rebuilding" if self.projection_rebuild_job() is not None
+                else "stale"
+            )
+            records = self._acknowledgement_health(
+                storage_read_only=True, unlisted_plans=True
+            )
+            records["projection_failed_plans_status"] = status
+            return records
         return self._acknowledgement_health(storage_read_only=True)
 
     def _acknowledgement_health(
-        self, *, storage_read_only: bool = False
+        self, *, storage_read_only: bool = False, unlisted_plans: bool = False
     ) -> dict[str, Any]:
-        if not storage_read_only:
+        if unlisted_plans:
+            # HAMCP-738 D1a: the stale-index stuck list on the loop.
+            plan_ids = []
+        elif not storage_read_only:
             # A navigation rebuild since the last projection pass leaves the
             # index stale; refresh it the same way the read paths do.
             self._ensure_projection_index_current(invalidate_health=False)

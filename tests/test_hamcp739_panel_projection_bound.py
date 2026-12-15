@@ -8,8 +8,9 @@ call resolved every stored plan, a whole-store read, although neither view
 reads the projection index. Each view now resolves only its candidates. Every
 candidate still passes ``_load_for_projection``, so no plan reaches the panel
 without that validation, and the output is the same as with a current index.
-Readers that use the index (``list_plans``, the stuck-records page) still find
-it stale and refresh it themselves.
+Readers that use the index still find it stale: ``list_plans`` refreshes it,
+and since HAMCP-738 D1a (D56) the stuck-records page says it is stale instead
+of scanning it on the loop.
 
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
@@ -98,6 +99,13 @@ RESTORE_DETAIL_ENSURE = _after_metrics(
 MARK_CURRENT_IN_INBOX = _after_metrics(
     INBOX_ANCHOR,
     "self._observed_plan_index_rebuild_count = self.repository.index_rebuild_count",
+)
+
+
+# HAMCP-738 D1a (D56): what GET /records says on the loop for a stale index.
+RECORDS_STALE = (
+    "<h2>Plans that could not be projected</h2><p>Index stale; the next plan "
+    "list rebuilds it. These plans are not listed until then.</p>"
 )
 
 
@@ -629,6 +637,12 @@ class PanelHttpTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
             await self.check_http_panel(mutant)
 
     # -- T7 (recast): /records output is unchanged by HAMCP-739 ----------------
+    #
+    # HAMCP-738 D1a (J-D1a, D56): on the loop, GET /records no longer scans a
+    # stale index; it says the index is stale. Before HAMCP-739 the panel pages
+    # refreshed the index, so the page listed the plans. The stuck plans
+    # themselves are unchanged: read off the loop, both services report the
+    # same list, and the page never claims a stale index is current.
 
     async def records_after_panel(self, service_class, root):
         target = self.plan_ids[1]
@@ -643,16 +657,22 @@ class PanelHttpTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
             )
             records = await client.get("/records")
         self.assertEqual(records.status_code, 200)
-        return records.text
+        stuck = await asyncio.to_thread(service.stuck_governance_records)
+        return records.text, stuck["projection_failed_plans"]
 
     async def check_records_unchanged(self, service_class=ChangeGovernanceService):
         before_p1 = _load_mutant(
             service_module, RESTORE_INBOX_ENSURE, RESTORE_DETAIL_ENSURE
         )
-        expected = await self.records_after_panel(before_p1, self.copy_store("before-p1"))
+        expected, expected_stuck = await self.records_after_panel(
+            before_p1, self.copy_store("before-p1")
+        )
         self.assertIn(self.plan_ids[1], expected)
-        page = await self.records_after_panel(service_class, self.root)
-        self.assertEqual(page, expected)
+        page, stuck = await self.records_after_panel(service_class, self.root)
+        self.assertIn(RECORDS_STALE, page)
+        self.assertNotIn(self.plan_ids[1], page)
+        self.assertEqual(stuck, expected_stuck)
+        self.assertIn(self.plan_ids[1], json.dumps(stuck))
 
     async def test_records_output_is_unchanged_by_panel_change(self):
         await self.check_records_unchanged()

@@ -43,6 +43,12 @@ from tests.test_beta26_plan_store_scaling import (  # noqa: E402
     _write_terminal_history,
 )
 from tests.test_governance import CURRENT, Clock, FakeGateway  # noqa: E402
+from tests.test_hamcp253_record_acknowledgement import no_home_assistant  # noqa: E402
+from tests.test_hamcp253_record_acknowledgement_web import (  # noqa: E402
+    Hamcp253IngressCase,
+    ingress_client,
+)
+from tests.test_hamcp253_round1_corrections import tree  # noqa: E402
 from tests.test_hamcp626_list_plans_budget import _freeze_clock  # noqa: E402
 
 MISMATCH = ErrorCode.APPROVAL_AUTHORITY_MISMATCH
@@ -1259,6 +1265,141 @@ class ContractTextTests(unittest.TestCase):
         for phrase in ('"rebuilding"', '"current"', "published_at_rebuild",
                        "vanished_candidates", "moved_candidates"):
             self.assertIn(phrase, section)
+
+    def test_the_contract_explains_the_records_page(self) -> None:
+        text = (BETA_DIR / "OBSERVABILITY.md").read_text(encoding="utf-8")
+        start = text.index("`list_change_plans` projection index (HAMCP-738)")
+        section = text[start:text.index("\n## ", start + 1)]
+        for phrase in ("never starts the rebuild job", "never writes",
+                       '"Rebuilding"', '"Index stale; the next plan list rebuilds it"',
+                       "health reports the\ncause"):
+            self.assertIn(phrase, section)
+
+
+STALE_TEXT = ("Index stale; the next plan list rebuilds it. These plans are not "
+              "listed until then.")
+REBUILDING_TEXT = ("Rebuilding: the plan index is being rebuilt, so these plans "
+                   "are not listed. Reload this page when it finishes.")
+PLANS_HEADING = "<h2>Plans that could not be projected</h2>"
+
+
+class RecordsInboxTests(Hamcp253IngressCase):
+    """J-D1a (D56): GET /records never scans a stale plan index on the loop,
+    never starts the rebuild job and stays write-free; it says why the plans
+    are not listed. Off the loop the stored plans are read, as before."""
+
+    async def stale(self):
+        (plan_id,) = await self.projection_failed_plans()
+        # A navigation rebuild after the projection pass: the index is stale.
+        self.service.repository.rebuild_navigation_index()
+        self.addAsyncCleanup(self.service.aclose_projection_rebuild)
+        return plan_id
+
+    async def get_records(self):
+        repository = self.service.repository
+        reads = []
+        real = repository.read_all_for_inspection
+
+        def read_all(*args, **kwargs):
+            reads.append(args)
+            return real(*args, **kwargs)
+
+        before = tree(repository.root)
+        app = self.mount()
+        with patch.object(repository, "read_all_for_inspection", read_all):
+            async with ingress_client(app) as client:
+                with no_home_assistant(self):
+                    response = await client.get("/records")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(tree(repository.root), before)
+        return response.text, reads
+
+    async def test_a_stale_index_is_reported_and_never_scanned(self) -> None:
+        plan_id = await self.stale()
+        scans = self.service.repository.full_history_scan_count
+        html, reads = await self.get_records()
+        self.assertIn(f"{PLANS_HEADING}<p>{STALE_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+        self.assertNotIn("<p>None.</p><h2>Execution", html)
+        self.assertIn("<h2>Execution tasks requiring manual review</h2>", html)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.service.repository.full_history_scan_count, scans)
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_a_running_rebuild_is_reported(self) -> None:
+        plan_id = await self.stale()
+        release = asyncio.Event()
+        run = self.service._run_projection_rebuild
+
+        async def held() -> None:
+            await release.wait()
+            await run()
+
+        with patch.object(self.service, "_run_projection_rebuild", held):
+            self.service._start_projection_rebuild()
+            job = self.service.projection_rebuild_job()
+            try:
+                html, reads = await self.get_records()
+            finally:
+                release.set()
+        self.assertIn(f"{PLANS_HEADING}<p>{REBUILDING_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+        self.assertEqual(reads, [])
+        # The page neither started nor replaced the job.
+        self.assertIs(self.service.projection_rebuild_job(), job)
+
+    async def test_a_current_index_lists_the_plans(self) -> None:
+        (plan_id,) = await self.projection_failed_plans()
+        self.assertNotIn(
+            "projection_failed_plans_status", self.service.stuck_governance_records()
+        )
+        html, reads = await self.get_records()
+        self.assertIn(f"{plan_id}</a> — unacknowledged</li>", html)
+        self.assertNotIn(STALE_TEXT, html)
+        self.assertEqual(reads, [])
+
+    async def test_off_the_loop_the_stored_plans_are_read(self) -> None:
+        plan_id = await self.stale()
+        stuck = await asyncio.to_thread(self.service.stuck_governance_records)
+        self.assertNotIn("projection_failed_plans_status", stuck)
+        self.assertEqual(stuck["projection_failed_plans"]["unacknowledged_ids"], [plan_id])
+        on_loop = self.service.stuck_governance_records()
+        self.assertEqual(on_loop["projection_failed_plans_status"], "stale")
+        self.assertEqual(on_loop["projection_failed_plans"]["unacknowledged_ids"], [])
+        self.assertEqual(on_loop["projection_failed_plans"]["unacknowledged_count"], 0)
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_an_unknown_status_never_lists_plans(self) -> None:
+        plan_id = await self.stale()
+        real = self.service.stuck_governance_records
+
+        def unknown():
+            records = real()
+            records["projection_failed_plans_status"] = "synthetic-unknown"
+            records["projection_failed_plans"]["unacknowledged_ids"] = [plan_id]
+            return records
+
+        with patch.object(self.service, "stuck_governance_records", unknown):
+            html, _reads = await self.get_records()
+        self.assertIn(f"{PLANS_HEADING}<p>{STALE_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+
+    async def test_the_unavailable_page_names_health(self) -> None:
+        def broken():
+            raise RuntimeError("synthetic")
+
+        app = self.mount()
+        with patch.object(self.service, "stuck_governance_records", broken):
+            async with ingress_client(app) as client:
+                with no_home_assistant(self):
+                    response = await client.get("/records")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(
+            "<p>The stuck-record list could not be built. Health reports the "
+            "cause.</p>",
+            response.text,
+        )
+        self.assertNotIn("could not be read", response.text)
 
 
 if __name__ == "__main__":
