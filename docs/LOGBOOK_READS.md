@@ -13,7 +13,8 @@ must be at most 255 characters. Sparse 72-hour and 168-hour requests, filtered
 or unfiltered, remain supported. Invalid input makes no Home Assistant request.
 
 Each operation performs one GET, with no automatic retry, redirect, split query
-or fallback. Acquisition uses the smaller of the configured HA timeout and
+or fallback, except the windowed over-limit split that HAMCP-751 added (see
+**Over-limit windows** below). Acquisition uses the smaller of the configured HA timeout and
 30 seconds. The body is streamed with a 1 MiB cap independent of Content-Length;
 only identity content encoding is accepted for successful responses. Received
 HTTP errors retain their status without reading the error body. A client timeout or cancellation
@@ -111,10 +112,45 @@ nulls with a `reason` (`omitted_when_unavailable` or
 name mode and `continuous_entities_produce_no_rows` when a selected entity is a
 counter, image or proximity entity or a sensor with a unit or state class.
 
-The window and filter use the same single guarded `GET /api/logbook/{start}`
-route and `end_time`/`entity` parameters as before (name mode omits
-`entity`); the name lookup uses the
+The window and filter use the same guarded `GET /api/logbook/{start}`
+route and `end_time`/`entity` parameters as before (name mode and `name_only`
+omit `entity`); the name lookup uses the
 existing `GET /api/states` read. No new Core route, write or fallback exists.
+
+## Over-limit windows and `name_only` (HAMCP-751)
+
+In windowed mode, a whole-window GET that fails with
+`logbook_response_limit_exceeded` for `response_bytes`, `record_count` or
+`structure_items` is read again as sub-windows. `structure_depth` and every
+other error still refuse. The legacy hours-only list mode never splits.
+
+- Quarters while a sub-window is at least 4 x 60 seconds, then halves, and
+  never a sub-window under 60 seconds. The earliest sub-window is read first.
+- At most 8 logbook GETs per call, the first included, within the same 30
+  seconds; each GET keeps the 1 MiB, record and structure caps.
+- Core's bounds are exclusive, so a sub-window starting at a split boundary is
+  requested from one microsecond before it, and each row is kept only by the
+  sub-window that owns its own `when`. In a split, a row with no usable `when`
+  fails closed as an invalid response.
+- The reply holds the complete sub-windows read so far, `truncated: true`, a
+  `window_split` object (`logbook_gets`, `max_logbook_gets`, `covered_until`,
+  `stop_reason`) and a continuation with `reason: "window_split"` and
+  `overlap_possible: false`. Unsplit replies are unchanged.
+- A call that could read no sub-window refuses with the original bound error.
+  When the reason is a sub-window that cannot split further (under 120
+  seconds, including a whole requested window that short) still over a cap,
+  the error's `details.continuation` starts after that sub-window, with
+  `reason: "oversized_sub_window_skipped"`, `skipped_start_time` and
+  `skipped_end_time`. The rows inside it are not returned; narrow by entity to
+  read them.
+- Every sub-window's rows go through the same sanitizer and projection as a
+  single GET.
+
+`name_only=true` keeps lines with no `entity_id` string; with `name`, the
+line's own name must also contain it (case-insensitive). It never reads
+`/api/states` and never sends `entity`. It is refused with `entity_id` or
+`entity_ids`, and a non-boolean is refused, before any read. `name_only=true`
+alone selects windowed mode (`hours` back from now), the way `name` does.
 
 Sanitization occurs before retained records are returned. No log bodies or raw
 provider exceptions are added to audit. Complete API-response delivery, public

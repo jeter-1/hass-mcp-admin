@@ -203,7 +203,8 @@ class IncidentLogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_window_bound_and_argument_refusals_send_nothing(self):
         cases = [
-            {"sources": ["core"], "start": "2026-10-19T06:00:00Z", "end": "2026-10-19T12:00:00.001Z"},
+            # HAMCP-751: the maximum span is 7 days.
+            {"sources": ["core"], "start": "2026-10-12T12:00:00Z", "end": "2026-10-19T12:00:00.001Z"},
             {"sources": ["core"], "start": "2026-10-19T12:00:00Z", "end": "2026-10-19T12:00:00Z"},
             {"sources": ["core"], "start": "2026-10-19T12:00:00"},
             # HAMCP-570: microseconds are accepted; a seventh digit is not.
@@ -218,15 +219,15 @@ class IncidentLogTests(unittest.IsolatedAsyncioTestCase):
             {"sources": ["core"], "start": "2026-10-19T12:00:00Z", "text": "a\nb"},
             {"sources": ["core"], "start": "2026-10-19T12:00:00Z", "regex": ".*"},
         ]
-        self.assertEqual(c.MAX_WINDOW_SECONDS, 21600)
+        self.assertEqual(c.MAX_WINDOW_SECONDS, 7 * 24 * 3600)
         for arguments in cases:
             with self.subTest(arguments=arguments):
                 with self.assertRaises(c.IncidentLogsError) as caught:
                     await self.read(**arguments)
                 self.assertEqual(caught.exception.reason, "invalid_arguments")
         self.assertEqual(self.sim.calls, [])
-        # Exactly six hours is accepted.
-        await self.read(sources=["core"], start="2026-10-19T06:00:00Z", end="2026-10-19T12:00:00Z")
+        # Exactly 7 days is accepted.
+        await self.read(sources=["core"], start="2026-10-12T12:00:00Z", end="2026-10-19T12:00:00Z")
 
     async def test_retention_edge_and_empty_and_after_tail(self):
         fill(self.sim.journal(CORE), "2026-10-19T12:00:00.000", 5, 1000, "core")

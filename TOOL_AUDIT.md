@@ -250,8 +250,9 @@ repair or installs an update. The delegated `ha_get_overview` stays until
 (Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; B4 "bounded
 subscription in the WebSocket client, with a security section"):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
-  data provider `direct_ha_api`, policy `system_health_read_v1` (trust
-  profile `system-health-read-v1`);
+  data provider `direct_ha_api`, policy `system_health_read_v2` since
+  HAMCP-747 in 2.18 (`system_health_read_v1` in 2.14; trust profile
+  `system-health-read-v1`, unchanged);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -269,6 +270,19 @@ it can reach the Home Assistant Cloud and version servers; Engineering
 itself contacts only Core. It does not read ha-mcp's opt-in visibility
 filter (HAMCP-499); it returns no entity id, so the filter has nothing to
 hide in it. The delegated `ha_get_system_health` stays (sheet B8).
+
+HAMCP-747 (2.18) adds an opt-in `radios` section: with `include_radios=true`
+(and optionally `radio="thread"`) the tool also sends `thread/list_datasets`,
+`otbr/info` and one bounded `thread/discover_routers` window (4 s, 1.5 s
+quiet, 64 routers, always closed) under the same `core.basic_websocket_read`
+lease. All three are admin only in Core; a non-admin caller gets
+`radios_admin_required` and the rest of the reply. No dataset TLV, network
+key, OTBR URL, mDNS instance name, address or server name is returned, and
+extended addresses and border agent ids are per-response references. The
+router browse makes Core send mDNS queries on the local network (disclosed as
+`upstream_activity` `mdns_browse`). Without `include_radios` nothing radio is
+read. No write is reachable; the tool count is unchanged. See
+[`docs/HAMCP_747_RADIO_HEALTH.md`](docs/HAMCP_747_RADIO_HEALTH.md).
 
 ## Zone list and to-do list list (2.14.0 build, HAMCP-591)
 
@@ -1856,7 +1870,8 @@ YAML reader). See
 
 `get_incident_logs` reads only two fixed Supervisor routes through HAMCP-200
 typed routes: `GET /core/logs` and `GET /addons/self/logs`, with a gatewayd
-`Range: entries=...` header. The window is at most 6 hours. Per call it makes
+`Range: entries=...` header. The window is at most 7 days (6 hours before
+HAMCP-751). Per call it makes
 at most 24 requests (16 per source) and downloads at most 1 MiB.
 `supervisor`, `host` and other add-on sources need Supervisor role `manager`.
 They are reported `unavailable` with `authority_not_granted`, the pinned role

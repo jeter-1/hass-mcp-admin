@@ -662,7 +662,10 @@ async def get_scene_config(
                       providers=HELPER_DATA_PROVIDERS)
 
 
-async def get_system_health() -> str:
+async def get_system_health(
+    include_radios: Annotated[bool | None, Field(strict=True)] = None,
+    radio: Literal["thread"] | None = None,
+) -> str:
     """Read Home Assistant's system health summary. Read-only.
 
     platform has, for homeassistant, hassio (Supervisor) and cloud, the
@@ -677,9 +680,20 @@ async def get_system_health() -> str:
     out, and the result is then partial with pending values. Reading it
     makes Home Assistant check that it can reach the Home Assistant Cloud
     and version servers, as ha_get_system_health does. Changes nothing.
+
+    include_radios=true adds radios (schema radio-health-v1): Thread
+    datasets, OpenThread border router entries and the border routers seen
+    in one mDNS browse of up to 4 seconds (it ends after 1.5 quiet seconds;
+    coverage is routers_seen_in_window, so a router that did not answer in
+    the window is missing). Extended addresses and border agent ids are
+    x<k> and b<k> references for this reply only. These reads need an admin
+    token: without one, radios.outcome is radios_admin_required and the rest
+    returns. radio (thread) picks one radio and needs include_radios=true.
+    A radio that fails never fails the tool.
     """
 
-    return await _run(contracts.SYSTEM_HEALTH, "Returned system health.", _HEALTH_PARTIAL, {},
+    return await _run(contracts.SYSTEM_HEALTH, "Returned system health.", _HEALTH_PARTIAL,
+                      _present(include_radios=include_radios, radio=radio),
                       service.get_system_health)
 
 
