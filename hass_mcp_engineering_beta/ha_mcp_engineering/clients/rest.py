@@ -148,11 +148,20 @@ def _occurrences(text: str, secret: str) -> Iterator[tuple[int, int]]:
 
 
 def _exact_spans(text: str, secret: str) -> list[tuple[int, int]]:
-    """The span of every occurrence of ``secret`` as written, overlapping ones included."""
+    """The span of each occurrence of ``secret`` as written, up to the first that overlaps another.
+
+    Two occurrences of one secret that overlap are the same length, so each
+    takes only part of the other, and that pair alone withholds the text
+    (R746-02). The search stops there: a secret that repeats within itself,
+    repeated through a long reason, would otherwise give a span at nearly
+    every repetition.
+    """
     spans: list[tuple[int, int]] = []
     index = text.find(secret)
     while index >= 0:
         spans.append((index, index + len(secret)))
+        if len(spans) > 1 and index < spans[-2][1]:
+            break
         index = text.find(secret, index + 1)
     return spans
 

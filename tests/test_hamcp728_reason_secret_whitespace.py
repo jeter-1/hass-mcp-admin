@@ -475,6 +475,23 @@ class SplitOverlapTests(Leakage, unittest.TestCase):
         self.assertIn("e1kq7Rv2", base_reply(message, (SELF_OVERLAP,)))
         self.assertEqual(self.fields(message, (SELF_OVERLAP,)), [MARKER] * 3)
 
+    def test_a_secret_overlapping_itself_as_written_stops_the_span_search(self):
+        # R746 load: repeated, it overlaps itself every 8 characters, so the
+        # search would keep a span for nearly every repetition. It stops at
+        # the first overlap, which alone withholds the text.
+        message = "bad " + "e1kq7Rv2" * 400 + "e1kq7 here"
+        real, built = rest_module._exact_spans, []
+
+        def counted(text, secret):
+            spans = real(text, secret)
+            built.append(len(spans or ()))
+            return spans
+
+        with patch.object(rest_module, "_exact_spans", counted):
+            self.assertEqual(self.fields(message, (SELF_OVERLAP,)), [MARKER] * 3)
+        self.assertTrue(built)
+        self.assertLessEqual(max(built), 2)
+
     def test_a_rule_that_takes_part_of_a_wrapped_secret_withholds_the_text(self):
         # No exact occurrence touches it: a shared rule's marker takes the
         # opening portion, and the base published the rest.
