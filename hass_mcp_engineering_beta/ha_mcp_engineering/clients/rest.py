@@ -72,6 +72,14 @@ _REASON_CUT = "..."
 # secret present in the text does not survive the screen, unless the text also
 # holds it apart from the secret.
 _WRAPPED_SECRET_FLOOR = 8
+# R746 load: the whitespace-varied search for a present secret costs about the
+# reason's length times the secret's at worst (a secret repeating within itself,
+# matched with whitespace between its characters, through a long run of that
+# repetition). A collapsed reason longer than this that holds a known secret is
+# withheld whole without that search. It equals the REST body cap, so every
+# REST reason is searched; only a longer template or condition reply holding a
+# secret is withheld unsearched.
+_SECRET_SCAN_MAX_CHARS = PROVIDER_REASON_MAX_BODY_CHARS
 _SECRET_MARKER = "[REDACTED:token]"
 
 
@@ -251,7 +259,9 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     written. The collapsed text is screened first exactly as before, so every
     rule still sees its whole context. If that screen may have replaced only
     part of an occurrence of a present secret (``_screen_splits_a_secret``),
-    the whole text is withheld; otherwise each whitespace-varied occurrence of
+    the whole text is withheld; so is a text longer than
+    ``_SECRET_SCAN_MAX_CHARS`` that holds a present secret, without that
+    search (R746 load). Otherwise each whitespace-varied occurrence of
     a known secret is replaced by a marker. The cut follows and never ends
     inside a marker (HAMCP-727, R746-05). A reply that still holds a known
     secret as written (a marker's own words, such as an endpoint query key
@@ -270,7 +280,8 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
         reply = SANITIZATION_FAILURE_MARKER
     else:
         present = _present_secrets(value, known_secrets)
-        if present and _screen_splits_a_secret(text, safe, known_secrets, present):
+        if present and (len(text) > _SECRET_SCAN_MAX_CHARS
+                        or _screen_splits_a_secret(text, safe, known_secrets, present)):
             reply = _SECRET_MARKER
         else:
             reply = _reason_cut(_redact_wrapped(safe, known_secrets) if present else safe, limit)

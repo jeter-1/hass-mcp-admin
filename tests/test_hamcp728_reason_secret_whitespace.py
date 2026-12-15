@@ -8,6 +8,7 @@ could end inside a ``[REDACTED:...]`` marker. Every secret here is synthetic.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 from pathlib import Path
@@ -506,6 +507,91 @@ class SplitOverlapTests(Leakage, unittest.TestCase):
         self.assertEqual(self.fields("plain words", ("",)), ["plain words"] * 3)
 
 
+# R746 load: the scan for wrapped and overlapping occurrences runs only on a
+# collapsed reason of at most ``CAP`` characters; a longer one that holds a
+# known secret is withheld without it.
+CAP = rest_module._SECRET_SCAN_MAX_CHARS
+SCANS = ("_screen_splits_a_secret", "_redact_wrapped", "_occurrences", "_exact_spans")
+
+
+@contextlib.contextmanager
+def counted_scans():
+    """The names of the scan helpers called inside the block, one per call."""
+    calls: list[str] = []
+    with contextlib.ExitStack() as stack:
+        for name in SCANS:
+            real = getattr(rest_module, name)
+
+            def counted(*args, _real=real, _name=name, **kwargs):
+                calls.append(_name)
+                return _real(*args, **kwargs)
+
+            stack.enter_context(patch.object(rest_module, name, counted))
+        yield calls
+
+
+def sized(head: str, size: int) -> str:
+    """``head``, a space and ``x`` padding: ``size`` characters once whitespace is collapsed."""
+    text = head + " " + "x" * (size - len(" ".join(head.split())) - 1)
+    assert len(" ".join(text.split())) == size
+    return text
+
+
+class ScanCapTests(Leakage, unittest.TestCase):
+    """R746 load: above the cap the reason is withheld and never scanned; at it, scanned as before."""
+
+    def reason(self, message: str, known: tuple[str, ...] = SECRETS) -> str | None:
+        return rest_module._reason_text(message, LIMIT, known)
+
+    def test_the_cap_covers_every_rest_body_and_stays_within_the_ruled_bound(self):
+        self.assertGreaterEqual(CAP, rest_module.PROVIDER_REASON_MAX_BODY_CHARS)
+        self.assertLessEqual(CAP, 65_536)
+
+    def test_a_reason_over_the_cap_holding_a_secret_is_withheld_unscanned(self):
+        for head in (wrapped(TOKEN, "\n"), TOKEN, f"bad {wrapped(ACCESS, chr(10))}"):
+            for size in (CAP + 1, CAP + 4096):
+                with self.subTest(head=head[:12], size=size), counted_scans() as calls:
+                    self.assertEqual(self.reason(sized(head, size)), MARKER)
+                    self.assertEqual(calls, [])
+
+    def test_a_reason_at_the_cap_is_scanned_and_kept(self):
+        head = wrapped(TOKEN, "\n")
+        for size in (CAP, CAP - 1):
+            message = sized(head, size)
+            with self.subTest(size=size), counted_scans() as calls:
+                reply = self.reason(message)
+                self.assertEqual(reply, expected_cut(f"{MARKER} " + "x" * (size - len(TOKEN) - 2)))
+                self.assertIn("_screen_splits_a_secret", calls)
+                self.assertIn("_redact_wrapped", calls)
+                self.assert_no_piece(reply, TOKEN)
+
+    def test_the_cap_counts_the_collapsed_reason(self):
+        # Spread whitespace makes the raw text longer than the cap; collapsed, it is at the cap.
+        message = sized(wrapped(TOKEN, "\n"), CAP).replace(" ", " \n\t ")
+        self.assertGreater(len(message), CAP)
+        with counted_scans() as calls:
+            reply = self.reason(message)
+        self.assertNotEqual(reply, MARKER)
+        self.assertIn("_screen_splits_a_secret", calls)
+        self.assert_no_piece(reply, TOKEN)
+
+    def test_a_reason_over_the_cap_without_a_secret_is_kept(self):
+        message = sized("plain words", CAP + 4096)
+        with counted_scans() as calls:
+            self.assertEqual(self.reason(message), expected_cut(" ".join(message.split())))
+        self.assertEqual(calls, [])
+
+    def test_the_largest_rest_body_is_scanned_as_before(self):
+        head = wrapped(TOKEN, "\n")
+        message = head + " " + "x" * (rest_module.PROVIDER_REASON_MAX_BODY_CHARS - len(head) - 20)
+        body = json.dumps({"message": message})
+        self.assertLessEqual(len(body), rest_module.PROVIDER_REASON_MAX_BODY_CHARS)
+        with counted_scans() as calls:
+            reason = bounded_provider_reason(body, SECRETS)
+        self.assertEqual(reason["message"], expected_cut(f"{MARKER} " + "x" * (len(message) - len(head) - 1)))
+        self.assertIn("_screen_splits_a_secret", calls)
+
+
 class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
     """R746-01/02/03 through the registered tool: the template and the condition refusal replies."""
 
@@ -578,6 +664,22 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertIs(reply["details"]["redaction"]["applied"], True)
                         self.assertIn("token", reply["details"]["redaction"]["categories"])
 
+    async def test_a_refusal_over_the_cap_is_withheld_unscanned_on_both_paths(self):
+        # R746 load: the template frame is up to 256 KiB, the condition frame up to 4 MiB.
+        head = f"bad {wrapped(COOKIE_SECRET, chr(10))}"
+        for size, scanned in ((CAP, True), (CAP + 1, False), (262_144, False)):
+            for condition in (False, True):
+                with self.subTest(size=size, condition=condition), counted_scans() as calls:
+                    reply, text = await self.reply(sized(head, size), condition=condition)
+                    reason = reply["details"]["provider_reason"]["message"]
+                    self.assert_no_piece(text, COOKIE_SECRET)
+                    self.assertIs(reply["details"]["redaction"]["applied"], True)
+                    if scanned:
+                        self.assertEqual(reason, expected_cut(f"bad {MARKER} " + "x" * (size - 4 - len(COOKIE_SECRET) - 2)))
+                        self.assertIn("_screen_splits_a_secret", calls)
+                    else:
+                        self.assertEqual(reason, MARKER)
+                        self.assertEqual(calls, [])
 
     async def test_both_split_cases_are_withheld_in_both_serialized_replies(self):
         # R746-02: the endpoint's hostname is a known secret; the access phrase holds it.
