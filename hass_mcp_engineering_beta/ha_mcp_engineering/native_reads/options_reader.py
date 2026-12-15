@@ -7,7 +7,9 @@ in, on the add-on's existing read-only configuration mount, so that
 ``ha_search`` can match flow-helper option bodies and ``list_config_entries``
 can return an integration's options without opening an options flow; since
 HAMCP-676 (release 2.17.0) ``list_helpers`` with ``include_options`` returns a
-config-flow helper's options from the same read. It
+config-flow helper's options from the same read; since HAMCP-580 (release
+2.18.0, Josh's D54) the dependency index builds a UI template helper's
+configuration from it (``dependency.ui_template_helpers``). It
 reverses the "``.storage`` is denied" rule (RCG-020, HAMCP-162 L1) for THIS
 file and THIS purpose only: ``search.config_files._floor_denies`` and
 ``upstream_yaml_reader._L2_SEGMENTS`` are unchanged, so every other reader
