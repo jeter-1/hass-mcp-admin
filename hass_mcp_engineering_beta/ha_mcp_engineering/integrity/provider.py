@@ -13,6 +13,13 @@ from typing import Any
 from ..clients.paths import rest_path
 from ..dependency.bounded_sources import bounded_source_entries
 from ..dependency.global_sources import GlobalBoundedTerminal
+from ..dependency.index import (
+    target_dashboard_documents,
+    target_reader_ids,
+    target_reference_summary,
+    target_summary_warnings,
+    target_withheld_yaml,
+)
 from ..dependency.models import SOURCE_TYPES
 from ..dependency.script_sources import _GAPS as SCRIPT_GAPS
 from ..dependency.service import partition_findings
@@ -53,6 +60,12 @@ NO_SCRIPT_DIAGNOSTIC_WARNING = (
 # HAMCP-579: the sources whose service-name calls are extracted, and the
 # bounds on the Core service list read to check them.
 SERVICE_CHECK_SOURCE_TYPES = ("automation", "script", "template")
+# HAMCP-580 R1-01: template service coverage is checked only when every template
+# entity's script fields were walked; each of these gaps names one that was not.
+TEMPLATE_UNWALKED_GAPS = (
+    "service_reference_template_platform_unknown",
+    "service_reference_template_blueprint_not_walked",
+)
 MAX_SERVICE_LIST_DOMAINS = 2_000
 MAX_SERVICE_NAMES = 10_000
 MISSING_SERVICE_TYPE = "missing_service_reference"
@@ -427,6 +440,10 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             )
         )
 
+        note = _target_reference_note(snapshot, requested, visible_globals)
+        if note is not None:
+            coverage.append(note)
+
         # HAMCP-226: name each requested-scope source that hit a bound.
         bounded = bounded_source_entries(
             (
@@ -597,13 +614,15 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     reference.source_type,
                     admitted,
                 )
-        limited = bool((stored.gaps if stored is not None else {}).get("service_reference_limit_exceeded"))
+        stored_gaps = stored.gaps if stored is not None else {}
+        limited = bool(stored_gaps.get("service_reference_limit_exceeded"))
+        unwalked = {"template": any(stored_gaps.get(code) for code in TEMPLATE_UNWALKED_GAPS)}
         check = {
             "service_list": list_status,
             "sources": {
                 item: {
                     "coverage": (
-                        ("bounded" if limited else "checked")
+                        ("bounded" if limited or unwalked.get(item) else "checked")
                         if documents.get(item, 0) > 0
                         else "no_documents_examined"
                     ),
@@ -909,6 +928,45 @@ def _diagnostic_identity(index) -> str:
     return _fold_identity(
         global_sources.visible() if global_sources is not None else None,
         scripts.visible() if scripts is not None else None,
+    )
+
+
+TARGET_REFERENCE_NOTE = "target_references"
+
+
+def _target_reference_note(snapshot, requested, visible_globals) -> IntegritySourceCoverage | None:
+    """HAMCP-619 (E4b C): a coverage note on the device, area, floor and label targets.
+
+    Integrity raises no finding for a target: the note carries the counts,
+    the reasons the read is partial and the unknown ids, for the service calls
+    in the requested scope.  It is not required for assessment and is kept out
+    of the evidence fingerprint.  No note when no such call is in scope.
+    """
+
+    references = getattr(snapshot, "target_references", None)
+    if references is None:
+        return None
+    # The current script reader's targets are read; a withdrawn reader's are not.
+    reader = target_reader_ids(snapshot)
+    summary = target_reference_summary(
+        references, requested,
+        withheld=target_withheld_yaml(visible_globals),
+        reader=reader,
+        reader_scripts=0 if reader is not None else references.documents.get("script_reader", 0),
+        dashboard_documents=target_dashboard_documents(visible_globals),
+    )
+    if not summary["steps"]:
+        return None
+    return IntegritySourceCoverage(
+        TARGET_REFERENCE_NOTE,
+        "dependency_index",
+        TARGET_REFERENCE_NOTE,
+        "partial" if summary["reasons"] else "complete",
+        requested=True,
+        required_for_assessment=False,
+        items_examined=summary["steps"],
+        failed_items=summary["dynamic_steps"],
+        warnings=target_summary_warnings(summary),
     )
 
 

@@ -30,7 +30,7 @@ import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from ..clients.paths import rest_path
 from ..clients.rest import ExpectedHttpStatus
@@ -943,6 +943,173 @@ def project_zwave_node_status(raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(value), partial)
 
 
+# HAMCP-747: a radio read's Core code (``clients/websocket.py``
+# ``RADIO_ERROR_CODES``) as a closed reason. ``unknown_command`` means the
+# integration is not loaded, so its commands are not registered.
+_RADIO_CODES = MappingProxyType({
+    "unknown_command": "integration_not_loaded",
+    "not_loaded": "integration_not_loaded",
+    "otbr_info_failed": "provider_failure",
+})
+# ``thread/list_datasets``: at most this many datasets are read; more withholds
+# the body (``radio_health`` returns at most ``MAX_DATASETS``).
+THREAD_MAX_DATASETS = 256
+# ``otbr/info``: one entry per OpenThread border router config entry.
+OTBR_MAX_ENTRIES = 16
+# Core 2026.12.2 ``otbr/websocket_api.py`` ``websocket_info``: each entry's
+# keys. ``active_dataset_tlvs`` holds the network key and ``url`` the router's
+# address; neither is ever copied.
+_OTBR_KEYS = frozenset({"active_dataset_tlvs", "border_agent_id", "channel", "extended_address",
+                        "extended_pan_id", "url"})
+_OTBR_KEPT = ("border_agent_id", "channel", "extended_address", "extended_pan_id")
+# Core 2026.12.2 ``thread/discovery.py`` ``ThreadRouterDiscoveryData``. The
+# service instance name, its addresses and its host name are never copied.
+_ROUTER_KEYS = frozenset({"instance_name", "addresses", "border_agent_id", "brand", "extended_address",
+                          "extended_pan_id", "model_name", "network_name", "server", "thread_version",
+                          "unconfigured", "vendor_name"})
+_ROUTER_KEPT = ("border_agent_id", "brand", "extended_address", "extended_pan_id", "model_name",
+                "network_name", "thread_version", "unconfigured", "vendor_name")
+
+
+def project_thread_datasets(raw: Any) -> ReadResult:
+    """HAMCP-747: the ``thread/list_datasets`` reply, ``{"datasets": [...]}``.
+
+    Only the shape and the bound are checked here; ``native_reads/radio_health``
+    projects each dataset with the HAMCP-231 dataset projection, which refuses
+    any credential-shaped key.
+    """
+
+    name = "thread_datasets"
+    if type(raw) is not dict or type(raw.get("datasets")) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw["datasets"]) > THREAD_MAX_DATASETS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw["datasets"]))
+    return _finished(name, raw, set())
+
+
+def project_otbr_info(raw: Any) -> ReadResult:
+    """HAMCP-747: the ``otbr/info`` reply, one row per entry with the four
+    kept keys, in Core's order.
+
+    ``active_dataset_tlvs`` and ``url`` are dropped here, before anything else
+    reads the reply. A key Core does not define is drift and is never kept.
+    Values are typed by ``native_reads/radio_health``.
+    """
+
+    name = "otbr_info"
+    if type(raw) is not dict:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > OTBR_MAX_ENTRIES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    rows = []
+    for entry in raw.values():
+        if type(entry) is not dict:
+            return _unavailable(name, "invalid_response")
+        if not set(entry) <= _OTBR_KEYS:
+            partial.add("field_drift")
+        rows.append({key: entry.get(key) for key in _OTBR_KEPT})
+    return _finished(name, tuple(rows), partial)
+
+
+# HAMCP-747 (A2): ``matter/network_topology``'s kept Core codes.
+_MATTER_TOPOLOGY_CODES = {"unknown_command": "integration_not_loaded", "not_supported": "schema_below_13"}
+# The graph bound before projection (``thread_matter_topology.py``
+# MAX_UPSTREAM_NODES and MAX_UPSTREAM_CONNECTIONS, restated; a test pins them).
+MATTER_MAX_NODES = 4096
+MATTER_MAX_CONNECTIONS = 16384
+
+
+def project_matter_topology(raw: Any) -> ReadResult:
+    """HAMCP-747 (A2): the graph's bound only; ``value`` is Core's ``result``
+    as read, projected by ``native_reads/radio_health`` with the HAMCP-231
+    allowlist. Longer lists than the bound are ``inventory_bound_exceeded``
+    with ``observed``, the longer length."""
+
+    name = "matter_topology"
+    if type(raw) is not dict or type(raw.get("nodes")) is not list or type(raw.get("connections")) is not list:
+        return _unavailable(name, "invalid_response")
+    for key, bound in (("nodes", MATTER_MAX_NODES), ("connections", MATTER_MAX_CONNECTIONS)):
+        if len(raw[key]) > bound:
+            return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw[key]))
+    return _finished(name, raw, set())
+
+
+# HAMCP-675 (A3): ``zwave_js/network_status``'s and ``zha/devices``' kept Core
+# codes (``clients/websocket.py`` ``ZWAVE_NETWORK_ERROR_CODES`` and
+# ``ZHA_DEVICES_ERROR_CODES``). ``not_found``: the entry was removed after
+# ``config_entries/get`` listed it (J-A4, D66b).
+_ZWAVE_NETWORK_CODES = {"unknown_command": "command_unavailable", "not_found": "entry_not_found",
+                        "not_loaded": "integration_not_loaded", "unknown_error": "provider_failure"}
+_ZHA_DEVICES_CODES = {"unknown_command": "command_unavailable", "unknown_error": "provider_failure"}
+# The node and device bounds before projection.
+ZWAVE_MAX_NODES = 4096
+ZHA_MAX_DEVICES = 4096
+
+
+def project_zwave_network_status(raw: Any) -> ReadResult:
+    """HAMCP-675 (A3): the shape and the node bound only; ``value`` is Core's
+    ``result`` as read, projected by ``native_reads/radio_health``
+    ``prepare_zwave`` with its allowlist."""
+
+    name = "zwave_network_status"
+    controller = raw.get("controller") if type(raw) is dict else None
+    if (type(raw) is not dict or type(raw.get("client")) is not dict or type(controller) is not dict
+            or type(controller.get("nodes")) is not list):
+        return _unavailable(name, "invalid_response")
+    if len(controller["nodes"]) > ZWAVE_MAX_NODES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(controller["nodes"]))
+    return _finished(name, raw, set())
+
+
+def project_zha_network(raw: Any) -> ReadResult:
+    """HAMCP-675 (A3): the shape and the device bound only; ``value`` is
+    Core's ``result`` as read, projected by ``native_reads/radio_health``
+    ``prepare_zigbee`` with its allowlist."""
+
+    name = "zha_devices"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > ZHA_MAX_DEVICES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    return _finished(name, raw, set())
+
+
+def project_thread_routers(raw: Any) -> ReadResult:
+    """HAMCP-747: the routers left after folding one discovery window's events
+    in order (``router_discovered`` sets a router, ``router_removed`` drops
+    it), each with the kept keys only.
+
+    ``value`` is ``{"routers", "end", "truncated", "removed"}``. A key Core
+    does not define is drift and is never kept; values are typed by
+    ``native_reads/radio_health``.
+    """
+
+    name = "thread_routers"
+    if (type(raw) is not dict or type(raw.get("events")) is not list or raw.get("end") not in ("quiet", "window", "cap")
+            or type(raw.get("truncated")) is not bool):
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    routers: dict[str, dict] = {}
+    removed = 0
+    for event in raw["events"]:
+        key = event.get("key") if type(event) is dict else None
+        if type(key) is not str:
+            return _unavailable(name, "invalid_response")
+        if event.get("type") == "router_removed":
+            removed += int(routers.pop(key, None) is not None)
+            continue
+        data = event.get("data")
+        if event.get("type") != "router_discovered" or type(data) is not dict:
+            return _unavailable(name, "invalid_response")
+        if not set(data) <= _ROUTER_KEYS:
+            partial.add("field_drift")
+        routers[key] = {field_name: data.get(field_name) for field_name in _ROUTER_KEPT}
+    value = {"routers": tuple(routers.values()), "end": raw["end"], "truncated": raw["truncated"],
+             "removed": removed}
+    return _finished(name, MappingProxyType(value), partial)
+
+
 def _matter_text(value: Any):
     if value is None:
         return None
@@ -1041,6 +1208,32 @@ def project_matter_node_diagnostics(raw: Any) -> ReadResult:
             value[key] = None
     value["dropped_fields"] = unknown
     return _finished(name, MappingProxyType(value), partial, dropped)
+
+
+def matter_diagnostics_identifiers(raw: Any) -> tuple[str, ...]:
+    """HAMCP-747 (A2, #750/HAMCP750-R1-01): the raw ``matter/node_diagnostics``
+    values a caller observes so that kept text carrying one is withheld: the
+    MAC, every address (a Thread node's too, which the projection clears),
+    the network name and each fabric's decimal ``fabric_id``. Only strings
+    and plain ints are taken; nothing here is returned."""
+
+    if type(raw) is not dict:
+        return ()
+    found: list[str] = []
+    for key in ("mac_address", "network_name"):
+        if type(raw.get(key)) is str:
+            found.append(raw[key])
+    for key in ("ip_adresses", "ip_addresses"):
+        if type(raw.get(key)) is list:
+            found.extend(address for address in raw[key] if type(address) is str)
+    if type(raw.get("active_fabrics")) is list:
+        for item in raw["active_fabrics"]:
+            number = item.get("fabric_id") if type(item) is dict else None
+            if _plain_int(number):
+                found.append(str(number))
+            elif type(number) is str:
+                found.append(number)
+    return tuple(found)
 
 
 def project_service_translations(raw: Any) -> ReadResult:
@@ -1234,7 +1427,8 @@ class CoreReadSession:
             raise c.CoreReadError("invalid_arguments")
         return read
 
-    async def _dispatch(self, call: Callable[[], Awaitable[Any]]) -> tuple[Any, str | None]:
+    async def _dispatch(self, call: Callable[[], Awaitable[Any]],
+                        codes: Mapping[str, str] | None = None) -> tuple[Any, str | None]:
         if self.authority() != self._authority:
             raise c.CoreReadError("authority_unavailable")
         telemetry = current_telemetry()
@@ -1258,6 +1452,9 @@ class CoreReadSession:
                 if isinstance(details, dict) and details.get("reason") == "response_too_large"
                 else "command_failed"
             )
+            if codes and isinstance(details, dict) and details.get("provider_error_code") in codes:
+                # HAMCP-747: a radio read's bounded Core code, by the caller's map.
+                reason = codes[details["provider_error_code"]]
         except Exception:
             # Exception text and provider values never enter a result.
             reason = "source_unavailable"
@@ -1529,17 +1726,25 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_zwave_node_status(raw))
 
-    async def matter_node_diagnostics(self, device_id) -> ReadResult:
+    async def matter_node_diagnostics(self, device_id, observe: Callable[[str], None] | None = None) -> ReadResult:
         """HAMCP-601 (D32): one Matter node's diagnostics, one
         ``matter/node_diagnostics`` read for one device registry id. The one
-        production caller is ``list_devices`` with ``include_matter_diagnostics=true``
-        on an exact device lookup (HAMCP-673); it calls this once per device,
-        never in a loop and never by default."""
+        production callers: ``list_devices`` with ``include_matter_diagnostics=true``
+        on an exact device lookup (HAMCP-673), once per device, never in a
+        loop; and HAMCP-747's ``get_system_health`` with ``radio="matter"`` and
+        ``detail="nodes"``, one device at a time for the nodes of one page (at
+        most ``radio_health.MATTER_PAGE_NODES``, under a deadline). Never by
+        default. ``observe`` (that caller only) is given
+        ``matter_diagnostics_identifiers`` of the raw reply before projection;
+        the result is the same with or without it."""
 
         name = "matter_node_diagnostics"
         self._declared(name, "matter_node_diagnostics")
         payload = c.matter_node_diagnostics_payload(device_id)
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        if observe is not None and not reason:
+            for value in matter_diagnostics_identifiers(raw):
+                observe(value)
         return self._record(_unavailable(name, reason) if reason
                             else project_matter_node_diagnostics(raw))
 
@@ -1584,6 +1789,67 @@ class CoreReadSession:
         self._declared(name, "subscription")
         raw, reason = await self._dispatch(self.client.read_system_health)
         return self._record(_unavailable(name, reason) if reason else project_system_health(raw))
+
+    async def thread_datasets(self) -> ReadResult:
+        """HAMCP-747: Core's Thread dataset list, one ``thread/list_datasets``
+        read (admin only in Core)."""
+
+        read = self._declared("thread_datasets", "thread_datasets")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}), _RADIO_CODES)
+        return self._record(_unavailable(read.name, reason) if reason else project_thread_datasets(raw))
+
+    async def otbr_info(self) -> ReadResult:
+        """HAMCP-747: each OpenThread border router entry, one ``otbr/info``
+        read (admin only in Core)."""
+
+        read = self._declared("otbr_info", "otbr_info")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}), _RADIO_CODES)
+        return self._record(_unavailable(read.name, reason) if reason else project_otbr_info(raw))
+
+    async def thread_routers(self) -> ReadResult:
+        """HAMCP-747 (ruling E2): the border routers seen in one bounded
+        ``thread/discover_routers`` window (``clients/websocket.py``
+        ``read_thread_routers``; admin only in Core)."""
+
+        name = "thread_routers"
+        self._declared(name, "thread_routers")
+        raw, reason = await self._dispatch(self.client.read_thread_routers, _RADIO_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_thread_routers(raw))
+
+    async def matter_topology(self) -> ReadResult:
+        """HAMCP-747 (2.18 A2): Matter Server's cached graph, one
+        ``matter/network_topology`` read with ``refresh`` false
+        (``clients/websocket.py`` ``read_matter_topology``; admin only in
+        Core)."""
+
+        name = "matter_topology"
+        self._declared(name, "matter_topology")
+        raw, reason = await self._dispatch(self.client.read_matter_topology, _MATTER_TOPOLOGY_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_matter_topology(raw))
+
+    async def zwave_network_status(self, entry_id) -> ReadResult:
+        """HAMCP-675 (2.18 A3): one Z-Wave JS network's client and controller
+        state, one ``zwave_js/network_status`` read for one config entry
+        (``clients/websocket.py`` ``read_zwave_network_status``; admin only in
+        Core)."""
+
+        name = "zwave_network_status"
+        self._declared(name, "zwave_network_status")
+        payload = c.zwave_network_status_payload(entry_id)
+        raw, reason = await self._dispatch(lambda: self.client.read_zwave_network_status(payload["entry_id"]),
+                                           _ZWAVE_NETWORK_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_zwave_network_status(raw))
+
+    async def zha_network_devices(self) -> ReadResult:
+        """HAMCP-675 (2.18 A3): every ZHA device for the radio health, one
+        ``zha/devices`` read on its own bounded connection
+        (``clients/websocket.py`` ``read_zha_devices``; admin only in Core).
+        ``zha_device_rows`` keeps ``get_device``'s read."""
+
+        name = "zha_devices"
+        self._declared(name, "zha_devices")
+        raw, reason = await self._dispatch(self.client.read_zha_devices, _ZHA_DEVICES_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_zha_network(raw))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

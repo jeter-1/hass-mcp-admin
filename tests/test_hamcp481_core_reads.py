@@ -128,6 +128,18 @@ EXPECTED_TABLE = {
     # HAMCP-601 (D32): opt-in only; HAMCP-231's never-sent list is unchanged.
     "matter_node_diagnostics": ("websocket", "matter/node_diagnostics", "core.basic_websocket_read",
                                 False, "matter_node_diagnostics"),
+    # HAMCP-747 (2.18 A1, ruling E0): get_system_health's include_radios Thread reads.
+    "thread_datasets": ("websocket", "thread/list_datasets", "core.basic_websocket_read", False,
+                        "thread_datasets"),
+    "otbr_info": ("websocket", "otbr/info", "core.basic_websocket_read", False, "otbr_info"),
+    "thread_routers": ("websocket", "thread/discover_routers", "core.basic_websocket_read", False,
+                       "thread_routers"),
+    # HAMCP-747 (2.18 A2, ruling E0/E3): the Matter graph, refresh false.
+    "matter_topology": ("websocket", "matter/network_topology", "core.basic_websocket_read", False,
+                        "matter_topology"),
+    # HAMCP-675 (2.18 A3): one Z-Wave JS network's status, for one config entry.
+    "zwave_network_status": ("websocket", "zwave_js/network_status", "core.basic_websocket_read", False,
+                             "zwave_network_status"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -355,10 +367,19 @@ class ContractTableTests(unittest.TestCase):
             # the two REST commands are GET routes with a placeholder tail.
             # HAMCP-601 (D30): ``zha/devices``, ``zwave_js/node_status`` and
             # ``frontend/get_translations`` only read (Core 2026.12.0).
+            # HAMCP-747: ``thread/list_datasets``, ``otbr/info`` and
+            # ``thread/discover_routers`` only read (Core 2026.12.2); the last
+            # starts an mDNS browse that ends when the connection closes.
+            # HAMCP-747 A2: ``matter/network_topology`` with ``refresh``
+            # false returns Matter Server's cached graph (Core 2026.12.2).
+            # HAMCP-675 A3: ``zwave_js/network_status`` only reads the client
+            # and controller state (Core 2026.12.2).
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
                                  "{entity_id}?start&end", "{id}", "devices", "node_status",
-                                 "get_translations", "node_diagnostics", "get_themes"},  # HAMCP-621: get_themes
+                                 "get_translations", "node_diagnostics", "get_themes",  # HAMCP-621: get_themes
+                                 "list_datasets", "discover_routers", "network_topology",
+                                 "network_status"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -424,7 +445,9 @@ class ContractTableTests(unittest.TestCase):
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
                           "themes", "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
                           "zha_devices", "zwave_node_status", "service_translations",
-                          "matter_node_diagnostics", "exposed_entities"})
+                          "matter_node_diagnostics", "exposed_entities",
+                          "thread_datasets", "otbr_info", "thread_routers", "matter_topology",
+                          "zwave_network_status"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 
@@ -1019,6 +1042,10 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/projections.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-747: the radios section reads each result's status
+            # vocabulary (constants only, no I/O).
+            ("ha_mcp_engineering/native_reads/radio_health.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             # HAMCP-676: list_helpers stamps its configuration_files source

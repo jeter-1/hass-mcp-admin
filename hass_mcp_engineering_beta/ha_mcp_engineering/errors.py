@@ -189,7 +189,8 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
     ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED: ErrorDefinition(
         "The logbook response exceeds a processing limit. Reduce hours or select one entity.",
         False, 413, "invalid_request",
-        safe_detail_fields=("reason", "limit", "endpoint_category"),
+        # HAMCP-751: a skipped oversized sub-window's continuation (G4).
+        safe_detail_fields=("reason", "limit", "endpoint_category", "continuation"),
     ),
     ErrorCode.LOGBOOK_BUSY: ErrorDefinition(
         "A logbook read is still running. Wait for it to finish before another request.",

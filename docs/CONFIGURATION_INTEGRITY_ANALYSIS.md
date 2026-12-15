@@ -55,9 +55,11 @@ follow `next_cursor` until it is `null`. Narrow the walk with `severities`,
   `source_id`, `source_entity_id`, `configuration_paths` (at most three),
   `disabled_classification`, `manual_review_required`, and
   `remediation_required`, plus `configuration_path_count`, the number of paths
-  a `standard` read of the same finding returns (at most 20). When the count
-  is above three, the compact list is short; read the finding with `standard`
-  for the rest. It carries no explanation, remediation text, evidence
+  a `standard` read of the same finding returns (at most 20). Since HAMCP-748
+  the count appears only when it is above three, that is when the compact list
+  is short; read the finding with `standard` for the rest. Since HAMCP-748 a
+  compact row also omits the four keys whose value equals the page's
+  `compact_row_defaults` (see below). It carries no explanation, remediation text, evidence
   records, or excerpts. `evidence_references` is empty. The dynamic reference
   summary keeps its counts and reports `review_items_omitted: true` in place of
   `review_items`. Use `standard` or `evidence` with a narrowed query to read the
@@ -125,7 +127,7 @@ Josh authorized this additive schema change (2.9.1 C/E build block,
   `severity_filter` and `counter_semantics.findings_by_severity`, and the
   filtered `counter_semantics.finding_count` value, appear only when the new
   input narrows the query. `configuration_path_count` appears only on
-  `compact` findings.
+  `compact` findings (since HAMCP-748, only when the list was cut).
 - **Existing clients.** A call that omits both returns the same findings,
   evidence, totals and summaries as before
   (`test_standard_detail_is_unchanged_by_the_new_inputs`). The default
@@ -141,6 +143,102 @@ Josh authorized this additive schema change (2.9.1 C/E build block,
 - **Rollback.** Rolling back removes the inputs from the descriptor. How an
   older build treats a client that still sends them was not tested here; a
   client should re-read `tools/list` after a rollback.
+
+
+### Counts, per-type paging and slimmer pages (HAMCP-748)
+
+Release 2.18.0 adds two optional inputs and makes compact walks shorter
+(architect ruling for the 2.18.0 build, E1a-E1d).
+
+- **`counts_only`.** `counts_only=true` returns the first page's whole-analysis
+  totals and coverage (`finding_count`, `findings_by_type`,
+  `findings_by_severity`, `findings_by_source_type`, the unique counts, the
+  coverage matrix and limitations) with `findings: []`. It makes one provider
+  read, keeps no pagination snapshot and issues no cursor.
+  `pagination.mode` is `counts_only`; `pagination.how_to_walk` names the
+  compact walk that reads the rows (`null` when there are no findings). It is
+  valid only on a first page: with a `cursor` it is refused
+  (`invalid_request`, `first_page_only_when_cursor_absent`).
+- **`group_by`.** With `counts_only`, `group_by=target_entity` or
+  `group_by=source_object` adds `groups`: the largest groups first (ties by
+  id), at most 100. A target group is `target_entity_id`, `finding_count` and
+  `source_object_count`; a source group is `source_type`, `source_id`,
+  `finding_count` and `target_entity_count`. `total_groups`,
+  `returned_groups`, `omitted_groups`, `clamped` and `clamp_reason`
+  (`maximum_group_limit`, or the page bound when long ids make 100 groups too
+  large) say what was cut. `ungrouped_finding_count` counts findings without
+  that key (for example dynamic references have no target). Without
+  `counts_only` it is refused (`counts_only_required`); an unknown value is
+  `unsupported_value`.
+- **Per-type paging.** There is no separate per-type mode: `finding_types`
+  and `severities` narrow the walk to one type or severity, and its
+  `finding_count` and cursor cover only that selection.
+- **Slimmer compact rows.** A compact page carries `compact_row_defaults`
+  (`confidence: exact`, `disabled_classification: not_disabled`,
+  `manual_review_required: true`, `remediation_required: true`). A compact
+  row omits each of those keys when its value equals the default; fill them
+  in from `compact_row_defaults`. A row whose value differs keeps the key.
+  `configuration_path_count` now appears only when the compact list cut
+  paths (more than three). `standard` and `evidence` rows are unchanged.
+- **Continuation pages.** A page read with `next_cursor` carries
+  `envelope: continuation`, its findings and their evidence, the cursor,
+  `final_assessment`, `result_status`, the scalar totals
+  (`finding_count`, `findings_by_severity`, `findings_by_source_type`, the
+  unique counts, `unresolved_dynamic_reference_count`,
+  `manual_review_required`), any `severity_filter`, and
+  `compact_row_defaults` on compact pages. It no longer repeats
+  `service_name_check` or the `bounded_sources` fields (it already omitted the
+  coverage matrix, limitations, counter semantics, index provenance,
+  dynamic-reference summary, `findings_by_type` and timing details); they are
+  on the first page. Its metadata keeps only `routing`.
+- **Fewer renders.** The wrapper tells the service its page budget, and the
+  service sizes the page from the exact compact size of each row. A page is
+  usually rendered twice (before: eight or nine times). The page returned is
+  still the largest the final screen accepts.
+- **Full-walk measurement.** Synthetic house, 1,394 findings with long ids,
+  in process with a fake provider (no Home Assistant, no network, no MCP
+  transport), on scriptbox, with the same script before (at `d5fe4b3b`) and
+  after. The 1,394 times are the median of three runs; the other rows are one
+  run each. Byte totals vary by a few bytes between runs (generated ids):
+
+  | Walk | Calls | Bytes returned | Time in process | Renders per page |
+  | --- | --- | --- | --- | --- |
+  | 1,394 findings, before | 34 | 791,632 | 5.5 s | 8-9 |
+  | 1,394 findings, after | 24 | 568,433 | 1.1 s | 2 |
+  | 2,000 findings (the bound), before | 48 | 1,137,289 | 7.9 s | 8-9 |
+  | 2,000 findings (the bound), after | 35 | 816,477 | 1.6 s | 2 |
+  | `counts_only` (1,394) | 1 | 13,160 | 0.10 s | 1 |
+  | `counts_only` + `group_by=target_entity` | 1 | 21,591 | 0.06 s | 2 |
+
+  The first page holds about 37 rows, a continuation page 55-64. A real walk
+  adds one provider read (first page only) and the transport time of each
+  call; neither was measured here. Shorter ids give more rows per page.
+
+### Migration review (HAMCP-748 public input schema)
+
+- **Change.** Two optional inputs, `counts_only` (boolean, default `false`)
+  and `group_by` (`""`, `target_entity` or `source_object`, default `""`).
+  No input is removed, renamed, retyped or made required. A call that omits
+  both returns the same findings and totals as before.
+- **Output changes for existing calls.** Compact rows omit their default
+  values and drop `configuration_path_count` when nothing was cut; compact
+  pages add `compact_row_defaults`; continuation pages drop
+  `service_name_check` and the `bounded_sources` fields and add the warning
+  naming them. A client that reads a compact row's `confidence`,
+  `disabled_classification`, `manual_review_required` or
+  `remediation_required` must fall back to `compact_row_defaults`.
+- **Cursors.** Cursors are in memory and do not survive the upgrade.
+  `counts_only` issues none.
+- **Audit.** The tool's audit arguments do not record `counts_only` or
+  `group_by` (nor `severities`, as before). The allowlist lives in
+  `ha_mcp_engineering/routing.py`, outside this item's file scope; this is a
+  follow-up.
+- **Catalog and descriptors.** Tool count, category, risk, route, provider
+  and policy are unchanged. The descriptor gains the two inputs and four
+  description lines; the historical descriptor pins remove exactly those
+  through `tests/hamcp748_descriptor_changes.py` and must otherwise match.
+- **Rollback.** Rolling back removes the inputs from the descriptor and
+  restores the longer pages; a client should re-read `tools/list`.
 
 The capability catalog declares category `analysis`, lifecycle
 `beta_native`, risk `read`, route `engineering_native`, provider
@@ -535,6 +633,20 @@ not reported. Every reply says so in one `explicit_limitations` sentence: "Only
 entity references are checked: service names and device IDs are not." A clean
 reply is therefore not proof that those references are valid. A service check and a
 device check (HAMCP-619) are tracked work, not part of this reply.
+
+### Device, area, floor and label targets (HAMCP-619)
+
+When a requested source has a service call with a `device_id`, `area_id`,
+`floor_id` or `label_id` target, the reply carries a `target_references`
+coverage note. It is not required for assessment, raises no finding and is kept
+out of the evidence fingerprint. It counts the calls, names the reasons the
+read is partial (the same reasons as the `target_kinds` row of
+`change_impact_analysis`, including dashboards requested on a home with saved
+dashboards, HAMCP-771) and lists unknown target ids. No note appears when no
+such call is in scope. The calls in the scripts the script reader analysed are
+counted while that reader is current; a YAML script it also analysed is counted
+once. While the reader's authority is withdrawn its calls are not counted and
+the note is partial with the reader-script reason.
 
 ## Read-only guarantees
 

@@ -446,6 +446,10 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/projections.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-747: the Thread radio projection checks reads against
+            # the same fixed Core read contracts (no I/O).
+            ("ha_mcp_engineering/native_reads/radio_health.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             # HAMCP-676: list_helpers stamps observed_at with the

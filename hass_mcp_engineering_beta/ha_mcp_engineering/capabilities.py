@@ -341,7 +341,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
         "provider": "engineering", "data_providers": ["direct_ha_api"],
-        "fallback": "none", "policy": "system_health_read_v1", "direct_write_allowed": False,
+        "fallback": "none", "policy": "system_health_read_v2", "direct_write_allowed": False,
     },
     {
         "tool": "get_overview", "category": "evidence",
@@ -1475,11 +1475,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_system_health", "capability": "configuration_definitions",
-        "required_semantics": "The homeassistant, hassio and cloud system health values ha_get_system_health returns, typed values reduced to pending, failed or ok, with each domain's status and the other domains' names; pending values resolved by update events within a bounded read; partial when the stream is unfinished, a value is pending, a domain failed or a field drifts.",
+        "required_semantics": "ha_get_system_health's homeassistant, hassio and cloud values, typed values reduced to pending, failed or ok, each domain's status and other domains' names; pending values resolved in a bounded read; partial when the stream is unfinished, a value pending, a domain failed or a field drifts. include_radios adds Thread, Matter, Z-Wave, ZHA health.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
-        "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
+        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. It starts cloud and version reachability checks (open world, disclosed). Radios: bounded closed reads; Thread/Matter device ids per-reply refs; Z-Wave home/node ids, Zigbee IEEEs, PAN ids kept; pages <=16 Matter, <=128 others; kept text repeats no id; no TLVs, URLs, IPs, other MACs.",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {
@@ -1648,20 +1648,6 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": _platform_read_profile("apps"),
         "core_applicability": "basic_websocket_profile_command_and_supervisor_unattested",
-    },
-    {
-        "tool": "ha_get_integration",
-        "capability": "config_entry_status",
-        "required_semantics": "Config-entry list with Engineering-side domain, query, state and entry_id filtering over a 200-entry upstream window.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_platform_reads",
-        "completeness": "projected_allowlist_partial_disclosed",
-        "fallback_policy": "none",
-        "security_justification": "Engineering forces list mode with include_options=false and exact_match=true; domain, entry_id and detail mode are never sent, so no options flow starts. E-mail-like title text is masked; host names may remain.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": _platform_read_profile("integrations"),
-        "core_applicability": "basic_websocket_and_rest_profiles_commands_unattested",
     },
     {
         "tool": "ha_config_get_yaml",

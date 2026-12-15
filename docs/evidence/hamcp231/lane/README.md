@@ -154,6 +154,38 @@ Checks through route admission:
 - no never-sent command (including `thread/add_dataset_tlv`) is sent by
   Engineering, and `fallback_count` is 0.
 
+HAMCP-747 (ruling E0 (i)) adds one step after these checks. On the same seeded
+store, the lane runs the registered `get_system_health` tool with
+`include_radios=true` and `radio="thread"` under its own
+`core.basic_websocket_read` lease. It
+requires exactly the four declared reads (`system_health/info`,
+`thread/list_datasets`, `otbr/info`, `thread/discover_routers`), in order and
+inside the lease; `otbr/info` refused as `integration_not_loaded`; a router
+window that ends as `window`, `quiet` or `cap`; no canary in the reply; and the
+store unchanged afterwards. The receipt records the result under
+`radio_health`. `docs/HAMCP_747_RADIO_HEALTH.md` describes the step. The
+committed receipts in this directory predate it and carry no `radio_health`
+key. They are not re-run for HAMCP-747.
+
+HAMCP-747 A2 (R2) adds the Matter step to the A2 lane: `get_system_health`
+with `include_radios=true` and `radio="matter"`, once on the healthy stub,
+once in `topology_error` and once with the schema-12 fault. The A2 receipt's
+`radio_health` key records them. The A2 stub record counts two more
+`get_network_topology` commands after the mark (the schema-12 read is never
+forwarded).
+
+HAMCP-675 A3 (architect ruling on Raise 1, option (a)) adds one step after the
+Thread step, on the same runtime: `get_system_health` with
+`include_radios=true` and `radio="zwave"`, then with `radio="zigbee"`, each
+under its own `core.basic_websocket_read` lease. The lane's Core has no
+`zwave_js` or `zha` config entry, so each radio must be `no_integration` with
+its network `not_read`, and the only commands sent must be
+`system_health/info` and `config_entries/get`. The radios outcome stays `ok`
+and the store is unchanged afterwards. The receipt records both under
+`entry_radio_health`. `zwave_js/network_status` and `zha/devices` are not
+exercised on the lane, so E0 (i) is not met for those two commands; HAMCP-778
+(2.19) adds Z-Wave JS and ZHA stubs.
+
 The lane is local-only. It refuses unless the checkout is clean and committed,
 the run directory is new and under `.artifacts/`, and the container names and
 port are free. Failure is WITHHELD. Cleanup must read back absence.

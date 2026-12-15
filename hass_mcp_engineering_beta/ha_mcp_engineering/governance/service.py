@@ -1094,20 +1094,61 @@ class AutomationGateway:
         return await self.client.request("POST", rest_path("/config/core/check_config"))
 
 
+def _on_running_loop() -> bool:
+    """True when called on a thread whose event loop is running."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 async def _yield_to_due_work() -> None:
     """HAMCP-738 D1a: end one cooperative slice.
 
-    Two yields: after one, this task is queued ahead of the I/O and timers
-    that came due during the slice, so they would wait for the next slice
-    too. The second lets them run first.
+    The slice resumes from a zero-delay timer, not from ``sleep(0)``. The
+    loop polls I/O and runs the timers that came due during the slice in the
+    same iteration as this timer, which was scheduled after them, so any
+    task they wake is queued ahead of this one. The order does not depend on
+    how many loop steps a wakeup takes.
     """
 
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    hop = loop.create_future()
+    timer = loop.call_later(0, _end_hop, hop)
+    try:
+        await hop
+    finally:
+        timer.cancel()
 
 
-class _VanishedCandidate(Exception):
-    """HAMCP-738 D1a: a stale index listed a record that has since gone."""
+def _end_hop(hop: asyncio.Future[None]) -> None:
+    if not hop.done():
+        hop.set_result(None)
+
+
+# HAMCP-738 D1a: a stale index listed a record that has since gone. A
+# sentinel, not an exception class: every package exception is a reply
+# error name (HAMCP-570).
+_VANISHED = object()
+
+# HAMCP-738 D1a: a listed record that moved across an in-row yield.
+_MOVED_ROW = object()
+
+
+def _run_steps(steps: Generator[None, None, Any]) -> Any:
+    """HAMCP-738 D1a: run a step generator to its result in one call.
+
+    The synchronous form of a computation that ``async_list_plans`` splits
+    at the generator's yields; the code run is the same either way.
+    """
+
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
 
 
 @dataclass(frozen=True)
@@ -4095,7 +4136,31 @@ class ChangeGovernanceService:
         include_configs: bool = True,
         dispatch_facts: DispatchFacts | None = None,
     ) -> dict[str, Any]:
+        return _run_steps(
+            self._public_steps(
+                plan,
+                include_configs=include_configs,
+                dispatch_facts=dispatch_facts,
+            )
+        )
+
+    def _public_steps(
+        self,
+        plan: ChangePlan,
+        *,
+        include_configs: bool = True,
+        dispatch_facts: DispatchFacts | None = None,
+    ) -> Generator[None, None, dict[str, Any]]:
+        """The public view of ``plan``, in two steps.
+
+        HAMCP-738 D1a: the one yield follows the full stored-record check,
+        about half the view's cost. The plan list lets the loop run there and
+        re-checks the record's fence before the rest; ``_public`` runs both
+        steps in one call.
+        """
+
         self._require_v2_persisted_plan_safe(plan)
+        yield
         value = plan.to_dict()
         prohibited = self._is_effectively_prohibited_plan(plan)
         if prohibited:
@@ -4463,6 +4528,12 @@ class ChangeGovernanceService:
 
     def _summary(self, plan: ChangePlan) -> dict[str, Any]:
         """Return bounded plan inventory; get_change_plan is the detail path."""
+        return _run_steps(self._summary_steps(plan))
+
+    def _summary_steps(
+        self, plan: ChangePlan
+    ) -> Generator[None, None, dict[str, Any]]:
+        """``_summary`` in the steps of ``_public_steps`` (HAMCP-738 D1a)."""
         value = {
             "plan_id": plan.plan_id,
             "plan_hash": self.plan_hash(plan),
@@ -4501,14 +4572,11 @@ class ChangeGovernanceService:
             "created_at": plan.created_at,
             "updated_at": plan.updated_at,
             "expires_at": plan.expires_at,
-            # HAMCP-626: the public view rescans the stored plan, so it is built
-            # once per row and also feeds execution_task below.
-            "apply_allowed": bool(
-                (public := self._public(plan, include_configs=False))[
-                    "apply_allowed"
-                ]
-            ),
         }
+        # HAMCP-626: the public view rescans the stored plan, so it is built
+        # once per row and also feeds execution_task below.
+        public = yield from self._public_steps(plan, include_configs=False)
+        value["apply_allowed"] = bool(public["apply_allowed"])
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
                 {
@@ -10694,13 +10762,13 @@ class ChangeGovernanceService:
         *,
         rebuilding: bool,
         ctx: ValidationContext,
-    ) -> ChangePlan | None:
+    ) -> Any:
         """The loaded, validated plan for one candidate, or None when it is
         not listed.
 
         A projection failure is appended to ``failures``. On a page served
         from a stale index (``rebuilding``) a candidate whose record has gone
-        raises ``_VanishedCandidate`` instead of failing the call (G14).
+        returns ``_VANISHED`` instead of failing the call (G14).
         """
 
         try:
@@ -10709,7 +10777,7 @@ class ChangeGovernanceService:
             )
         except GovernanceError as exc:
             if rebuilding and exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
-                raise _VanishedCandidate() from None
+                return _VANISHED
             raise
         failures.extend(candidate_failures)
         if not plans:
@@ -10730,17 +10798,100 @@ class ChangeGovernanceService:
         self,
         plan: ChangePlan,
         failures: list[tuple[ChangePlan, ErrorCode]],
-    ) -> dict[str, Any] | None:
-        """The page row for a listed plan; a projection failure is appended
-        to ``failures`` instead."""
+    ) -> Generator[None, None, dict[str, Any] | None]:
+        """The page row for a listed plan, in the steps of ``_summary_steps``;
+        a projection failure is appended to ``failures`` instead."""
 
         try:
-            return self._summary(plan)
+            return (yield from self._summary_steps(plan))
         except GovernanceError as exc:
             if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                 raise
             failures.append((plan, exc.code))
             return None
+
+    def _fenced_plan_list_row(
+        self,
+        plan_id: str,
+        plan: ChangePlan,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+        ctx: ValidationContext,
+    ) -> Generator[None, None, Any]:
+        """HAMCP-738 D1a: the row for a loaded plan, built between in-row
+        yields; ``_MOVED_ROW`` if the record moved across any of them.
+
+        The first yield follows the load, the next ones are the row's own
+        steps. After every yield the record's fence is compared with the one
+        taken at the load before ``plan`` is used again, so no part of the
+        row is built from a copy that is no longer the stored record.
+
+        HAMCP-768 D1h (H1): every in-row yield is first followed by the
+        page's context check, so no part of the row is built after a move.
+        """
+
+        fence = self.repository.record_fence(plan_id)
+        steps = None
+        while True:
+            yield
+            self._require_context(ctx)
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                return _MOVED_ROW
+            if steps is None:
+                steps = self._plan_list_summary(plan, failures)
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return stop.value
+
+    def _recheck_plan_page(
+        self,
+        status: str,
+        candidates: tuple[str, ...],
+        appended: list[tuple[str, tuple[Any, ...] | None, int]],
+        selected: list[dict[str, Any]],
+        positions: list[int],
+        moved_ids: set[str],
+        *,
+        own_bumps: int,
+        rebuilding: bool,
+    ) -> bool:
+        """HAMCP-738 D1a (R1-01): compare the walk with the store after its
+        last yield; returns whether the page is rebuilding.
+
+        The yields between rows let the loop save, add or remove plans after
+        a row was appended. A row whose fence changed since it was appended
+        is dropped from ``selected`` and ``positions`` and added to
+        ``moved_ids``. The walk's own lifecycle saves after a row are not a
+        change to it: its fence must show the store generation it was
+        appended under plus exactly the walk's own bumps since then
+        (``own_bumps``, a running count each ``appended`` entry also holds),
+        so any other writer's bump still drops it. An index that is no
+        longer current makes the page ``rebuilding`` (the single-flight job
+        rule is unchanged). On a current index whose candidate list changed,
+        each id that joined or left it is added to ``moved_ids``; when only
+        the order changed, the first candidate is. So ``current`` with
+        ``partial: false`` means nothing moved during the walk other than
+        the walk's own lifecycle saves.
+        """
+
+        for position in range(len(appended) - 1, -1, -1):
+            plan_id, fence, bumps_before = appended[position]
+            if fence is not None:
+                fence = (fence[0] + own_bumps - bumps_before, *fence[1:])
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                del selected[position]
+                del positions[position]
+                moved_ids.add(plan_id)
+        if rebuilding:
+            return True
+        if not self._projection_index_current():
+            self._start_projection_rebuild()
+            return True
+        now = self.repository.published_navigation_plan_ids(status=status)
+        if now != candidates:
+            changed = set(now).symmetric_difference(candidates)
+            moved_ids.update(changed or {candidates[0]})
+        return False
 
     def list_plans(
         self,
@@ -10827,16 +10978,20 @@ class ChangeGovernanceService:
         """The page walk for both entry points; each bare ``yield`` is a
         point where ``async_list_plans`` lets the loop run.
 
-        HAMCP-738 D1a: one yield sits inside a row, after the plan is loaded
-        and validated and before its summary is built. Across it another
-        task can quarantine, retire, rewrite or move that record, so the row
-        is summarised only if ``record_fence`` is unchanged; otherwise it is
-        dropped, counted in ``moved_candidates`` and the page is partial.
+        HAMCP-738 D1a: two yields sit inside a row: after the plan is loaded
+        and validated, and after the summary's full stored-record check.
+        Across either, another task can quarantine, retire, rewrite or move
+        that record, so the row is built on only while ``record_fence`` is
+        unchanged; otherwise it is dropped, counted in ``moved_candidates``
+        and the page is partial. The yields between rows are checked once,
+        after the last yield (``_recheck_plan_page``, R1-01).
 
         HAMCP-768 D1h: the page validates under one context captured here.
-        Both yields and the single ``return`` check it, and a move raises
-        ``ValidationContextSuperseded`` to the driver, which discards the
-        page. ``deadline`` is the driver's, kept across that one restart.
+        Every yield, in a row or between rows, is followed by its check, so
+        ``_recheck_plan_page`` runs under it, and the single ``return``
+        checks it last. A move raises ``ValidationContextSuperseded`` to the
+        driver, which discards the page. ``deadline`` is the driver's, kept
+        across that one restart.
         """
 
         started = time.monotonic()
@@ -10905,31 +11060,48 @@ class ChangeGovernanceService:
             deadline = self._plan_list_clock() + self._plan_list_time_budget
         time_stopped = False
         vanished = 0
-        moved = 0
+        moved_ids: set[str] = set()
+        appended: list[tuple[str, tuple[Any, ...] | None, int]] = []
+        # HAMCP-738 D1a (self-save ruling): the store generation bumps this
+        # walk caused itself, by resolving a candidate's lifecycle (an expiry
+        # or challenge invalidation is saved there).
+        own_bumps = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
             row = None
-            try:
-                plan = self._plan_list_candidate(
-                    plan_id, status, failures, rebuilding=rebuilding, ctx=ctx
-                )
-            except _VanishedCandidate:
+            generation = self.repository.generation
+            plan = self._plan_list_candidate(
+                plan_id, status, failures, rebuilding=rebuilding, ctx=ctx
+            )
+            # No yield inside the call, and plans are saved only on the loop
+            # thread, so every bump across it is this walk's own.
+            own_bumps += self.repository.generation - generation
+            if plan is _VANISHED:
                 vanished += 1
                 plan = None
             if plan is not None:
-                fence = self.repository.record_fence(plan_id)
-                yield
-                self._require_context(ctx)
-                if fence is None or self.repository.record_fence(plan_id) != fence:
-                    # Never summarised from the object loaded before the yield.
-                    moved += 1
-                else:
-                    row = self._plan_list_summary(plan, failures)
+                row = yield from self._fenced_plan_list_row(
+                    plan_id, plan, failures, ctx
+                )
+                if row is _MOVED_ROW:
+                    # Never summarised from the object loaded before a yield.
+                    moved_ids.add(plan_id)
+                    row = None
             if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
+                if on_loop:
+                    # No yield since the row's last in-row check, so this is
+                    # the fence the row was built under.
+                    appended.append(
+                        (
+                            plan_id,
+                            self.repository.record_fence(plan_id),
+                            own_bumps,
+                        )
+                    )
                 if page_budget_chars is not None:
                     size = len(
                         json.dumps(row, separators=(",", ":"), default=str)
@@ -10945,7 +11117,15 @@ class ChangeGovernanceService:
                 time_stopped = True
                 break
             yield
+            # HAMCP-768 D1h (H1): the between-row check; with the in-row
+            # ones, no yield precedes _recheck_plan_page unchecked.
             self._require_context(ctx)
+        if on_loop:
+            rebuilding = self._recheck_plan_page(
+                status, candidates, appended, selected, positions, moved_ids,
+                own_bumps=own_bumps, rebuilding=rebuilding,
+            )
+        moved = len(moved_ids)
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -10990,7 +11170,8 @@ class ChangeGovernanceService:
             "projection_failure_count": len(indexed_failures),
             "projection_failures_truncated": failures_truncated,
             # HAMCP-738 D1a: partial also covers a stale failure set, and a
-            # row dropped because its record moved while the page yielded.
+            # plan that moved while the page yielded (a dropped row, or a
+            # candidate that joined or left the list).
             "partial": bool(indexed_failures) or rebuilding or moved > 0,
             "projection_index": projection_index,
         }
@@ -18460,16 +18641,42 @@ class ChangeGovernanceService:
         return outcome
 
     def stuck_governance_records(self) -> dict[str, Any]:
-        """Projection-failed plans and manual-review tasks with their state."""
+        """Projection-failed plans and manual-review tasks with their state.
 
+        HAMCP-738 D1a (J-D1a): on the event loop a stale projection index is
+        never replaced by a read of every stored plan, and this list never
+        starts the rebuild job: it stays write-free. The plans are then not
+        listed, and ``projection_failed_plans_status`` says why: "rebuilding"
+        while the background job runs, otherwise "stale" (the next plan list
+        rebuilds it). Without a running loop the stored plans are read, as
+        before.
+        """
+
+        # HAMCP-768 D1h (M6): stale by the one currency predicate, which
+        # ``_acknowledgement_health`` uses too, so the loop never reaches its
+        # read of every stored plan.
+        if not self._projection_index_current() and _on_running_loop():
+            status = (
+                "rebuilding" if self.projection_rebuild_job() is not None
+                else "stale"
+            )
+            records = self._acknowledgement_health(
+                storage_read_only=True, unlisted_plans=True
+            )
+            records["projection_failed_plans_status"] = status
+            return records
         return self._acknowledgement_health(storage_read_only=True)
 
     def _acknowledgement_health(
-        self, *, storage_read_only: bool = False
+        self, *, storage_read_only: bool = False, unlisted_plans: bool = False
     ) -> dict[str, Any]:
         # HAMCP-768 D1h: the screen and the memo key use one context.
         ctx = self._capture_validation_context()
-        if not storage_read_only:
+        if unlisted_plans:
+            # HAMCP-738 D1a: the stale-index stuck list on the loop.
+            # HAMCP-768 D1h (H4): no plan is read, so no lifecycle write.
+            plan_ids = []
+        elif not storage_read_only:
             # A navigation rebuild since the last projection pass leaves the
             # index stale; refresh it the same way the read paths do.
             self._ensure_projection_index_current(invalidate_health=False)

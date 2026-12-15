@@ -573,7 +573,9 @@ SANITIZER_SITES = {
     ("backup_inventory/projection.py", "Projector.text", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-294: record sanitization moved from project into the shared
     # _fit used by project and project_window; read echoes a sanitized name.
-    ("clients/logbook.py", "LogbookReader.read", "sanitize_untrusted_data"): (1, "logbook"),
+    # HAMCP-751: read also echoes the name_only name, same sanitizer and secrets;
+    # split sub-window rows still pass through _fit only.
+    ("clients/logbook.py", "LogbookReader.read", "sanitize_untrusted_data"): (2, "logbook"),
     ("clients/logbook.py", "_fit", "sanitize_untrusted_data"): (1, "logbook"),
     # HAMCP-614: Core's 400 reason on a template or configuration POST.
     ("clients/rest.py", "_reason_code", "sanitize_untrusted_data"): (1, "logs"),
@@ -602,7 +604,8 @@ SANITIZER_SITES = {
     ("governance/resources.py", "persistence_safety_errors", "rescan_stored_plan"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/semantic_projection.py", "_review_snapshot", "sanitize_untrusted_data"): (1, "governance"),
-    ("governance/service.py", "ChangeGovernanceService._public", "rescan_stored_plan"): (1, "governance"),
+    # HAMCP-738 D1a: the public view's body is _public_steps; _public runs it.
+    ("governance/service.py", "ChangeGovernanceService._public_steps", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._public_plan_observability_projection", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._review_summary", "rescan_stored_plan"): (3, "governance"),
     ("governance/service.py", "ChangeGovernanceService._safety_critical_review", "rescan_stored_plan"): (1, "governance"),

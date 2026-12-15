@@ -19,6 +19,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import time
@@ -42,6 +43,12 @@ from tests.test_beta26_plan_store_scaling import (  # noqa: E402
     _write_terminal_history,
 )
 from tests.test_governance import CURRENT, Clock, FakeGateway  # noqa: E402
+from tests.test_hamcp253_record_acknowledgement import no_home_assistant  # noqa: E402
+from tests.test_hamcp253_record_acknowledgement_web import (  # noqa: E402
+    Hamcp253IngressCase,
+    ingress_client,
+)
+from tests.test_hamcp253_round1_corrections import tree  # noqa: E402
 from tests.test_hamcp626_list_plans_budget import _freeze_clock  # noqa: E402
 
 MISMATCH = ErrorCode.APPROVAL_AUTHORITY_MISMATCH
@@ -633,6 +640,25 @@ class NavigationCurrencyTests(_Store):
     def test_cleanup_does_not_hide_an_external_drop(self) -> None:
         self.assert_external_drop_still_stale(self.cleanup)
 
+    def test_cleanup_keeping_a_plan_does_not_hide_an_external_drop(self) -> None:
+        # R1-02: the test above empties the index, and an empty index finds
+        # the drop by itself. Here one recent plan survives the cleanup, so
+        # only the store's own refresh rule keeps the drop visible.
+        kept = _plan_id(5)
+        _write_record(self.root, kept, updated_at="2029-12-31T00:00:00+00:00")
+        _bump_directory(self.root)
+
+        def cleanup_keeping_one() -> None:
+            removed = self.service.repository.cleanup(
+                now=service_module.datetime(
+                    2030, 1, 1, tzinfo=service_module.timezone.utc
+                )
+            )
+            self.assertEqual(removed, self.PLANS - 1)
+
+        self.assert_external_drop_still_stale(cleanup_keeping_one)
+        self.assertIn(kept, self.service.repository.navigation_plan_ids())
+
     def test_quarantine_keeps_navigation_current(self) -> None:
         self.assert_current_after(self.quarantine)
 
@@ -733,6 +759,126 @@ class InRowYieldTests(_Store):
         self.assertEqual(page["moved_candidates"], 1)
         self.assertIs(page["partial"], True)
         self.assertEqual(page["returned"], 5)
+
+    def at_first_summary_check(self, edit):
+        """Run ``edit`` from the loop exactly at the first row's second
+        in-row yield, the one after the summary's full record check."""
+
+        loop = asyncio.get_running_loop()
+        first = _plan_id(1)
+        events = self.watch()
+        real = ChangeGovernanceService._require_v2_persisted_plan_safe
+
+        def check(service, plan, *args):
+            # HAMCP-768 D1h: the lifecycle hook passes its captured values.
+            real(service, plan, *args)
+            if plan.plan_id == first and events[-1:] == [("summary", first)]:
+                events.append(("summary check", first))
+                loop.call_soon(edit)
+
+        active = patch.object(
+            ChangeGovernanceService, "_require_v2_persisted_plan_safe", check
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        return first, events
+
+    def assert_dropped_in_summary(self, victim: str, events, page) -> None:
+        # The summary started and passed the record check; the row is still
+        # dropped, not finished from the copy checked before the yield.
+        self.assertIn(("summary check", victim), events)
+        self.assertNotIn(victim, [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["moved_candidates"], 1)
+        self.assertIs(page["partial"], True)
+        self.assertEqual(page["returned"], 5)
+
+    async def test_a_quarantine_at_the_summary_yield_drops_the_row(self) -> None:
+        first, events = self.at_first_summary_check(
+            lambda: self.quarantine(_plan_id(1))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_a_rewrite_at_the_summary_yield_drops_the_row(self) -> None:
+        def rewrite() -> None:
+            _write_record(self.root, _plan_id(1), title="synthetic rewritten")
+
+        first, events = self.at_first_summary_check(rewrite)
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+        self.assertNotIn(
+            "synthetic rewritten", [row["title"] for row in page["plans"]]
+        )
+
+    async def test_a_save_of_another_plan_at_the_summary_yield_drops_the_row(
+        self,
+    ) -> None:
+        repository = self.service.repository
+        first, events = self.at_first_summary_check(
+            lambda: repository.save(repository.get(_plan_id(20)))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_the_manual_walk_yields_after_the_summary_record_check(
+        self,
+    ) -> None:
+        # By hand: the first yield follows the load, the second the
+        # summary's record check; a quarantine there drops the row.
+        first, events = self.at_first_summary_check(lambda: None)
+        walk = self.service._plan_page_walk("", 5, cursor="", page_budget_chars=None)
+        next(walk)
+        self.assertEqual(events, [("load", first)])
+        next(walk)
+        self.assertEqual(
+            events,
+            [("load", first), ("summary", first), ("summary check", first)],
+        )
+        self.quarantine(first)
+        while True:
+            try:
+                next(walk)
+            except StopIteration as stop:
+                page = stop.value
+                break
+        self.assert_dropped_in_summary(first, events, page)
+
+    async def test_closing_the_walk_at_the_summary_yield_closes_the_row(
+        self,
+    ) -> None:
+        rows = []
+        real = ChangeGovernanceService._fenced_plan_list_row
+
+        def fenced(service, *args):
+            rows.append(real(service, *args))
+            return (yield from rows[-1])
+
+        with patch.object(
+            ChangeGovernanceService, "_fenced_plan_list_row", fenced
+        ):
+            walk = self.service._plan_page_walk(
+                "", 5, cursor="", page_budget_chars=None
+            )
+            next(walk)
+            next(walk)
+            self.assertIsNotNone(rows[0].gi_frame)
+            walk.close()
+        self.assertIsNone(rows[0].gi_frame)
+
+    async def test_the_sync_view_is_the_same_code_in_one_call(self) -> None:
+        plan = self.service._load(_plan_id(1))
+        steps = self.service._public_steps(plan, include_configs=False)
+        self.assertIsNone(next(steps))  # stops once, after the check
+        with self.assertRaises(StopIteration) as done:
+            next(steps)
+        self.assertEqual(
+            done.exception.value,
+            self.service._public(plan, include_configs=False),
+        )
+        self.assertEqual(
+            service_module._run_steps(self.service._summary_steps(plan)),
+            self.service._summary(plan),
+        )
 
     async def test_a_quarantine_at_the_in_row_yield_drops_the_row(self) -> None:
         first, events = self.at_first_row(lambda: self.quarantine(_plan_id(1)))
@@ -843,8 +989,14 @@ class InRowYieldTests(_Store):
         # moves, so the row is not trusted either.
         first, events = self.at_first_row(lambda: self.quarantine(_plan_id(20)))
         page = await self.service.async_list_plans("", 5)
-        self.assert_dropped(first, events, page)
+        self.assertNotIn(("summary", first), events)
+        self.assertNotIn(first, [row["plan_id"] for row in page["plans"]])
         self.assertIn(_plan_id(2), [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["returned"], 5)
+        self.assertIs(page["partial"], True)
+        # R1-01: the quarantined plan also left the list during the walk, so
+        # it is counted with the dropped row.
+        self.assertEqual(page["moved_candidates"], 2)
 
     async def test_a_row_with_no_concurrent_change_is_unaffected(self) -> None:
         sync_page = self.page(limit=5)
@@ -930,17 +1082,418 @@ class InRowYieldTests(_Store):
         self.assertIsNone(walks[0].gi_frame)
 
 
+class EndOfWalkTests(_Store):
+    """R1-01: the yields between rows let the loop save, add or remove
+    plans after a row was appended. ``current`` with ``partial: false`` is
+    returned only when nothing moved during the walk: after its last yield
+    the walk re-checks every appended row's fence, the index currency and
+    the candidate list."""
+
+    def after_first_append(self, edit):
+        """Run ``edit`` from the loop at the yield after the first row is
+        appended (outside ``_fenced_plan_list_row``)."""
+
+        loop = asyncio.get_running_loop()
+        appended = []
+        real = ChangeGovernanceService._fenced_plan_list_row
+
+        def fenced(service, plan_id, *args):
+            row = yield from real(service, plan_id, *args)
+            if not appended:
+                appended.append(plan_id)
+                loop.call_soon(edit)
+            return row
+
+        active = patch.object(
+            ChangeGovernanceService, "_fenced_plan_list_row", fenced
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        return appended
+
+    def assert_not_complete(self, page) -> None:
+        self.assertFalse(
+            page["projection_index"]["status"] == "current"
+            and page["partial"] is False
+        )
+        self.assertIs(page["partial"], True)
+
+    def retitle(self, plan_id: str) -> None:
+        repository = self.service.repository
+        plan = repository.get(plan_id)
+        plan.title = "synthetic saved title"
+        repository.save(plan)
+
+    async def test_a_save_after_the_last_row_drops_the_row(self) -> None:
+        first = _plan_id(1)
+        appended = self.after_first_append(lambda: self.retitle(first))
+        page = await self.service.async_list_plans("", 1)
+        self.assertEqual(appended, [first])
+        self.assertEqual(
+            self.service.repository.get(first).title, "synthetic saved title"
+        )
+        self.assert_not_complete(page)
+        self.assertEqual(page["plans"], [])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_save_between_rows_drops_the_rows_appended_before_it(
+        self,
+    ) -> None:
+        repository = self.service.repository
+        first = _plan_id(1)
+        appended = self.after_first_append(
+            lambda: repository.save(repository.get(_plan_id(20)))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [first])
+        self.assert_not_complete(page)
+        listed = [row["plan_id"] for row in page["plans"]]
+        self.assertEqual(listed, [_plan_id(index) for index in range(2, 6)])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_fence_move_with_no_store_save_after_the_last_row_drops_the_row(
+        self,
+    ) -> None:
+        # The end-of-walk recheck compares the whole fence, not only the
+        # store generation. Each change below, on its own walk, leaves the
+        # store generation alone and still drops the row: an empty
+        # restoration moves only the quarantine generation; an external
+        # touch moves only the record file's stamp.
+        repository = self.service.repository
+        first = _plan_id(1)
+        path = self.root / f"{first}.json"
+
+        def restore() -> None:
+            self.assertEqual(
+                repository.restore_quarantined_records()["restored"], 0
+            )
+
+        def touch() -> None:
+            state = os.stat(path)
+            os.utime(
+                path, ns=(state.st_atime_ns, state.st_mtime_ns + 1_000_000_000)
+            )
+
+        edit = []
+        appended = self.after_first_append(lambda: edit[0]())
+        for name, change in (("quarantine", restore), ("stamp", touch)):
+            with self.subTest(change=name):
+                edit[:] = [change]
+                appended.clear()
+                before = (
+                    repository.generation,
+                    repository.quarantine_generation,
+                    os.stat(path).st_mtime_ns,
+                )
+                page = await self.service.async_list_plans("", 1)
+                after = (
+                    repository.generation,
+                    repository.quarantine_generation,
+                    os.stat(path).st_mtime_ns,
+                )
+                self.assertEqual(appended, [first])
+                self.assertEqual(after[0], before[0])
+                if name == "quarantine":
+                    self.assertGreater(after[1], before[1])
+                    self.assertEqual(after[2], before[2])
+                else:
+                    self.assertEqual(after[1], before[1])
+                    self.assertNotEqual(after[2], before[2])
+                self.assertEqual(page["projection_index"]["status"], "current")
+                self.assert_not_complete(page)
+                self.assertEqual(page["plans"], [])
+                self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_new_plan_file_after_the_last_row_says_rebuilding(
+        self,
+    ) -> None:
+        new_id = _plan_id(self.PLANS + 5)
+        appended = self.after_first_append(lambda: self.drop_external(new_id))
+        page = await self.service.async_list_plans("", 1)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assert_not_complete(page)
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        # The single-flight job publishes the new plan.
+        self.assertIsNotNone(self.service.projection_rebuild_job())
+        await self.finish_rebuild()
+        self.assertIn(new_id, self.service.repository.navigation_plan_ids())
+
+    async def test_a_candidate_leaving_mid_walk_marks_an_empty_page_partial(
+        self,
+    ) -> None:
+        # Every candidate is filtered out, so no row is appended and no
+        # fence is taken; only the candidate list changed. The candidate
+        # removed is one the walk has already examined.
+        loop = asyncio.get_running_loop()
+        real = ChangeGovernanceService._plan_list_candidate
+        seen = []
+        victim = _plan_id(1)  # first in index order
+
+        def quarantine() -> None:
+            (self.root / f"{victim}.json").write_text("{", encoding="utf-8")
+            with self.assertRaises(Exception):
+                self.service.repository.get(victim)
+
+        def candidate(service, plan_id, *args, **kwargs):
+            if not seen:
+                loop.call_soon(quarantine)
+            seen.append(plan_id)
+            return real(service, plan_id, *args, **kwargs)
+
+        with patch.object(
+            ChangeGovernanceService, "_plan_list_candidate", candidate
+        ), patch.object(
+            ChangeGovernanceService,
+            "_effective_plan_status",
+            lambda service, plan: "synthetic_other",
+        ):
+            page = await self.service.async_list_plans("applied", 1)
+        self.assertEqual(seen[0], victim)
+        self.assertTrue(self.service.repository.navigation_current())
+        self.assertEqual(page["returned"], 0)
+        self.assert_not_complete(page)
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_the_manual_walk_rechecks_after_its_last_yield(self) -> None:
+        # By hand: the third yield of a one-row page is the one after the
+        # row is appended; a save there still drops the row.
+        walk = self.service._plan_page_walk("", 1, cursor="", page_budget_chars=None)
+        for _ in range(3):
+            next(walk)
+        self.retitle(_plan_id(1))
+        with self.assertRaises(StopIteration) as done:
+            next(walk)
+        page = done.exception.value
+        self.assert_not_complete(page)
+        self.assertEqual(page["plans"], [])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_quiet_walk_stays_current_and_complete(self) -> None:
+        appended = self.after_first_append(lambda: None)
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertIs(page["partial"], False)
+        self.assertEqual(page["returned"], 5)
+        self.assertNotIn("moved_candidates", page)
+
+    async def test_a_reordered_candidate_list_marks_the_page_partial(
+        self,
+    ) -> None:
+        # The same plans in another order: no plan joined or left and no
+        # appended row's record moved, yet the page was cut from a list that
+        # is no longer the published one.
+        repository = self.service.repository
+        real = repository.published_navigation_plan_ids
+        reordered = []
+
+        def published(*args, **kwargs):
+            ids = real(*args, **kwargs)
+            return type(ids)(reversed(ids)) if reordered else ids
+
+        active = patch.object(
+            repository, "published_navigation_plan_ids", published
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        appended = self.after_first_append(lambda: reordered.append(True))
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assertEqual(reordered, [True])
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assert_not_complete(page)
+        self.assertEqual(page["returned"], 5)
+        self.assertEqual(page["moved_candidates"], 1)
+
+
+class DueWorkHopTests(_Store):
+    """Ruling (ii)(a): the hop between two slices runs a whole loop
+    iteration, so a task woken by a timer or by I/O that came due during a
+    slice runs before the next slice, whatever the number of ``sleep(0)``
+    steps such a wakeup takes."""
+
+    async def timer_woken_task(self, order):
+        """A task parked on a future that a timer resolves. Returns the
+        trigger, which arms the timer from inside a slice."""
+
+        loop = asyncio.get_running_loop()
+        gate = loop.create_future()
+
+        async def woken() -> None:
+            await gate
+            order.append("woken task")
+
+        self.task(woken())
+        await asyncio.sleep(0)  # parked on the gate
+
+        def trigger() -> None:
+            loop.call_later(0, gate.set_result, None)
+            time.sleep(0.002)  # due before the slice ends, not tied with the hop
+
+        return trigger
+
+    async def io_woken_task(self, order):
+        """A task parked in ``sock_recv`` on a socketpair. Returns the
+        trigger, which writes the byte from inside a slice."""
+
+        loop = asyncio.get_running_loop()
+        reader, writer = socket.socketpair()
+        self.addCleanup(reader.close)
+        self.addCleanup(writer.close)
+        reader.setblocking(False)
+
+        async def woken() -> None:
+            await loop.sock_recv(reader, 1)
+            order.append("woken task")
+
+        self.task(woken())
+        await asyncio.sleep(0)  # parked on the reader
+
+        def trigger() -> None:
+            writer.send(b"x")
+            time.sleep(0.002)
+
+        return trigger
+
+    def task(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+
+        def stop() -> None:
+            task.cancel()
+
+        self.addCleanup(stop)
+
+    def watch_list(self, order, trigger) -> None:
+        real_candidate = ChangeGovernanceService._plan_list_candidate
+        real_summary = ChangeGovernanceService._plan_list_summary
+
+        def candidate(service, plan_id, *args, **kwargs):
+            plan = real_candidate(service, plan_id, *args, **kwargs)
+            order.append(f"load {plan_id}")
+            if plan_id == _plan_id(1):
+                trigger()
+            return plan
+
+        def summary(service, plan, failures):
+            order.append(f"summary {plan.plan_id}")
+            return real_summary(service, plan, failures)
+
+        for active in (
+            patch.object(ChangeGovernanceService, "_plan_list_candidate", candidate),
+            patch.object(ChangeGovernanceService, "_plan_list_summary", summary),
+        ):
+            active.start()
+            self.addCleanup(active.stop)
+
+    async def run_list(self, make_trigger) -> list[str]:
+        order = []
+        self.watch_list(order, await make_trigger(order))
+        await self.service.async_list_plans("", 2)
+        return order
+
+    async def run_job(self, make_trigger) -> list[str]:
+        order = []
+        trigger = await make_trigger(order)
+        real = ChangeGovernanceService._projection_failure_for_plan
+        slices = []
+
+        def projection(service, plan, *args):
+            slices.append(plan.plan_id)
+            order.append(f"slice {len(slices)}")
+            if len(slices) == 1:
+                trigger()
+            return real(service, plan, *args)
+
+        with patch.object(
+            ChangeGovernanceService, "_projection_failure_for_plan", projection
+        ):
+            self.stale_projection()
+            self.page()
+            await self.finish_rebuild()
+        return order
+
+    async def test_a_timer_woken_task_runs_between_two_list_slices(self) -> None:
+        order = await self.run_list(self.timer_woken_task)
+        first = _plan_id(1)
+        self.assertEqual(
+            order[:3], [f"load {first}", "woken task", f"summary {first}"]
+        )
+
+    async def test_an_io_woken_task_runs_between_two_list_slices(self) -> None:
+        order = await self.run_list(self.io_woken_task)
+        first = _plan_id(1)
+        self.assertEqual(
+            order[:3], [f"load {first}", "woken task", f"summary {first}"]
+        )
+
+    async def test_a_timer_woken_task_runs_between_two_job_slices(self) -> None:
+        order = await self.run_job(self.timer_woken_task)
+        self.assertEqual(order[:3], ["slice 1", "woken task", "slice 2"])
+
+    async def test_an_io_woken_task_runs_between_two_job_slices(self) -> None:
+        order = await self.run_job(self.io_woken_task)
+        self.assertEqual(order[:3], ["slice 1", "woken task", "slice 2"])
+
+    async def test_cancelling_the_hop_cancels_its_timer(self) -> None:
+        loop = asyncio.get_running_loop()
+        handles = []
+        real = loop.call_later
+
+        def call_later(*args, **kwargs):
+            handles.append(real(*args, **kwargs))
+            return handles[-1]
+
+        with patch.object(loop, "call_later", call_later):
+            task = asyncio.create_task(service_module._yield_to_due_work())
+            await asyncio.sleep(0)  # the hop is armed and awaited
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(len(handles), 1)
+        self.assertTrue(handles[0].cancelled())
+
+    async def test_the_hop_returns_after_one_loop_iteration(self) -> None:
+        # Nothing else due: the hop costs one iteration, not a wait.
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await service_module._yield_to_due_work()
+        self.assertLess(loop.time() - started, 0.5)
+
+
 class ToolBoundaryTests(_Store):
     """G12: the tool path returns the page on the loop, without a scan."""
 
-    async def test_run_structured_serves_a_stale_list_at_once(self) -> None:
+    async def test_the_tool_serves_a_stale_list_at_once(self) -> None:
+        # J-D1a: the served tool awaits the page built in slices.
+        from ha_mcp_engineering.tools import governance as tools
+
         self.stale_projection()
         scans = self.service.repository.full_history_scan_count
-        text = await run_structured(
-            "list_change_plans",
-            "synthetic",
-            lambda: self.service.list_plans("", 5),
-        )
+        sync_calls = []
+        real_sync = self.service.list_plans
+
+        def sync_page(*args, **kwargs):
+            sync_calls.append(args)
+            return real_sync(*args, **kwargs)
+
+        # The page yields, so the rebuild job it starts would scan inside
+        # the call; it is held until the call returns.
+        release = asyncio.Event()
+        run = self.service._run_projection_rebuild
+
+        async def held() -> None:
+            await release.wait()
+            await run()
+
+        with patch.object(tools.GOVERNANCE, "require", lambda: self.service), \
+                patch.object(self.service, "list_plans", sync_page), \
+                patch.object(self.service, "_run_projection_rebuild", held):
+            try:
+                text = await tools.list_change_plans(limit=5)
+            finally:
+                release.set()
+        self.assertEqual(sync_calls, [])
         self.assertEqual(self.service.repository.full_history_scan_count, scans)
         data = json.loads(text)["data"]
         self.assertEqual(data["projection_index"]["status"], "rebuilding")
@@ -965,6 +1518,141 @@ class ContractTextTests(unittest.TestCase):
         for phrase in ('"rebuilding"', '"current"', "published_at_rebuild",
                        "vanished_candidates", "moved_candidates"):
             self.assertIn(phrase, section)
+
+    def test_the_contract_explains_the_records_page(self) -> None:
+        text = (BETA_DIR / "OBSERVABILITY.md").read_text(encoding="utf-8")
+        start = text.index("`list_change_plans` projection index (HAMCP-738)")
+        section = text[start:text.index("\n## ", start + 1)]
+        for phrase in ("never starts the rebuild job", "never writes",
+                       '"Rebuilding"', '"Index stale; the next plan list rebuilds it"',
+                       "health reports the\ncause"):
+            self.assertIn(phrase, section)
+
+
+STALE_TEXT = ("Index stale; the next plan list rebuilds it. These plans are not "
+              "listed until then.")
+REBUILDING_TEXT = ("Rebuilding: the plan index is being rebuilt, so these plans "
+                   "are not listed. Reload this page when it finishes.")
+PLANS_HEADING = "<h2>Plans that could not be projected</h2>"
+
+
+class RecordsInboxTests(Hamcp253IngressCase):
+    """J-D1a (D56): GET /records never scans a stale plan index on the loop,
+    never starts the rebuild job and stays write-free; it says why the plans
+    are not listed. Off the loop the stored plans are read, as before."""
+
+    async def stale(self):
+        (plan_id,) = await self.projection_failed_plans()
+        # A navigation rebuild after the projection pass: the index is stale.
+        self.service.repository.rebuild_navigation_index()
+        self.addAsyncCleanup(self.service.aclose_projection_rebuild)
+        return plan_id
+
+    async def get_records(self):
+        repository = self.service.repository
+        reads = []
+        real = repository.read_all_for_inspection
+
+        def read_all(*args, **kwargs):
+            reads.append(args)
+            return real(*args, **kwargs)
+
+        before = tree(repository.root)
+        app = self.mount()
+        with patch.object(repository, "read_all_for_inspection", read_all):
+            async with ingress_client(app) as client:
+                with no_home_assistant(self):
+                    response = await client.get("/records")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(tree(repository.root), before)
+        return response.text, reads
+
+    async def test_a_stale_index_is_reported_and_never_scanned(self) -> None:
+        plan_id = await self.stale()
+        scans = self.service.repository.full_history_scan_count
+        html, reads = await self.get_records()
+        self.assertIn(f"{PLANS_HEADING}<p>{STALE_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+        self.assertNotIn("<p>None.</p><h2>Execution", html)
+        self.assertIn("<h2>Execution tasks requiring manual review</h2>", html)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.service.repository.full_history_scan_count, scans)
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_a_running_rebuild_is_reported(self) -> None:
+        plan_id = await self.stale()
+        release = asyncio.Event()
+        run = self.service._run_projection_rebuild
+
+        async def held() -> None:
+            await release.wait()
+            await run()
+
+        with patch.object(self.service, "_run_projection_rebuild", held):
+            self.service._start_projection_rebuild()
+            job = self.service.projection_rebuild_job()
+            try:
+                html, reads = await self.get_records()
+            finally:
+                release.set()
+        self.assertIn(f"{PLANS_HEADING}<p>{REBUILDING_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+        self.assertEqual(reads, [])
+        # The page neither started nor replaced the job.
+        self.assertIs(self.service.projection_rebuild_job(), job)
+
+    async def test_a_current_index_lists_the_plans(self) -> None:
+        (plan_id,) = await self.projection_failed_plans()
+        self.assertNotIn(
+            "projection_failed_plans_status", self.service.stuck_governance_records()
+        )
+        html, reads = await self.get_records()
+        self.assertIn(f"{plan_id}</a> — unacknowledged</li>", html)
+        self.assertNotIn(STALE_TEXT, html)
+        self.assertEqual(reads, [])
+
+    async def test_off_the_loop_the_stored_plans_are_read(self) -> None:
+        plan_id = await self.stale()
+        stuck = await asyncio.to_thread(self.service.stuck_governance_records)
+        self.assertNotIn("projection_failed_plans_status", stuck)
+        self.assertEqual(stuck["projection_failed_plans"]["unacknowledged_ids"], [plan_id])
+        on_loop = self.service.stuck_governance_records()
+        self.assertEqual(on_loop["projection_failed_plans_status"], "stale")
+        self.assertEqual(on_loop["projection_failed_plans"]["unacknowledged_ids"], [])
+        self.assertEqual(on_loop["projection_failed_plans"]["unacknowledged_count"], 0)
+        self.assertIsNone(self.service.projection_rebuild_job())
+
+    async def test_an_unknown_status_never_lists_plans(self) -> None:
+        plan_id = await self.stale()
+        real = self.service.stuck_governance_records
+
+        def unknown():
+            records = real()
+            records["projection_failed_plans_status"] = "synthetic-unknown"
+            records["projection_failed_plans"]["unacknowledged_ids"] = [plan_id]
+            return records
+
+        with patch.object(self.service, "stuck_governance_records", unknown):
+            html, _reads = await self.get_records()
+        self.assertIn(f"{PLANS_HEADING}<p>{STALE_TEXT}</p>", html)
+        self.assertNotIn(plan_id, html)
+
+    async def test_the_unavailable_page_names_health(self) -> None:
+        def broken():
+            raise RuntimeError("synthetic")
+
+        app = self.mount()
+        with patch.object(self.service, "stuck_governance_records", broken):
+            async with ingress_client(app) as client:
+                with no_home_assistant(self):
+                    response = await client.get("/records")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(
+            "<p>The stuck-record list could not be built. Health reports the "
+            "cause.</p>",
+            response.text,
+        )
+        self.assertNotIn("could not be read", response.text)
 
 
 if __name__ == "__main__":

@@ -17,9 +17,17 @@ Scope: A1 (``thread/list_datasets``) success and the A2 fail-closed case
 (``matter`` not set up -> ``matter_not_loaded``). The A2 success lane needs a
 Matter Server stub (HAMCP-297) and is not run here, so A2 signing evidence is
 incomplete until it runs.
+
+HAMCP-747 (ruling E0 (i)): the registered native ``get_system_health`` tool with
+``include_radios=true`` and ``radio="thread"`` also runs here, under its own ``core.basic_websocket_read``
+lease, on the same seeded store. Every command it sends is recorded and must be
+a read its session declared under that lease. The lane expects the datasets
+read to succeed, ``otbr/info`` to be refused as not loaded (no OTBR entry) and
+the router browse to succeed; what the browse saw is recorded, not required.
 """
 import asyncio
 import base64
+from collections import Counter
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -41,14 +49,22 @@ from alarmo_inspection_contract_acceptance import close_disposable_authority
 from entity_metadata_contract_acceptance import RAW_COMMAND_REFUSED, RAW_URL_REFUSED, raw_command_listed
 from lane_session import lane_session
 from prepare_core_release_registry import prepare_candidate, sign_candidate
+from ha_mcp_engineering.clients import HomeAssistantRestClient
+from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime
+from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_THREAD_MATTER_TOPOLOGY_PROFILES
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.thread_matter_topology import (
     CORE_REQUIREMENTS, DATASETS, LIST_DATASETS_COMMAND, NETWORK_TOPOLOGY_COMMAND, NEVER_SENT_COMMANDS,
-    PAYLOADS, TOPOLOGY, ThreadMatterTopologyService, TopologyError, TopologyReader, validate_arguments)
+    PAYLOADS, TOPOLOGY, UPSTREAM_ACTIVITY, ThreadMatterTopologyService, TopologyError, TopologyReader,
+    normalize_identifier, validate_arguments)
 from ha_mcp_engineering.request_context import begin_request, end_request
+from ha_mcp_engineering.search import core_contracts
+from ha_mcp_engineering.search.core_reads import CoreReadSession
 from ha_mcp_engineering.signed_registry import canonical_json
+from ha_mcp_engineering.tools import search as native_search
+from ha_mcp_engineering.tools.native_reads import registered_system_health_tool
 
 from core_lane_proof import transition
 from core_registry_contract_lane import signed_reference_lane
@@ -72,6 +88,25 @@ RAW_COMMANDS = (
 )
 INVALID_ARGUMENTS = ({"refresh": False}, {"refresh": True}, {"sections": []}, {"sections": ["otbr"]},
                      {"sections": [TOPOLOGY, TOPOLOGY]}, {"device_id": "synthetic"}, {"sections": "datasets"})
+# HAMCP-747 (E0 (i)): the native radio read this lane runs, its lease and the reads it may open.
+HEALTH_TOOL = "get_system_health"
+# radio="thread" names the radio this lane step covers, so a later radio in the
+# same tool (A2 Matter) is neither read here nor needed by this lane.
+HEALTH_ARGUMENTS = {"include_radios": True, "radio": "thread"}
+HEALTH_LEASE = ("core.basic_websocket_read",)
+HEALTH_READS = ("system_health", *core_contracts.RADIO_READS)
+# HAMCP-747 A2 (R2): the Matter step, run by the A2 lane on the HAMCP-297 stub.
+MATTER_HEALTH_ARGUMENTS = {"include_radios": True, "radio": "matter"}
+MATTER_HEALTH_READS = ("system_health", "matter_topology")
+MATTER_HEALTH_STATUSES = ("ok", "read_error", "schema_below_13")
+# HAMCP-675 A3 (architect ruling on Raise 1, option (a)): the Z-Wave and
+# Zigbee radios, each named alone, and the network read each may open. The
+# lane has neither integration, so only config_entries/get may be sent; the
+# network commands are not exercised here (HAMCP-778).
+ENTRY_HEALTH_READS = {"zwave": "zwave_network_status", "zigbee": "zha_devices"}
+HEALTH_CALLER = "hamcp747-disposable-admin"
+RADIO_PARTS = ("datasets", "otbr", "border_routers")
+ROUTER_WINDOW_ENDS = frozenset({"window", "quiet", "cap"})  # clients/websocket.py read_thread_routers
 ITEM_KEYS = frozenset({"dataset_id", "extended_pan_id", "pan_id", "channel", "preferred", "created",
                        "preferred_border_agent_ref", "preferred_extended_address_ref", "network_name", "source"})
 
@@ -167,6 +202,265 @@ class RawCore:
                 reply = await ws.receive_json()
                 assert reply.get("type") == "result" and reply.get("id") == 1
                 return reply
+
+
+class RecordingWebSocket:
+    """Engineering's own WebSocket client, recording the Core command of each
+    read it is asked for before the client sends it. Only the entry points a
+    ``CoreReadSession`` uses for these reads exist here."""
+
+    def __init__(self, client, sent):
+        self.client, self.sent = client, sent
+
+    async def command(self, payload):
+        self.sent.append(payload.get("type") if type(payload) is dict else None)
+        return await self.client.command(payload)
+
+    async def read_system_health(self):
+        self.sent.append(core_contracts.READS["system_health"].command)
+        return await self.client.read_system_health()
+
+    async def read_thread_routers(self):
+        self.sent.append(core_contracts.READS["thread_routers"].command)
+        return await self.client.read_thread_routers()
+
+    async def read_matter_topology(self):
+        self.sent.append(core_contracts.READS["matter_topology"].command)
+        return await self.client.read_matter_topology()
+
+    async def read_zwave_network_status(self, entry_id):
+        self.sent.append(core_contracts.READS["zwave_network_status"].command)
+        return await self.client.read_zwave_network_status(entry_id)
+
+    async def read_zha_devices(self):
+        self.sent.append(core_contracts.READS["zha_devices"].command)
+        return await self.client.read_zha_devices()
+
+
+def lease_violations(lease, opened, sent):
+    """Each way the recorded reads leave the lease; empty when inside (E0 (i))."""
+    found, declared = [], set()
+    for reads in opened:
+        unknown = sorted(set(reads) - set(core_contracts.READS))
+        if unknown:
+            found.append(("undeclared_reads", unknown))
+            continue
+        declared |= set(reads)
+        found.extend(("read_outside_lease", requirement)
+                     for requirement in sorted(core_contracts.requirements_for(reads)) if requirement not in lease)
+    allowed = {core_contracts.READS[name].command for name in declared
+               if core_contracts.READS[name].requirement in lease}
+    found.extend(("command_outside_lease", command) for command in sent if command not in allowed)
+    return found
+
+
+async def _health_call(configured, runtime, arguments, client, request_id):
+    """Run the registered get_system_health tool once with ``arguments``,
+    composed as ``application.py`` composes it, under the static route's own
+    lease (acquired before the tool, consumed on the first dispatch,
+    revalidated on each later one and closed with the request)."""
+    lease = tuple(static_tool_requirements(HEALTH_TOOL, dict(arguments)))
+    assert lease == HEALTH_LEASE, "health_lease_mismatch"
+    opened, sent = [], []
+
+    def session(reads):
+        opened.append(tuple(reads))
+        return CoreReadSession(HomeAssistantRestClient(configured), RecordingWebSocket(client(configured), sent),
+                               runtime, reads)
+    native_search.SEARCH.configure(configured, session_factory=session)
+    authority = runtime.acquire(lease)
+    assert authority is not None, "health_lease_unavailable"
+    commits = None
+
+    def authorize():
+        nonlocal commits
+        if commits is not None:
+            return runtime.revalidate(authority, commits)
+        commits = runtime.consume(authority)
+        return commits is not None
+    telemetry, token = begin_request(request_id)
+    telemetry.caller_id = HEALTH_CALLER
+    telemetry.core_dispatch_authorizer = authorize
+    try:
+        reply = json.loads(await registered_system_health_tool().run(dict(arguments)))
+    finally:
+        telemetry.core_dispatch_authorizer = lambda: False
+        if commits is not None:
+            assert runtime.finish(commits)
+        else:
+            runtime.release(authority)
+        end_request(token)
+    return lease, opened, sent, reply
+
+
+@diagnostics.checked("operation", "operation_dispatch")
+async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWebSocketClient):
+    """Run the registered get_system_health tool with include_radios=true and
+    radio="thread" once (``_health_call``)."""
+    lease, opened, sent, reply = await _health_call(configured, runtime, HEALTH_ARGUMENTS, client,
+                                                    "hamcp747-radio-health")
+    assert reply.get("success") is True, f"health_tool_failed {reply.get('error_code')}"
+    data = reply["data"]
+    assert (reply["metadata"]["completeness"], data["completeness"]) == ("partial", "partial")
+    violations = lease_violations(lease, opened, sent)
+    assert violations == [], f"health_lease_violation {violations}"
+    assert opened == [HEALTH_READS], "health_opened_reads"
+    assert sent == [core_contracts.READS[name].command for name in HEALTH_READS], "health_commands_sent"
+    radios = data["radios"]
+    assert (radios["schema"], radios["requested"]) == ("radio-health-v1", ["thread"])
+    thread = radios["thread"]
+    # The seeded store: both datasets, the marked one's source withheld as text.
+    datasets = thread["datasets"]
+    assert datasets["status"] == "ok" and datasets["total"] == 2 and datasets["truncated"] is False
+    assert sorted(item["network_name"] for item in datasets["items"]) == ["HAMCP-231-A", "HAMCP-231-B"]
+    # No OTBR entry on the lane: Core refuses otbr/info before acting.
+    assert thread["otbr"] == {"status": "integration_not_loaded"}, "health_otbr_status"
+    routers = thread["border_routers"]
+    assert routers["status"] == "ok" and routers["window"]["end"] in ROUTER_WINDOW_ENDS, "health_router_window"
+    assert (routers["coverage"], routers["discovery"]) == ("routers_seen_in_window", "mdns_browse")
+    assert thread["withheld_text_count"] == 1 and "text_withheld" in thread["completeness"]
+    assert (thread["outcome"], radios["outcome"]) == ("partial", "partial")
+    assert "radios_partial" in data["partial_reasons"]
+    # Core refused otbr/info before acting, so only two reads count as activity.
+    assert thread["upstream_activity"] == ["dataset_store_read", "mdns_browse"]
+    assert data["withheld_sections"] == [{"section": "radio_networks", "domains": ["matter", "zha", "zwave_js"],
+                                          "reason": "opt_in_include_radios",
+                                          "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true"}]
+    assert leaks(reply, canaries) == [], "health_canary_leak"
+    return {"tool": HEALTH_TOOL, "arguments": dict(HEALTH_ARGUMENTS), "lease": list(lease),
+            "opened": [list(reads) for reads in opened], "commands_sent": sent, "lease_violations": 0,
+            "parts": {name: thread[name]["status"] for name in RADIO_PARTS},
+            "datasets_total": datasets["total"], "routers_seen": routers["total"],
+            "router_window_end": routers["window"]["end"], "thread_outcome": thread["outcome"],
+            "radios_outcome": radios["outcome"], "withheld_text_count": thread["withheld_text_count"],
+            "canary_leaks": 0}
+
+
+@diagnostics.checked("operation", "operation_dispatch")
+async def entry_radio_health(configured, runtime, canaries, radio, *, client=HomeAssistantWebSocketClient):
+    """Run the registered get_system_health tool with include_radios=true and
+    ``radio`` ("zwave" or "zigbee") once (``_health_call``). The lane has no
+    zwave_js or zha config entry, so the radio is ``no_integration``: Core's
+    config entry list is the only radio command sent, and the network read
+    the radio would open is never sent."""
+    assert radio in ENTRY_HEALTH_READS, "entry_health_radio_unknown"
+    arguments = {"include_radios": True, "radio": radio}
+    lease, opened, sent, reply = await _health_call(configured, runtime, arguments, client,
+                                                    f"hamcp675-{radio}-health")
+    assert reply.get("success") is True, f"entry_health_tool_failed {reply.get('error_code')}"
+    data = reply["data"]
+    violations = lease_violations(lease, opened, sent)
+    assert violations == [], f"entry_health_lease_violation {violations}"
+    assert opened == [("system_health", "config_entries", ENTRY_HEALTH_READS[radio])], "entry_health_opened_reads"
+    assert sent == [core_contracts.READS[name].command for name in ("system_health", "config_entries")], \
+        "entry_health_commands_sent"
+    radios = data["radios"]
+    assert (radios["schema"], radios["requested"]) == ("radio-health-v1", [radio])
+    section = radios[radio]
+    assert (section["outcome"], section["network"], section["upstream_activity"]) == (
+        "no_integration", {"status": "not_read"}, []), "entry_health_no_integration"
+    # An absent integration is not a fault.
+    assert radios["outcome"] == "ok" and "radios_partial" not in data["partial_reasons"], "entry_health_fault"
+    assert leaks(reply, canaries) == [], "entry_health_canary_leak"
+    return {"tool": HEALTH_TOOL, "arguments": arguments, "lease": list(lease),
+            "opened": [list(reads) for reads in opened], "commands_sent": sent, "lease_violations": 0,
+            "outcome": section["outcome"], "entry_id": section["entry_id"], "network": section["network"],
+            "complete": section["complete"], "radios_outcome": radios["outcome"],
+            "network_command_sent": False, "canary_leaks": 0}
+
+
+def matter_partitions(upstream):
+    """Thread node groups over the raw reply's Thread links, computed apart
+    from ``radio_health``: a link joins two Thread nodes unless both state
+    different extended PAN ids. Group sizes, largest first."""
+    thread = {node["id"]: node for node in upstream["nodes"] if node.get("network_type") == "thread"}
+    neighbours = {reference: set() for reference in thread}
+    for link in upstream["connections"]:
+        ends = [thread.get(link.get("source")), thread.get(link.get("target"))]
+        if link.get("network") != "thread" or None in ends:
+            continue
+        pans = {normalize_identifier(node["ext_pan_id"]).lower() for node in ends if node.get("ext_pan_id")}
+        if len(pans) < 2:
+            neighbours[ends[0]["id"]].add(ends[1]["id"])
+            neighbours[ends[1]["id"]].add(ends[0]["id"])
+    sizes, seen = [], set()
+    for reference in thread:
+        if reference in seen:
+            continue
+        group, todo = set(), [reference]
+        while todo:
+            current = todo.pop()
+            if current not in group:
+                group.add(current)
+                todo.extend(neighbours[current] - group)
+        seen |= group
+        sizes.append(len(group))
+    return sorted(sizes, reverse=True)
+
+
+@diagnostics.checked("operation", "operation_dispatch")
+async def matter_health(configured, runtime, canaries, *, upstream, expected, status,
+                        client=HomeAssistantWebSocketClient):
+    """HAMCP-747 A2 (R2): get_system_health with include_radios=true and
+    radio="matter" once, on the A2 lane's Core and Matter Server stub, under
+    the same lease as ``radio_health``. ``status`` is the topology part the
+    stub's mode makes: ``ok`` (checked against the raw ``upstream`` reply),
+    ``read_error`` (the stub's ``topology_error``) or ``schema_below_13``
+    (a server reporting schema 12; Core refuses before calling it)."""
+    assert status in MATTER_HEALTH_STATUSES, "matter_health_status_unknown"
+    lease, opened, sent, reply = await _health_call(configured, runtime, MATTER_HEALTH_ARGUMENTS, client,
+                                                    "hamcp747-matter-health")
+    assert reply.get("success") is True, f"matter_health_tool_failed {reply.get('error_code')}"
+    data = reply["data"]
+    violations = lease_violations(lease, opened, sent)
+    assert violations == [], f"matter_health_lease_violation {violations}"
+    assert opened == [MATTER_HEALTH_READS], "matter_health_opened_reads"
+    assert sent == [core_contracts.READS[name].command for name in MATTER_HEALTH_READS], "matter_health_commands_sent"
+    radios = data["radios"]
+    assert (radios["schema"], radios["requested"]) == ("radio-health-v1", ["matter"])
+    matter = radios["matter"]
+    assert data["withheld_sections"] == [{"section": "radio_networks", "domains": ["thread", "zha", "zwave_js"],
+                                          "reason": "opt_in_include_radios",
+                                          "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true"}]
+    summary = {"tool": HEALTH_TOOL, "arguments": dict(MATTER_HEALTH_ARGUMENTS), "lease": list(lease),
+               "opened": [list(reads) for reads in opened], "commands_sent": sent, "lease_violations": 0,
+               "topology_status": matter["topology"]["status"], "matter_outcome": matter["outcome"],
+               "radios_outcome": radios["outcome"]}
+    if status == "ok":
+        topology = matter["topology"]
+        assert topology["status"] == "ok", "matter_health_topology_status"
+        nodes, links = topology["nodes"], topology["links"]
+        resolved = [link for link in upstream["connections"]
+                    if {link["source"], link["target"]} <= {node["id"] for node in upstream["nodes"]}]
+        assert (nodes["total"], nodes["summarized"]) == (len(upstream["nodes"]), expected["nodes"]), \
+            "matter_health_node_counts"
+        assert (links["total"], links["summarized"], links["unresolved"]) == (
+            expected["connections"], len(resolved), expected["dropped_unresolved"]), "matter_health_link_counts"
+        assert len(resolved) + expected["dropped_unresolved"] == len(upstream["connections"])
+        assert nodes["by_kind"] == dict(Counter(node["kind"] for node in upstream["nodes"])), "matter_health_kinds"
+        assert set(expected["required_kinds"]) <= set(nodes["by_kind"])
+        assert nodes["by_network_type"] == dict(Counter(node.get("network_type") or "unset" for node in upstream["nodes"]))
+        availability = Counter({True: "available", False: "unavailable"}.get(node.get("available"), "unknown")
+                               for node in upstream["nodes"])
+        assert nodes["availability"] == {key: availability[key] for key in ("available", "unavailable", "unknown")}
+        partitions = topology["partitions"]
+        assert (partitions["basis"], partitions["method"], partitions["caveat"]) == (
+            "derived_from_links", "connected_thread_links", "not_thread_partition_ids"), "matter_health_partitions"
+        assert [item["nodes"] for item in partitions["items"]] == matter_partitions(upstream), \
+            "matter_health_partition_sizes"
+        assert partitions["truncated"] is False
+        assert "links_unresolved" in matter["completeness"], "matter_health_completeness"
+        assert matter["upstream_activity"] == list(UPSTREAM_ACTIVITY[TOPOLOGY])
+        summary.update(nodes=nodes["total"], links=links["total"], links_unresolved=links["unresolved"],
+                       partitions=[item["nodes"] for item in partitions["items"]],
+                       completeness=list(matter["completeness"]))
+    else:
+        assert matter["topology"] == {"status": status}, "matter_health_topology_status"
+        assert matter["outcome"] == status and matter["upstream_activity"] == []
+        assert radios["outcome"] == ("partial" if status == "read_error" else "ok"), "matter_health_radios_outcome"
+        assert ("radios_partial" in data["partial_reasons"]) is (status == "read_error")
+    assert leaks(reply, canaries) == [], "matter_health_canary_leak"
+    return {**summary, "canary_leaks": 0}
 
 
 @signed_reference_lane
@@ -392,10 +686,19 @@ async def run(configured, entry, directory, *, mode):
                     raise AssertionError("invalid arguments must refuse")
             assert len(reader.sent) == sent
             assert after.health_snapshot()["fallback_count"] == 0
+        # HAMCP-747 (E0 (i)): the native radio read on the same store, under its own lease.
+        radios = await radio_health(configured, after, canaries)
+        # HAMCP-675 A3: Z-Wave and Zigbee, each alone, on the same runtime.
+        entry_radios = {radio: await entry_radio_health(configured, after, canaries, radio)
+                        for radio in ENTRY_HEALTH_READS}
+        with diagnostics.check("readback", "value_assertions"):
+            assert await raw_datasets() == baseline  # the radio reads changed nothing either
+            assert after.health_snapshot()["fallback_count"] == 0
         return {"result": "PASS", "group": "thread_matter_topology", "profile": reference(),
                 "authority_transition": [len(old), len(old) + 1], "predecessor_reads": 0,
                 "scope": {"a1_list_datasets": "success", "a2_network_topology": "matter_not_loaded_only",
-                          "a2_success_lane": "not_run_pending_matter_server_stub"},
+                          "a2_success_lane": "not_run_pending_matter_server_stub",
+                          "a3_entry_radios": "no_integration_only_network_commands_not_exercised"},
                 "seeded_datasets": len(baseline),
                 "topology": {"sections": both["sections"], "completeness": both["completeness"],
                              "partial_reasons": both["partial_reasons"],
@@ -410,6 +713,7 @@ async def run(configured, entry, directory, *, mode):
                              "wrong_core_version": "identity_mismatch",
                              "invalid_arguments": len(INVALID_ARGUMENTS),
                              "matter_not_set_up": "matter_not_loaded"},
+                "radio_health": radios, "entry_radio_health": entry_radios,
                 "fallback_count": 0, "production_authority": False}
     finally:
         with diagnostics.check("cleanup", "service_close"):

@@ -184,7 +184,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "entity_dependency_analysis", "get_audit_log", "get_automation_trace",
             "get_backup_inventory", "get_calendar_events", "get_change_plan", "get_helper_settings",
             "get_history_slices", "get_incident_logs", "get_integration_inspection", "get_overview",
-            "get_script_trace", "get_statistics", "get_todo_items", "get_trace_snapshot",
+            "get_script_trace", "get_statistics", "get_system_health", "get_todo_items", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
             "incident_correlation", "list_assistant_exposure", "list_automations", "list_categories",
             "list_change_plans", "list_config_entries", "list_config_flows", "list_dashboard_resources",
@@ -211,7 +211,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
         for name in (
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
             "get_calendar_events", "get_change_plan", "get_helper_settings", "get_integration_inspection",
-            "get_overview", "get_script_trace", "get_statistics", "get_todo_items",
+            "get_overview", "get_script_trace", "get_statistics", "get_system_health", "get_todo_items",
             "get_unregistered_entities", "list_assistant_exposure", "list_automations",
             "list_categories",
             "list_change_plans", "list_config_entries", "list_config_flows", "list_dashboard_resources",
@@ -335,6 +335,17 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
         value = parameters.get(key, default)
         return value if type(value) is int and low <= value <= high else None
 
+    def filter_paths():
+        # HAMCP-750 (J-C3): a valid filter, each path screened like an identifier.
+        nonlocal withheld
+        value = parameters.get("path_filter")
+        if not trace_contracts.valid_path_filter(value):
+            return None
+        if not all(trace_identifier_cleared(path, known_secrets) for path in value):
+            withheld = True
+            return None
+        return list(value)
+
     audit = {"profile": "automation-trace-snapshot-v1", "provider": "engineering", "fallback": "none"}
     if tool_name == "capture_automation_trace":
         flag = parameters.get("include_condition_failures", False)
@@ -366,6 +377,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
         include_lapsed = parameters.get("include_lapsed", False)
         conditions = parameters.get("include_condition_failures", False)
         drop_snapshots = parameters.get("drop_snapshots", False)
+        failures = parameters.get("filter_failures", False)
         audit.update(
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
@@ -378,6 +390,9 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             include_lapsed=include_lapsed if type(include_lapsed) is bool else None,
             include_condition_failures=conditions if type(conditions) is bool else None,
             drop_snapshots=drop_snapshots if type(drop_snapshots) is bool else None,
+            path_filter=filter_paths(),
+            filter_failures=failures if type(failures) is bool else None,
+            older_than_hours=bounded_int("older_than_hours", None, 1, trace_contracts.WATCH_MAX_HOURS),
         )
     audit["identifiers_withheld"] = withheld
     audit["argument_fields"] = sorted(str(key)[:64] for key in parameters
@@ -392,7 +407,8 @@ _TRACE_SNAPSHOT_FIELDS = {
     "get_trace_snapshot": frozenset({"snapshot_id", "cursor", "view"}),
     "set_automation_trace_watch": frozenset({"action", "automation_id", "mode", "duration_hours",
                                              "priority", "displace", "include_lapsed",
-                                             "include_condition_failures", "drop_snapshots"}),
+                                             "include_condition_failures", "drop_snapshots",
+                                             "path_filter", "filter_failures", "older_than_hours"}),
 }
 
 

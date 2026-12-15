@@ -34,6 +34,7 @@ from ..search.core_reads import INVALID, iso, project_scene_config
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..tools.compatibility import stored_config_hash
 from . import contracts as c
+from . import radio_health
 from .options_reader import WITHHELD, OptionsRead
 from .projections import (
     calendar_event_identity, project_calendar_event,
@@ -363,11 +364,16 @@ def _list(
                  extra=head_extra)
 
 
-async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any, Any]:
-    """``(session, primary)``; the primary source unreadable refuses."""
+async def _read(contract: c.ListContract, session_factory, reader, *,
+                reads: tuple | None = None) -> tuple[Any, Any]:
+    """``(session, primary)``; the primary source unreadable refuses.
+
+    ``reads`` (HAMCP-747) opens the session for more than the contract's
+    own reads; the first is still the primary.
+    """
 
     try:
-        session = session_factory(contract.reads)
+        session = session_factory(contract.reads if reads is None else reads)
         primary = await reader(session)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
@@ -1266,19 +1272,163 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
 
 
 # HAMCP-707: what this read does not carry, and why, stated in every reply.
+# HAMCP-747 (ruling E1): the radios are in this read, on request.
 SYSTEM_HEALTH_WITHHELD = (
     {
         "section": "radio_networks",
         "domains": ["matter", "thread", "zha", "zwave_js"],
-        "reason": "not_in_this_read_until_2_18",
-        "detail": ("Radio network sections are planned for this read in 2.18; until then "
-                   "ha_get_system_health's radio-network section supplies them."),
+        "reason": "opt_in_include_radios",
+        "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true",
     },
 )
+# HAMCP-747: the reads behind each radio, in the order they are sent, and
+# the domain each radio covers in SYSTEM_HEALTH_WITHHELD. ``detail="nodes"``
+# with ``radio="matter"`` adds MATTER_NODE_READS. HAMCP-675 (A3): Z-Wave and
+# Zigbee share one ``config_entries`` read, sent once.
+RADIO_READS = {"thread": ("thread_datasets", "otbr_info", "thread_routers"), "matter": ("matter_topology",),
+               "zwave": ("config_entries", "zwave_network_status"), "zigbee": ("config_entries", "zha_devices")}
+RADIO_DOMAINS = {"thread": "thread", "matter": "matter", "zwave": "zwave_js", "zigbee": "zha"}
+MATTER_NODE_READS = ("matter_node_diagnostics",)
+MATTER_NODES_QUERY = {"radio": "matter", "detail": "nodes"}
+
+
+@dataclass
+class _RadioPage:
+    """One page of a radio's rows before it is fitted to the reply: Matter's
+    ``detail="nodes"``, or a Z-Wave or Zigbee radio named alone."""
+
+    radio: str
+    rows: list
+    offset: int
+    total: int
+    digest: str
+
+
+def _withheld(read_radios) -> list[dict]:
+    """SYSTEM_HEALTH_WITHHELD less the domains of the radios read; an entry
+    left with no domain is not stated."""
+
+    read = {RADIO_DOMAINS[radio] for radio in read_radios}
+    entries = []
+    for entry in copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)):
+        entry["domains"] = [domain for domain in entry["domains"] if domain not in read]
+        if entry["domains"]:
+            entries.append(entry)
+    return entries
+
+
+async def _read_matter(session, known_secrets: tuple, *, position, codec, monotonic):
+    """The Matter section, its screen summary and, for ``detail="nodes"``
+    (``position`` set), the page of node rows.
+
+    The topology frame is parsed off the loop by the client and projected
+    here in a worker thread. Diagnostics are read one node at a time, only
+    for the page's nodes with a device id, while the deadline allows.
+    """
+
+    started = monotonic()
+    result = await session.matter_topology()
+    read_at = session.sources[-1]["observed_at"]
+    graph = await asyncio.to_thread(radio_health.prepare_matter, result)
+    window: list = []
+    diagnostics: dict = {}
+    deadline = False
+    page = None
+    if position is not None and graph.status == "ok":
+        total = len(graph.identities)
+        digest = paging.set_digest(codec, graph.identities)
+        offset = position.require_set(codec, digest, total)
+        window = graph.projection["nodes"][offset:offset + radio_health.MATTER_PAGE_NODES]
+        for node in window:
+            if node["ha_device_id"] is None:
+                continue
+            if monotonic() - started >= radio_health.MATTER_DEADLINE_SECONDS:
+                deadline = True
+                break
+            # The raw identifiers are observed before projection (#750/HAMCP750-R1-01).
+            diagnostics[node["id"]] = await session.matter_node_diagnostics(
+                node["ha_device_id"], observe=graph.aliases.observe)
+        page = (offset, total, digest)
+    section, summary, rows = radio_health.matter_section(
+        graph, read_at=read_at, known_secrets=known_secrets, window=window,
+        diagnostics=diagnostics, deadline=deadline)
+    if page is not None:
+        page = _RadioPage("matter", rows, *page)
+    return section, summary, page
+
+
+async def _read_entry_radio(session, radio: str, choice, known_secrets: tuple, *, position, codec,
+                            nodes: bool):
+    """HAMCP-675 (A3): the Z-Wave or Zigbee section, its screen summary and,
+    with ``position`` set (the radio named alone), the page of rows. No
+    command is sent unless ``choice`` selected a loaded entry; the reply is
+    projected in a worker thread."""
+
+    if choice.outcome is not None:
+        read_at = session.sources[-1]["observed_at"]
+        return radio_health.unread_section(radio, choice, read_at=read_at), None, None
+    if radio == "zwave":
+        result = await session.zwave_network_status(choice.entry_id)
+        read = radio_health.failed_read(result) or await asyncio.to_thread(radio_health.prepare_zwave, result)
+    else:
+        result = await session.zha_network_devices()
+        read = (radio_health.failed_read(result)
+                or await asyncio.to_thread(radio_health.prepare_zigbee, result, nodes))
+    read_at = session.sources[-1]["observed_at"]
+    window = page = None
+    if position is not None and read.status == "ok":
+        # The page is bound to the entry and the set of row ids, not their values.
+        digest = paging.set_digest(codec, (choice.entry_id, *read.identities))
+        offset = position.require_set(codec, digest, len(read.rows))
+        window = read.rows[offset:offset + radio_health.RADIO_PAGE_ROWS]
+        page = (offset, len(read.rows), digest)
+    section, summary, rows = radio_health.entry_radio_section(
+        radio, read, choice, read_at=read_at, known_secrets=known_secrets, window=window)
+    if page is not None:
+        page = _RadioPage(radio, rows, *page)
+    return section, summary, page
+
+
+async def _read_radios(session, wanted: tuple[str, ...], known_secrets: tuple, *, position=None,
+                       codec=None, monotonic=time.monotonic, entry_id: str | None = None,
+                       nodes: bool = False) -> tuple[dict, Any, Any]:
+    """Each wanted radio's section, read one command at a time, the
+    sanitizer summaries of their kept text, and the page of rows (Matter
+    nodes, or a Z-Wave or Zigbee radio named alone)."""
+
+    sections: dict[str, dict] = {}
+    summaries = []
+    page = None
+    entries = None
+    requested = tuple(RADIO_DOMAINS[radio] for radio in wanted if radio in radio_health.ENTRY_RADIOS)
+    for radio in wanted:
+        if radio == "thread":
+            datasets = await session.thread_datasets()
+            otbr = await session.otbr_info()
+            routers = await session.thread_routers()
+            read_at = session.sources[-1]["observed_at"]
+            sections[radio], summary = radio_health.thread_section(
+                datasets, otbr, routers, read_at=read_at, known_secrets=known_secrets)
+            summaries.append(summary)
+        elif radio == "matter":
+            sections[radio], summary, page = await _read_matter(
+                session, known_secrets, position=position, codec=codec, monotonic=monotonic)
+            summaries.append(summary)
+        else:
+            if entries is None:
+                entries = await session.inventory("config_entries")
+            choice = radio_health.choose_entry(entries, RADIO_DOMAINS[radio], entry_id, requested)
+            sections[radio], summary, radio_page = await _read_entry_radio(
+                session, radio, choice, known_secrets, position=position, codec=codec, nodes=nodes)
+            if summary is not None:
+                summaries.append(summary)
+            page = radio_page or page
+    return sections, summaries, page
 
 
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                            known_secrets: tuple, budget: int) -> dict:
+                            known_secrets: tuple, budget: int, codec: CursorCodec,
+                            monotonic: Callable[[], float] = time.monotonic) -> dict:
     """Core's system health in ``ha_get_system_health``'s ``platform``
     shape, or a closed ``contracts.refusal``.
 
@@ -1288,7 +1438,30 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
     """
 
     contract = c.SYSTEM_HEALTH
-    session, health = await _read(contract, session_factory, lambda session: session.system_health())
+    include_radios = request.get("include_radios") == "true"
+    radio, detail, cursor = request.get("radio"), request.get("detail"), request.cursor
+    entry_id = request.get("entry_id")
+    # HAMCP-747 (ruling E1, A2): every combination is checked before any read.
+    if (radio is not None or detail is not None or cursor or entry_id is not None) and not include_radios:
+        raise c.refusal("invalid_arguments")
+    nodes = detail == "nodes"
+    # HAMCP-675 (A3): a Z-Wave or Zigbee radio named alone returns a page of
+    # rows; ``entry_id`` picks a config entry and only those radios have one.
+    paged = radio in radio_health.ENTRY_RADIOS
+    if ((nodes and radio != "matter" and not paged) or (cursor and not (paged or nodes))
+            or (entry_id is not None and radio in ("thread", "matter"))):
+        raise c.refusal("invalid_arguments")
+    if paged:
+        query = codec.fingerprint({"radio": radio, "detail": detail or "summary", "entry_id": entry_id})
+    else:
+        query = codec.fingerprint(MATTER_NODES_QUERY)
+    position = paging.open_cursor(codec, cursor, query) if paged or nodes else None
+    wanted = (radio,) if radio else radio_health.RADIOS
+    reads = contract.reads + (tuple(dict.fromkeys(name for radio in wanted for name in RADIO_READS[radio]))
+                              + (MATTER_NODE_READS if nodes and radio == "matter" else ())
+                              if include_radios else ())
+    session, health = await _read(contract, session_factory, lambda session: session.system_health(),
+                                  reads=reads)
     reasons = {"malformed_domains" if reason == "malformed_rows" else reason for reason in health.partial}
     value = health.value
     platform: dict[str, Any] = {}
@@ -1320,24 +1493,88 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
 
     tally = _Tally()
     platform = _Cleaner(known_secrets)(platform, dict, tally)
+    radios = None
+    page = None
+    if include_radios:
+        try:
+            sections, summaries, page = await _read_radios(
+                session, wanted, known_secrets, position=position, codec=codec, monotonic=monotonic,
+                entry_id=entry_id, nodes=nodes)
+        except core.CoreReadError:
+            # The authority moved between reads: nothing read so far returns.
+            raise c.refusal("authority_unavailable") from None
+        for summary in summaries:
+            if summary.failed_closed:
+                raise c.refusal("sanitization_failed")
+            tally.redacted += summary.redacted_field_count
+            tally.truncated += summary.truncated_field_count
+            tally.categories |= set(summary.redaction_categories)
+        radios = radio_health.radios(sections)
+        if radios["outcome"] == "radios_admin_required":
+            reasons.add("radios_admin_required")
+        elif radios["outcome"] != "ok":
+            reasons.add("radios_partial")
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
-    reasons &= contract.partial_reasons
-    reply = {
-        "schema": contract.schema,
-        "completeness": "partial" if reasons else "complete",
-        "partial_reasons": sorted(reasons),
-        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
-                      "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
-        "stream": "finished" if value["finished"] else "unfinished",
-        "platform": platform,
-        "domain_status": statuses,
-        "invalid_fields": sorted(invalid),
-        "withheld_sections": copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)),
-    }
+
+    def reply_for(reasons: set[str]) -> dict:
+        reasons = reasons & contract.partial_reasons
+        reply = {
+            "schema": contract.schema,
+            "completeness": "partial" if reasons else "complete",
+            "partial_reasons": sorted(reasons),
+            "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                          "truncated_field_count": tally.truncated},
+            "sources": [dict(source) for source in session.sources],
+            "stream": "finished" if value["finished"] else "unfinished",
+            "platform": platform,
+            "domain_status": statuses,
+            "invalid_fields": sorted(invalid),
+            "withheld_sections": _withheld(wanted if include_radios else ()),
+        }
+        if radios is not None:
+            reply["radios"] = radios
+        return reply
+
+    reply = reply_for(reasons)
+    # HAMCP-747: border routers, then Matter partitions, are cut from the end
+    # before the reply refuses.
+    for name, part in (("thread", "border_routers"), ("matter", "topology")):
+        holder = (radios or {}).get(name, {}).get(part, {})
+        if name == "matter":
+            holder = holder.get("partitions", {})
+        while len(_compact(reply)) > budget and holder.get("items"):
+            holder["items"].pop()
+            holder["truncated"] = True
+            section = radios[name]
+            section["complete"] = False
+            if section["outcome"] == "ok":
+                section["outcome"] = "partial"
+            radios["outcome"] = radio_health.radios_outcome(
+                {radio: radios[radio] for radio in radios["requested"]})
+            reasons.add("radios_truncated")
+            reply = reply_for(reasons)
+    if page is not None:
+        # HAMCP-747 (A2, ruling E4): the page takes the room left. HAMCP-675
+        # (A3): a Z-Wave or Zigbee section with more to come is not complete,
+        # one character more ("false" for "true").
+        section = radios[page.radio]
+        if page.radio == "matter":
+            key, identity, flip = "nodes", "id", 0
+            extra = {"diagnostics_withheld": list(radio_health.DIAGNOSTICS_WITHHELD)}
+        else:
+            (key, identity), flip, extra = radio_health.RADIO_ROWS[page.radio], 1, {}
+        section[key] = None
+        room = budget - len(_compact(reply_for(reasons))) + len("null") - flip
+        section[key] = paging.fill_page(
+            page.rows, codec=codec, query=query, digest=page.digest, offset=page.offset,
+            total=page.total, row_key="items", identity=identity, budget=room, legacy_count=False,
+            legacy_truncated=False, extra=extra)
+        if flip and section[key]["has_more"]:
+            section["complete"] = False
+        reply = reply_for(reasons)
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
     return reply

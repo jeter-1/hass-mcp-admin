@@ -674,8 +674,14 @@ class HealthContextTests(_Health):
             # context change leaves every other key input unchanged there:
             # only the digest tells the memo the screen moved. (Above, the
             # rebuild after the change also moves the store generation.)
-            health = self.service.stuck_governance_records
-            self.assertEqual(health(), first)
+            # Off the loop: on it, a stale index leaves the plans unlisted
+            # (HAMCP-738 J-D1a); ProjectionCurrencyTests covers that.
+            async def health():
+                return await asyncio.to_thread(
+                    self.service.stuck_governance_records
+                )
+
+            self.assertEqual(await health(), first)
             self.assertEqual(len(reads), 2)
             generations = (
                 self.service.repository.generation,
@@ -684,7 +690,7 @@ class HealthContextTests(_Health):
             self.service.sensitive_values = (
                 *self.service.sensitive_values, "synthetic-rotated-value"
             )
-            self.assertEqual(health(), first)
+            self.assertEqual(await health(), first)
             self.assertEqual(
                 (
                     self.service.repository.generation,
@@ -1300,8 +1306,16 @@ class ProjectionCurrencyTests(_ListStore):
             return original(*args, **kwargs)
 
         with patch.object(self.service.repository, "read_all_for_inspection", read):
-            self.service.stuck_governance_records()
+            # On the loop the stuck list stays unlisted (HAMCP-738 J-D1a):
+            # stale by the same predicate, it never reads every plan there.
+            on_loop = self.service.stuck_governance_records()
+            self.assertEqual(calls, [])
+            self.assertEqual(on_loop["projection_failed_plans_status"], "stale")
+            off_loop = await asyncio.to_thread(
+                self.service.stuck_governance_records
+            )
         self.assertEqual(calls, [1])
+        self.assertNotIn("projection_failed_plans_status", off_loop)
 
     async def _job(self):
         passes = self.service._projection_rebuild_passes

@@ -143,10 +143,8 @@ PINS: dict[str, dict[str, int]] = {
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
-    "GET /records after rebuild": {
-        "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
-    },
+    # J-D1a (D56): on the loop a stale index is reported, never scanned.
+    "GET /records after rebuild": {},
     "list_execution_tasks": {
         "task_records_deserialized": 70,
         "task_terminal_records_deserialized": 68,
@@ -293,8 +291,8 @@ async def _with_the_job_held(house: House, call) -> Any:
 
 
 def _list_plans(status: str = "", cursor: str = ""):
-    # HAMCP-738 D1a (option C): the page built in slices. The tool still
-    # calls the sync page until it is wired to this one (J-D1a).
+    # HAMCP-738 D1a (option C): the page built in slices, which the
+    # list_change_plans tool awaits (J-D1a).
     async def step(house: House, _client) -> Any:
         return await _with_the_job_held(
             house,

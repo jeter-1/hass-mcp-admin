@@ -20,6 +20,7 @@ import copy
 from datetime import timedelta
 import fcntl
 import inspect
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -828,9 +829,15 @@ class AcknowledgementLifecycleTests(Hamcp253Case):
         self.restart()
         self.corrupt_subject(second)
         self.repository.rebuild_navigation_index()
-        stuck = self.service.stuck_governance_records()
+        # HAMCP-738 D1a (J-D1a): the stored-record read runs without a
+        # running loop; on the loop the stale index is reported, not scanned.
+        stuck = await asyncio.to_thread(self.service.stuck_governance_records)
         self.assertEqual(
             stuck["projection_failed_plans"]["unacknowledged_ids"], sorted([first, second])
+        )
+        self.assertEqual(
+            self.service.stuck_governance_records()["projection_failed_plans_status"],
+            "stale",
         )
 
     async def test_inconsistent_acknowledgement_totals_keep_the_warning(self):

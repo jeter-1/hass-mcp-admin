@@ -22,11 +22,18 @@ object:
   not returned, and do not fail the call.
 
 A page built in slices, which lets the event loop run inside and between rows,
-re-checks each record after the pause inside its row. If the record was moved,
-quarantined, retired or rewritten, or the store changed generation, during that
-pause, the row is dropped rather than summarised from the copy read before it.
-The page then carries `moved_candidates` (the number of rows dropped this way)
-and `partial: true`; call again for a fresh page.
+re-checks each record after each pause inside its row (one after the record is
+read, one after its full stored-record check). If the record was moved,
+quarantined, retired or rewritten, or the store changed generation, during a
+pause, the row is dropped rather than finished from the copy read before it.
+After the walk's last pause, every row already on the page is checked the same
+way and dropped if its record changed after it was added. If a plan joined or
+left the list during the walk, the page is not complete either: the page says
+`"rebuilding"` when the index is no longer current, and otherwise counts each
+such plan. The page then carries `moved_candidates` (the number of plans that
+moved during the walk: rows dropped, plus plans that joined or left the list)
+and `partial: true`; call again for a fresh page. `"current"` with
+`partial: false` means nothing moved while the page was built.
 
 `partial: true` also covers a stale failure set: it is true when any plan fails
 its projection check, as before, and also whenever `projection_index.status` is
@@ -36,6 +43,15 @@ the failures found on this page. While rebuilding, a plan created since the
 last publish may be missing from the list and `total`; call again once the
 status is `"current"`. A caller without a running event loop still rebuilds in
 the call and always sees `"current"`.
+
+The Ingress stuck-records page (`GET /records`) never starts the rebuild job,
+never writes, and never reads every stored plan to replace a stale index. While
+the index is stale its "Plans that could not be projected" section lists no
+plans and says why: "Rebuilding" while the background job runs, otherwise
+"Index stale; the next plan list rebuilds it". Execution tasks are listed as
+before. If the list cannot be built at all, the page answers 503 and says only
+that the stuck-record list could not be built and that health reports the
+cause. Health itself still refreshes the index before it counts stuck plans.
 
 ## 2.16.0 `list_change_plans` lists projection failures once (HAMCP-633)
 
