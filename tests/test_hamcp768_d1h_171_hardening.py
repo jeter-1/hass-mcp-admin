@@ -953,6 +953,93 @@ class InspectionPathTests(_Lifecycle):
                 self.assertTrue(due())
 
 
+class CapturedValuesScanTests(_Lifecycle):
+    """X3, X4: each projection scan uses its walk's captured values.
+
+    The same property as 24e: every stored plan is checked with the values
+    of the context its walk captured, by identity, never the live
+    ``sensitive_values``. The live values rotate after the first scan, so a
+    scan that read them would see another tuple. A rotated context being
+    discarded later does not pin this, so the scans themselves are spied.
+    """
+
+    WALKS = {
+        "rebuild": "_rebuild_projection_failure_index",
+        "pass": "_projection_rebuild_pass",
+        "records": "_acknowledgement_health",
+    }
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        for _ in range(3):
+            await self.plan()
+
+    async def run_walk(self, walk: str) -> None:
+        self.repository.rebuild_navigation_index()
+        if walk == "rebuild":
+            self.service._rebuild_projection_failure_index()
+        elif walk == "pass":
+            await self.service._projection_rebuild_pass()
+        else:
+            # Off the loop with a stale index: the read-only branch reads
+            # and checks every stored plan.
+            self.assertFalse(self.service._projection_index_current())
+            await asyncio.to_thread(self.service.stuck_governance_records)
+
+    async def assert_scans_use_captured_values(
+        self, walk: str, spied: str, caller: str
+    ) -> None:
+        real_capture = S._capture_validation_context
+        real_spied = getattr(S, spied)
+        contexts: list = []
+        calls: list[tuple] = []
+
+        def capture(service):
+            ctx = real_capture(service)
+            if sys._getframe(1).f_code.co_name == self.WALKS[walk]:
+                contexts.append(ctx)
+            return ctx
+
+        def spy(service, plan, *args, **kwargs):
+            if contexts and sys._getframe(1).f_code.co_name == caller:
+                values = args[0] if args else kwargs.get("values")
+                calls.append((values, service.sensitive_values))
+                if len(calls) == 1:
+                    rotate(service, "values")
+            return real_spied(service, plan, *args, **kwargs)
+
+        with patch.object(S, "_capture_validation_context", capture), \
+                patch.object(S, spied, spy):
+            await self.run_walk(walk)
+        self.assertEqual(len(contexts), 1)
+        self.assertGreaterEqual(len(calls), 2)
+        (ctx,) = contexts
+        for values, _live in calls:
+            self.assertIs(values, ctx.values)
+        # The rotation took: later scans ran while the live values differed.
+        self.assertIsNot(calls[-1][1], ctx.values)
+
+    async def test_index_scan_passes_the_captured_values(self):
+        """X4: ``_index_projection`` passes ``ctx.values`` on both walks."""
+
+        for walk in ("rebuild", "pass"):
+            with self.subTest(walk=walk):
+                await self.assert_scans_use_captured_values(
+                    walk, "_projection_failure_for_plan", "_index_projection"
+                )
+
+    async def test_projection_check_scans_with_the_values_it_is_given(self):
+        """X3: ``_projection_failure_for_plan`` hands its ``values`` to the
+        safety scan, on the rebuild, the pass and the read-only records."""
+
+        for walk in self.WALKS:
+            with self.subTest(walk=walk):
+                await self.assert_scans_use_captured_values(
+                    walk, "_require_v2_persisted_plan_safe",
+                    "_projection_failure_for_plan",
+                )
+
+
 # L2: the warm/cold equivalence oracle (design note section 9). A path names
 # its whole subtree. Volatile paths describe how one call ran; every other
 # field, persisted history and lifecycle timestamps included, must agree.
