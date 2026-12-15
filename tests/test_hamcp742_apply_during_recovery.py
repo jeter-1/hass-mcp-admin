@@ -35,6 +35,7 @@ from tests.support.core_gate import reconcile_through_gate
 from tests.support.core_signed_reference_required import signed_reference_required
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError, map_exception
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module
 from ha_mcp_engineering.governance import helper_options as contract
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 from ha_mcp_engineering.ha_core_readmission import runtime as core_runtime_module
@@ -261,6 +262,72 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         task = self.service.task_repository.get(task.task_id)
         self.assertEqual(task.state, "succeeded_verified")
         self.assertEqual(len(self.ws.writes()), 2)
+
+    async def swept_post_intent(self, *, window: bool) -> tuple[list, object, int]:
+        # A single-child plan stopped after its durable dispatch intent and
+        # before the send leaves the child in post-intent readback.  The
+        # service clock then passes the stopped apply's claim lease.
+        authority = await self.use_signed_core()
+        created = await self.approved_metadata()
+        children = self.runtime.children
+        commit = children.commit_dispatch_intent
+
+        def commit_then_stop(*args, **kwargs):
+            commit(*args, **kwargs)
+            raise asyncio.CancelledError("synthetic stop after the intent")
+
+        with patch.object(children, "commit_dispatch_intent", commit_then_stop):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.apply(created)
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        (declaration,) = children.declarations_for_task(task.task_id)
+        record = children.get(declaration["child_id"])
+        self.assertIsNotNone(record.dispatch_intent)
+        self.assertFalse(record.terminal)
+        self.assertEqual(
+            self.runtime._active_recovery_mode(record),
+            f3_runtime_module._RECOVERY_MODE_POST_INTENT,
+        )
+        self.assertEqual(self.ws.writes(), [])
+        self.clock[0] += timedelta(minutes=5)
+        if window:
+            self.open_window(authority)
+        calls = self.ha_calls()
+        readbacks = []
+        execute = self.runtime._execute_child
+
+        async def spy(*args, **kwargs):
+            readbacks.append(kwargs.get("readback_only", False))
+            return await execute(*args, **kwargs)
+
+        with patch.object(self.runtime, "_execute_child", spy):
+            await self.runtime.recover_once("periodic")
+        self.assertEqual(self.runtime._readiness_faults, {})
+        self.assertEqual(self.ws.writes(), [])
+        return (
+            readbacks,
+            children.get(declaration["child_id"]),
+            self.ha_calls() - calls,
+        )
+
+    async def test_post_intent_readback_is_not_held_in_the_window(self):
+        # The HAMCP-742 sweep wait covers pre-intent children only: a child
+        # with a durable intent is read back in the same sweep, inside the
+        # window as outside it.  The window's outcome here is the one the
+        # release base gave before HAMCP-742 (manual review, no read), so
+        # post-intent recovery is unchanged by this PR.
+        readbacks, record, reads = await self.swept_post_intent(window=True)
+        self.assertEqual(readbacks, [True])
+        self.assertTrue(record.terminal)
+        self.assertEqual(record.normalized_outcome, "manual_review_required")
+        self.assertEqual(reads, 0)
+
+    async def test_post_intent_readback_outside_a_window(self):
+        readbacks, record, reads = await self.swept_post_intent(window=False)
+        self.assertEqual(readbacks, [True])
+        self.assertTrue(record.terminal)
+        self.assertEqual(record.normalized_outcome, "verification_mismatch")
+        self.assertEqual(reads, 1)
 
     async def test_an_unreadable_projection_adds_no_sweep_wait(self):
         # Doubt never newly holds recovery: with a healthy core and a
