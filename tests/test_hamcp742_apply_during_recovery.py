@@ -263,6 +263,75 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         self.assertEqual(task.state, "succeeded_verified")
         self.assertEqual(len(self.ws.writes()), 2)
 
+    async def test_expiry_ends_a_retained_pre_intent_task_in_the_window(self):
+        # O9 comes before the HAMCP-742 wait: past its expiry deadline, a
+        # retained pre-intent child ends locally even while a Core window is
+        # open. No provider or provider-identity contact may precede, delay
+        # or gate that ending, so the window check is never reached.
+        authority = await self.use_signed_core()
+        created, retained = await self.retained_pre_intent()
+        (declaration,) = self.runtime.children.declarations_for_task(retained.task_id)
+        child_id = declaration["child_id"]
+        self.assertIsNone(self.runtime.children.get(child_id))
+        self.open_window(authority)
+        plan = self.service._load(created["plan_id"])
+        self.clock[0] = f3_runtime_module._dispatch_authority_expiry(plan) + timedelta(
+            seconds=f3_runtime_module.EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS + 1
+        )
+        calls = self.ha_calls()
+        ended, window_checks, prepared, executed, sweeps = [], [], [], [], []
+        terminate = self.runtime._terminate_expired_pre_intent
+        sweep = self.runtime._recover_active_candidates
+        refuse = self.runtime._refuse_core_recovery_window
+
+        def spy_terminate(*args, **kwargs):
+            ended.append(terminate(*args, **kwargs))
+            return ended[-1]
+
+        def spy_refuse(*args, **kwargs):
+            window_checks.append(True)
+            return refuse(*args, **kwargs)
+
+        async def spy_sweep(*args, **kwargs):
+            sweeps.append(await sweep(*args, **kwargs))
+            return sweeps[-1]
+
+        async def no_prepare(*args, **kwargs):
+            prepared.append(True)
+            raise AssertionError("expired work reached preparation")
+
+        async def no_execute(*args, **kwargs):
+            executed.append(True)
+            raise AssertionError("expired work reached the executor")
+
+        with patch.object(self.runtime, "_terminate_expired_pre_intent", spy_terminate), \
+                patch.object(self.runtime, "_refuse_core_recovery_window", spy_refuse), \
+                patch.object(self.runtime, "_load_prepared", no_prepare), \
+                patch.object(self.runtime, "_execute_child", no_execute), \
+                patch.object(self.runtime, "_recover_active_candidates", spy_sweep):
+            await self.runtime.recover_once("periodic")
+        self.assertEqual(ended, [True])
+        self.assertEqual(window_checks, [])
+        self.assertEqual((prepared, executed), ([], []))
+        # The sweep may run in pages; only the expiry ending counts.
+        settled = [item for page in sweeps for item in page["settled_child_ids"]]
+        retried = [item for page in sweeps for item in page["retry_child_ids"]]
+        self.assertEqual(settled, [child_id])
+        self.assertNotIn(child_id, retried)
+        self.assertEqual(sum(page["processed"] for page in sweeps), 1)
+        child = self.runtime.children.get(child_id)
+        self.assertTrue(child.terminal)
+        self.assertIsNone(child.dispatch_intent)
+        self.assertEqual(child.normalized_outcome, "preflight_rejected")
+        task = self.service.task_repository.get(retained.task_id)
+        self.assertEqual(task.state, "failed_pre_dispatch")
+        self.assertEqual(self.runtime._readiness_faults, {})
+        self.assertEqual(self.ws.writes(), [])
+        self.assertEqual(self.ha_calls(), calls)
+        # The window is still open: the ending did not wait for it.
+        recovery = authority.core.health_projection()["recovery"]
+        self.assertEqual(recovery["recovery_state"], "retrying")
+
     async def swept_post_intent(self, *, window: bool) -> tuple[list, object, int]:
         # A single-child plan stopped after its durable dispatch intent and
         # before the send leaves the child in post-intent readback.  The
