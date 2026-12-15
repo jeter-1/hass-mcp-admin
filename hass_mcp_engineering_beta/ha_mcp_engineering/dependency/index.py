@@ -1071,7 +1071,9 @@ def target_reference_summary(
 
     HAMCP-619.  Only steps whose source type is requested and whose read is
     not withheld count (``target_step_visible`` with ``reader``).  ``reasons``
-    names what keeps the read partial: a registry not read, a dynamic target,
+    names what keeps the read partial: a registry not read (its kind and
+    status, such as a failed read, which is not re-sent in the build, are
+    named in the warning), a dynamic target,
     a walk gap, a device id no device has, a withheld YAML read,
     ``reader_scripts`` script-reader scripts whose targets the caller does
     not use, or, when dashboards are requested, dashboard card actions, which
@@ -1137,6 +1139,7 @@ def target_reference_summary(
         "dynamic_steps": dynamic,
         "selections": {kind: len(values) for kind, values in selections.items()},
         "unread_registries": unread,
+        "unread_statuses": {kind: registries.get(kind) or "not_read" for kind in unread},
         "unknown": {kind: len(values) for kind, values in unknown.items()},
         "unknown_ids": {
             kind: [value for value in values if _TARGET_ID_TEXT.match(value)][:MAX_TARGET_UNKNOWN_IDS]
@@ -1217,7 +1220,10 @@ def target_summary_warnings(summary: dict[str, Any]) -> list[str]:
     """Coverage warnings for a ``target_reference_summary``, at most ten."""
 
     values = {
-        "unread": ", ".join(summary["unread_registries"]),
+        "unread": ", ".join(
+            f"{kind} {summary['unread_statuses'][kind].replace('_', ' ')}"
+            for kind in summary["unread_registries"]
+        ),
         "dynamic_steps": summary["dynamic_steps"],
         "gaps": ", ".join(f"{code} {count}" for code, count in summary["gaps"].items()),
         "yaml_withheld": " and ".join(summary["yaml_withheld"]),

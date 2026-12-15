@@ -1047,6 +1047,12 @@ class SharedRegistryReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(socket.sent.count("config/area_registry/list"), 1)
         self.assertEqual(names.count("effect_display_area_registry"), 1)
         self.assertNotIn("target_area_registry", names)
+        # Disclosed: the target_kinds row is partial and names the failed kind.
+        row = target_kinds_coverage(
+            SimpleNamespace(target_references=result, script_diagnostics=None),
+            {"automation"}, GlobalSources(documents=0))
+        self.assertEqual(row.completeness, "partial")
+        self.assertIn("was not read (area failed)", " ".join(row.warnings))
 
     async def test_a_cancelled_read_records_nothing(self):
         socket = _Socket({"config/label_registry/list": [{"label_id": "l1"}]})
