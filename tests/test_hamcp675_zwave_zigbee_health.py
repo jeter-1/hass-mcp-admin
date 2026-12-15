@@ -487,6 +487,18 @@ class ZigbeeTests(RadioBase):
                 self.assertEqual((zigbee["outcome"], zigbee["network"], zigbee["upstream_activity"]),
                                  (outcome, {"status": status}, []))
 
+    async def test_a_frame_over_the_cap_fails_only_the_zigbee_section(self):
+        # A house past the device bound: the frame cap refuses the reply
+        # before parsing; the other radios and the rest of the reply return.
+        self.values[ZHA] = HomeAssistantApiError(details={"reason": "response_too_large"})
+        reply = await self.read(include_radios=True)
+        radios = reply["radios"]
+        self.assertEqual((radios["zigbee"]["outcome"], radios["zigbee"]["network"], radios["zigbee"]["complete"]),
+                         ("read_error", {"status": "upstream_response_too_large"}, False))
+        self.assertEqual({name: radios[name]["outcome"] for name in ("thread", "matter", "zwave")},
+                         dict.fromkeys(("thread", "matter", "zwave"), "ok"))
+        self.assertEqual((radios["outcome"], reply["partial_reasons"]), ("partial", ["radios_partial"]))
+
     async def test_rows_without_a_valid_ieee_or_claimed_twice_are_dropped(self):
         self.values[ZHA] = [zha_device(0), zha_device(1, ieee="not-an-ieee"), zha_device(2),
                             zha_device(3, ieee=ieee(2).upper())]

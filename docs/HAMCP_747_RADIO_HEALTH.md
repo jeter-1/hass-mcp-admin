@@ -267,9 +267,15 @@ With no radio named, the read order is Thread's three, Matter's one,
   | Bound | ZHA | 4,096 | 9.9 MB | 64 ms | 18 ms | 0.6 ms | 8.1 ms |
   | Bound | ZHA, `detail="nodes"` | 4,096 | 9.9 MB | 75 ms | 205 ms | 0.7 ms | 12 ms |
 
-  The 9.9 MB bound row is above the 8 MiB ZHA frame cap, so a real reply that
-  size refuses as `upstream_response_too_large` before parsing; it is
-  measured to show the cost at the device bound.
+  The 9.9 MB bound row is above the 8 MiB ZHA frame cap; it is measured to
+  show the cost at the device bound. A real ZHA reply over 8 MiB, or over
+  4,096 devices, is refused before parsing or projection, and only the
+  `zigbee` section fails: its `outcome` is `read_error`, its `network` is
+  `{"status": "upstream_response_too_large"}` and it has no rows. Thread,
+  Matter, Z-Wave and the system health sections still return; the reply
+  reports `radios.outcome` `partial` and `partial_reasons`
+  `["radios_partial"]`, and the tool still succeeds. Z-Wave behaves the
+  same past its 4 MiB frame or 4,096 nodes.
 - A large house: at most one page (128 rows) is built on the loop, whatever
   the house size; counts-only sections cost under 0.1 ms on the loop.
 
