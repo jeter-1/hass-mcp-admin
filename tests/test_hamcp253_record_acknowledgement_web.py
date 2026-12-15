@@ -14,9 +14,7 @@ contacted, and the governance fixtures come from the real code paths named in
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import copy
-import os
 from pathlib import Path
 import re
 import sys
@@ -428,8 +426,14 @@ class IngressRecordsInboxTests(Hamcp253IngressCase):
             outcome = self.acknowledge("change_plan", record_id, classification=classification)
             self.assertEqual(outcome["status"], "acknowledged")
         # HAMCP-768 D1h (761 R2-01): the first acknowledgement creates the
-        # ledger directory under the plan root as an own edit, so the index
-        # the service started with stays current and lists every state.
+        # ledger directory under the plan root, so the index is stale (pinned
+        # below). The next plan list starts the existing background rebuild;
+        # once it publishes, every state is listed.
+        self.assertFalse(self.service._projection_index_current())
+        self.service.list_plans("", 5)
+        job = self.service.projection_rebuild_job()
+        self.assertIsNotNone(job)
+        await job
         self.assertTrue(self.service._projection_index_current())
         app = self.mount()
         async with ingress_client(app) as client:
@@ -452,14 +456,31 @@ class IngressRecordsInboxTests(Hamcp253IngressCase):
         self.assertEqual(self.application._record_csrf, {})
         self.assertEqual(len(self.decisions()), 2)
 
-    async def assert_plans_unlisted_as_stale(self, plan_ids, decisions):
-        # HAMCP-738 D1a: a stale index is disclosed on the loop, never scanned,
-        # and nothing is written.
+    def plan_root_files(self):
+        root = self.repository.root
+        return {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        }
+
+    async def test_the_first_acknowledgement_leaves_the_records_page_stale(self):
+        # HAMCP-768 D1h (761 R2-01, J-768d): the ledger directory moves the
+        # plan root, so /records discloses the stale index until the next
+        # plan list. It is never scanned on the loop, starts no rebuild and
+        # writes nothing.
+        unacknowledged, historical = await self.projection_failed_plans(2)
+        self.assertTrue(self.service._projection_index_current())
+        outcome = self.acknowledge("change_plan", historical)
+        self.assertEqual(outcome["status"], "acknowledged")
         self.assertFalse(self.service._projection_index_current())
+        self.addAsyncCleanup(self.service.aclose_projection_rebuild)
+        plan_ids = (unacknowledged, historical)
         before = {
             plan_id: self.repository._path(plan_id).read_bytes()
             for plan_id in plan_ids
         }
+        files = self.plan_root_files()
         scans = self.repository.full_history_scan_count
         app = self.mount()
         with patch.object(
@@ -480,50 +501,10 @@ class IngressRecordsInboxTests(Hamcp253IngressCase):
         for plan_id in plan_ids:
             self.assertNotIn(plan_id, html)
             self.assertEqual(self.repository._path(plan_id).read_bytes(), before[plan_id])
+        self.assertIsNone(self.service.projection_rebuild_job())
+        self.assertEqual(self.plan_root_files(), files)
         self.assertEqual(self.repository.full_history_scan_count, scans)
-        self.assertEqual(len(self.decisions()), decisions)
-
-    def external_change(self):
-        # Synthetic: another writer adds an entry under the plan root that
-        # the index has never read. The explicit mtime step keeps the token
-        # move visible within one coarse filesystem clock tick.
-        root = self.repository.root
-        (root / "external.tmp").write_text("synthetic", encoding="utf-8")
-        state = root.stat()
-        os.utime(root, ns=(state.st_atime_ns, state.st_mtime_ns + 1_000_000))
-
-    async def test_an_unseen_external_change_stays_stale_after_the_first_acknowledgement(self):
-        # HAMCP-768 D1h (761 R2-01): the ledger directory re-marks the index
-        # only if it was current before, so an earlier external change is
-        # still disclosed.
-        unacknowledged, historical = await self.projection_failed_plans(2)
-        self.external_change()
-        self.assertFalse(self.service._projection_index_current())
-        outcome = self.acknowledge("change_plan", historical)
-        self.assertEqual(outcome["status"], "acknowledged")
-        self.assertTrue(self.service.acknowledgements.root.is_dir())
-        await self.assert_plans_unlisted_as_stale((unacknowledged, historical), 1)
-
-    async def test_an_external_change_during_the_acknowledgement_write_stays_stale(self):
-        # HAMCP-768 D1h (761 R2-01): the re-mark covers only the directory
-        # the service created; a change while the ledger is written is not
-        # certified.
-        unacknowledged, historical = await self.projection_failed_plans(2)
-        self.assertTrue(self.service._projection_index_current())
-        store = self.service.acknowledgements
-        transaction = store.transaction
-
-        @contextmanager
-        def changed_during_write():
-            with transaction() as opened:
-                self.external_change()
-                yield opened
-
-        with patch.object(store, "transaction", changed_during_write):
-            outcome = self.acknowledge("change_plan", historical)
-        self.assertEqual(outcome["status"], "acknowledged")
-        await self.assert_plans_unlisted_as_stale((unacknowledged, historical), 1)
-
+        self.assertEqual(len(self.decisions()), 1)
 
 if __name__ == "__main__":
     unittest.main()

@@ -18333,28 +18333,6 @@ class ChangeGovernanceService:
         except Exception:
             return False
 
-    def _create_acknowledgement_root(self) -> None:
-        """HAMCP-768 D1h (761 R2-01): the ledger directory is an own edit.
-
-        It lives under the plan root, so creating it moves the navigation
-        token. Create it here, under the store's lock, and re-mark the index
-        current only if it was current before, as the store does for its own
-        edits. A later external change still leaves the index stale. Any
-        failure is left to the ledger transaction, which reports it as before.
-        """
-
-        root = self.acknowledgements.root
-        if os.path.lexists(root):
-            return
-        repository = self.repository
-        with repository._lock:
-            current = repository._directory_token_current()
-            try:
-                root.mkdir(mode=0o700)
-            except OSError:
-                return
-            repository._refresh_after_own_edit(current)
-
     def _reconcile_acknowledgement_audits(self, transaction: Any) -> None:
         """Record or refuse: a pending decision is never left behind silently.
 
@@ -18489,7 +18467,6 @@ class ChangeGovernanceService:
         decision: dict[str, Any] | None = None
         decision_audited: bool | None = None
         completed = False
-        self._create_acknowledgement_root()
         try:
             with self.acknowledgements.transaction() as transaction:
                 self._reconcile_acknowledgement_audits(transaction)
