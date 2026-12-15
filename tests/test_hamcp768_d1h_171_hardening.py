@@ -1830,5 +1830,11 @@ class StaticPinTests(unittest.TestCase):
                 self.assertIn("with _LOCK:", configure)
 
 
+def tearDownModule() -> None:
+    # The known-secret set is process-wide (HAMCP-726); this module rotates it.
+    secret_paths.reset()
+    secret_set.reset()
+
+
 if __name__ == "__main__":
     unittest.main()
