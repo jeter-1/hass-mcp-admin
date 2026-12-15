@@ -190,8 +190,9 @@ class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
     async def test_crossed_deadline_during_projection_is_not_cached_past_expiry(self):
         created = await self.fixture.update_plan(expiration_minutes=5)
         original = self.service._resolve_lifecycle
-        def resolve(plan):
-            result = original(plan)
+        def resolve(plan, **kwargs):
+            # HAMCP-768 D1h: the health scan passes its before_persist hook.
+            result = original(plan, **kwargs)
             self.fixture.clock.advance(minutes=6)
             return result
         with patch.object(self.service, "_resolve_lifecycle", side_effect=resolve):
