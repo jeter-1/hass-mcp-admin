@@ -507,6 +507,69 @@ class SplitOverlapTests(Leakage, unittest.TestCase):
         self.assertEqual(self.fields("plain words", ("",)), ["plain words"] * 3)
 
 
+# R746-06: a known secret that both markers hold leaves no usable marker, so a
+# reply that still holds a known secret is withheld (``None``) rather than kept
+# or replaced by a marker that holds the secret.
+BOTH_MARKERS = ("REDACTED", "[REDACTED:")
+SECRET_MESSAGES = {
+    "exact": f"bad {PLAIN} here",
+    "wrapped": f"bad {wrapped(TOKEN, chr(10))} here",
+    "rule": "bad password=e1synthRulePassQz here",
+}
+
+
+class MarkerFallbackTests(Leakage, unittest.TestCase):
+    def reason(self, message: str, known: tuple[str, ...]) -> str | None:
+        return rest_module._reason_text(message, LIMIT, known)
+
+    def test_both_markers_unusable_withholds_the_reason(self):
+        for word in BOTH_MARKERS:
+            known = SECRETS + (word,)
+            for name, message in SECRET_MESSAGES.items():
+                with self.subTest(word=word, case=name):
+                    self.assertIsNone(self.reason(message, known))
+
+    def test_both_markers_unusable_keeps_a_reason_without_a_marker(self):
+        for word in BOTH_MARKERS:
+            with self.subTest(word=word):
+                self.assertEqual(self.reason("plain words", SECRETS + (word,)), "plain words")
+
+    def test_one_usable_marker_is_the_reply(self):
+        # Controls: only the first marker holds "token"; only the second holds
+        # "redaction_marker_collision" (the screen writes that marker for a
+        # marker already in the text).
+        cases = (
+            ("token", "exact", COLLISION),
+            ("token", "wrapped", COLLISION),
+            ("redaction_marker_collision", "marker in text", MARKER),
+        )
+        messages = dict(SECRET_MESSAGES, **{"marker in text": "bad [REDACTED:other] here"})
+        for word, name, expected in cases:
+            with self.subTest(word=word, case=name):
+                reply = self.reason(messages[name], SECRETS + (word,))
+                self.assertEqual(reply, expected)
+                self.assertNotIn(word, reply)
+
+    def test_the_ordinary_reply_needs_no_fallback(self):
+        self.assertEqual(self.reason(SECRET_MESSAGES["exact"], SECRETS + ("redaction_marker_collision",)),
+                         f"bad {MARKER} here")
+
+    def test_both_markers_unusable_in_every_bounded_field(self):
+        known = SECRETS + ("REDACTED",)
+        self.assertEqual(bounded_provider_reason(json.dumps({"message": SECRET_MESSAGES["exact"]}), known),
+                         {"reason_detail": "unavailable"})
+        reason = bounded_provider_reason(json.dumps({
+            "message": "plain words",
+            "errors": [{"message": SECRET_MESSAGES["wrapped"], "code": "c"},
+                       {"message": "plain entry", "path": ["actions", 0, PLAIN]}],
+        }), known)
+        self.assertEqual(reason, {"message": "plain words",
+                                  "errors": [{"message": "plain entry", "path": ["actions", 0, "?"]}],
+                                  "errors_omitted": 1})
+        for secret in SECRETS:
+            self.assert_no_piece(json.dumps(reason), secret)
+
+
 # R746 load: the scan for wrapped and overlapping occurrences runs only on a
 # collapsed reason of at most ``CAP`` characters; a longer one that holds a
 # known secret is withheld without it.
@@ -722,6 +785,34 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertIs(redaction["applied"], True)
                         self.assertEqual(redaction["categories"],
                                          ["redaction_marker_collision" if key == "token" else "token"])
+
+    async def test_both_markers_unusable_withholds_the_reason_on_both_paths(self):
+        # R746-06: the query key ``REDACTED`` is in both markers. A reason that
+        # needs a marker is withheld; the refusal keeps its class. Controls: a
+        # key in one marker only, a key in neither, and a reason with no marker.
+        cookie = f"bad {COOKIE_SECRET} here"
+        messages = {"exact": cookie, "wrapped": f"bad {wrapped(COOKIE_SECRET, chr(10))} here",
+                    "rule": SECRET_MESSAGES["rule"]}
+        cases = [("REDACTED", name, message, None) for name, message in messages.items()]
+        cases += [("REDACTED", "plain", "plain words only", "plain words only"),
+                  ("token", "exact", cookie, COLLISION),
+                  ("kqzwvbnm", "exact", cookie, f"bad {MARKER} here")]
+        for key, name, message, expected in cases:
+            endpoint = f"https://synthetic-ha.invalid/mcp?{key}=e1segQz7Kx9Lp2Vb"
+            for condition in (False, True):
+                with self.subTest(key=key, case=name, condition=condition):
+                    reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                    self.assertEqual(reply["error_code"], "home_assistant_api_error")
+                    self.assertEqual(reply["details"]["reason"],
+                                     "condition_invalid" if condition else "template_error")
+                    if expected is None:
+                        self.assertNotIn("provider_reason", reply["details"])
+                    else:
+                        self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
+                    self.assert_no_piece(text, COOKIE_SECRET)
+                    self.assertNotIn("e1synthRulePassQz", text)
+                    if name == "exact":
+                        self.assertIn("access_secret", reply["details"]["redaction"]["classes"])
 
 
 if __name__ == "__main__":
