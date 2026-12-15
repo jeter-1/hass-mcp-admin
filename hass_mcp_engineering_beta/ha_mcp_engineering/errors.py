@@ -973,6 +973,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "UnrecordedLockAuthorityError",
     "UpstreamEndpointRefused",
     "UpstreamToolPolicyError",
+    "ValidationContextSuperseded",  # HAMCP-768 D1h: internal health context move
     "VerificationError",
     "YamlReadRefusal",
     "_AnalysisLimit",

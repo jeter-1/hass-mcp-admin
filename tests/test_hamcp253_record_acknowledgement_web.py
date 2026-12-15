@@ -425,6 +425,16 @@ class IngressRecordsInboxTests(Hamcp253IngressCase):
                                           (defect, "current_defect")):
             outcome = self.acknowledge("change_plan", record_id, classification=classification)
             self.assertEqual(outcome["status"], "acknowledged")
+        # HAMCP-768 D1h (761 R2-01): the first acknowledgement creates the
+        # ledger directory under the plan root, so the index is stale (pinned
+        # below). The next plan list starts the existing background rebuild;
+        # once it publishes, every state is listed.
+        self.assertFalse(self.service._projection_index_current())
+        self.service.list_plans("", 5)
+        job = self.service.projection_rebuild_job()
+        self.assertIsNotNone(job)
+        await job
+        self.assertTrue(self.service._projection_index_current())
         app = self.mount()
         async with ingress_client(app) as client:
             with no_home_assistant(self):
@@ -446,6 +456,55 @@ class IngressRecordsInboxTests(Hamcp253IngressCase):
         self.assertEqual(self.application._record_csrf, {})
         self.assertEqual(len(self.decisions()), 2)
 
+    def plan_root_files(self):
+        root = self.repository.root
+        return {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        }
+
+    async def test_the_first_acknowledgement_leaves_the_records_page_stale(self):
+        # HAMCP-768 D1h (761 R2-01, J-768d): the ledger directory moves the
+        # plan root, so /records discloses the stale index until the next
+        # plan list. It is never scanned on the loop, starts no rebuild and
+        # writes nothing.
+        unacknowledged, historical = await self.projection_failed_plans(2)
+        self.assertTrue(self.service._projection_index_current())
+        outcome = self.acknowledge("change_plan", historical)
+        self.assertEqual(outcome["status"], "acknowledged")
+        self.assertFalse(self.service._projection_index_current())
+        self.addAsyncCleanup(self.service.aclose_projection_rebuild)
+        plan_ids = (unacknowledged, historical)
+        before = {
+            plan_id: self.repository._path(plan_id).read_bytes()
+            for plan_id in plan_ids
+        }
+        files = self.plan_root_files()
+        scans = self.repository.full_history_scan_count
+        app = self.mount()
+        with patch.object(
+            self.repository, "read_all_for_inspection",
+            side_effect=AssertionError("full scan on the loop"),
+        ):
+            async with ingress_client(app) as client:
+                with no_home_assistant(self):
+                    response = await client.get("/records")
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn(
+            "<h2>Plans that could not be projected</h2><p>Index stale; the "
+            "next plan list rebuilds it. These plans are not listed until "
+            "then.</p>",
+            html,
+        )
+        for plan_id in plan_ids:
+            self.assertNotIn(plan_id, html)
+            self.assertEqual(self.repository._path(plan_id).read_bytes(), before[plan_id])
+        self.assertIsNone(self.service.projection_rebuild_job())
+        self.assertEqual(self.plan_root_files(), files)
+        self.assertEqual(self.repository.full_history_scan_count, scans)
+        self.assertEqual(len(self.decisions()), 1)
 
 if __name__ == "__main__":
     unittest.main()

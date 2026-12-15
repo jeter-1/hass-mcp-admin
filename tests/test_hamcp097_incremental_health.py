@@ -1214,13 +1214,14 @@ class F3DifferentialTests(_DifferentialMixin, unittest.IsolatedAsyncioTestCase):
         evidence = {plan.plan_id: PlanRecordEvidence(
             path="plan.json", stat=(1, 2, 3), sha256="0" * 64)}
         proven = ("task.json", (4, 5, 6), "1" * 64)
+        ctx = self.service._capture_validation_context()
         keys = self.service._health_actionable_keys(
-            [plan], evidence, [task], {task.task_id: proven})
+            [plan], evidence, [task], {task.task_id: proven}, ctx)
         self.assertIn(plan.plan_id, keys)
         self.assertEqual(self.service._health_actionable_keys(
-            [plan], evidence, [task], {task.task_id: None}), {})
+            [plan], evidence, [task], {task.task_id: None}, ctx), {})
         self.assertEqual(self.service._health_actionable_keys(
-            [plan], evidence, [task], {}), {})
+            [plan], evidence, [task], {}, ctx), {})
 
 
 class ProhibitedActionabilityTests(
