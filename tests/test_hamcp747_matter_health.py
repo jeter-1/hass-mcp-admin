@@ -573,6 +573,17 @@ class DiagnosticsTests(MatterBase):
                 addresses[position] = THREAD_IP
                 await self.embedded(THREAD_IP, ip_adresses=addresses)
 
+    async def test_an_over_cap_thread_address_in_fabric_text_is_withheld(self):
+        """Pins the over-cap behaviour (architect ruling on the #750 Cursor r2
+        cap-at-16 survivor): the projection keeps at most
+        ``MATTER_MAX_ADDRESSES`` addresses (and none for a Thread node), but
+        the raw observation walks every address, so the 17th, embedded in
+        kept fabric text, is withheld."""
+
+        addresses = [f"fd11:2233:4455:6677:8899:aabb:ccdd:{index:04x}"
+                     for index in range(0x100, 0x100 + core_reads.MATTER_MAX_ADDRESSES)]
+        await self.embedded(THREAD_IP, ip_adresses=[*addresses, THREAD_IP])
+
     async def test_the_correct_address_spelling_is_observed(self):
         # P1: a reply with "ip_addresses" and no "ip_adresses".
         await self.embedded(THREAD_IP, omit=("ip_adresses",), ip_addresses=[THREAD_IP])
