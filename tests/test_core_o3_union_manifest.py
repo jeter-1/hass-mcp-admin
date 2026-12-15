@@ -27,7 +27,7 @@ class UnionComparison(unittest.TestCase):
     def test_october_self_accepts_21_shared_absences(self):
         old = source("2026.10.3")
         proof = self.verify(old, old)
-        self.assertEqual(len(proof["files"]), 535)  # HAMCP-297: + device configuration entity
+        self.assertEqual(len(proof["files"]), 582)  # HAMCP-770: + 47 radio read files (535 -> 582)
         absent = [r for r in proof["files"] if r["predecessor_sha256"] is None]
         # HAMCP-290: 51 Marketplace profile files are new in 2026.11; the 21 shared absences stay.
         # HAMCP-297: components/switch/entity.py is new in 2026.11 too (22 non-Marketplace absences).
@@ -97,7 +97,7 @@ class UnionComparison(unittest.TestCase):
                 self.assertEqual(evidence.verify_context(fixture, run), fixture)
             self.assertTrue(fixture["fixture"])
             self.assertEqual(fixture["mode"], "derived")
-            self.assertEqual(len(fixture["proof"]["files"]), 535)  # HAMCP-297: + device configuration entity
+            self.assertEqual(len(fixture["proof"]["files"]), 582)  # HAMCP-770: + 47 radio read files
 
 
 class ExistenceGuard(unittest.TestCase):
@@ -105,7 +105,7 @@ class ExistenceGuard(unittest.TestCase):
         # Runs in existing complete CI discovery; manifest() also calls this
         # guard in the actual evidence prepare/verify paths, not just this test.
         value = evidence.manifest()
-        self.assertEqual(len(value["paths"]), 535)  # HAMCP-297: + device configuration entity
+        self.assertEqual(len(value["paths"]), 582)  # HAMCP-770: + 47 radio read files
         self.assertTrue(set(value["paths"]) <= source("2026.10.3")["hashes"].keys() | source("2026.11.0")["hashes"].keys())
 
     def test_typo_absent_from_every_bound_release_fails_naming_path(self):

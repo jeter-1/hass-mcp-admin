@@ -1317,7 +1317,7 @@ class AcceptanceTarget(unittest.TestCase):
         self.assertEqual(values['release'], '2026.12.2')
         negative = e.read_json(prepared / 'negative.json')
         self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.2', False))
-        self.assertEqual(len(negative['differing_files']), 163)
+        self.assertEqual(len(negative['differing_files']), 184)  # HAMCP-770: + 21 radio read files differ
         coverage, fixture = e.read_json(prepared / 'coverage.json'), e.read_json(prepared / 'fixture.json')
         self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.2', '2026.11.3', 'main'))
         self.assertEqual((fixture['predecessor'], fixture['mode'], fixture['fixture']), ('2026.11.2', 'derived', True))
@@ -1331,7 +1331,7 @@ class AcceptanceTarget(unittest.TestCase):
         self.assertEqual(values['release'], '2026.11.3')
         negative = e.read_json(prepared / 'negative.json')
         self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.0', '2026.11.3', False))
-        self.assertEqual(len(negative['differing_files']), 7)
+        self.assertEqual(len(negative['differing_files']), 8)  # HAMCP-770: + zha/manifest.json differs
         coverage, fixture = e.read_json(prepared / 'coverage.json'), e.read_json(prepared / 'fixture.json')
         self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.11.3', '2026.11.3', 'main'))
         self.assertEqual((fixture['predecessor'], fixture['mode'], fixture['fixture']), ('2026.11.2', 'derived', True))
@@ -1408,7 +1408,7 @@ class ManifestAndWorkflow(unittest.TestCase):
                                         'core.device_configuration_entity_operation',
                                         'core.storage_collection_helper_configuration_operation'},
                                        set(m['profiles'])-{'binding_judgments'})
-        self.assertEqual(len(m['paths']),535)  # HAMCP-297: + device configuration entity
+        self.assertEqual(len(m['paths']),582)  # HAMCP-770: + 47 radio read files
     def test_mechanical_literal_core_paths_covered(self):
         paths=set(e.manifest()['paths'])
         files=list((ROOT/'scripts').glob('*contract*.py'))+[ROOT/'scripts/generate_core_2026_10_device_fixture.py']
