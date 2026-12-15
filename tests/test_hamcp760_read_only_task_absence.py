@@ -243,6 +243,35 @@ class ReadOnlyTaskAbsenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(len(list(self.tasks.quarantine.glob("*.corrupt"))), 1)
 
+    def assert_the_writer_repairs(self, write) -> None:
+        # Negative reachability of HAMCP-760: only read-only callers take the
+        # inspection read. A projection-index writer keeps today's
+        # navigating lookup, which rebuilds a stale task index and
+        # quarantines the corrupt record it meets.
+        path = self.corrupt(UNRELATED_PLAN, UNRELATED_TASK)
+        self.assertTrue(self.tasks._navigation_index_stale())
+        quarantined = len(list(self.tasks.quarantine.glob("*.corrupt")))
+        write()
+        self.assertFalse(path.exists())
+        self.assertEqual(
+            len(list(self.tasks.quarantine.glob("*.corrupt"))), quarantined + 1
+        )
+        self.assertFalse(self.tasks._navigation_index_stale())
+
+    def test_the_per_plan_projection_writer_keeps_the_repairing_read(self):
+        plan = ChangePlan.from_dict(json.loads(self.stored(self.profiled[0])))
+        self.assert_the_writer_repairs(
+            lambda: self.service._update_projection_failure_index(plan)
+        )
+        self.assertNotIn(plan.plan_id, self.service._projection_failure_index)
+
+    def test_the_projection_index_rebuild_keeps_the_repairing_read(self):
+        self.assert_the_writer_repairs(
+            self.service._rebuild_projection_failure_index
+        )
+        for plan_id in self.profiled:
+            self.assertNotIn(plan_id, self.service._projection_failure_index)
+
 
 if __name__ == "__main__":
     unittest.main()

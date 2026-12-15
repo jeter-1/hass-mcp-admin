@@ -199,5 +199,57 @@ class IndexedReadTests(unittest.TestCase):
         self.assertEqual(self.tasks.records_deserialized - before, 1)
 
 
+class PlanInspectionReadTests(unittest.TestCase):
+    """HAMCP-760: ``plan_task_for_inspection`` resolves a plan's task by the
+    plan-id filename glob alone, so the glob itself must prove ownership:
+    exactly one file, named for the task it holds."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tasks = ExecutionTaskRepository(Path(self.tmp.name))
+        self.tasks.root.mkdir(parents=True, exist_ok=True)
+
+    def write(self, item, *, name: str | None = None) -> Path:
+        # Provenance: a valid task record, byte for byte as ``save`` writes
+        # it, under its canonical name unless ``name`` says otherwise.
+        path = self.tasks.root / (name or f"{item.plan_id}.{item.task_id}.json")
+        path.write_text(
+            json.dumps(item.to_dict(), sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        return path
+
+    def files(self) -> list[str]:
+        return sorted(path.name for path in Path(self.tmp.name).rglob("*"))
+
+    def test_one_canonical_file_is_the_plans_task(self):
+        item = task()
+        self.write(item)
+        self.assertEqual(
+            self.tasks.plan_task_for_inspection(item.plan_id).to_dict(),
+            item.to_dict(),
+        )
+
+    def test_two_files_for_one_plan_are_ambiguous(self):
+        first = task()
+        second = task(plan_id=first.plan_id)
+        self.write(first)
+        self.write(second)
+        before = self.files()
+        with self.assertRaisesRegex(ExecutionTaskStorageError, "ambiguous"):
+            self.tasks.plan_task_for_inspection(first.plan_id)
+        self.assertEqual(self.files(), before)
+
+    def test_a_file_not_named_for_the_task_it_holds_is_corrupt(self):
+        item = task()
+        # The file names the plan, but another task identifier.
+        self.write(item, name=f"{item.plan_id}.{uuid.uuid4().hex}.json")
+        before = self.files()
+        with self.assertRaisesRegex(ExecutionTaskStorageError, "corrupt"):
+            self.tasks.plan_task_for_inspection(item.plan_id)
+        self.assertEqual(self.files(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

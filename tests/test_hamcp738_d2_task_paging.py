@@ -15,6 +15,7 @@ Home Assistant entry point is reached.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import itertools
 import json
@@ -41,6 +42,7 @@ from ha_mcp_engineering.governance.task_models import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
+    TaskHealthSnapshotSuperseded,
 )
 from tests import test_beta34_historical_policy_projection as historical_tests  # noqa: E402
 
@@ -386,6 +388,39 @@ class TaskPagingTests(unittest.TestCase):
             self.assertIsNone(self.tasks.load_listed(entry))
             self.assertNotIn(
                 entry.task_id,
+                [row.task_id for row in self.tasks.select_listed()],
+            )
+
+    def test_a_vanished_row_dropped_mid_health_read_supersedes_that_read(self):
+        # The index generation is the only signal a running health read has
+        # that a page read dropped a row while the directory stamp held
+        # still. Without it the health read would republish the dropped row.
+        paths = sorted(self.tasks.root.glob("*.json"))
+        rows = {
+            f"{entry.plan_id}.{entry.task_id}.json": entry
+            for entry in self.tasks.select_listed()
+        }
+        watched = []
+        generation = self.tasks.generation
+
+        def watch(path):
+            watched.append(path)
+            if len(watched) == len(paths):
+                gone = watched[0]
+                gone.unlink()
+                self.assertIsNone(self.tasks.load_listed(rows[gone.name]))
+
+        token = self.tasks._directory_token()
+        with mock.patch.object(
+            self.tasks, "_directory_token", return_value=token
+        ):
+            with self.assertRaises(TaskHealthSnapshotSuperseded):
+                asyncio.run(
+                    self.tasks.collect_health(checkpoint=lambda: None, watch=watch)
+                )
+            self.assertGreater(self.tasks.generation, generation)
+            self.assertNotIn(
+                rows[watched[0].name].task_id,
                 [row.task_id for row in self.tasks.select_listed()],
             )
 
