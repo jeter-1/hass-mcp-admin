@@ -615,7 +615,9 @@ PLAN_SAVE_CALLERS = {
 STORAGE_WRITES = {
     ("ChangePlanRepository.save", "open:x"),
     ("ChangePlanRepository.save", "os.replace"),
-    ("ChangePlanRepository._quarantine", "os.replace"),
+    # HAMCP-738 D1a (G7): _quarantine wraps the move with the store's
+    # own-edit refresh; the move itself is in _quarantine_record.
+    ("ChangePlanRepository._quarantine_record", "os.replace"),
     # HAMCP-213 (H6): restoring a record an older version quarantined links
     # the verified quarantined bytes back without overwriting.
     ("ChangePlanRepository._restore_quarantined_plan", "os.link"),

@@ -101,7 +101,10 @@ EXPECTED_CONSUMERS = {
         "ChangeGovernanceService._dispatch_facts",
         "ChangeGovernanceService._f3_plan_dispatch_facts",
         "ChangeGovernanceService._project_f3_operational_block",
+        # HAMCP-738 D1a: _public passes its dispatch facts unchanged to
+        # _public_steps, the public view's body, and runs it.
         "ChangeGovernanceService._public",
+        "ChangeGovernanceService._public_steps",
         "ChangeGovernanceService._public_task_with_facts",
         "ChangeGovernanceService._task_plan_projection",
         "ChangeGovernanceService._record",
@@ -575,6 +578,7 @@ class ProjectionConsumerTests(unittest.TestCase):
         # S4/S5: the plan projection moved to the facts object.
         self.assertNotIn("_task_plan_projection", callers)
         self.assertNotIn("_public", callers)
+        self.assertNotIn("_public_steps", callers)
 
 
 class LegacyPredicateTests(unittest.TestCase):

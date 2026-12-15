@@ -1,5 +1,58 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.18.0 `list_change_plans` projection index (HAMCP-738)
+
+`list_change_plans` never rebuilds a stale plan index while it answers a tool
+call: at about 450 plans that rebuild held the event loop for about 14 s. The
+page is served at once from the last published index, and one background job
+rebuilds it. Every returned row is still read from its stored record and
+checked, as before; only the result-set failure fields and the candidate list
+can be out of date. Every response carries an additive `projection_index`
+object:
+
+- `status`: `"current"` when the page came from a current index, or
+  `"rebuilding"` when it came from the last published one while the job runs.
+  A job that cannot finish (the store kept changing, or a record could not be
+  checked) leaves the last published index in use and the status
+  `"rebuilding"`; the next call after 30 s starts a new job.
+- `published_at_rebuild`: how many times this process has published the
+  projection index. It changes when a rebuild publishes.
+- `vanished_candidates` (on a `"rebuilding"` page only): candidates on this
+  page whose record had gone since the index was published. They are skipped,
+  not returned, and do not fail the call.
+
+A page built in slices, which lets the event loop run inside and between rows,
+re-checks each record after each pause inside its row (one after the record is
+read, one after its full stored-record check). If the record was moved,
+quarantined, retired or rewritten, or the store changed generation, during a
+pause, the row is dropped rather than finished from the copy read before it.
+After the walk's last pause, every row already on the page is checked the same
+way and dropped if its record changed after it was added. If a plan joined or
+left the list during the walk, the page is not complete either: the page says
+`"rebuilding"` when the index is no longer current, and otherwise counts each
+such plan. The page then carries `moved_candidates` (the number of plans that
+moved during the walk: rows dropped, plus plans that joined or left the list)
+and `partial: true`; call again for a fresh page. `"current"` with
+`partial: false` means nothing moved while the page was built.
+
+`partial: true` also covers a stale failure set: it is true when any plan fails
+its projection check, as before, and also whenever `projection_index.status` is
+`"rebuilding"`, because `projection_failures`, `projection_failure_count` and
+`projection_failures_truncated` then come from the last published index plus
+the failures found on this page. While rebuilding, a plan created since the
+last publish may be missing from the list and `total`; call again once the
+status is `"current"`. A caller without a running event loop still rebuilds in
+the call and always sees `"current"`.
+
+The Ingress stuck-records page (`GET /records`) never starts the rebuild job,
+never writes, and never reads every stored plan to replace a stale index. While
+the index is stale its "Plans that could not be projected" section lists no
+plans and says why: "Rebuilding" while the background job runs, otherwise
+"Index stale; the next plan list rebuilds it". Execution tasks are listed as
+before. If the list cannot be built at all, the page answers 503 and says only
+that the stuck-record list could not be built and that health reports the
+cause. Health itself still refreshes the index before it counts stuck plans.
+
 ## 2.16.0 `list_change_plans` lists projection failures once (HAMCP-633)
 
 The failures belong to the result set, not to a page. The first page (no
