@@ -1462,7 +1462,11 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 class CatalogMetadataTests(unittest.TestCase):
     def test_capability_rows_are_truthful_and_bound(self):
         rows = {row["tool"]: row for row in build_capability_catalog()["provider_matrix"]}
+        # HAMCP-735 (R724-01): the retired ha_get_integration has no matrix row.
+        self.assertNotIn(INTEGRATION, rows)
         for tool in TOOLS:
+            if tool in RETIRED_DELEGATED_READS:
+                continue
             with self.subTest(tool=tool):
                 row = rows[tool]
                 self.assertEqual(row["selected_provider"], "upstream_platform_reads")
