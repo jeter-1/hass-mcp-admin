@@ -13,10 +13,12 @@ completeness (HAMCP-267). None of these changes a governance binding.
   is labeled as loaded membership, not stored configuration.
 - Dashboards: the reviewed dashboard list and analysis read path plus the
   existing dashboard walker (``dashboard_analysis.dependency_reader``).
-- Templates and YAML scripts (HAMCP-264): ``configuration.yaml`` and its
-  inline packages, read through the reviewed YAML reader's ``dependency_index``
-  purpose (``yaml_sources``). Their rows are at most ``partial``; UI template
-  helpers are never read.
+- Templates and YAML scripts (HAMCP-264): ``configuration.yaml``, its in-mount
+  includes and its packages, read through the reviewed YAML reader's
+  ``dependency_index`` purpose (``yaml_sources``). UI template helpers are
+  built from their stored config-entry options when the stored-options reader
+  is wired (HAMCP-580), never through an options flow, and are otherwise
+  counted. A row is ``complete`` when no gap was counted, else ``partial``.
 
 A source is ``complete`` only when every item was enumerated, read and parsed.
 """

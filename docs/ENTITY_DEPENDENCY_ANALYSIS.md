@@ -32,8 +32,8 @@ entity is analyzed normally because stale references may remain.
 | Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; admitted internal `ha_config_get_script` for counted stored fallbacks; exact registry identity |
 | Scenes and groups (HAMCP-227) | complete or partial | Loaded membership from the `entity_id` attribute of the states already read; no extra request; `direct_ha_api` |
 | Dashboards (HAMCP-227) | complete, partial or unavailable | Reviewed `list_dashboards` and analysis read path plus the dashboard walker; `upstream_dashboard`; no fallback |
-| Template source (HAMCP-264) | partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
-| YAML scripts (HAMCP-264) | partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
+| Template source (HAMCP-264) | complete, partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
+| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
 | Static YAML/packages/custom integrations | outside coverage | No arbitrary filesystem or `.storage` scan |
 
 Direct inventory and automation evidence is labeled `direct_ha_api`. Script
