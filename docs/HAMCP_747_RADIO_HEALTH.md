@@ -358,6 +358,29 @@ does not answer the node diagnostics read. The offline tests are in
 `tests/test_core_thread_matter_topology_a2_local.py` (`MatterStep`,
 `MatterPartitionTests`).
 
+### Z-Wave and Zigbee on the lane (A3)
+
+The architect ruled on Raise 1 (option (a)): A3 carries its own lane step and
+records what is observed. After the Thread step, on the same runtime, the
+thread_matter_topology lane runs the tool with `include_radios=true` and
+`radio="zwave"`, then with `radio="zigbee"` (`entry_radio_health` in the
+contract module). Each run requires:
+
+- exactly the reads `system_health`, `config_entries` and the radio's network
+  read opened, inside `core.basic_websocket_read`;
+- exactly `system_health/info` and `config_entries/get` sent: the lane's Core
+  has no `zwave_js` or `zha` entry, so the network command is never sent;
+- the radio `no_integration` with its network `not_read`, no upstream
+  activity, and the radios outcome `ok` without `radios_partial`;
+- no canary in the reply.
+
+The store is checked unchanged afterwards, and the receipt's
+`entry_radio_health` key holds both summaries. `zwave_js/network_status` and
+`zha/devices` are not exercised on the lane, so E0 (i) is not met for those
+two commands. The architect accepts the gap for 2.18. HAMCP-778 (2.19) adds
+Z-Wave JS and ZHA stubs. The offline tests are `EntryRadioStep` in
+`tests/test_core_thread_matter_topology_local.py`.
+
 ## Not in this unit
 
 HTTP `diagnostics.py` and the OTBR REST API. Paging beyond the 200 projected
