@@ -618,6 +618,10 @@ def tearDownModule():
     from ha_mcp_engineering import secret_paths
 
     secret_paths.reset()
+    # HAMCP-726: and the process-wide known-secret set it installs.
+    from ha_mcp_engineering import secret_set as _hamcp726_secret_set
+
+    _hamcp726_secret_set.reset()
 
 
 if __name__ == "__main__":

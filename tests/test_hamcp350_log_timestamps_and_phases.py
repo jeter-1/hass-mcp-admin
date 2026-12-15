@@ -328,6 +328,10 @@ def tearDownModule():
     # HAMCP-288: _serve may install the process-wide secret-path redaction;
     # reset it so it cannot redact another module's data in this process.
     secret_paths.reset()
+    # HAMCP-726: and the process-wide known-secret set it installs.
+    from ha_mcp_engineering import secret_set as _hamcp726_secret_set
+
+    _hamcp726_secret_set.reset()
 
 
 if __name__ == "__main__":

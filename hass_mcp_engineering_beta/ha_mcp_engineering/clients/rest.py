@@ -21,6 +21,7 @@ from ..errors import (
 )
 from ..observability import METRICS
 from ..request_context import current_telemetry
+from .. import secret_set
 from ..sanitization import (
     MARKER_COLLISION, REDACTION_MARKER, SANITIZATION_FAILURE_MARKER, sanitize_untrusted_data,
 )
@@ -268,23 +269,29 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     ``token``) is withheld whole too, as the first marker that holds none,
     so a later screen for that secret cannot break a marker; ``None`` if
     every marker holds one.
+
+    HAMCP-726: the process-wide known-secret set joins ``known_secrets``. The
+    whitespace-varied search skips the set's public endpoint entries (the
+    host), which are still screened as written.
     """
     if type(value) is not str:
         return None
     text = " ".join(value.split())
     if not text:
         return None
+    known_secrets = secret_set.union(known_secrets)
+    wrapped = secret_set.private(known_secrets)
     result = sanitize_untrusted_data(text, known_secrets=known_secrets)
     safe = result.value
     if type(safe) is not str:
         reply = SANITIZATION_FAILURE_MARKER
     else:
-        present = _present_secrets(value, known_secrets)
+        present = _present_secrets(value, wrapped)
         if present and (len(text) > _SECRET_SCAN_MAX_CHARS
                         or _screen_splits_a_secret(text, safe, known_secrets, present)):
             reply = _SECRET_MARKER
         else:
-            reply = _reason_cut(_redact_wrapped(safe, known_secrets) if present else safe, limit)
+            reply = _reason_cut(_redact_wrapped(safe, wrapped) if present else safe, limit)
     if any(secret in reply for secret in known_secrets):
         return next((marker for marker in (_SECRET_MARKER, MARKER_COLLISION)
                      if not any(secret in marker for secret in known_secrets)), None)

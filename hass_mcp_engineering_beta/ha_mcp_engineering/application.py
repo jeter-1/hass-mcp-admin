@@ -8,6 +8,7 @@ import os
 import sys
 import ipaddress
 import time
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import uvicorn
 
@@ -29,6 +30,7 @@ from .configuration import (
 )
 from .errors import ConfigurationError
 from . import secret_paths
+from . import secret_set
 from .logging_config import (
     configure_logging,
     get_logger,
@@ -41,6 +43,7 @@ from .clients import HomeAssistantWebSocketClient
 from .clients.websocket import HeldWebSocketSession
 from .governance import GOVERNANCE
 from .governance.approval_notifications import validate_notification_service
+from .governance.validation import SENSITIVE_KEYS
 from .dependency import DEPENDENCY_ANALYSIS
 from .reliability import RELIABILITY_ANALYSIS
 from .impact import CHANGE_IMPACT_ANALYSIS
@@ -206,6 +209,39 @@ def validate_settings(settings: Settings) -> None:
         )
 
 
+def configure_secret_set(settings: Settings) -> None:
+    """HAMCP-726: install the known-secret set every screen reads.
+
+    The access secret, the Core token and the endpoint's credential parts:
+    the fragments ``secret_paths`` matches (configured first), never an entry
+    equal to a query key name or a credential key word (``password``,
+    ``token``): as a known secret a word would be replaced before the rule
+    that reads ``password=`` sees it. The endpoint entries that hold no
+    credential part of any length (the host) are the set's public entries.
+    """
+
+    url = (settings.upstream_dashboard_mcp_url or "").strip()
+    keys: set[str] = set()
+    parts: set[str] = set()
+    public: tuple[str, ...] = ()
+    if url:
+        try:
+            parsed = urlsplit(url)
+            query = parse_qsl(parsed.query, keep_blank_values=True)
+            keys = {key for key, _item in query}
+            raw = [parsed.username, parsed.password, *(item for _key, item in query)]
+            parts = {form for item in raw if item for form in (item, unquote(item))}
+            endpoint = parse_upstream_dashboard_endpoint(url)
+        except ValueError:
+            endpoint = None
+        if endpoint is not None:
+            public = tuple(entry for entry in endpoint.secret_values
+                           if not any(part in entry for part in (*parts, *secret_paths.fragments())))
+    words = {word.casefold() for word in (*keys, *SENSITIVE_KEYS)}
+    credentials = tuple(item for item in secret_paths.fragments() if item.casefold() not in words)
+    secret_set.configure((settings.access_secret, settings.ha_token, *credentials), public=public)
+
+
 def create_application(
     settings: Settings | None = None,
     *,
@@ -215,6 +251,7 @@ def create_application(
     # HAMCP-288: the configured ha-mcp secret path is redacted from every
     # output before any provider, sink or listener exists.
     secret_paths.configure(settings.upstream_dashboard_mcp_url)
+    configure_secret_set(settings)
     from .audit_baseline.capture_runtime import AUTOMATION_BASELINE_CAPTURE
     from .integration_inspection.runtime import INTEGRATION_INSPECTION
     from .backup_inventory.service import BACKUP_INVENTORY
@@ -926,6 +963,7 @@ def main() -> None:
                   exc.safe_message, context=exc.details)
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
     secret_paths.configure(settings.upstream_dashboard_mcp_url)
+    configure_secret_set(settings)
     configure_logging(settings.log_level)
     logger = get_logger("application")
     try:
