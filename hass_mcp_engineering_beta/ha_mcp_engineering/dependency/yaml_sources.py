@@ -16,9 +16,13 @@ reads, ``template`` and ``script``.
   (``template x:``, ``script x:``) read. Anything the reader could not read
   (an include outside the mount, an unreadable file, a merge Core would
   refuse) makes the row partial, never absent; a row with no gap is complete.
-- UI template helpers are not read (their only configuration path is an
-  options flow that can write); a non-zero registry count keeps the template
-  row partial.
+- HAMCP-580 (D54, ruling E3a): a UI template helper is read from the stored
+  config-entry options file (``native_reads.options_reader``), never through an
+  options flow, and built by Core's rule (``ui_template_helpers``). It shares
+  the template source cap. The read is made once, in a worker thread, only
+  when a helper exists and the YAML template read succeeded. A helper that
+  cannot be read, or a run with no options reader, is counted and keeps the
+  template row partial.
 
 The result joins the HAMCP-227 diagnostic partition: it never enters the
 governance-bound snapshot findings or fingerprint.
@@ -36,6 +40,7 @@ import time
 from typing import Any, Callable
 
 from ..recorder_settings.projection import gateway_envelope
+from ..native_reads.options_reader import OptionsRead
 from ..search.config_files import NATIVE_YAML_PROVIDER
 from .extraction import (
     MAX_SERVICE_REFERENCES,
@@ -46,6 +51,7 @@ from .extraction import (
 from .models import (
     DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem, TargetStep,
 )
+from .ui_template_helpers import registry_helpers, ui_helper_documents
 
 READER_PURPOSE = "dependency_index"
 YAML_PROVIDER = NATIVE_YAML_PROVIDER
@@ -66,6 +72,11 @@ TEMPLATE_PLATFORM_KEYS = (
 )
 # Legacy slug-keyed mappings still accepted in a modern section.
 TEMPLATE_LEGACY_KEYS = ("binary_sensors", "sensors")
+# The platform a legacy key's entities belong to (HAMCP-580 R1-01).
+TEMPLATE_LEGACY_PLATFORMS = {"binary_sensors": "binary_sensor", "sensors": "sensor"}
+# The platform of a ``use_blueprint`` section, whose entity and script fields
+# come from a blueprint that is not expanded: its scripts are a named service gap.
+TEMPLATE_BLUEPRINT_PLATFORM = "use_blueprint"
 TEMPLATE_SHARED_KEYS = (
     "trigger_variables", "triggers", "trigger", "conditions", "condition",
     "actions", "action", "variables",
@@ -73,14 +84,15 @@ TEMPLATE_SHARED_KEYS = (
 SCOPE_WARNINGS = {
     "template": ("Template entities are read as Core loads them: configuration.yaml, its "
                  "includes inside the configuration mount, packages and labeled "
-                 "'template <label>:' keys. UI template helpers are not read."),
+                 "'template <label>:' keys. UI template helpers are read from stored entry "
+                 "options, never an options flow."),
     "script": ("Scripts are read as Core loads them: configuration.yaml, scripts.yaml and "
                "other includes inside the configuration mount, packages and labeled "
                "'script <label>:' keys."),
 }
 UI_HELPER_WARNING = (
-    "{count} UI template helper{plural} not read; their only configuration path is "
-    "an options flow that can write."
+    "{count} UI template helper{plural} in the entity registry; a helper's configuration "
+    "is read only from the stored config-entry options file, never an options flow."
 )
 TEMPLATE_COUNT_WARNING = (
     "{count} template-platform entity registry entr{suffix} observed; this is a lower "
@@ -233,8 +245,12 @@ def _single(mapping: dict[str, list[str]], key: Any, enabled: bool) -> str | Non
 
 def _template_documents(
     value: Any, origin: str, gaps: Counter,
-) -> list[tuple[str, dict, Any, str | None]]:
-    """(source_id, config, registry unique id, name) per template document."""
+) -> list[tuple[str, dict, Any, str | None, str | None]]:
+    """(source_id, config, registry unique id, name, platform) per template document.
+
+    The platform is None for a section's shared document, whose action list is
+    its only script, and ``TEMPLATE_BLUEPRINT_PLATFORM`` for a blueprint section.
+    """
 
     if value is None:
         return []
@@ -254,11 +270,11 @@ def _template_documents(
         prefix = f"{origin}.template[{index}]" if origin else f"template[{index}]"
         if "use_blueprint" in section:
             gaps["template_blueprint_not_expanded"] += 1
-            documents.append((prefix, section, None, None))
+            documents.append((prefix, section, None, None, TEMPLATE_BLUEPRINT_PLATFORM))
             continue
         shared = {key: section[key] for key in TEMPLATE_SHARED_KEYS if key in section}
         if shared:
-            documents.append((prefix, shared, None, None))
+            documents.append((prefix, shared, None, None, None))
         section_uid = section.get("unique_id") if isinstance(section.get("unique_id"), str) else None
         for platform in (*TEMPLATE_PLATFORM_KEYS, *TEMPLATE_LEGACY_KEYS):
             if platform not in section:
@@ -288,7 +304,10 @@ def _template_documents(
                 name = entry.get("name") if isinstance(entry.get("name"), str) else None
                 if name is not None and ("{{" in name or "{%" in name):
                     name = None
-                documents.append((f"{prefix}.{label}", entry, registry_uid, name))
+                documents.append((
+                    f"{prefix}.{label}", entry, registry_uid, name,
+                    TEMPLATE_LEGACY_PLATFORMS.get(platform, platform),
+                ))
     return documents
 
 
@@ -320,11 +339,35 @@ def _script_documents(value: Any, gaps: Counter) -> list[tuple[str, dict]]:
     return documents
 
 
+async def _read_options(options_reader: Callable[[], Any], timeout: float) -> OptionsRead:
+    """The stored config-entry options read (HAMCP-580): blocking, so in a worker
+    thread, as ``search.engine._read_options``. It never raises; a timeout, an
+    exception or a result of another type is a failed read with a closed cause.
+    A spent deadline is a timeout that never starts the read; the early return
+    keeps that from resting on ``wait_for`` internals."""
+
+    if timeout <= 0:
+        return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(options_reader), timeout)
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError:
+        return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
+        return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
+    if type(result) is not OptionsRead:
+        return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
+    return result
+
+
 async def collect_yaml_sources(
     reader: Any, registry: list, *, registry_complete: bool, secret: str,
     clock: Callable[[], float] = time.monotonic,
+    options_reader: Callable[[], Any] | None = None,
 ) -> YamlSources:
-    """Read and analyse YAML template and script definitions (at most two reads)."""
+    """Read and analyse YAML template and script definitions (at most two reads),
+    and the UI template helpers from one stored-options read (HAMCP-580)."""
 
     started = clock()
     templates_by_uid, scripts_by_uid, ui_helpers, template_rows = _registry_maps(registry)
@@ -391,11 +434,29 @@ async def collect_yaml_sources(
                            profile={"read_attempts": reads, "read_time_ms": read_time,
                                     "reason": "provider_authority_changed"})
 
+    # HAMCP-580: UI template helpers, read only when one exists and the template
+    # read succeeded (a failed template row is unavailable whatever they hold).
+    ui_documents = []
+    if ui_helpers:
+        if options_reader is None or template_failure is not None:
+            template_gaps["ui_template_helpers_not_read"] += ui_helpers
+        else:
+            options_read = await _read_options(
+                options_reader, min(YAML_READ_SECONDS, deadline - clock()))
+            helpers, invalid = registry_helpers(registry)
+            if invalid:
+                template_gaps["ui_template_helper_entry_id_invalid"] += invalid
+            ui_documents = ui_helper_documents(
+                options_read, helpers, registry_complete=registry_complete,
+                reference_withheld=REFERENCE_WITHHELD, gaps=template_gaps,
+            )
+            del options_read, helpers
+
     # Extraction is CPU work of about 1 ms per source, up to the per-source caps
     # (2,000 sources), so it runs in a worker thread, not on the event loop
     # (HAMCP-749, the 2.17 load rule). It touches only this call's locals.
     def analyse_all(template_env: dict | None, script_env: dict | None) -> tuple:
-        template_docs: list[tuple[str, dict, Any, str | None]] = []
+        template_docs: list[tuple[str, dict, Any, str | None, str | None]] = []
         script_docs: list[tuple[str, dict]] = []
         if template_env is not None:
             _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
@@ -419,8 +480,12 @@ async def collect_yaml_sources(
         target_gaps: Counter = Counter()
 
         def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
-                    name: str | None, gaps: Counter) -> None:
+                    name: str | None, gaps: Counter, platform: str | None = None) -> None:
             nonlocal findings_bounded
+            if platform == TEMPLATE_BLUEPRINT_PLATFORM:
+                service_gaps["service_reference_template_blueprint_not_walked"] += 1
+                target_gaps["target_reference_template_blueprint_not_walked"] += 1
+                platform = None
             try:
                 extracted, unresolved, obligations = extract_document_with_obligations(
                     source_type=source_type, source_id=source_id, config=config,
@@ -431,6 +496,7 @@ async def collect_yaml_sources(
                 return
             refs, ref_gaps = extract_service_references(
                 config, source_type=source_type, source_id=source_id, source_entity_id=entity,
+                template_platform=platform,
             )
             room = MAX_SERVICE_REFERENCES - len(service_refs)
             service_refs.extend(refs[:room])
@@ -439,7 +505,7 @@ async def collect_yaml_sources(
             service_gaps.update(ref_gaps)
             steps, step_gaps = extract_target_steps(
                 config, source_type=source_type, source_id=source_id, source_entity_id=entity,
-                source_name=name, origin="yaml",
+                source_name=name, origin="yaml", template_platform=platform,
             )
             target_steps.extend(steps)
             target_gaps.update(step_gaps)
@@ -459,12 +525,17 @@ async def collect_yaml_sources(
                     break
                 findings.append(item)
 
-        if len(template_docs) > MAX_YAML_TEMPLATE_SOURCES:
+        # YAML documents first, then UI helpers, under one cap (HAMCP-580).
+        template_sources = [
+            (source_id, config, _single(templates_by_uid, uid, registry_complete), name, platform)
+            for source_id, config, uid, name, platform in template_docs
+        ] + [(item.source_id, item.config, item.entity_id, item.name, item.template_type)
+             for item in ui_documents]
+        if len(template_sources) > MAX_YAML_TEMPLATE_SOURCES:
             template_gaps["yaml_template_source_limit_exceeded"] += 1
             terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
-        for source_id, config, uid, name in template_docs[:MAX_YAML_TEMPLATE_SOURCES]:
-            entity = _single(templates_by_uid, uid, registry_complete)
-            analyse("template", source_id, config, entity, name, template_gaps)
+        for source_id, config, entity, name, platform in template_sources[:MAX_YAML_TEMPLATE_SOURCES]:
+            analyse("template", source_id, config, entity, name, template_gaps, platform)
         seen: set[str] = set()
         script_ids: list[str] = []
         unique_scripts = []
@@ -487,7 +558,7 @@ async def collect_yaml_sources(
                 gaps["yaml_finding_limit_exceeded"] += 1
                 terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
         return (findings, terminals, documents, service_refs, service_gaps,
-                service_documents, script_ids, len(template_docs), target_steps, target_gaps)
+                service_documents, script_ids, len(template_sources), target_steps, target_gaps)
 
     (findings, terminals, documents, service_refs, service_gaps, service_documents,
      script_ids, template_count, target_steps, target_gaps) = await asyncio.to_thread(
@@ -496,8 +567,6 @@ async def collect_yaml_sources(
     if not registry_complete:
         template_gaps["entity_registry_incomplete"] += 1
         script_gaps["entity_registry_incomplete"] += 1
-    if ui_helpers:
-        template_gaps["ui_template_helpers_not_read"] += ui_helpers
     findings.sort(key=lambda item: item.evidence_id)
     duration = (clock() - started) * 1000
     policy = (f"{reader.provenance}; purpose {READER_PURPOSE}; template and script as Core "
@@ -547,6 +616,7 @@ async def collect_yaml_sources(
         {"read_attempts": reads, "read_time_ms": round(read_time, 3),
          "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
          "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
+         "ui_template_helpers_read": len(ui_documents),
          "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
         tuple(target_steps), dict(target_gaps),

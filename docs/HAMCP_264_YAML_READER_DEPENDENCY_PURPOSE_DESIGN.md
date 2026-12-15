@@ -16,6 +16,9 @@ is `complete` when no gap was counted and no `!secret`/`!env_var` value was
 withheld. The purpose's allowed paths are unchanged. The limits below are the
 2.6.0 design.
 
+Section 9 is superseded by HAMCP-580 (2.18.0, Josh's D54): UI template helpers
+are built from the stored config-entry options read, never an options flow.
+
 ## Objective (owner-approved, quoted)
 
 > The dependency index can read YAML-defined template entities, packages and
@@ -153,14 +156,21 @@ L1 widening and is out of scope.
   failed row; the findings already gathered in a phase that lost authority are
   dropped.
 
-## 9. UI template helpers stay unavailable
+## 9. UI template helpers (superseded by HAMCP-580)
 
-UI template helpers are config entries (registry rows with platform
-`template` and a config entry). Their only configuration read path is an
-options flow that can write, so they are never read. They are counted from the
-registry, and a non-zero count keeps the template row partial with the warning
-"UI template helpers not read; their only configuration path is an options
-flow that can write." No config-entry or options-flow call is added.
+2.6.0 design: UI template helpers are config entries (registry rows with
+platform `template` and a config entry). Their only configuration read path
+was an options flow that can write, so they were never read; they were counted
+from the registry and a non-zero count kept the template row partial. No
+config-entry or options-flow call is added.
+
+HAMCP-580 (2.18.0): when the provider is given the D29 stored-options reader,
+the index reads `.storage/core.config_entries` once per build, in a worker
+thread, and builds each helper's configuration by Core 2026.12.2's
+`async_setup_template_entry` rule. Still no config-entry or options-flow
+WebSocket call is made. A helper that cannot be read is counted and keeps the
+row partial; without the reader every helper is counted as before. See
+`docs/ENTITY_DEPENDENCY_ANALYSIS.md`.
 
 ## 10. Consumers
 

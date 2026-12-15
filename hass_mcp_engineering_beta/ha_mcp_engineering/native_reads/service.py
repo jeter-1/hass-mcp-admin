@@ -1282,9 +1282,22 @@ SYSTEM_HEALTH_WITHHELD = (
     },
 )
 # HAMCP-747: the reads behind each radio, in the order they are sent, and
-# the domain each radio covers in SYSTEM_HEALTH_WITHHELD.
-RADIO_READS = {"thread": ("thread_datasets", "otbr_info", "thread_routers")}
-RADIO_DOMAINS = {"thread": "thread"}
+# the domain each radio covers in SYSTEM_HEALTH_WITHHELD. ``detail="nodes"``
+# (Matter only) adds MATTER_NODE_READS.
+RADIO_READS = {"thread": ("thread_datasets", "otbr_info", "thread_routers"), "matter": ("matter_topology",)}
+RADIO_DOMAINS = {"thread": "thread", "matter": "matter"}
+MATTER_NODE_READS = ("matter_node_diagnostics",)
+MATTER_NODES_QUERY = {"radio": "matter", "detail": "nodes"}
+
+
+@dataclass
+class _MatterPage:
+    """One ``detail="nodes"`` page before it is fitted to the reply."""
+
+    rows: list
+    offset: int
+    total: int
+    digest: str
 
 
 def _withheld(read_radios) -> list[dict]:
@@ -1300,12 +1313,54 @@ def _withheld(read_radios) -> list[dict]:
     return entries
 
 
-async def _read_radios(session, wanted: tuple[str, ...], known_secrets: tuple) -> tuple[dict, Any]:
-    """Each wanted radio's section, read one command at a time, and the
-    sanitizer summaries of their kept text."""
+async def _read_matter(session, known_secrets: tuple, *, position, codec, monotonic):
+    """The Matter section, its screen summary and, for ``detail="nodes"``
+    (``position`` set), the page of node rows.
+
+    The topology frame is parsed off the loop by the client and projected
+    here in a worker thread. Diagnostics are read one node at a time, only
+    for the page's nodes with a device id, while the deadline allows.
+    """
+
+    started = monotonic()
+    result = await session.matter_topology()
+    read_at = session.sources[-1]["observed_at"]
+    graph = await asyncio.to_thread(radio_health.prepare_matter, result)
+    window: list = []
+    diagnostics: dict = {}
+    deadline = False
+    page = None
+    if position is not None and graph.status == "ok":
+        total = len(graph.identities)
+        digest = paging.set_digest(codec, graph.identities)
+        offset = position.require_set(codec, digest, total)
+        window = graph.projection["nodes"][offset:offset + radio_health.MATTER_PAGE_NODES]
+        for node in window:
+            if node["ha_device_id"] is None:
+                continue
+            if monotonic() - started >= radio_health.MATTER_DEADLINE_SECONDS:
+                deadline = True
+                break
+            # The raw identifiers are observed before projection (#750/HAMCP750-R1-01).
+            diagnostics[node["id"]] = await session.matter_node_diagnostics(
+                node["ha_device_id"], observe=graph.aliases.observe)
+        page = (offset, total, digest)
+    section, summary, rows = radio_health.matter_section(
+        graph, read_at=read_at, known_secrets=known_secrets, window=window,
+        diagnostics=diagnostics, deadline=deadline)
+    if page is not None:
+        page = _MatterPage(rows, *page)
+    return section, summary, page
+
+
+async def _read_radios(session, wanted: tuple[str, ...], known_secrets: tuple, *, position=None,
+                       codec=None, monotonic=time.monotonic) -> tuple[dict, Any, Any]:
+    """Each wanted radio's section, read one command at a time, the
+    sanitizer summaries of their kept text, and the Matter nodes page."""
 
     sections: dict[str, dict] = {}
     summaries = []
+    page = None
     for radio in wanted:
         if radio == "thread":
             datasets = await session.thread_datasets()
@@ -1315,11 +1370,16 @@ async def _read_radios(session, wanted: tuple[str, ...], known_secrets: tuple) -
             sections[radio], summary = radio_health.thread_section(
                 datasets, otbr, routers, read_at=read_at, known_secrets=known_secrets)
             summaries.append(summary)
-    return sections, summaries
+        elif radio == "matter":
+            sections[radio], summary, page = await _read_matter(
+                session, known_secrets, position=position, codec=codec, monotonic=monotonic)
+            summaries.append(summary)
+    return sections, summaries, page
 
 
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                            known_secrets: tuple, budget: int) -> dict:
+                            known_secrets: tuple, budget: int, codec: CursorCodec,
+                            monotonic: Callable[[], float] = time.monotonic) -> dict:
     """Core's system health in ``ha_get_system_health``'s ``platform``
     shape, or a closed ``contracts.refusal``.
 
@@ -1330,11 +1390,18 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
 
     contract = c.SYSTEM_HEALTH
     include_radios = request.get("include_radios") == "true"
-    if request.get("radio") is not None and not include_radios:
-        # HAMCP-747 (ruling E1): refused before any read.
+    radio, detail, cursor = request.get("radio"), request.get("detail"), request.cursor
+    # HAMCP-747 (ruling E1, A2): every combination is checked before any read.
+    if (radio is not None or detail is not None or cursor) and not include_radios:
         raise c.refusal("invalid_arguments")
-    wanted = (request.get("radio"),) if request.get("radio") else radio_health.RADIOS
+    nodes = detail == "nodes"
+    if (nodes and radio != "matter") or (cursor and not nodes):
+        raise c.refusal("invalid_arguments")
+    query = codec.fingerprint(MATTER_NODES_QUERY)
+    position = paging.open_cursor(codec, cursor, query) if nodes else None
+    wanted = (radio,) if radio else radio_health.RADIOS
     reads = contract.reads + (tuple(name for radio in wanted for name in RADIO_READS[radio])
+                              + (MATTER_NODE_READS if nodes else ())
                               if include_radios else ())
     session, health = await _read(contract, session_factory, lambda session: session.system_health(),
                                   reads=reads)
@@ -1370,9 +1437,11 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
     tally = _Tally()
     platform = _Cleaner(known_secrets)(platform, dict, tally)
     radios = None
+    page = None
     if include_radios:
         try:
-            sections, summaries = await _read_radios(session, wanted, known_secrets)
+            sections, summaries, page = await _read_radios(
+                session, wanted, known_secrets, position=position, codec=codec, monotonic=monotonic)
         except core.CoreReadError:
             # The authority moved between reads: nothing read so far returns.
             raise c.refusal("authority_unavailable") from None
@@ -1412,18 +1481,33 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
         return reply
 
     reply = reply_for(reasons)
-    routers = (radios or {}).get("thread", {}).get("border_routers", {})
-    while len(_compact(reply)) > budget and routers.get("items"):
-        # HAMCP-747: border routers are cut from the end, before the reply refuses.
-        routers["items"].pop()
-        routers["truncated"] = True
-        thread = radios["thread"]
-        thread["complete"] = False
-        if thread["outcome"] == "ok":
-            thread["outcome"] = "partial"
-        radios["outcome"] = radio_health.radios_outcome(
-            {radio: radios[radio] for radio in radios["requested"]})
-        reasons.add("radios_truncated")
+    # HAMCP-747: border routers, then Matter partitions, are cut from the end
+    # before the reply refuses.
+    for name, part in (("thread", "border_routers"), ("matter", "topology")):
+        holder = (radios or {}).get(name, {}).get(part, {})
+        if name == "matter":
+            holder = holder.get("partitions", {})
+        while len(_compact(reply)) > budget and holder.get("items"):
+            holder["items"].pop()
+            holder["truncated"] = True
+            section = radios[name]
+            section["complete"] = False
+            if section["outcome"] == "ok":
+                section["outcome"] = "partial"
+            radios["outcome"] = radio_health.radios_outcome(
+                {radio: radios[radio] for radio in radios["requested"]})
+            reasons.add("radios_truncated")
+            reply = reply_for(reasons)
+    if page is not None:
+        # HAMCP-747 (A2, ruling E4): the nodes page takes the room left.
+        matter = radios["matter"]
+        matter["nodes"] = None
+        room = budget - len(_compact(reply_for(reasons))) + len("null")
+        matter["nodes"] = paging.fill_page(
+            page.rows, codec=codec, query=query, digest=page.digest, offset=page.offset,
+            total=page.total, row_key="items", identity="id", budget=room, legacy_count=False,
+            legacy_truncated=False,
+            extra={"diagnostics_withheld": list(radio_health.DIAGNOSTICS_WITHHELD)})
         reply = reply_for(reasons)
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")

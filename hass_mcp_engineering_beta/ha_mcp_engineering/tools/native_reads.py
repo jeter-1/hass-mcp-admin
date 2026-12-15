@@ -47,6 +47,7 @@ THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 OVERVIEW_CURSORS = CursorCodec(contracts.OVERVIEW.name)
+SYSTEM_HEALTH_CURSORS = CursorCodec(contracts.SYSTEM_HEALTH.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 # list_helpers also reads YAML helpers (HAMCP-676), get_scene_config YAML
 # scenes (HAMCP-681) and list_config_entries stored options (HAMCP-669), from
@@ -664,7 +665,9 @@ async def get_scene_config(
 
 async def get_system_health(
     include_radios: Annotated[bool | None, Field(strict=True)] = None,
-    radio: Literal["thread"] | None = None,
+    radio: Literal["thread", "matter"] | None = None,
+    detail: Literal["summary", "nodes"] | None = None,
+    cursor: ListCursor = "",
 ) -> str:
     """Read Home Assistant's system health summary. Read-only.
 
@@ -688,13 +691,23 @@ async def get_system_health(
     the window is missing). Extended addresses and border agent ids are
     x<k> and b<k> references for this reply only. These reads need an admin
     token: without one, radios.outcome is radios_admin_required and the rest
-    returns. radio (thread) picks one radio and needs include_radios=true.
-    A radio that fails never fails the tool.
+    returns. radio (thread or matter) picks one radio and needs
+    include_radios=true. A radio that fails never fails the tool.
+
+    Matter is Matter Server's cached network graph (never refreshed):
+    node and link counts, and partitions derived from the reported Thread
+    links (basis derived_from_links; not Thread partition ids). Nodes are
+    g<k> references. detail=nodes (with radio=matter) adds nodes: 16 nodes
+    a page, each with its links and one diagnostics read; pass next_cursor
+    back as cursor while has_more is true. A changed node set refuses the
+    cursor. schema_below_13 means Matter Server is too old for the graph.
     """
 
     return await _run(contracts.SYSTEM_HEALTH, "Returned system health.", _HEALTH_PARTIAL,
-                      _present(include_radios=include_radios, radio=radio),
-                      service.get_system_health)
+                      _present(include_radios=include_radios, radio=radio, detail=detail,
+                               cursor=cursor or None),
+                      lambda request, **kwargs: service.get_system_health(
+                          request, codec=SYSTEM_HEALTH_CURSORS, **kwargs))
 
 
 async def get_overview(
