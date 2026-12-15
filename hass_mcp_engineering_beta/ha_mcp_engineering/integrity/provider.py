@@ -55,7 +55,10 @@ NO_SCRIPT_DIAGNOSTIC_WARNING = (
 SERVICE_CHECK_SOURCE_TYPES = ("automation", "script", "template")
 # HAMCP-580 R1-01: template service coverage is checked only when every template
 # entity's script fields were walked; each of these gaps names one that was not.
-TEMPLATE_UNWALKED_GAPS = ("service_reference_template_platform_unknown",)
+TEMPLATE_UNWALKED_GAPS = (
+    "service_reference_template_platform_unknown",
+    "service_reference_template_blueprint_not_walked",
+)
 MAX_SERVICE_LIST_DOMAINS = 2_000
 MAX_SERVICE_NAMES = 10_000
 MISSING_SERVICE_TYPE = "missing_service_reference"

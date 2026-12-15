@@ -71,6 +71,9 @@ TEMPLATE_PLATFORM_KEYS = (
 TEMPLATE_LEGACY_KEYS = ("binary_sensors", "sensors")
 # The platform a legacy key's entities belong to (HAMCP-580 R1-01).
 TEMPLATE_LEGACY_PLATFORMS = {"binary_sensors": "binary_sensor", "sensors": "sensor"}
+# The platform of a ``use_blueprint`` section, whose entity and script fields
+# come from a blueprint that is not expanded: its scripts are a named service gap.
+TEMPLATE_BLUEPRINT_PLATFORM = "use_blueprint"
 TEMPLATE_SHARED_KEYS = (
     "trigger_variables", "triggers", "trigger", "conditions", "condition",
     "actions", "action", "variables",
@@ -240,7 +243,7 @@ def _template_documents(
     """(source_id, config, registry unique id, name, platform) per template document.
 
     The platform is None for a section's shared document, whose action list is
-    its only script.
+    its only script, and ``TEMPLATE_BLUEPRINT_PLATFORM`` for a blueprint section.
     """
 
     if value is None:
@@ -261,7 +264,7 @@ def _template_documents(
         prefix = f"{origin}.template[{index}]" if origin else f"template[{index}]"
         if "use_blueprint" in section:
             gaps["template_blueprint_not_expanded"] += 1
-            documents.append((prefix, section, None, None, None))
+            documents.append((prefix, section, None, None, TEMPLATE_BLUEPRINT_PLATFORM))
             continue
         shared = {key: section[key] for key in TEMPLATE_SHARED_KEYS if key in section}
         if shared:
@@ -471,6 +474,9 @@ async def collect_yaml_sources(
         def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
                     name: str | None, gaps: Counter, platform: str | None = None) -> None:
             nonlocal findings_bounded
+            if platform == TEMPLATE_BLUEPRINT_PLATFORM:
+                service_gaps["service_reference_template_blueprint_not_walked"] += 1
+                platform = None
             try:
                 extracted, unresolved, obligations = extract_document_with_obligations(
                     source_type=source_type, source_id=source_id, config=config,

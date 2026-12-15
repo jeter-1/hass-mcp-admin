@@ -14,7 +14,8 @@ source of the table. These tests prove:
 * an alarm panel's ``trigger`` script is walked, while a section's ``trigger``
   list is not, and the two never make the section's root ambiguous;
 * a YAML template entity and a UI template helper both have their fields walked;
-* a platform outside the table is a named gap, never a guess;
+* a platform outside the table is a named gap, never a guess, and so is a
+  ``use_blueprint`` section, whose scripts the blueprint supplies;
 * integrity reports template service coverage as ``checked`` only when every
   platform's script fields were walked, and otherwise ``bounded`` with the
   named gap.
@@ -60,6 +61,11 @@ from tests.test_hamcp580_ui_template_helpers import (  # noqa: E402
 ALARM_SERVICE = "synthetic_domain_580.alarm_trigger"
 SECTION_SERVICE = "synthetic_domain_580.section_action"
 UNKNOWN = "service_reference_template_platform_unknown"
+BLUEPRINT = "service_reference_template_blueprint_not_walked"
+BLUEPRINT_SECTION = {
+    "use_blueprint": {"path": "synthetic/blueprint_580.yaml", "input": {"synthetic": 1}},
+    "name": "Synthetic blueprint template 580",
+}
 
 
 def service_for(platform: str, field: str) -> str:
@@ -205,6 +211,17 @@ class YamlAndHelperEntities(HelperCase):
             [(service_for("switch", "off"), "$.turn_off[0].action"), (service_for("switch", "on"), "$.turn_on[0].action")])
         self.assertEqual(sources.service_references.gaps, {})
 
+    def test_a_blueprint_section_is_counted_once_and_its_action_list_still_walked(self) -> None:
+        configuration = (
+            "template:\n  - use_blueprint:\n      path: synthetic/blueprint_580.yaml\n"
+            "    action:\n"
+            f"      - action: {SECTION_SERVICE}\n"
+        )
+        sources = self.collect(None, [], configuration=configuration, options=None)
+        self.assertEqual(calls(sources.service_references.references), [(SECTION_SERVICE, "$.action[0].action")])
+        self.assertEqual(sources.service_references.gaps, {BLUEPRINT: 1})
+        self.assertNotIn(UNKNOWN, sources.service_references.gaps)
+
     def test_legacy_sensors_map_to_a_known_platform(self) -> None:
         configuration = (
             "template:\n  - sensors:\n      synthetic_legacy_580:\n"
@@ -252,6 +269,13 @@ class IntegrityTemplateCoverage(Harness):
         self.assertEqual("checked", row["coverage"])
         self.assertEqual(2, row["literal_references"])
         self.assertNotIn(UNKNOWN, check["bounded"])
+        self.assertNotIn(BLUEPRINT, check["bounded"])
+
+    async def test_a_blueprint_section_is_bounded_and_named(self):
+        reply, check = await self.template_check(switch_section(MISSING_SERVICE), BLUEPRINT_SECTION)
+        self.assertEqual([MISSING_SERVICE], [item[0] for item in found_in(reply, "template")])
+        self.assertEqual("bounded", check["sources"]["template"]["coverage"])
+        self.assertEqual(1, check["bounded"][BLUEPRINT])
 
     async def test_a_platform_whose_fields_are_not_known_is_bounded_and_named(self):
         fields = {key: value for key, value in TEMPLATE_SCRIPT_FIELDS.items() if key != "switch"}
