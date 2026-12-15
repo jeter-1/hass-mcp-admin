@@ -342,9 +342,70 @@ class TaskPagingTests(unittest.TestCase):
         self.assertEqual(
             raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
         )
+        # The read failure itself is the error, on the first selection; the
+        # page does not retry the row until its retries run out.
+        storage_error = raised.exception.__cause__
+        self.assertIsInstance(storage_error, ExecutionTaskStorageError)
+        self.assertIsInstance(storage_error.__cause__, PermissionError)
         self.assertTrue(path.exists())
         self.assertEqual(list(self.tasks.quarantine.glob("*.corrupt")), [])
         self.assertEqual(walk(self.service.list_execution_tasks, limit=3), expected)
+
+    def test_equal_times_list_by_task_id_whatever_the_save_order(self):
+        # The index keeps its rows in save order. The same tasks saved in
+        # reverse task_id order still list equal created_at strings by
+        # task_id, as the full scan does.
+        service = self.make_service(self.base / "r")
+        for item in reversed(
+            [build_task(index) for index in range(len(SHAPES) * ROUNDS)]
+        ):
+            service.task_repository.save(item)
+        saved = list(service.task_repository._entries)
+        self.assertEqual(saved, sorted(saved, reverse=True))
+        for limit in (1, 3, 100):
+            with self.subTest(limit=limit):
+                self.assertEqual(
+                    walk(service.list_execution_tasks, limit=limit),
+                    walk(
+                        lambda **kw: reference_list(service, **kw),
+                        limit=limit,
+                    ),
+                )
+
+    def test_a_vanished_page_row_leaves_the_index_when_it_is_read(self):
+        # The row is dropped by the read that found it gone, not only by
+        # the directory stamp: here the stamp is held still, as on a file
+        # system whose directory times do not move within one tick.
+        entry = self.tasks.select_listed()[0]
+        path = self.tasks.root / f"{entry.plan_id}.{entry.task_id}.json"
+        token = self.tasks._directory_token()
+        path.unlink()
+        with mock.patch.object(
+            self.tasks, "_directory_token", return_value=token
+        ):
+            self.assertIsNone(self.tasks.load_listed(entry))
+            self.assertNotIn(
+                entry.task_id,
+                [row.task_id for row in self.tasks.select_listed()],
+            )
+
+    def test_a_page_row_rewritten_as_another_task_is_a_storage_error(self):
+        # Provenance: another listed task's record bytes copied over a page
+        # row's file in place, as an external writer would. The directory
+        # stamp does not move, so the index still names the first task.
+        victim, other = self.items[7], self.items[6]
+        path = self.tasks.root / f"{victim.plan_id}.{victim.task_id}.json"
+        source = self.tasks.root / f"{other.plan_id}.{other.task_id}.json"
+        token = self.tasks._directory_token()
+        path.write_bytes(source.read_bytes())
+        self.assertEqual(self.tasks._directory_token(), token)
+        with self.assertRaises(GovernanceError) as raised:
+            self.service.list_execution_tasks(limit=3)
+        self.assertEqual(
+            raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+        )
+        self.assertTrue(path.exists())
+        self.assertEqual(list(self.tasks.quarantine.glob("*.corrupt")), [])
 
     # T1 ---------------------------------------------------------------
 

@@ -118,6 +118,24 @@ class TaskUniquenessTests(unittest.TestCase):
         self.assertFalse(self.tasks._navigation_index_stale())
         self.assert_refused(task(plan_id=plan_id))
 
+    def test_a_plan_owned_under_another_filename_is_refused(self):
+        owner = task()
+        # Provenance: a valid task record whose filename names a different
+        # plan from the one its payload owns, as an external writer could
+        # leave it. No ``{plan}.*.json`` name reserves the owned plan, so
+        # only the current index's plan map can see this ownership.
+        misnamed = self.tasks.root / f"{uuid.uuid4().hex}.{owner.task_id}.json"
+        misnamed.write_text(
+            json.dumps(owner.to_dict(), sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        self.tasks.rebuild_navigation_index()
+        self.assertEqual(self.tasks._task_by_plan[owner.plan_id], owner.task_id)
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assertEqual(sorted(self.tasks.root.glob(f"{owner.plan_id}.*.json")), [])
+        self.assert_refused(task(plan_id=owner.plan_id))
+        self.assertTrue(misnamed.exists())
+
     def test_stale_index_falls_back_to_the_full_scan(self):
         self.tasks.save(task())
         external = task()
