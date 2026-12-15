@@ -697,6 +697,20 @@ class MatterStep(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(AssertionError, "matter_health_tool_failed"):
             await self.step()
 
+    async def test_a_refused_revalidation_sends_nothing_and_finishes_the_commit(self):
+        # #748/HAMCP747-R1-01, swept to this step: a refused revalidation stops it before any send.
+        refusals = []
+
+        def revalidate(lease, commits):
+            refusals.append((lease, commits))
+            return False
+        self.runtime.revalidate = revalidate
+        with self.assertRaisesRegex(AssertionError, "matter_health_tool_failed provider_unavailable"):
+            await self.step()
+        self.assertEqual(refusals, [("lease", ("commit",))])
+        self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released),
+                         ([], [("commit",)], []))
+
     async def test_an_unavailable_lease_fails_before_any_send(self):
         self.runtime = radio_lane.LeaseRuntime(available=())
         with self.assertRaisesRegex(AssertionError, "health_lease_unavailable"):
