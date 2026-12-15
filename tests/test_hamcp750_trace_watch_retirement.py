@@ -129,6 +129,25 @@ class BehindTests(RetirementCase):
         self.assertEqual(self.listed[2], "a1")
         self.assertEqual(self.service.behind, set())
 
+    async def test_behind_watches_keep_high_first_and_rotate(self):
+        # #747 review r1: mixed priorities inside the behind group.
+        await self.add_watch("a1", priority="high")
+        await self.add_watch("zz_synthetic_b")
+        await self.add_watch("zz_synthetic_c", priority="high")
+        await self.add_watch("zz_synthetic_d")
+        firsts = []
+        for _ in range(2):
+            await self.poll(authority=None)
+            self.assertEqual(len(self.service.behind), 4)
+            self.listed.clear()
+            await self.poll()
+            self.assertEqual(set(self.listed[:2]), {"a1", "zz_synthetic_c"})
+            self.assertEqual(set(self.listed[2:4]), {"zz_synthetic_b", "zz_synthetic_d"})
+            firsts.append((self.listed[0], self.listed[2]))
+        # Each group keeps its own rotation: the next tick starts one further on.
+        self.assertNotEqual(firsts[0][0], firsts[1][0])
+        self.assertNotEqual(firsts[0][1], firsts[1][1])
+
 
 class CatchUpTests(RetirementCase):
     """G23: one immediate tick when a generation is admitted again."""
