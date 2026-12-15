@@ -18,6 +18,7 @@ from typing import Any, Awaitable, Callable
 
 from ..errors import ErrorCode, GovernanceError
 from ..request_context import observe_provider_frame, observe_provider_send
+from ..cooperative import yield_to_due_work
 from .health_scan import HealthScanFence
 from ..governance.task_storage import TaskHealthSnapshotSuperseded
 from ..governance.operational_lifecycle import LifecycleGatewayError
@@ -2444,7 +2445,9 @@ class F3RuntimeIntegration:
         self.children.active_recovery_cursor()
         self.children.recovery_cursor()
         self.locks.snapshot()
-        self.service.task_repository.list()
+        # HAMCP-738 D2: the task index, rebuilt (every record read, ambiguous
+        # ownership refused) only when stale, instead of a full task scan.
+        self.service.task_repository.navigation_metrics()
         for declaration in self.children.all_declarations():
             self.children.get(declaration["child_id"])
             self.children.runtime(declaration["child_id"])
@@ -3738,7 +3741,9 @@ class F3RuntimeIntegration:
             for item in current_requests
             if LockScope.PROVIDER in item.scopes
         )
-        for task in self.service.task_repository.list():
+        # HAMCP-738 D2: only nonterminal tasks can conflict; read just those,
+        # skipping an unreadable record as the full scan did.
+        for task in self.service.task_repository.indexed_tasks(nonterminal=True):
             if (
                 task.state in TERMINAL_TASK_STATES
                 or task.legacy_projection.get("execution_authority")
@@ -7864,10 +7869,11 @@ class F3RuntimeIntegration:
         lock_records = (self.locks.records() if health_data is None
                         else health_data["lock_records"])
         lock_task_ids = {item.task_id for item in lock_records}
+        # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
+        # task index; no parent record is read for its identifier.
         declarations = (
-            (item for task in self.service.task_repository.list()
-             if task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
-             for item in self.children.declarations_for_task(task.task_id))
+            (item for task_id in self.service.task_repository.f3_task_ids()
+             for item in self.children.declarations_for_task(task_id))
             if health_data is None else
             (item for task in health_data["parents"].values()
              if task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
@@ -8247,7 +8253,7 @@ class F3RuntimeIntegration:
             data["parents"] = {task.task_id: task for task in tasks}
             data["inverse_contexts"] = {}
             for task in tasks:
-                await asyncio.sleep(0)
+                await yield_to_due_work()
                 fence.check()
                 if (task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
                         and task.task_id not in data["manifests"]):
@@ -8256,7 +8262,7 @@ class F3RuntimeIntegration:
             data["lock_records"] = self.locks.records()
             steps = self._reconciliation_steps(data)
             while True:
-                await asyncio.sleep(0)
+                await yield_to_due_work()
                 fence.check()
                 if parent_repository.generation != task_generation:
                     fence.superseded()
@@ -8410,8 +8416,11 @@ class F3RuntimeIntegration:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase."""
 
         if collected is None:
+            # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
+            # task index; only those parents are read, an unreadable record
+            # skipped as the full scan did.
             parents = [
-                task for task in self.service.task_repository.list()
+                task for task in self.service.task_repository.indexed_tasks(f3=True)
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
