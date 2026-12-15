@@ -63,8 +63,10 @@ SHAPES = (
 ROUNDS = 4  # 32 tasks
 
 
-def build_task(index: int):
-    created_at, final, outcome = SHAPES[index % len(SHAPES)]
+def build_task(index: int, shape=None):
+    # ``shape`` replaces the row's (created_at, final state, outcome) and
+    # keeps its identifiers: the same task as stored in another shape.
+    created_at, final, outcome = shape or SHAPES[index % len(SHAPES)]
     item = new_execution_task(
         task_id=f"{index + 1:032x}",
         plan_id=f"{0xA0000 + index:032x}",
@@ -501,6 +503,56 @@ class TaskPagingTests(unittest.TestCase):
         stored = {item.task_id: item.terminal_outcome for item in self.items}
         self.assertEqual(live, stored)
         self.assertEqual(rebuilt, stored)
+
+    def test_a_row_rewritten_in_place_is_listed_as_its_record_now_reads(self):
+        # HAMCP-738 D2-F2, page-filter half (Cursor r1; architect ruling
+        # 2026-12-15). Provenance: a row's record rewritten in place with the
+        # bytes ``save`` writes for the same task in another shape, as an
+        # external writer would. The directory stamp and the file names do
+        # not move, so the index still holds the saved shape. A page lists
+        # the row only as its record now reads: state, terminal outcome and
+        # order key.
+        cases = (
+            # Cursor's case: a cancelled task back to its created bytes.
+            ("state", 3, (SHAPES[3][0], State.CREATED, None),
+             {"state": State.CANCELLED_PRE_DISPATCH.value}),
+            ("outcome", 2, (SHAPES[2][0], State.FAILED_PRE_DISPATCH, "expired"),
+             {"terminal_outcome": "rejected"}),
+            ("order", 6,
+             ("2026-08-01T15:00:00+02:00", State.SUCCEEDED_VERIFIED, "verified"),
+             {}),
+        )
+        for name, index, shape, query in cases:
+            with self.subTest(name):
+                service = self.twin(name)
+                tasks = service.task_repository
+                victim = build_task(index, shape)
+                self.assertEqual(victim.task_id, self.items[index].task_id)
+                path = tasks.root / f"{victim.plan_id}.{victim.task_id}.json"
+                token = tasks._directory_token()
+                path.write_text(
+                    json.dumps(
+                        victim.to_dict(), sort_keys=True, separators=(",", ":")
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertEqual(tasks._directory_token(), token)
+                self.assertFalse(tasks._navigation_index_stale())
+                # The first page after the rewrite, then every walk.
+                self.assertEqual(
+                    service.list_execution_tasks(limit=100, **query),
+                    reference_list(service, limit=100, **query),
+                )
+                for other in self.queries():
+                    self.assertEqual(
+                        walk(service.list_execution_tasks, limit=3, **other),
+                        walk(
+                            lambda **kw: reference_list(service, **kw),
+                            limit=3, **other,
+                        ),
+                        other,
+                    )
+                self.assertEqual(list(tasks.quarantine.glob("*.corrupt")), [])
 
 
 def _desc(value: str) -> tuple[int, ...]:

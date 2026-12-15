@@ -23,6 +23,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,8 +112,14 @@ class TaskUniquenessTests(unittest.TestCase):
         damaged = self.tasks.root / f"{plan_id}.{uuid.uuid4().hex}.json"
         damaged.write_text("{not json", encoding="utf-8")
         self.tasks._mark_navigation_current()
-        self.assertFalse(self.tasks._navigation_index_stale())
-        self.assert_refused(task(plan_id=plan_id))
+        # D2-F1: a name the index does not hold makes it stale whatever the
+        # directory stamp says, so the old index is held by patching the
+        # staleness check itself.
+        self.assertTrue(self.tasks._navigation_index_stale())
+        with mock.patch.object(
+            self.tasks, "_navigation_index_stale", return_value=False
+        ):
+            self.assert_refused(task(plan_id=plan_id))
         self.assertTrue(damaged.exists())
 
     def test_quarantined_same_plan_file_is_refused(self):
@@ -177,6 +184,137 @@ class TaskUniquenessTests(unittest.TestCase):
         before = self.tasks.records_deserialized
         self.tasks.save(task())
         self.assertEqual(self.tasks.records_deserialized - before, 0)
+
+
+class UnreadableRecordIndexTests(unittest.TestCase):
+    """HAMCP-738 D2-F1 (Cursor r1; architect ruling 2026-12-15).
+
+    A rebuild that could not read a record still in the store root must not
+    certify the index current, and nothing later may certify it current
+    while the store root holds a task file name the index does not. Once the
+    record reads, the next rebuild indexes it, and two owners of one plan
+    are refused once both read. An unreadable read is a ``PermissionError``
+    from ``Path.read_text`` for that one path.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tasks = ExecutionTaskRepository(Path(self.tmp.name))
+
+    def write_external(self, item) -> Path:
+        # Provenance: as ``TaskUniquenessTests.write_external``.
+        path = self.tasks.root / f"{item.plan_id}.{item.task_id}.json"
+        path.write_text(
+            json.dumps(item.to_dict(), sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        return path
+
+    def unreadable(self, path: Path):
+        real = Path.read_text
+
+        def read_text(self_path, *args, **kwargs):
+            if self_path == path:
+                raise PermissionError("synthetic unreadable record")
+            return real(self_path, *args, **kwargs)
+
+        return mock.patch.object(Path, "read_text", read_text)
+
+    def test_a_record_the_rebuild_could_not_read_keeps_the_index_stale(self):
+        # Cursor's first case: PermissionError during the rebuild, then a
+        # normal read.
+        hidden = task(authority="f3_child_sequence")
+        path = self.write_external(hidden)
+        with self.unreadable(path):
+            self.tasks.rebuild_navigation_index()
+            self.assertNotIn(hidden.task_id, self.tasks._entries)
+            self.assertTrue(self.tasks._navigation_index_stale())
+        self.assertTrue(path.exists())
+        self.assertIn(
+            hidden.task_id,
+            [item.task_id for item in self.tasks.indexed_tasks(nonterminal=True)],
+        )
+        self.assertEqual(self.tasks.f3_task_ids(), (hidden.task_id,))
+        self.assertEqual(
+            [entry.task_id for entry in self.tasks.select_listed()],
+            [hidden.task_id],
+        )
+        with self.assertRaises(ExecutionTaskStorageError):
+            self.tasks._require_unique(task(key=hidden.idempotency_key))
+
+    def test_a_save_does_not_certify_an_index_missing_a_record(self):
+        hidden = task()
+        path = self.write_external(hidden)
+        other = task()
+        with self.unreadable(path):
+            self.tasks.rebuild_navigation_index()
+            self.tasks.save(other)
+            self.assertIn(other.task_id, self.tasks._entries)
+            self.assertNotIn(hidden.task_id, self.tasks._entries)
+            self.assertTrue(self.tasks._navigation_index_stale())
+        self.assertEqual(
+            sorted(entry.task_id for entry in self.tasks.select_listed()),
+            sorted((hidden.task_id, other.task_id)),
+        )
+        self.assertFalse(self.tasks._navigation_index_stale())
+
+    def test_two_owners_of_a_plan_are_refused_once_both_read(self):
+        # Cursor's second case: a sibling for the same plan that failed to
+        # load during the rebuild.
+        first = task()
+        second = task(plan_id=first.plan_id)
+        self.write_external(first)
+        path = self.write_external(second)
+        with self.unreadable(path):
+            self.tasks.rebuild_navigation_index()
+            self.assertEqual(
+                self.tasks._task_by_plan[first.plan_id], first.task_id
+            )
+            self.assertTrue(self.tasks._navigation_index_stale())
+        for read in (
+            lambda: self.tasks.get_for_plan(first.plan_id),
+            self.tasks.select_listed,
+        ):
+            with self.assertRaisesRegex(ExecutionTaskStorageError, "ambiguous"):
+                read()
+
+    def test_a_quarantined_record_does_not_keep_the_index_stale(self):
+        # A damaged record leaves the store root for the quarantine, so the
+        # check does not turn every later read into a rebuild.
+        self.tasks.save(task())
+        damaged = self.tasks.root / f"{uuid.uuid4().hex}.{uuid.uuid4().hex}.json"
+        damaged.write_text("{not json", encoding="utf-8")
+        self.tasks.rebuild_navigation_index()
+        self.assertFalse(damaged.exists())
+        self.assertFalse(self.tasks._navigation_index_stale())
+        rebuilds = self.tasks.index_rebuild_count
+        self.tasks.select_listed()
+        self.assertEqual(self.tasks.index_rebuild_count, rebuilds)
+
+    def test_an_external_file_hidden_behind_a_current_stamp_is_seen(self):
+        # The directory stamp is taken after an external record landed, as a
+        # save that re-stamps the directory would take it; only the names
+        # show the index does not hold that record.
+        self.tasks.save(task())
+        external = task()
+        self.write_external(external)
+        self.tasks._mark_navigation_current()
+        self.assertTrue(self.tasks._navigation_index_stale())
+        self.assertIn(
+            external.task_id,
+            [entry.task_id for entry in self.tasks.select_listed()],
+        )
+
+    def test_each_staleness_check_lists_the_names_once(self):
+        # Cost, reported in the load_counts pins: one listing of the store
+        # root's names per check, and no record read.
+        self.tasks.save(task())
+        checks = self.tasks.name_check_count
+        reads = self.tasks.records_deserialized
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assertEqual(self.tasks.name_check_count, checks + 1)
+        self.assertEqual(self.tasks.records_deserialized, reads)
 
 
 class IndexedReadTests(unittest.TestCase):
