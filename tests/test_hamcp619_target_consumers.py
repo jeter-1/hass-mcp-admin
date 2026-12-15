@@ -79,6 +79,12 @@ from tests.test_hamcp227_global_sources import (  # noqa: E402
 from tests.test_hamcp482_integrity_scripts_templates import Harness, rows  # noqa: E402
 from tests.hamcp212_fixtures import SyntheticScriptHome, script  # noqa: E402
 from tests.test_hamcp212_loaded_script_config import provider_for  # noqa: E402
+from tests.test_hamcp209_fast_dependency_index import (  # noqa: E402
+    _single_automation,
+    provider_for as provider_209,
+)
+from tests import test_dependency_build_authority as authority_base  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES  # noqa: E402
 
 
 LIGHT = "light.synthetic_target_619"
@@ -943,6 +949,185 @@ class IntegrityNoteTests(Harness):
             if item.source_type == "target_references" else item for item in bundle.coverage])
         self.assertEqual(bundle.evidence_fingerprint(), stripped.evidence_fingerprint())
         self.assertEqual(bundle.evidence_fingerprint(), changed.evidence_fingerprint())
+
+
+REGISTRY_KINDS = ("device", "area", "floor", "label")
+
+
+class SharedRegistryReadTests(unittest.IsolatedAsyncioTestCase):
+    """Each registry command is sent at most once per build (architect ruling)."""
+
+    async def test_both_paths_send_each_registry_command_once(self):
+        # Device, area and floor are unknown to the entity registry, so the
+        # effect display reads them first; the label is known there, so only
+        # the target index asks for it.
+        ha = _single_automation({
+            "service": "light.turn_on",
+            "target": {"entity_id": "light.synthetic_kitchen",
+                       "area_id": "synthetic_living_room", "floor_id": "synthetic_ground",
+                       "label_id": "synthetic_downstairs", "device_id": SYNTHETIC_DEVICE_ID},
+        })
+        scan = await provider_209(ha).scan()
+        counts = scan.profile["request_count_by_operation"]
+        for kind in REGISTRY_KINDS:
+            sent = (counts.get(f"effect_display_{kind}_registry", 0)
+                    + counts.get(f"target_{kind}_registry", 0))
+            self.assertEqual(sent, 1, kind)
+        for kind in ("device", "area", "floor"):
+            self.assertEqual(counts[f"effect_display_{kind}_registry"], 1, kind)
+            self.assertNotIn(f"target_{kind}_registry", counts)
+            self.assertEqual(
+                scan.profile["effect_display_registry"][kind]["registry_read"], "complete", kind)
+        self.assertEqual(counts["target_label_registry"], 1)
+        # Both consumers still project their own view of the shared rows.
+        self.assertEqual(scan.target_references.registries, ALL_READ)
+        self.assertIn("synthetic_living_room", scan.target_references.membership.areas)
+
+    async def test_a_failed_read_is_shared_and_not_retried(self):
+        socket = _Socket({"config/area_registry/list": RuntimeError("synthetic")})
+        names = []
+
+        async def request(name, call):
+            names.append(name)
+            return await call()
+
+        reads = dependency_provider._RegistryReads(request, socket)
+        display = await dependency_provider._read_effect_display_registry(
+            request, SimpleNamespace(request=None), socket,
+            metadata={}, entity_registry=[], entity_registry_complete=True,
+            effect_targets=["action[0].target.area_id|area_id|a1"],
+            registry_reads=reads,
+        )
+        result = await dependency_provider._collect_target_references(
+            request, socket, steps=[step(("area", "a1"))], gaps={}, documents={},
+            yaml_sources=None, entity_rows=[], entity_registry_complete=True,
+            registry_reads=reads,
+        )
+        self.assertEqual(display.sources["area"]["registry_read"], "unavailable")
+        self.assertEqual(result.registries["area"], "failed")
+        self.assertEqual(socket.sent.count("config/area_registry/list"), 1)
+        self.assertEqual(names.count("effect_display_area_registry"), 1)
+        self.assertNotIn("target_area_registry", names)
+
+    async def test_a_cancelled_read_records_nothing(self):
+        socket = _Socket({"config/label_registry/list": [{"label_id": "l1"}]})
+        gate = asyncio.Event()
+
+        async def stalled(name, call):
+            await gate.wait()
+
+        reads = dependency_provider._RegistryReads(stalled, socket)
+        task = asyncio.ensure_future(reads.read("label", "target_label_registry"))
+        await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        async def request(name, call):
+            return await call()
+
+        reads._request = request
+        self.assertEqual(await reads.read("label", "target_label_registry"),
+                         (True, [{"label_id": "l1"}]))
+        self.assertEqual(socket.sent, ["config/label_registry/list"])
+
+    def test_both_paths_name_the_same_commands(self):
+        for kind in REGISTRY_KINDS:
+            self.assertEqual(
+                dependency_provider._EFFECT_DISPLAY_REGISTRY_COMMANDS[kind][0],
+                dependency_provider._TARGET_REGISTRY_COMMANDS[kind], kind)
+
+
+#: core.dependency_helper_planning as compiled at base c967048e (HAMCP-619
+#: changes neither the profile nor the lease a build takes).
+PLANNING_FINGERPRINT = (
+    "sha256:4e981b75c8bf81ef24c3fa123827786ca57762db0d2e09108e499a5e8312efe9")
+
+
+class PlanningProfileTests(unittest.TestCase):
+    def test_the_planning_profile_is_unchanged(self):
+        (profile,) = [item for item in CORE_CAPABILITY_PROFILES
+                      if item.capability_id == "core.dependency_helper_planning"]
+        self.assertEqual(profile.profile_id, "core_dependency_helper_planning_v1")
+        self.assertEqual(profile.adapter_id, "compiled-core-dependency-helper-planning-v1")
+        self.assertEqual(profile.required_checks, (
+            "dependency_index_contract_exact",
+            "template_semantics_exact",
+            "effective_area_semantics_exact",
+        ))
+        self.assertEqual(profile.contract_fingerprint, PLANNING_FINGERPRINT)
+
+
+_BASE = authority_base.DependencyBuildAuthorityTests
+
+
+class TargetReadLeaseTests(unittest.IsolatedAsyncioTestCase):
+    """The target registry reads ride the build's one planning lease.
+
+    Uses the RC2-SR-1 harness: production gateway, tool, runtime, index,
+    provider, Core coordinator and transport authorizers; only the network
+    is synthetic.
+    """
+
+    asyncSetUp = _BASE.asyncSetUp
+    asyncTearDown = _BASE.asyncTearDown
+    assert_cleaned = _BASE.assert_cleaned
+    request = _BASE.request
+    restore_core_authority = _BASE.restore_core_authority
+    unrelated_authority = _BASE.unrelated_authority
+
+    def target_home(self):
+        payloads = self.network.payloads
+        payloads["/config/automation/config/synthetic"]["actions"].append({
+            "action": "light.turn_on",
+            "target": {"device_id": "synthetic_device_619", "area_id": "synthetic_area_619",
+                       "floor_id": "synthetic_floor_619", "label_id": "synthetic_label_619"},
+        })
+        payloads.update({
+            "/services": [],
+            "config/device_registry/list": [{"id": "synthetic_device_619"}],
+            "config/area_registry/list": [
+                {"area_id": "synthetic_area_619", "floor_id": "synthetic_floor_619"}],
+            "config/floor_registry/list": [{"floor_id": "synthetic_floor_619"}],
+            "config/label_registry/list": [{"label_id": "synthetic_label_619"}],
+        })
+
+    async def test_the_target_reads_dispatch_under_the_one_planning_lease(self):
+        self.target_home()
+        result = await self.request()
+        self.assertTrue(result["success"])
+        commands = sorted(dependency_provider._TARGET_REGISTRY_COMMANDS.values())
+        self.assertEqual(sorted(call for call in self.network.calls if call in commands),
+                         commands)
+        telemetry = self.network.telemetry[0]
+        self.assertTrue(all(item is telemetry for item in self.network.telemetry))
+        self.assertEqual(telemetry.tool_name, "dependency_index_build")
+        # As at base: one lease for the tool route, one for the build.
+        self.assertEqual([item.capability_ids for item in self.acquired],
+                         [("core.dependency_helper_planning",)] * 2)
+        self.assertEqual([item.tool_name for item, _ in self.contexts].count(
+            "dependency_index_build"), 1)
+        self.assertGreaterEqual(self.spies["revalidate"].call_count, len(self.network.calls) + 1)
+        self.assertEqual(self.index.snapshot.target_references.registries, ALL_READ)
+        self.assert_cleaned()
+        await self.unrelated_authority()
+
+    async def test_retirement_before_the_target_reads_refuses_them(self):
+        self.target_home()
+        self.network.after_read = lambda key: (
+            self.core.request_reconciliation(connection_changed=True)
+            if key == "/config/automation/config/synthetic" else None
+        )
+        result = await self.request()
+        self.assertFalse(result["success"])
+        self.assertFalse(any(call.endswith("_registry/list") and call != "config/entity_registry/list"
+                             for call in self.network.calls))
+        self.assertIsNone(self.index.snapshot)
+        self.assert_cleaned()
+        await self.unrelated_authority()
+
+
+del _BASE  # borrowed, not collected here
 
 
 if __name__ == "__main__":

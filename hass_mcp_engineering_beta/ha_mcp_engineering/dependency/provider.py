@@ -425,14 +425,19 @@ async def _read_effect_display_registry(
     entity_registry: list[Any],
     entity_registry_complete: bool,
     effect_targets: Iterable[str],
+    registry_reads: _RegistryReads | None = None,
 ) -> _EffectDisplayRegistry:
     """Read the registries that admit displayed values, failing closed.
 
     Every source is one Engineering already reads elsewhere. The entity
     registry already read by the scan supplies entity, device, area and label
     IDs; the device, area, floor and label registries are read only when a
-    target of that kind is not already known from it.
+    target of that kind is not already known from it, through the build's
+    shared ``registry_reads`` (HAMCP-619) so the target index reuses them.
     """
+
+    if registry_reads is None:
+        registry_reads = _RegistryReads(request, websocket_client)
 
     entries = [entry for entry in entity_registry if isinstance(entry, dict)]
     members: dict[str, set[str]] = {
@@ -477,17 +482,9 @@ async def _read_effect_display_registry(
             return None
 
     async def read_kind(kind: str):
-        command, key, operation = _EFFECT_DISPLAY_REGISTRY_COMMANDS[kind]
-        try:
-            return _registry_identifiers(
-                await request(
-                    operation,
-                    lambda: websocket_client.command({"type": command}),
-                ),
-                key,
-            )
-        except Exception:
-            return None
+        _, key, operation = _EFFECT_DISPLAY_REGISTRY_COMMANDS[kind]
+        succeeded, rows = await registry_reads.read(kind, operation)
+        return _registry_identifiers(rows, key) if succeeded else None
 
     kinds = sorted(needed)
     service_schema, *kind_results = await asyncio.gather(
@@ -863,6 +860,42 @@ _TARGET_REGISTRY_COMMANDS = {
 }
 
 
+class _RegistryReads:
+    """One read of each device, area, floor and label registry per build.
+
+    HAMCP-619.  The effect-display admission and the target index both need
+    these registries; whichever asks first issues the read under its own
+    operation name and the other reuses the outcome, so a build sends each
+    command at most once.  Each consumer validates the raw rows itself.  A
+    failed read stays failed for the build; a cancelled one records nothing.
+    """
+
+    def __init__(self, request, websocket_client):
+        self._request = request
+        self._websocket_client = websocket_client
+        self._outcomes: dict[str, tuple[bool, Any]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def read(self, kind: str, operation: str) -> tuple[bool, Any]:
+        """Return ``(True, rows)`` or ``(False, None)`` for ``kind``."""
+
+        command = _TARGET_REGISTRY_COMMANDS[kind]
+        async with self._locks.setdefault(kind, asyncio.Lock()):
+            if kind not in self._outcomes:
+                try:
+                    value = await self._request(
+                        operation,
+                        lambda: self._websocket_client.command({"type": command}),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._outcomes[kind] = (False, None)
+                else:
+                    self._outcomes[kind] = (True, value)
+        return self._outcomes[kind]
+
+
 async def _collect_target_references(
     request,
     websocket_client,
@@ -874,6 +907,7 @@ async def _collect_target_references(
     entity_rows: list[Any],
     entity_registry_complete: bool,
     script_diagnostics=None,
+    registry_reads: _RegistryReads | None = None,
 ) -> TargetReferences:
     """The device, area, floor and label targets with the registries they resolve by.
 
@@ -886,9 +920,12 @@ async def _collect_target_references(
     contributes nothing, as in ``_merged_service_references``; every origin
     counts against ``MAX_TARGET_STEPS``.  The script reader's steps keep
     origin ``script_reader``, so a query withholds them while that reader's
-    authority is withdrawn.
+    authority is withdrawn.  ``registry_reads`` is the build's shared reader,
+    so a registry the effect display already read is not read again.
     """
 
+    if registry_reads is None:
+        registry_reads = _RegistryReads(request, websocket_client)
     dropped = max(0, len(steps) - MAX_TARGET_STEPS)
     steps = list(steps[:MAX_TARGET_STEPS])
     gaps = dict(gaps)
@@ -935,14 +972,8 @@ async def _collect_target_references(
     if any(item.selections for item in steps):
 
         async def read(kind: str):
-            try:
-                value = await request(
-                    f"target_{kind}_registry",
-                    lambda: websocket_client.command({"type": _TARGET_REGISTRY_COMMANDS[kind]}),
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
+            succeeded, value = await registry_reads.read(kind, f"target_{kind}_registry")
+            if not succeeded:
                 return kind, "failed", None
             if not isinstance(value, list):
                 return kind, "invalid", None
@@ -1781,6 +1812,9 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                 (internal_id, source_entity_id, action_config, consequence)
             )
 
+        # HAMCP-619: the effect display and the target index share one read
+        # of each device, area, floor and label registry per build.
+        registry_reads = _RegistryReads(request, self.websocket_client)
         # HAMCP-209 (H1): displayed effect values are admitted by registry
         # membership, read once per build and only when a profile exists.
         effect_display_registry = None
@@ -1798,6 +1832,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                     for *_, consequence in profile_inputs
                     for token in consequence["effect_targets"]
                 ),
+                registry_reads=registry_reads,
             )
         # HAMCP-542: a field withheld by its service schema must be bound
         # under the withheld key too, which needs the registry read above.
@@ -2314,6 +2349,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             yaml_sources=yaml_sources, entity_rows=registry,
             entity_registry_complete=entity_registry_complete,
             script_diagnostics=script_diagnostics,
+            registry_reads=registry_reads,
         )
         return DependencyScanResult(
             findings,
