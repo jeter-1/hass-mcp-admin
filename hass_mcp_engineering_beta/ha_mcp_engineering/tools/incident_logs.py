@@ -29,7 +29,7 @@ async def get_incident_logs(
     sources: up to 4 of "core", "addon:self", "supervisor", "host",
     "host:kernel", "host:usb", "host:network", "host:storage", "host:os" or
     "addon:<slug>". start/end: ISO 8601 with offset, end exclusive and
-    defaulting to now; the window is at most 6 hours. min_level: debug,
+    defaulting to now; the window is at most 7 days. min_level: debug,
     info, warning, error or critical (parsed from known formats, else the
     journal priority; a withheld supervisor or add-on line has no verified
     level and is counted, never passed). text: a case-insensitive literal

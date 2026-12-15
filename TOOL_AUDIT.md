@@ -1870,7 +1870,8 @@ YAML reader). See
 
 `get_incident_logs` reads only two fixed Supervisor routes through HAMCP-200
 typed routes: `GET /core/logs` and `GET /addons/self/logs`, with a gatewayd
-`Range: entries=...` header. The window is at most 6 hours. Per call it makes
+`Range: entries=...` header. The window is at most 7 days (6 hours before
+HAMCP-751). Per call it makes
 at most 24 requests (16 per source) and downloads at most 1 MiB.
 `supervisor`, `host` and other add-on sources need Supervisor role `manager`.
 They are reported `unavailable` with `authority_not_granted`, the pinned role
