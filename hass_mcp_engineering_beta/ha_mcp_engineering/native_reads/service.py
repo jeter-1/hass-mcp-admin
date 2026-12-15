@@ -1345,7 +1345,9 @@ async def _read_matter(session, known_secrets: tuple, *, position, codec, monoto
             if monotonic() - started >= radio_health.MATTER_DEADLINE_SECONDS:
                 deadline = True
                 break
-            diagnostics[node["id"]] = await session.matter_node_diagnostics(node["ha_device_id"])
+            # The raw identifiers are observed before projection (#750/HAMCP750-R1-01).
+            diagnostics[node["id"]] = await session.matter_node_diagnostics(
+                node["ha_device_id"], observe=graph.aliases.observe)
         page = (offset, total, digest)
     section, summary, rows = radio_health.matter_section(
         graph, read_at=read_at, known_secrets=known_secrets, window=window,

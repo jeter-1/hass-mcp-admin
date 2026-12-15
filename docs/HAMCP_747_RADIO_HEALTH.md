@@ -123,13 +123,17 @@ matter: outcome, source "core_websocket", read_at, complete, completeness [...],
   them. They are numbered per response, at most 32, largest first, with at
   most 4 extended PAN ids each. They are derived, never a Thread partition id.
 - `detail="nodes"` (ruling E4): 16 nodes a page, in projection order. Each
-  row is the projected node, its partition reference, up to 8 links (peer,
-  network, strength, both directions, route-table flag, path cost) and one
-  `matter/node_diagnostics` read: network and node type, availability, the
-  active fabric index and up to 8 fabrics (index, vendor id, vendor name,
-  label). `fabric_id`, `ip_addresses`, `mac_address` and `network_name` are
-  read but never returned; they are observed, so kept text carrying one is
-  withheld. A node without a Home Assistant device is `no_ha_device`; one
+  row is the projected node without its Thread network name
+  (`network_name` and `network_name_withheld` are omitted), its partition
+  reference, up to 8 links (peer, network, strength, both directions,
+  route-table flag, path cost) and one `matter/node_diagnostics` read:
+  network and node type, availability, the active fabric index and up to 8
+  fabrics (index, vendor id, vendor name, label). `fabric_id`,
+  `ip_addresses`, `mac_address` and `network_name` are read but never
+  returned. Their raw values, a Thread node's addresses included, are
+  observed before projection (`core_reads.matter_diagnostics_identifiers`),
+  so kept text carrying one is withheld. Values shorter than 4 characters
+  after normalization are not screened (the HAMCP-231 rule). A node without a Home Assistant device is `no_ha_device`; one
   not reached before the deadline is `not_read_deadline`. The page cursor is
   bound to the set of projected node ids: a changed set or order makes it
   stale; a changed link does not. Rows that do not fit the reply budget are
@@ -142,8 +146,9 @@ matter: outcome, source "core_websocket", read_at, complete, completeness [...],
   diagnostics row or the deadline make the radio `partial`;
   `links_unresolved` alone does not.
 - No watch (ruling E3): the read sends `refresh` false, so it returns Matter
-  Server's cached graph. `graph_assembled_at` and `observation_age` say how
-  old it is.
+  Server's cached graph. `graph_assembled_at` is the graph's collection
+  time; `observation_age` is `unknown`, as the unchanged HAMCP-231
+  projection sets it.
 
 ### Reads and transport (A2)
 
