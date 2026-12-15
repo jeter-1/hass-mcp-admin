@@ -325,6 +325,9 @@ class House:
             "task_terminal_records_deserialized": tasks.terminal_records_deserialized,
             "task_full_history_scans": tasks.full_history_scan_count,
             "task_index_rebuilds": tasks.index_rebuild_count,
+            # HAMCP-738 D2-F1: listings of the task store root's names, one
+            # per task-index staleness check (no record read).
+            "task_name_checks": tasks.name_check_count,
         }
 
     def tick(self, seconds: float = 2) -> None:

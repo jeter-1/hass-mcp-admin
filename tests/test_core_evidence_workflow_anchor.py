@@ -928,13 +928,15 @@ class Reviewed_2026_12_1(unittest.TestCase):
                           fixture(LATEST)["source_archive_sha256"]))
         for group in created_object.LANES:
             self.assertLessEqual(set(profile(created_object, group)), set(record["hashes"]))
-        # The committed 2026.12.0 and 2026.12.1 O3 records differ in the four reviewed contract-read files only.
+        # The committed 2026.12.0 and 2026.12.1 O3 records differ in the four reviewed contract-read files,
+        # and (HAMCP-770, inventoried after that review) in matter/binary_sensor.py.
         before = e.read_json(CORE_SOURCES / "2026.12.0.json")["hashes"]
         self.assertEqual(set(before), set(record["hashes"]))
         moved = {path for path in profile_union() if path in before and before[path] != record["hashes"][path]}
         self.assertEqual(moved, {"homeassistant/components/light/services.yaml",
                                  "homeassistant/components/template/cover.py",
-                                 "homeassistant/const.py", "homeassistant/helpers/json.py"})
+                                 "homeassistant/const.py", "homeassistant/helpers/json.py",
+                                 "homeassistant/components/matter/binary_sensor.py"})
 
     def test_a_record_that_is_not_its_fixture_s_refuses(self):
         for module in LISTED:

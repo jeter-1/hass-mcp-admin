@@ -36,6 +36,8 @@ CORE_CONFIG = "homeassistant/core_config.py"
 YAML_LOADER = "homeassistant/util/yaml/loader.py"
 CONSTRAINTS = "homeassistant/package_constraints.txt"
 DUMPS = "tests/components/matter/fixtures/nodes/"
+# A config-flow integration no lane reads and the read list does not hold (HAMCP-770 replaced otbr).
+UNLISTED = "hue"
 
 # REST route prefix -> the Core files that serve it ("/config/..." routes are under /api). A
 # prefix matches itself or a longer route at a "/" or "?"; EXACT_ROUTES match only whole.
@@ -427,11 +429,16 @@ class ReadListCoverageTests(unittest.TestCase):
         self.assertEqual((len(skip.body), skip.orelse), (1, []))
         self.assertIs(skip.body[0], skips[0])
 
+    def test_the_gap_examples_have_no_listed_file(self):
+        # HAMCP-770 listed otbr, the earlier example; an example with a listed file stops testing a gap.
+        self.assertEqual({path for path in LISTED if path.startswith(C + UNLISTED + "/")}, set())
+
     def test_a_new_integration_in_a_lane_configuration_is_an_undisclosed_gap(self):
-        config = core_lane_host.CONFIGS["security_metadata"] + "otbr:\n"
+        config = core_lane_host.CONFIGS["security_metadata"] + UNLISTED + ":\n"
         with mock.patch.dict(core_lane_host.CONFIGS, {"security_metadata": config}):
             uncovered = Lanes().uncovered("security_metadata")
-        self.assertEqual(uncovered - disclosed("security_metadata"), {C + "otbr/__init__.py", C + "otbr/manifest.json"})
+        self.assertEqual(uncovered - disclosed("security_metadata"),
+                         {C + UNLISTED + "/__init__.py", C + UNLISTED + "/manifest.json"})
 
     def test_a_dependency_dropped_from_the_list_is_undisclosed(self):
         for path in (C + "websocket_api/auth.py", C + "config/entity_registry.py", CORE_CONFIG):
@@ -440,10 +447,10 @@ class ReadListCoverageTests(unittest.TestCase):
                 self.assertEqual(uncovered - disclosed("created_helper_delete"), {path})
 
     def test_a_new_core_handler_is_an_undisclosed_gap(self):
-        lanes = self.probe("core_device_configuration_local", "def probe():\n    return {'handler': 'otbr'}")
+        lanes = self.probe("core_device_configuration_local", "def probe():\n    return {'handler': '" + UNLISTED + "'}")
         uncovered = lanes.uncovered("device_configuration_entity")
-        self.assertEqual(uncovered - disclosed("device_configuration_entity"), {C + "otbr/__init__.py",
-                         C + "otbr/manifest.json", C + "otbr/config_flow.py"})
+        self.assertEqual(uncovered - disclosed("device_configuration_entity"), {C + UNLISTED + "/__init__.py",
+                         C + UNLISTED + "/manifest.json", C + UNLISTED + "/config_flow.py"})
 
     def test_an_unmappable_send_fails(self):
         for body in ("def probe():\n    return '/api/hamcp443_unmapped'",

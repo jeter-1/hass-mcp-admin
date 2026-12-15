@@ -161,6 +161,8 @@ class RC1PublicContractTests(unittest.TestCase):
         tools = registered_tools(get_registered_server()).values()
         names = tuple(sorted(tool.name for tool in tools))
         schemas = {tool.name: tool.parameters for tool in tools}
+        from hamcp753_descriptor_changes import without_hamcp753_schema_changes  # + HAMCP-753
+        schemas = without_hamcp753_schema_changes(self, schemas)
         from hamcp748_descriptor_changes import without_hamcp748_schema_changes  # + HAMCP-748
         schemas = without_hamcp748_schema_changes(self, schemas)
         from hamcp446_descriptor_changes import without_hamcp446_schema_changes  # + HAMCP-446

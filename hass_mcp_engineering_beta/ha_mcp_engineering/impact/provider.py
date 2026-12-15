@@ -260,7 +260,9 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         )
 
         registry_started = time.perf_counter()
-        registry_values, registry_coverage = await self._entity_registry(markers)
+        registry_values, registry_coverage = await self._entity_registry(
+            markers, (entity_id, replacement)
+        )
         registry_coverage.duration_ms = (
             time.perf_counter() - registry_started
         ) * 1000
@@ -694,7 +696,7 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         return sanitized.value, False
 
     async def _entity_registry(
-        self, markers: ReferenceMarkerRegistry
+        self, markers: ReferenceMarkerRegistry, wanted: tuple[str | None, ...]
     ) -> tuple[dict[str, dict[str, Any]], ImpactSourceCoverage]:
         try:
             value = await self.websocket_client.command(
@@ -702,29 +704,45 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
             )
             if not isinstance(value, list):
                 raise TypeError("entity registry response is invalid")
+            # HAMCP-754: only the requested entries are sanitized and used.
+            # items_examined counts every distinct well-formed id compared.
+            # The filter yields to the event loop every 500 entries.
+            well_formed = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+            examined: set[str] = set()
+            matched: list[dict[str, Any]] = []
+            for index, item in enumerate(value, 1):
+                if index % 500 == 0:
+                    await asyncio.sleep(0)
+                if not isinstance(item, dict):
+                    continue
+                raw_id = str(item.get("entity_id", "")).lower()
+                if not well_formed.fullmatch(raw_id):
+                    continue
+                examined.add(raw_id)
+                if raw_id in wanted:
+                    matched.append(item)
             sanitized = sanitize_untrusted_data(
-                value,
+                matched,
                 known_secrets=(self.secret, self.ha_token),
                 max_string=500,
                 registry=markers,
             )
             if sanitized.failed_closed or not isinstance(sanitized.value, list):
                 raise GovernanceError(ErrorCode.ANALYSIS_UNAVAILABLE)
+            # Keyed by the sanitized id as before: a matched entry whose
+            # sanitized id is not the requested id is not found.
             entries = {
                 str(item.get("entity_id", "")).lower(): item
                 for item in sanitized.value
                 if isinstance(item, dict)
-                and re.fullmatch(
-                    r"[a-z0-9_]+\.[a-z0-9_]+",
-                    str(item.get("entity_id", "")).lower(),
-                )
+                and well_formed.fullmatch(str(item.get("entity_id", "")).lower())
             }
             return entries, ImpactSourceCoverage(
                 "entity_registry",
                 "direct_ha_api",
                 ProviderCapability.ENTITY_REGISTRY_READ.value,
                 "complete",
-                items_examined=len(entries),
+                items_examined=len(examined),
             )
         except GovernanceError:
             raise

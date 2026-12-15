@@ -26,6 +26,7 @@ from urllib.parse import unquote_to_bytes
 
 import yaml
 
+from .. import secret_set
 from ..sanitization import (
     ENV_VAR_REFERENCE_NAME,
     MARKER_COLLISION,
@@ -289,6 +290,8 @@ def scanner_category(text: str, known_secrets: tuple[str, ...]) -> str | None:
     detection, in registration order.
     """
 
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    known_secrets = secret_set.union(tuple(known_secrets))
     for rule in SCANNER_REGISTRY:
         if rule.per_form:
             category = rule.check(text, known_secrets)
@@ -621,6 +624,8 @@ def screen(
         raise ValueError("yaml_screen_position_unknown")
     if type(text) is not str:
         raise TypeError("yaml_screen_text_not_str")
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    known_secrets = secret_set.union(tuple(known_secrets))
     if text in vocabulary:
         return Screened(True, text)
     finding = _finding(text, known_secrets, position, tuple(path))

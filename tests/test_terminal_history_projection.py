@@ -211,13 +211,21 @@ class TerminalHistoryTests(unittest.IsolatedAsyncioTestCase):
     def test_task_presence_and_storage_failure_do_not_grant_compatibility(self):
         for name in NAMES:
             ident = value(name)["plan_id"]
-            with patch.object(self.service.task_repository, "get_for_plan", return_value=object()):
+            # HAMCP-760: the guard reads the plan's task through the
+            # side-effect-free plan_task_for_inspection; the store presents
+            # one state to both reads.
+            for stored in ({"return_value": object()},
+                           {"side_effect": ExecutionTaskStorageError("synthetic failure")}):
+                with patch.object(self.service.task_repository, "get_for_plan", **stored), \
+                        patch.object(self.service.task_repository, "plan_task_for_inspection", **stored):
+                    with self.assertRaises(GovernanceError) as caught:
+                        self.service.get_plan(ident)
+                    if "side_effect" in stored:
+                        self.assertEqual(caught.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            # The guard's own read alone refuses.
+            with patch.object(self.service.task_repository, "plan_task_for_inspection", return_value=object()):
                 with self.assertRaises(GovernanceError):
                     self.service.get_plan(ident)
-            with patch.object(self.service.task_repository, "get_for_plan", side_effect=ExecutionTaskStorageError("synthetic failure")):
-                with self.assertRaises(GovernanceError) as caught:
-                    self.service.get_plan(ident)
-                self.assertEqual(caught.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         self.unchanged()
 
     def test_integrity_mutations_fail_public_reads(self):

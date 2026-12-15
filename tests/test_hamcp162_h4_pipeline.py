@@ -745,8 +745,8 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(names, {
             "OUTPUT_POSITIONS", "PATH_MASK", "Screened", "TypeError", "ValueError",
             "_PATH_POSITIONS", "_finding", "_projectable", "category", "finding",
-            "known_secrets", "path", "position", "replacement", "str", "text", "tuple",
-            "type", "vocabulary"})
+            "known_secrets", "path", "position", "replacement", "secret_set", "str", "text",
+            "tuple", "type", "vocabulary"})  # secret_set: HAMCP-726 union, not a check
         self.assertEqual(kinds, Counter({"If": 5, "Return": 3, "Compare": 6, "BoolOp": 1}))
 
     def test_unknown_position_and_non_text_are_refused(self):

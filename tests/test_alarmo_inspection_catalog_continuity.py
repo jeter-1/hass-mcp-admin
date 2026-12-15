@@ -152,6 +152,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
         actual = without_hamcp710_descriptor_changes(self, actual)
         # HAMCP-748 is undone next: it is the newest change to configuration_integrity_analysis.
+        from hamcp753_descriptor_changes import without_hamcp753_descriptor_changes  # + HAMCP-753
+        actual = without_hamcp753_descriptor_changes(self, actual)
         from hamcp748_descriptor_changes import without_hamcp748_descriptor_changes  # + HAMCP-748
         actual = without_hamcp748_descriptor_changes(self, actual)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.

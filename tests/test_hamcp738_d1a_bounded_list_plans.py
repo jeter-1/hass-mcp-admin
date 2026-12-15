@@ -284,10 +284,10 @@ class RebuildJobTests(_Store):
         real = ChangeGovernanceService._projection_failure_for_plan
         calls = []
 
-        def wrapped(service, plan):
+        def wrapped(service, plan, *values, **kwargs):
             calls.append(plan.plan_id)
             hook(len(calls), plan)
-            return real(service, plan)
+            return real(service, plan, *values, **kwargs)
 
         return patch.object(
             ChangeGovernanceService, "_projection_failure_for_plan", wrapped
@@ -353,12 +353,12 @@ class RebuildJobTests(_Store):
 
         real = ChangeGovernanceService._projection_failure_for_plan
 
-        def failing_projection(service, plan):
+        def failing_projection(service, plan, *values, **kwargs):
             hook(len(seen) + 1, plan)
             seen.append(plan.plan_id)
             if plan.plan_id in failing:
                 return MISMATCH
-            return real(service, plan)
+            return real(service, plan, *values, **kwargs)
 
         seen = []
         with patch.object(
@@ -505,7 +505,7 @@ class RebuildJobTests(_Store):
         rebuild_clock = [100.0]
         self.service._projection_rebuild_clock = lambda: rebuild_clock[0]
 
-        def broken(service, plan):
+        def broken(service, plan, *values, **kwargs):
             raise RuntimeError("synthetic projection failure")
 
         with patch.object(
@@ -533,8 +533,10 @@ class RebuildJobTests(_Store):
         failing = {_plan_id(4)}
         real = ChangeGovernanceService._projection_failure_for_plan
 
-        def projection(service, plan):
-            return MISMATCH if plan.plan_id in failing else real(service, plan)
+        def projection(service, plan, *values, **kwargs):
+            if plan.plan_id in failing:
+                return MISMATCH
+            return real(service, plan, *values, **kwargs)
 
         with patch.object(
             ChangeGovernanceService, "_projection_failure_for_plan", projection
@@ -767,8 +769,9 @@ class InRowYieldTests(_Store):
         events = self.watch()
         real = ChangeGovernanceService._require_v2_persisted_plan_safe
 
-        def check(service, plan):
-            real(service, plan)
+        def check(service, plan, *args):
+            # HAMCP-768 D1h: the lifecycle hook passes its captured values.
+            real(service, plan, *args)
             if plan.plan_id == first and events[-1:] == [("summary", first)]:
                 events.append(("summary check", first))
                 loop.call_soon(edit)
@@ -1395,12 +1398,12 @@ class DueWorkHopTests(_Store):
         real = ChangeGovernanceService._projection_failure_for_plan
         slices = []
 
-        def projection(service, plan):
+        def projection(service, plan, *args, **kwargs):
             slices.append(plan.plan_id)
             order.append(f"slice {len(slices)}")
             if len(slices) == 1:
                 trigger()
-            return real(service, plan)
+            return real(service, plan, *args, **kwargs)
 
         with patch.object(
             ChangeGovernanceService, "_projection_failure_for_plan", projection

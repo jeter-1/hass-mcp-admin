@@ -23,7 +23,10 @@ on the final release head, so this is a release gate. A path bounded in
 - reads more than its ``PAGE_LIMIT + k`` records, or scans a whole history.
 
 The block and counts of paths still pinned there are reported only; a D PR
-takes on both bounds for a path when it moves the path into ``BOUNDS``.
+takes on both bounds for a path when it moves the path into ``BOUNDS``. A
+pinned path in ``WATCHED_PINS`` also reports whether its full-house counts
+differ from its ``CI_HOUSE`` pin (``differs_from_ci_pin``); that never fails
+the probe, and a difference goes back to the architect.
 
 ``probe_failures`` is that decision. The probe asserts it, and the Evidence
 verify step runs it again on the written report (``python -m
@@ -65,7 +68,9 @@ from tests.test_hamcp738_load_counts import (  # noqa: E402
     MEASURED,
     PAGE_BUDGET,
     PAGE_LIMIT,
+    PINS,
     READ_SEQUENCE,
+    WATCHED_PINS,
     _client,
     _first_task_plan,
     _list_tasks,
@@ -305,12 +310,16 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
             }
             for name in MEASURED
         }
+        for name in WATCHED_PINS:
+            rows[name]["differs_from_ci_pin"] = counts[name] != PINS[name]
         write_report(rows)
         for name, row in rows.items():
             print(
                 f"HAMCP-738 loop block {row['max_block_ms']:9.1f} ms "
                 f"{'bounded' if row['count_bounded'] else 'pinned '} {name} "
                 f"{row['counts']}"
+                + (" DIFFERS FROM THE CI PIN: to the architect"
+                   if row.get("differs_from_ci_pin") else "")
             )
         failures = probe_failures(rows)
         self.assertEqual(failures, [], failures)

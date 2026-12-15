@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -14,6 +13,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
+from ..cooperative import yield_to_due_work
 from ..f3.models import (
     EXECUTION_CLASS_TERMINAL_PRE_DISPATCH,
     ExecutionRecord,
@@ -1240,7 +1240,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         manifests: dict[str, Any] = {}
         with os.scandir(self.root) as entries:
             for entry in entries:
-                await asyncio.sleep(0)
+                await yield_to_due_work()
                 fence.check()
                 path = Path(entry.path)
                 if entry.name.endswith(".child.json"):
@@ -1275,7 +1275,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
                             raise ExecutionRecordCorrupt("F3 manifest identity changed")
                     manifests[task_id] = manifest
         for manifest in manifests.values():
-            await asyncio.sleep(0)
+            await yield_to_due_work()
             fence.check()
             for declaration in manifest["declarations"]:
                 envelope = envelopes.get(declaration["child_id"])
