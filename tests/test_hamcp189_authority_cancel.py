@@ -109,28 +109,26 @@ class CoreAuthorityBeforeAlreadySatisfiedTests(unittest.IsolatedAsyncioTestCase)
         before = self.counters()
         network_before = len(self.network.calls)
 
-        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
-        child = _child(self.runtime, result["task_id"])
+        # HAMCP-742: withdrawn Core authority is an open recovery window, so
+        # the apply refuses at entry with the retryable refusal reads give
+        # (HAMCP-498), before any task, child, read or lease exists.
+        with self.assertRaises(GovernanceError) as caught:
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
 
-        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
-        self.assertFalse(result["provider_dispatch_occurred"])
-        self.assertEqual(child.normalized_outcome, "provider_unavailable_pre_dispatch")
-        self.assertTrue(any(
-            "dispatch_authority_unavailable" in event["diagnostic_codes"]
-            for event in child.events), child.events)
-        self.assertNotIn("preflight_noop_verified", _events(child))
-        self.assertFalse(any(
-            "desired_state_already_reached" in event["diagnostic_codes"]
-            for event in child.events))
-        self.assertFalse(child.preflight_completed)
+        self.assertEqual(caught.exception.code, ErrorCode.PROVIDER_UNAVAILABLE)
+        self.assertTrue(caught.exception.retryable)
+        self.assertEqual(
+            caught.exception.details["reason_code"], "core_authority_recovering")
+        self.assertFalse(caught.exception.details["provider_dispatch_occurred"])
+        self.assertFalse(caught.exception.details["execution_state_persisted"])
+        self.assertIsNone(
+            self.service.task_repository.get_for_plan(plan["plan_id"]))
         self.assertEqual(self.reads, [])
         self.assertEqual(len(self.network.calls), network_before)
         self.assertEqual(self.helper.dispatch_count, 0)
         self.assertEqual(self.service._load(plan["plan_id"]).approval.state,
                          ApprovalState.APPROVED)
-        # The probe's "zero lease attempts" is now a refused lease attempt.
-        self.assertGreater(self.counters()["lease_attempts"], before["lease_attempts"])
-        self.assertGreater(self.counters()["lease_failures"], before["lease_failures"])
+        self.assertEqual(self.counters()["lease_attempts"], before["lease_attempts"])
         await self.runtime.recover_once("synthetic_after_refusal")
         self.assertEqual(self.reads, [])
         self.assertEqual(self.helper.dispatch_count, 0)
