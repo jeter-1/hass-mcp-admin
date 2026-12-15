@@ -1558,9 +1558,22 @@ class ProjectionCurrencyTests(_ListStore):
         self.assertTrue(self.service._projection_index_current())
 
     async def _page(self):
-        page = await self.service.async_list_plans("", 5)
+        # 24f5: the walk knows at its start that it serves a stale index, so
+        # every row is resolved as rebuilding (G14), not only the page after
+        # D1a's recheck.
+        flags: list[bool] = []
+        original = S._plan_list_candidate
+
+        def candidate(service, *args, **kwargs):
+            flags.append(kwargs["rebuilding"])
+            return original(service, *args, **kwargs)
+
+        with patch.object(S, "_plan_list_candidate", candidate):
+            page = await self.service.async_list_plans("", 5)
         self.assertEqual(page["projection_index"]["status"], "rebuilding")
         self.assertIs(page["partial"], True)
+        self.assertTrue(flags)
+        self.assertTrue(all(flags), flags)
 
     async def test_a_secret_path_change_mid_pass_discards_the_pass(self):
         """G6c: the rebuild pass checks both generations as well as values."""
