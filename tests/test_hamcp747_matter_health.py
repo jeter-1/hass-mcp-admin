@@ -64,6 +64,13 @@ FABRIC_ID = 9_847_201
 # A Thread mesh-local address and a diagnostics network name (#750/HAMCP750-R1-01).
 THREAD_IP = "fd11:2233:4455:6677:8899:aabb:ccdd:ee01"
 DIAG_NETWORK = "DiagNetName99"
+# Ruling on the #750 r1 non-author pass: more addresses, a string fabric id
+# and a MAC the projection rejects.
+THREAD_IP_OTHER = "fd11:2233:4455:6677:8899:aabb:ccdd:ee02"
+THREAD_IP_THIRD = "fd11:2233:4455:6677:8899:aabb:ccdd:ee03"
+THREAD_IP_FOURTH = "fd11:2233:4455:6677:8899:aabb:ccdd:ee04"
+STRING_FABRIC_ID = "SynthFabricA7"
+MALFORMED_MAC = "SynthMacZZ99"
 
 
 def device(index: int) -> str:
@@ -526,13 +533,19 @@ class DiagnosticsTests(MatterBase):
         self.assertEqual(reply["radios"]["matter"]["withheld_text_count"], 2)
         self.assertIn("text_withheld", reply["radios"]["matter"]["completeness"])
 
-    async def embedded(self, value, **values):
+    async def embedded(self, value, omit=(), fabric_values=None, **values):
         """Node 1's diagnostics with ``value`` inside the first fabric's
-        ``vendor_name`` and the second fabric's ``fabric_label``."""
+        ``vendor_name`` and the second fabric's ``fabric_label``; ``omit``
+        drops reply keys and ``fabric_values`` set keys on both fabrics."""
 
-        self.per_device[device(1)] = diagnostics(
-            active_fabrics=[fabric(1, vendor_name=f"Vendor {value}"), fabric(2, fabric_label=f"Label {value}")],
+        fabric_values = fabric_values or {}
+        record = diagnostics(
+            active_fabrics=[fabric(1, vendor_name=f"Vendor {value}", **fabric_values),
+                            fabric(2, fabric_label=f"Label {value}", **fabric_values)],
             **values)
+        for key in omit:
+            del record[key]
+        self.per_device[device(1)] = record
         reply = await self.nodes()
         self.assertNotIn(value, json.dumps(reply))
         rows = {row["id"]: row for row in reply["radios"]["matter"]["nodes"]["items"]}
@@ -546,6 +559,28 @@ class DiagnosticsTests(MatterBase):
         # #750/HAMCP750-R1-01: the projection clears a Thread node's
         # addresses, so the raw ones are observed before it.
         await self.embedded(THREAD_IP, ip_adresses=[THREAD_IP])
+
+    async def test_a_later_thread_address_in_fabric_text_is_withheld(self):
+        # Architect ruling on the #750 r1 non-author pass (P3): every address
+        # is observed, not only the first.
+        for position in (1, 2):
+            with self.subTest(position=position):
+                addresses = [THREAD_IP_OTHER, THREAD_IP_THIRD, THREAD_IP_FOURTH]
+                addresses[position] = THREAD_IP
+                await self.embedded(THREAD_IP, ip_adresses=addresses)
+
+    async def test_the_correct_address_spelling_is_observed(self):
+        # P1: a reply with "ip_addresses" and no "ip_adresses".
+        await self.embedded(THREAD_IP, omit=("ip_adresses",), ip_addresses=[THREAD_IP])
+
+    async def test_a_string_fabric_id_in_fabric_text_is_withheld(self):
+        # P4: a fabric_id sent as a string is observed as sent.
+        await self.embedded(STRING_FABRIC_ID, fabric_values={"fabric_id": STRING_FABRIC_ID})
+
+    async def test_a_malformed_mac_in_fabric_text_is_withheld(self):
+        # P7: the projection turns a malformed MAC INVALID, so only the raw
+        # observation can screen it.
+        await self.embedded(MALFORMED_MAC, mac_address=MALFORMED_MAC)
 
     async def test_the_diagnostics_network_name_in_fabric_text_is_withheld(self):
         await self.embedded(DIAG_NETWORK, network_name=DIAG_NETWORK)
