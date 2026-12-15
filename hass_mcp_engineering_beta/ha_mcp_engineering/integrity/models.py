@@ -240,6 +240,7 @@ class IntegrityEvidenceBundle:
                 )
                 for entity_id, item in self.entity_registry.items()
             ),
+            # HAMCP-619: the target note is not evidence a finding rests on.
             "coverage": [
                 (
                     item.source_type,
@@ -248,6 +249,7 @@ class IntegrityEvidenceBundle:
                     item.failed_items,
                 )
                 for item in self.coverage
+                if item.source_type != "target_references"
             ],
             "index": {
                 "generation": self.index.get("generation"),

@@ -14,6 +14,12 @@ connection per frame. Every frame still passes this tick's dispatch gate.
 The connection is bound to the tick's Core generation and closed when a tick
 has no Core authority, when no watch is active, when a tick fails and at
 shutdown; between ticks it stays open, idle, for at most its maximum age.
+
+HAMCP-750 (C1b): a tick that left watches behind for want of Core authority
+is followed by one catch-up tick as soon as a generation is admitted, before
+the next regular tick, so runs still in Core's trace ring are captured. Until
+then only the local route status is read; the catch-up tick takes its own
+lease and budget like any tick, and at most one runs per interval.
 """
 
 from __future__ import annotations
@@ -80,13 +86,16 @@ def watch_poll_authority(core_runtime, deadline):
 
 class TraceWatchPoller:
     def __init__(self, service, core_runtime, *, interval=c.POLL_SECONDS,
-                 tick_seconds=c.TICK_SECONDS, session=None):
+                 tick_seconds=c.TICK_SECONDS, session=None,
+                 catch_up_check_seconds=c.CATCH_UP_CHECK_SECONDS):
         self.service, self.core_runtime = service, core_runtime
         self.interval, self.tick_seconds = interval, tick_seconds
+        self.catch_up_check_seconds = catch_up_check_seconds
         self.session = session
         self.task = None
         self.ticks = 0
         self.failed_ticks = 0
+        self.catch_ups = 0
 
     async def tick(self):
         started = time.monotonic()
@@ -111,7 +120,26 @@ class TraceWatchPoller:
         if session is not None and active is not True:
             session.discard("no_active_watch")
 
+    def _admitted(self):
+        """Core authority is admitted now: the local route status, no Core read."""
+
+        if self.core_runtime is None:
+            return False
+        return self.core_runtime.route_status(c.REQUIREMENTS).get("available") is True
+
+    async def _authority_returns(self, next_tick):
+        """Whether to run a catch-up tick now, before the tick due at ``next_tick``."""
+
+        if not self.service.behind:
+            return False
+        while not self._admitted():
+            if next_tick - time.monotonic() <= self.catch_up_check_seconds:
+                return False
+            await asyncio.sleep(self.catch_up_check_seconds)
+        return True
+
     async def run(self):
+        caught_up = False
         while True:
             started = time.monotonic()
             try:
@@ -127,6 +155,12 @@ class TraceWatchPoller:
                 log_event(LOGGER, logging.WARNING, "trace_watch_tick_failed",
                           "Trace watch tick failed; retrying at the next interval.",
                           context={"reason": reason if type(reason) is str else type(exc).__name__})
+            # A catch-up tick is never followed by another (one per interval).
+            if not caught_up and await self._authority_returns(started + self.interval):
+                caught_up = True
+                self.catch_ups += 1
+                continue
+            caught_up = False
             await asyncio.sleep(max(1.0, self.interval - (time.monotonic() - started)))
 
     def start(self):
