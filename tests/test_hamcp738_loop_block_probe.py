@@ -69,6 +69,7 @@ from tests.test_hamcp738_load_counts import (  # noqa: E402
     _client,
     _first_task_plan,
     _list_tasks,
+    _projection_rebuild_job,
     bound_violations,
     startup_deltas,
 )
@@ -79,6 +80,7 @@ SAMPLE_SECONDS = 0.010
 HARD_BOUND_MS = 1_000
 TARGET_MS = 250
 REPORT = ROOT / ".artifacts" / "hamcp738-loop-block.json"
+JOB_STEP = next(name for name, step in READ_SEQUENCE if step is _projection_rebuild_job)
 
 
 async def max_block_ms(work) -> float:
@@ -129,7 +131,10 @@ async def measure_paths(
     """Every path ``MEASURED`` in the count module, on a copy of ``template``.
 
     Returns each path's longest loop block in ms and its store-counter delta.
-    The startup block is one measurement; its two count steps share it.
+    The startup block is one measurement; its two count steps share it. So is
+    the call that starts the projection rebuild job and the job itself: the
+    loop runs the job right after the call, so they share one block, and the
+    counts split where the call returns.
     """
 
     blocks: dict[str, float] = {}
@@ -146,19 +151,37 @@ async def measure_paths(
         counts[name] = delta
     client = _client(house.service)
 
-    async def measure(name: str, work) -> None:
-        before = house.counters()
-        blocks[name] = await max_block_ms(work)
-        after = house.counters()
-        counts[name] = {
-            key: after[key] - before[key]
-            for key in before
-            if after[key] != before[key]
-        }
+    def delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+        return {key: after[key] - before[key] for key in before if after[key] != before[key]}
+
+    async def measure(name: str, work, job: str = "") -> None:
+        marks = [house.counters()]
+
+        async def counted() -> None:
+            await work()
+            # Before any yield, so a job the call started is not counted here.
+            marks.append(house.counters())
+            if job:
+                await _projection_rebuild_job(house, client)
+                marks.append(house.counters())
+            elif house.service.projection_rebuild_job() is not None:
+                raise AssertionError(f"{name} started a projection rebuild job")
+
+        blocks[name] = await max_block_ms(counted)
+        counts[name] = delta(marks[0], marks[1])
+        if job:
+            blocks[job] = blocks[name]
+            counts[job] = delta(marks[1], marks[2])
 
     try:
-        for name, step in READ_SEQUENCE:
-            await measure(name, lambda step=step: step(house, client))
+        names = [name for name, _ in READ_SEQUENCE]
+        for index, (name, step) in enumerate(READ_SEQUENCE):
+            if step is _projection_rebuild_job:
+                continue  # measured with the call that starts it
+            starts = names[index + 1 : index + 2] == [JOB_STEP]
+            await measure(
+                name, lambda step=step: step(house, client), JOB_STEP if starts else ""
+            )
         plan_id = await _first_task_plan(house)
         await measure(
             "list_execution_tasks plan_id",
@@ -180,6 +203,7 @@ async def measure_paths(
             house.tick(30)
             await measure(f"30 s pass {index + 1}", lambda: house.recovery_pass("periodic"))
     finally:
+        await house.service.aclose_projection_rebuild()
         await client.aclose()
         house.close()
     return blocks, counts

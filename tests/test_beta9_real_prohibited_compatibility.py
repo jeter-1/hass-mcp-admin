@@ -438,6 +438,10 @@ class RealBeta6CompatibilityTests(unittest.TestCase):
             failures.append(
                 (projected, ErrorCode.APPROVAL_SEQUENCE_FAILURE)
             )
+        # HAMCP-738 D1a (G11): get() of a plan written behind the store's
+        # back no longer marks navigation current, so publish the index
+        # first; otherwise this list rebuilds it over the injected failures.
+        self.service.list_plans(limit=100)
         self.service._projection_failure_index = {
             plan.plan_id: error_code for plan, error_code in failures
         }

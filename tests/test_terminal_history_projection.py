@@ -311,7 +311,15 @@ class TerminalHistoryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "terminal_nonexecution_projection_match" for x in ast.walk(node)):
                     calls.add(node.name)
-        self.assertEqual(calls, {"_require_projection_policy_snapshot", "_rebuild_projection_failure_index", "_update_projection_failure_index", "_build_health_summary"})
+        # HAMCP-738 D1a: the full rebuild indexes each plan through
+        # _index_projection, which only the two rebuild paths call.
+        self.assertEqual(calls, {"_require_projection_policy_snapshot", "_index_projection", "_update_projection_failure_index", "_build_health_summary"})
+        indexers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == "_index_projection" for x in ast.walk(node)):
+                    indexers.add(node.name)
+        self.assertEqual(indexers, {"_rebuild_projection_failure_index", "_projection_rebuild_pass"})
 
     def test_malformed_helper_containers_remain_isolated_read_failures(self):
         for field in ("validation_results", "dry_run_results", "baseline", "provider_capability_evidence"):

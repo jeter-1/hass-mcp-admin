@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import contextlib
 import io
 import os
 from pathlib import Path
@@ -46,7 +47,6 @@ from ha_mcp_engineering.dependency import yaml_sources as ys  # noqa: E402
 from ha_mcp_engineering.native_reads import projections  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.search import yaml_redaction  # noqa: E402
-from support import loop_gap  # noqa: E402
 
 SECRET_VALUE = "SYNTHETIC-NOT-A-REAL-SECRET-0749"
 OUTSIDE_VALUE = "SYNTHETIC-OUTSIDE-MOUNT-0749"
@@ -654,35 +654,56 @@ def failed_closed(case: unittest.TestCase, sources) -> None:
 class PackageVolume(MountCase):
     collect = DependencyIndex.collect
 
-    def collect_on_a_watched_loop(self, files: dict[str, str]):
-        """Collect while a 5 ms heartbeat runs; return the sources, longest gap and bound."""
+    # HAMCP-783: the steps whose cost grows with the package count (every file
+    # open, the read and parse, the seal and both extractors) are proven to run
+    # off the event-loop thread, a check that holds on any runner. A wall-clock
+    # loop gap measured here failed on a slow CI runner (a worker's garbage
+    # collection, holding the GIL, set the gap), so this suite does not time
+    # the loop.
+    HEAVY_STEPS = (
+        (config_files, "read_yaml_path"),
+        (config_files, "native_yaml_envelope"),
+        (ys, "extract_document_with_obligations"),
+        (ys, "extract_service_references"),
+    )
+
+    def collect_with_thread_probes(self, files: dict[str, str]):
+        """Collect on an event loop; return the sources, the loop thread, each step's threads and the opens."""
         mount = self.mount(files)
         native = config_files.native_yaml_config_reader(purpose="dependency_index", bases=mount.bases)
+        threads: dict[str, set[int]] = {name: set() for _module, name in self.HEAVY_STEPS}
+        threads["os.open"] = set()
+        opened = [0]
+        real_open = os.open
+
+        def probe(name, step):
+            def run(*args, **kwargs):
+                threads[name].add(threading.get_ident())
+                return step(*args, **kwargs)
+            return run
+
+        def probed_open(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)) and not os.path.relpath(
+                    os.fsdecode(path), mount.mount).startswith(".."):
+                threads["os.open"].add(threading.get_ident())
+                opened[0] += 1
+            return real_open(path, *args, **kwargs)
 
         async def run():
-            baseline = await loop_gap.unstalled_gap(0.005)
-            gaps: list[float] = []
-            done = False
+            return threading.get_ident(), await ys.collect_yaml_sources(
+                native, [], registry_complete=True, secret="")
 
-            async def beat() -> None:
-                last = time.perf_counter()
-                while not done:
-                    await asyncio.sleep(0.005)
-                    now = time.perf_counter()
-                    gaps.append(now - last)
-                    last = now
+        with contextlib.ExitStack() as stack:
+            for module, name in self.HEAVY_STEPS:
+                stack.enter_context(mock.patch.object(module, name, probe(name, getattr(module, name))))
+            stack.enter_context(mock.patch.object(os, "open", probed_open))
+            loop_thread, sources = asyncio.run(run())
+        return sources, loop_thread, threads, opened[0]
 
-            task = asyncio.create_task(beat())
-            await asyncio.sleep(0)
-            began = time.perf_counter()
-            try:
-                sources = await ys.collect_yaml_sources(native, [], registry_complete=True, secret="")
-            finally:
-                done = True
-                await task
-            return sources, time.perf_counter() - began, max(gaps), loop_gap.gap_bound(baseline, 0.25)
-
-        return asyncio.run(run())
+    def assert_off_the_loop(self, loop_thread: int, threads: dict[str, set[int]]) -> None:
+        for name, seen in threads.items():
+            self.assertTrue(seen, f"{name} never ran")
+            self.assertNotIn(loop_thread, seen, f"{name} ran on the event-loop thread")
 
     def test_250_packages_are_all_indexed_and_both_rows_are_complete(self) -> None:
         sources, paths = self.collect(packages(250))
@@ -694,15 +715,17 @@ class PackageVolume(MountCase):
         self.assertEqual(sources.script_coverage.completeness, "complete", sources.script_coverage.warnings)
 
     def test_250_packages_do_not_block_the_event_loop(self) -> None:
-        sources, elapsed, gap, bound = self.collect_on_a_watched_loop(packages(250))
+        sources, loop_thread, threads, opened = self.collect_with_thread_probes(packages(250))
         self.assertEqual(len(sources.findings), 500)
-        self.assertLess(gap, bound, f"longest loop gap {gap:.3f}s; collect took {elapsed:.3f}s")
+        self.assertGreaterEqual(opened, 251)
+        self.assert_off_the_loop(loop_thread, threads)
 
     def test_the_largest_readable_package_set_does_not_block_the_event_loop(self) -> None:
         """999 package files plus configuration.yaml: the file bound's last readable size."""
-        sources, elapsed, gap, bound = self.collect_on_a_watched_loop(packages(999))
+        sources, loop_thread, threads, opened = self.collect_with_thread_probes(packages(999))
         self.assertEqual(sources.profile["template_sources"], 999)
-        self.assertLess(gap, bound, f"longest loop gap {gap:.3f}s; collect took {elapsed:.3f}s")
+        self.assertGreaterEqual(opened, 1000)
+        self.assert_off_the_loop(loop_thread, threads)
 
     def test_the_seal_and_the_extraction_run_off_the_loop_thread(self) -> None:
         threads: dict[str, set[int]] = {"seal": set(), "extract": set()}

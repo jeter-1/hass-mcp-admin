@@ -75,6 +75,13 @@ _TYPED_TASK_ID = re.compile(r"^[a-f0-9]{32}$")
 TYPED_HOLD_KINDS = ("fan", "power", "device_configuration")
 _RECORD_KINDS = ("change_plan", "execution_task")
 _MAX_RECORD_ROWS = 8
+# HAMCP-738 D1a (J-D1a): why the stuck list does not list plans.
+_UNLISTED_PLANS = {
+    "rebuilding": "Rebuilding: the plan index is being rebuilt, so these plans "
+                  "are not listed. Reload this page when it finishes.",
+    "stale": "Index stale; the next plan list rebuilds it. These plans are not "
+             "listed until then.",
+}
 _MAX_REASON_CHARS = 500
 _MAX_RECORD_EVENTS = 64
 
@@ -1044,7 +1051,8 @@ class IngressApprovalApplication:
         except Exception:
             return self._response(
                 _page("Stuck records unavailable",
-                      "<p>Governance storage could not be read.</p>", prefix=prefix),
+                      "<p>The stuck-record list could not be built. Health "
+                      "reports the cause.</p>", prefix=prefix),
                 503,
             )
         sections = []
@@ -1053,6 +1061,15 @@ class IngressApprovalApplication:
             ("execution_task", "manual_review_tasks", "Execution tasks requiring manual review"),
         ):
             bucket = stuck.get(key, {})
+            status = stuck.get("projection_failed_plans_status")
+            unlisted = None
+            if kind == "change_plan" and status is not None:
+                unlisted = _UNLISTED_PLANS.get(status, _UNLISTED_PLANS["stale"])
+            if unlisted is not None:
+                # HAMCP-738 D1a (J-D1a): a stale plan index is never scanned
+                # here; say why the plans are not listed.
+                sections.append(f"<h2>{escape(label)}</h2><p>{escape(unlisted)}</p>")
+                continue
             rows = []
             for state, field in (
                 ("unacknowledged", "unacknowledged_ids"),

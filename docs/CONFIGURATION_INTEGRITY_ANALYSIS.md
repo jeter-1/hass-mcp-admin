@@ -634,6 +634,20 @@ entity references are checked: service names and device IDs are not." A clean
 reply is therefore not proof that those references are valid. A service check and a
 device check (HAMCP-619) are tracked work, not part of this reply.
 
+### Device, area, floor and label targets (HAMCP-619)
+
+When a requested source has a service call with a `device_id`, `area_id`,
+`floor_id` or `label_id` target, the reply carries a `target_references`
+coverage note. It is not required for assessment, raises no finding and is kept
+out of the evidence fingerprint. It counts the calls, names the reasons the
+read is partial (the same reasons as the `target_kinds` row of
+`change_impact_analysis`, including dashboards requested on a home with saved
+dashboards, HAMCP-771) and lists unknown target ids. No note appears when no
+such call is in scope. The calls in the scripts the script reader analysed are
+counted while that reader is current; a YAML script it also analysed is counted
+once. While the reader's authority is withdrawn its calls are not counted and
+the note is partial with the reader-script reason.
+
 ## Read-only guarantees
 
 The implementation has no service execution, entity-registry update,
