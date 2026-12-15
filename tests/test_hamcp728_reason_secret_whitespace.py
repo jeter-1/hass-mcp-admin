@@ -23,9 +23,12 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BETA_DIR))
 
+from ha_mcp_engineering import application  # noqa: E402
+from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.clients import rest as rest_module  # noqa: E402
 from ha_mcp_engineering.clients.rest import bounded_provider_reason  # noqa: E402
 from ha_mcp_engineering.clients.websocket import CONDITION_REFUSAL_MESSAGE  # noqa: E402
+from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.sanitization import REDACTION_MARKER, sanitize_untrusted_data  # noqa: E402
@@ -853,6 +856,9 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
         # the message spells the field in capitals so the word is only in the
         # rule's marker) is the case, and ``password`` from the user name or a
         # query key is a control: the rule's marker is the reply.
+        # The controls are isolated endpoint-list behaviour: ``reply`` patches
+        # the endpoint setting only, and neither startup screen is configured.
+        # With both configured, the user-name control is the next test.
         message = "login failed Password: e1synthPassQz7 here"
         with self.subTest(path="helper"):
             self.assertEqual(rest_module._reason_text(message, LIMIT, SECRETS + ("password",)), MARKER)
@@ -862,12 +868,38 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                 ("user", "password", message, ruled), ("query", "password", message, ruled)):
             endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(word)
             for condition in (False, True):
-                with self.subTest(via=via, word=word, condition=condition):
+                with self.subTest(via=via, word=word, condition=condition, screens="endpoint list only"):
+                    self.assertFalse(secret_paths.configured() or secret_set.configured())
                     reply, serialized = await self.reply(text, condition=condition, endpoint=endpoint)
                     self.assertEqual(reply["error_code"], "home_assistant_api_error")
                     self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
                     self.assertNotIn("e1synthPassQz7", serialized)
                     self.assertNotIn("e1segQz7Kx9Lp2Vb", serialized)
+
+    async def test_a_key_word_user_name_under_both_startup_screens_is_the_collision_marker(self):
+        # HAMCP-726 r2 ruling (R756-04): the user-name ``password`` control with
+        # both startup screens configured, in their startup order. The endpoint
+        # path screen's own collision marker is the reply (HAMCP-779 behaviour,
+        # unchanged here): the value stays withheld and the refusal class is kept.
+        endpoint = known_word_endpoint("password")
+        self.addCleanup(secret_set.reset)
+        self.addCleanup(secret_paths.reset)
+        secret_paths.configure(endpoint)
+        application.configure_secret_set(Settings(
+            ha_url="http://supervisor/core", ha_token=TOKEN, access_secret=COOKIE_SECRET, port=8100,
+            audit_path="unused-synthetic-audit.jsonl", rate_limit_per_minute=120, rate_limit_burst=20,
+            destructive_services=frozenset(), upstream_dashboard_mcp_url=endpoint))
+        self.assertTrue(secret_paths.configured() and secret_set.configured())
+        for condition in (False, True):
+            with self.subTest(condition=condition):
+                reply, serialized = await self.reply(
+                    "login failed Password: e1synthPassQz7 here", condition=condition, endpoint=endpoint)
+                self.assertEqual(reply["error_code"], "home_assistant_api_error")
+                self.assertEqual(reply["details"]["reason"],
+                                 "condition_invalid" if condition else "template_error")
+                self.assertEqual(reply["details"]["provider_reason"]["message"], COLLISION)
+                self.assertNotIn("e1synthPassQz7", serialized)
+                self.assertNotIn("e1segQz7Kx9Lp2Vb", serialized)
 
 
 if __name__ == "__main__":

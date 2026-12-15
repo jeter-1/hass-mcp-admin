@@ -794,6 +794,19 @@ class ResponseBackstopTests(Configured):
         distinct = {f"a {TOKEN}": 1, f"b {ACCESS}": 2}
         self.assertEqual(json.loads(dump_json_with_truncation(distinct)[0]), {f"a {MARKER}": 1, f"b {MARKER}": 2})
 
+    def test_each_colliding_mapping_is_the_marker_and_nothing_else_is(self):
+        # The 726 r2 ruling: no data is dropped silently; each collision is the visible marker.
+        two = {"first": {f"a {TOKEN}": 1, f"a {ACCESS}": 2},
+               "list": [{f"b {TOKEN}": 3, f"b {ACCESS}": 4}, {"plain": "x"}],
+               "keep": {"ordinary": "synthetic", "n": 5}}
+        self.assertEqual(json.loads(dump_json_with_truncation(two)[0]),
+                         {"first": MARKER, "list": [MARKER, {"plain": "x"}],
+                          "keep": {"ordinary": "synthetic", "n": 5}})
+        top = {f"c {ACCESS}": {"inner": "x"}, f"c {TOKEN}": [1, 2], "keep": "ordinary"}
+        self.assertEqual(json.loads(dump_json_with_truncation(top)[0]), MARKER)
+        distinct = {"first": {"a": 1, "b": 2}, "list": [{"c": 3}], "keep": "ordinary"}
+        self.assertEqual(json.loads(dump_json_with_truncation(distinct)[0]), distinct)
+
     def test_a_response_without_a_value_is_unchanged(self):
         data = {"note": "ordinary synthetic text", "host": HOST, "items": [1, 2.5, None, True], "k": {"v": "token"}}
         configured = dump_json_with_truncation(data)
