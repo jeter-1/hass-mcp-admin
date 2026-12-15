@@ -252,7 +252,6 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     """
     if type(value) is not str:
         return None
-    known_secrets = tuple(secret for secret in known_secrets if secret)
     text = " ".join(value.split())
     if not text:
         return None

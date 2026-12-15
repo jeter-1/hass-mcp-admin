@@ -421,6 +421,8 @@ SPLIT_ENDPOINT = f"https://{HOST}:8123/e1segQz7Kx9Lp2Vb/mcp"
 COLLISION = "[REDACTED:redaction_marker_collision]"
 # Overlaps itself: "e1kq7" both opens and closes it.
 SELF_OVERLAP = "e1kq7Rv2e1kq7"
+# Wrapped where a shared rule (password=, Bearer, api_key=) ends its match.
+RULE_SECRET = "e1Wq7kX9vb4dR3zVwYk"
 
 
 def split_case(left: str, right: str, suffix: str) -> tuple[str, str]:
@@ -472,6 +474,15 @@ class SplitOverlapTests(Leakage, unittest.TestCase):
         message = "bad e1kq7Rv2\ne1kq7Rv2e1kq7 here"
         self.assertIn("e1kq7Rv2", base_reply(message, (SELF_OVERLAP,)))
         self.assertEqual(self.fields(message, (SELF_OVERLAP,)), [MARKER] * 3)
+
+    def test_a_rule_that_takes_part_of_a_wrapped_secret_withholds_the_text(self):
+        # No exact occurrence touches it: a shared rule's marker takes the
+        # opening portion, and the base published the rest.
+        for rule in ("password=", "Bearer ", "api_key="):
+            message = f"bad {rule}{RULE_SECRET[:9]}\n{RULE_SECRET[9:]} here"
+            with self.subTest(rule=rule):
+                self.assertIn(RULE_SECRET[9:], base_reply(message, (RULE_SECRET,)))
+                self.assertEqual(self.fields(message, (RULE_SECRET,)), [MARKER] * 3)
 
     def test_an_empty_known_secret_is_ignored(self):
         self.assertEqual(self.fields(f"bad {PLAIN} here", ("", PLAIN)), [f"bad {MARKER} here"] * 3)
