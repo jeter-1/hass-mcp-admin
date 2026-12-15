@@ -3673,6 +3673,28 @@
        "anchor": "elif tool_name == \"list_devices\" and _device_entities_read(arguments):"
       }
      ]
+    },
+    {
+     "tool": "internal:dependency_target_membership",
+     "provider": "direct_ha_api (config/device_registry/list WebSocket, through the dependency index's bounded request)",
+     "purpose_binding": "dependency index target membership for automation, script reader and YAML service-call targets (HAMCP-619, 2.18.0)",
+     "admission": "native; read during the dependency index build only when an indexed step names a device, area, floor or label target",
+     "completeness": "partial",
+     "detail": "HAMCP-619: device, area, floor and label registries are read once per index build into a side field outside the snapshot fingerprint, and membership is resolved per query with the rules of Core 2026.12.2 (E4a F). At most MAX_TARGET_REGISTRY_ROWS=20,000 rows per registry; a failed, invalid or oversized read contributes no rows and makes the target_kinds row partial. The entity rows come from the index's own entity registry read. Dashboard card-action targets are not read (HAMCP-771).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "MAX_TARGET_REGISTRY_ROWS ="
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "async def _collect_target_references"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/extraction.py",
+       "anchor": "def target_membership("
+      }
+     ]
     }
    ],
    "write_paths": [],
@@ -3741,6 +3763,28 @@
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
+    },
+    {
+     "tool": "internal:dependency_target_membership",
+     "provider": "direct_ha_api (config/area_registry/list WebSocket, through the dependency index's bounded request)",
+     "purpose_binding": "dependency index target membership for automation, script reader and YAML service-call targets (HAMCP-619, 2.18.0)",
+     "admission": "native; read during the dependency index build only when an indexed step names a device, area, floor or label target",
+     "completeness": "partial",
+     "detail": "HAMCP-619: device, area, floor and label registries are read once per index build into a side field outside the snapshot fingerprint, and membership is resolved per query with the rules of Core 2026.12.2 (E4a F). At most MAX_TARGET_REGISTRY_ROWS=20,000 rows per registry; a failed, invalid or oversized read contributes no rows and makes the target_kinds row partial. The entity rows come from the index's own entity registry read. Dashboard card-action targets are not read (HAMCP-771).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "MAX_TARGET_REGISTRY_ROWS ="
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "async def _collect_target_references"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/extraction.py",
+       "anchor": "def target_membership("
+      }
+     ]
     }
    ],
    "write_paths": [],
@@ -3782,6 +3826,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
        "anchor": "\"policy_id\": \"complete_area_registry_read\""
+      }
+     ]
+    },
+    {
+     "tool": "internal:dependency_target_membership",
+     "provider": "direct_ha_api (config/floor_registry/list WebSocket, through the dependency index's bounded request)",
+     "purpose_binding": "dependency index target membership for automation, script reader and YAML service-call targets (HAMCP-619, 2.18.0)",
+     "admission": "native; read during the dependency index build only when an indexed step names a device, area, floor or label target",
+     "completeness": "partial",
+     "detail": "HAMCP-619: device, area, floor and label registries are read once per index build into a side field outside the snapshot fingerprint, and membership is resolved per query with the rules of Core 2026.12.2 (E4a F). At most MAX_TARGET_REGISTRY_ROWS=20,000 rows per registry; a failed, invalid or oversized read contributes no rows and makes the target_kinds row partial. The entity rows come from the index's own entity registry read. Dashboard card-action targets are not read (HAMCP-771).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "MAX_TARGET_REGISTRY_ROWS ="
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "async def _collect_target_references"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/extraction.py",
+       "anchor": "def target_membership("
       }
      ]
     }
@@ -3829,6 +3895,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
        "anchor": "async def list_labels("
+      }
+     ]
+    },
+    {
+     "tool": "internal:dependency_target_membership",
+     "provider": "direct_ha_api (config/label_registry/list WebSocket, through the dependency index's bounded request)",
+     "purpose_binding": "dependency index target membership for automation, script reader and YAML service-call targets (HAMCP-619, 2.18.0)",
+     "admission": "native; read during the dependency index build only when an indexed step names a device, area, floor or label target",
+     "completeness": "partial",
+     "detail": "HAMCP-619: device, area, floor and label registries are read once per index build into a side field outside the snapshot fingerprint, and membership is resolved per query with the rules of Core 2026.12.2 (E4a F). At most MAX_TARGET_REGISTRY_ROWS=20,000 rows per registry; a failed, invalid or oversized read contributes no rows and makes the target_kinds row partial. The entity rows come from the index's own entity registry read. Dashboard card-action targets are not read (HAMCP-771).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "MAX_TARGET_REGISTRY_ROWS ="
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
+       "anchor": "async def _collect_target_references"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/extraction.py",
+       "anchor": "def target_membership("
       }
      ]
     }
