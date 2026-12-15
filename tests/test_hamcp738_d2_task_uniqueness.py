@@ -6,7 +6,9 @@ new-task save. D2 (architect ruling D2-1) proves it from the navigation
 index maps plus the plan-id filename globs over the store root and the
 quarantine, but only while the index is current; a stale index falls back
 to the full scan. These tests hold the refusal behaviour on every path and
-bound the new-task save to no record reads beyond its own.
+bound the new-task save to no record reads beyond its own. The index's
+filtered read (``indexed_tasks``) is held here too: it reads only the rows
+its filter names.
 
 Fixtures: synthetic tasks built here with fresh random identifiers, and
 synthetic damaged or external files, each named where it is written.
@@ -37,7 +39,16 @@ from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
 STAMP = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc).isoformat()
 
 
-def task(*, plan_id: str | None = None, key: str | None = None):
+def task(
+    *, plan_id: str | None = None, key: str | None = None,
+    authority: str | None = None,
+):
+    projection = {
+        "plan_status": "approved",
+        "execution_outcome": "not_applied",
+    }
+    if authority is not None:
+        projection["execution_authority"] = authority
     return new_execution_task(
         task_id=uuid.uuid4().hex,
         plan_id=plan_id or uuid.uuid4().hex,
@@ -52,10 +63,7 @@ def task(*, plan_id: str | None = None, key: str | None = None):
             "authority_version": 2,
             "bound_plan_hash": "a" * 64,
         },
-        legacy_projection={
-            "plan_status": "approved",
-            "execution_outcome": "not_applied",
-        },
+        legacy_projection=projection,
     )
 
 
@@ -169,6 +177,26 @@ class TaskUniquenessTests(unittest.TestCase):
         before = self.tasks.records_deserialized
         self.tasks.save(task())
         self.assertEqual(self.tasks.records_deserialized - before, 0)
+
+
+class IndexedReadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tasks = ExecutionTaskRepository(Path(self.tmp.name))
+
+    def test_the_f3_read_reads_only_f3_rows(self):
+        # Provenance: ``f3_child_sequence`` is the F3 execution authority
+        # the runtime writes into an F3 parent's legacy projection.
+        parent = task(authority="f3_child_sequence")
+        others = [task(), task(authority="legacy")]
+        for item in (parent, *others):
+            self.tasks.save(item)
+        self.assertFalse(self.tasks._navigation_index_stale())
+        before = self.tasks.records_deserialized
+        read = self.tasks.indexed_tasks(f3=True)
+        self.assertEqual([item.task_id for item in read], [parent.task_id])
+        self.assertEqual(self.tasks.records_deserialized - before, 1)
 
 
 if __name__ == "__main__":
