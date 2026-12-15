@@ -1,0 +1,363 @@
+"""HAMCP-738 D2 (T1-T3): ``list_execution_tasks`` pages from the task index.
+
+Today every call deserializes every task record (``task_repository.list()``)
+and filters in memory. D2 pages from the navigation index, which gains
+``terminal_outcome`` (architect ruling D2-2), and deserializes only the
+returned rows. The public reply must not change: the same rows, order
+(``created_at`` descending as stored, then ``task_id`` ascending), totals,
+set digest and cursors. ``reference_list`` below is the pre-D2 method body,
+kept verbatim as the differential oracle.
+
+Fixtures: synthetic tasks built here with fixed identifiers and times, and
+one synthetic damaged file, each named where it is written. Offline; no
+Home Assistant entry point is reached.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import itertools
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+from ha_mcp_engineering import paging  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance import service as service_module  # noqa: E402
+from ha_mcp_engineering.governance.service import (  # noqa: E402
+    ChangeGovernanceService,
+)
+from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.governance.task_models import (  # noqa: E402
+    ExecutionTaskState,
+    new_execution_task,
+)
+from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
+    ExecutionTaskStorageError,
+)
+from tests import test_beta34_historical_policy_projection as historical_tests  # noqa: E402
+
+State = ExecutionTaskState
+# (created_at, final state, terminal_outcome). Equal times exercise the
+# task_id tiebreak; the +02:00 rows sort by the stored string, which is the
+# current order (13:00+02:00 is 11:00 UTC but sorts above 12:00+00:00).
+SHAPES = (
+    ("2026-08-01T12:00:00+00:00", State.CREATED, None),
+    ("2026-08-01T12:00:00+00:00", State.PREFLIGHT, None),
+    ("2026-08-01T12:00:00+00:00", State.FAILED_PRE_DISPATCH, "rejected"),
+    ("2026-08-01T13:00:00+02:00", State.CANCELLED_PRE_DISPATCH, "cancelled"),
+    ("2026-08-01T11:30:00+00:00", State.SUCCEEDED_VERIFIED, "verified"),
+    ("2026-08-01T11:30:00.250000+00:00", State.FAILED_PRE_DISPATCH, "expired"),
+    ("2026-07-31T23:59:59+00:00", State.SUCCEEDED_VERIFIED, "verified"),
+    ("2026-08-01T14:00:00+02:00", State.FAILED_PRE_DISPATCH, "rejected"),
+)
+ROUNDS = 4  # 32 tasks
+
+
+def build_task(index: int):
+    created_at, final, outcome = SHAPES[index % len(SHAPES)]
+    item = new_execution_task(
+        task_id=f"{index + 1:032x}",
+        plan_id=f"{0xA0000 + index:032x}",
+        plan_hash="a" * 64,
+        operation="controlled_reload",
+        target={"target_type": "reload_domain", "target_id": "automation"},
+        timestamp=created_at,
+        execution_request_id=f"{0xB0000 + index:032x}",
+        idempotency_key=f"{0xC0000 + index:064x}",
+        approval_reference={
+            "approval_kind": "apply",
+            "authority_version": 2,
+            "bound_plan_hash": "a" * 64,
+        },
+        legacy_projection={
+            "plan_status": "approved",
+            "execution_outcome": "not_applied",
+        },
+    )
+    advance(item, final, outcome, created_at)
+    return item
+
+
+def advance(item, final, outcome, at) -> None:
+    if final is State.CREATED:
+        return
+    if final in {State.PREFLIGHT, State.SUCCEEDED_VERIFIED}:
+        item.append_event(
+            "preflight_started", at, new_state=State.PREFLIGHT,
+            changes={"started_at": at},
+        )
+    if final is State.PREFLIGHT:
+        return
+    item.append_event(
+        "task_finished", at, new_state=final,
+        changes={"completed_at": at, "terminal_outcome": outcome},
+    )
+
+
+def reference_list(
+    service,
+    *,
+    state: str = "",
+    terminal_outcome: str = "",
+    plan_id: str = "",
+    limit: int = 20,
+    cursor: str = "",
+    page_budget_chars: int | None = None,
+) -> dict:
+    """The pre-D2 ``list_execution_tasks`` body (service.py at 18f4a43c)."""
+
+    if state:
+        try:
+            ExecutionTaskState(state)
+        except ValueError as exc:
+            raise GovernanceError(ErrorCode.INVALID_REQUEST) from exc
+    codec = service_module.EXECUTION_TASK_CURSORS
+    fingerprint = codec.fingerprint(
+        {"state": state, "terminal_outcome": terminal_outcome, "plan_id": plan_id}
+    )
+    position = paging.open_cursor(codec, cursor, fingerprint)
+    try:
+        tasks = service.task_repository.list()
+    except ExecutionTaskStorageError as exc:
+        raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR) from exc
+    matched = []
+    for task in tasks:
+        if state and task.state.value != state:
+            continue
+        if terminal_outcome and task.terminal_outcome != terminal_outcome:
+            continue
+        if plan_id and task.plan_id != plan_id:
+            continue
+        matched.append(task)
+    matched.sort(key=lambda task: task.task_id)
+    matched.sort(key=lambda task: task.created_at, reverse=True)
+    digest = paging.set_digest(codec, [task.task_id for task in matched])
+    offset = position.require_set(codec, digest, len(matched))
+    summaries = []
+    for task in matched[offset : offset + max(1, min(int(limit), 100))]:
+        facts = service._dispatch_facts(task)
+        summary = service._public_task(task, include_events=False)
+        summary.update(facts.public_fields())
+        summaries.append(service_module.dispatch_qualify_counters(summary, facts))
+    return paging.fill_page(
+        summaries,
+        codec=codec,
+        query=fingerprint,
+        digest=digest,
+        offset=offset,
+        total=len(matched),
+        row_key="tasks",
+        identity="task_id",
+        budget=page_budget_chars,
+        legacy_truncated=False,
+    )
+
+
+def walk(read, **query) -> list[dict]:
+    """Every page of one query. A cursor carries its expiry time, so each
+    ``next_cursor`` is compared by its signed payload without that field."""
+
+    pages, cursor = [], ""
+    while True:
+        page = read(cursor=cursor, **query)
+        cursor = page.get("next_cursor") or ""
+        if cursor:
+            payload = service_module.EXECUTION_TASK_CURSORS.decode(cursor)
+            payload.pop("x")
+            page = dict(page, next_cursor=payload)
+        pages.append(page)
+        if not page.get("has_more"):
+            return pages
+        if len(pages) > 50:
+            raise AssertionError("cursor walk did not end")
+
+
+class TaskPagingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.service = self.make_service(self.base / "a")
+        self.tasks = self.service.task_repository
+        self.items = [build_task(index) for index in range(len(SHAPES) * ROUNDS)]
+        for item in self.items:
+            self.tasks.save(item)
+
+    def make_service(self, root: Path) -> ChangeGovernanceService:
+        return ChangeGovernanceService(
+            ChangePlanRepository(root / "plans"),
+            historical_tests._NoWriteGateway(),
+            now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc),
+        )
+
+    def twin(self, name: str) -> ChangeGovernanceService:
+        # A byte-identical copy of the store, for a read that may quarantine.
+        shutil.copytree(self.base / "a", self.base / name)
+        return self.make_service(self.base / name)
+
+    def queries(self):
+        states = ["", *sorted({shape[1].value for shape in SHAPES})]
+        outcomes = ["", *sorted({o for _, _, o in SHAPES if o}), "no-such-outcome"]
+        plans = ["", self.items[5].plan_id, "f" * 32]
+        for state, outcome, plan in itertools.product(states, outcomes, plans):
+            yield {"state": state, "terminal_outcome": outcome, "plan_id": plan}
+
+    # T2 ---------------------------------------------------------------
+
+    def test_every_filter_and_cursor_walk_matches_the_full_scan(self):
+        checked = 0
+        for query in self.queries():
+            for limit in (1, 3, 100):
+                with self.subTest(limit=limit, **query):
+                    expected = walk(
+                        lambda **kw: reference_list(self.service, **kw),
+                        limit=limit, **query,
+                    )
+                    actual = walk(
+                        self.service.list_execution_tasks, limit=limit, **query
+                    )
+                    self.assertEqual(actual, expected)
+                    checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_order_is_the_stored_created_at_string_then_task_id(self):
+        page = self.service.list_execution_tasks(limit=100)
+        rows = [(row["created_at"], row["task_id"]) for row in page["tasks"]]
+        self.assertEqual(
+            rows, sorted(rows, key=lambda row: (_desc(row[0]), row[1]))
+        )
+        # The +02:00 row is above the later UTC instant, as today.
+        first = [row[0] for row in rows]
+        self.assertLess(
+            first.index("2026-08-01T13:00:00+02:00"),
+            first.index("2026-08-01T12:00:00+00:00"),
+        )
+
+    def test_a_cursor_from_another_filter_is_refused(self):
+        page = self.service.list_execution_tasks(limit=2)
+        with self.assertRaises(GovernanceError) as raised:
+            self.service.list_execution_tasks(
+                limit=2, cursor=page["next_cursor"], state="created"
+            )
+        with self.assertRaises(GovernanceError) as reference:
+            reference_list(
+                self.service, limit=2, cursor=page["next_cursor"], state="created"
+            )
+        self.assertEqual(raised.exception.code, reference.exception.code)
+
+    def test_an_invalid_state_is_refused_before_any_read(self):
+        before = self.tasks.records_deserialized
+        with self.assertRaises(GovernanceError) as raised:
+            self.service.list_execution_tasks(state="not-a-state")
+        self.assertEqual(raised.exception.code, ErrorCode.INVALID_REQUEST)
+        self.assertEqual(self.tasks.records_deserialized, before)
+
+    def test_a_record_damaged_in_place_is_skipped_and_quarantined_as_today(self):
+        # Provenance: one stored task overwritten in place with bytes that no
+        # longer decode. An in-place write leaves the directory unchanged,
+        # so the index is still current when the page reaches the row.
+        victim = self.items[0]
+        new, old = self.twin("new"), self.twin("old")
+        for service in (new, old):
+            path = service.task_repository.root / (
+                f"{victim.plan_id}.{victim.task_id}.json"
+            )
+            path.write_text("{not json", encoding="utf-8")
+        actual = walk(new.list_execution_tasks, limit=3)
+        expected = walk(lambda **kw: reference_list(old, **kw), limit=3)
+        self.assertEqual(actual, expected)
+        for service in (new, old):
+            self.assertEqual(
+                len(list(service.task_repository.quarantine.glob("*.corrupt"))), 1
+            )
+
+    def test_ambiguous_ownership_is_a_storage_error_as_today(self):
+        # Provenance: a second, valid record for an existing plan written by
+        # another process, the external form of a duplicate owner.
+        twin = build_task(0)
+        twin.task_id = "f" * 32
+        twin.events[0].changes["task_id"] = "f" * 32
+        (self.tasks.root / f"{twin.plan_id}.{twin.task_id}.json").write_text(
+            json.dumps(twin.to_dict(), sort_keys=True), encoding="utf-8"
+        )
+        with self.assertRaises(GovernanceError) as raised:
+            self.service.list_execution_tasks()
+        self.assertEqual(
+            raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+        )
+
+    # T1 ---------------------------------------------------------------
+
+    def test_a_page_deserializes_only_its_rows(self):
+        for query in self.queries():
+            for limit in (1, 5):
+                with self.subTest(limit=limit, **query):
+                    before = (
+                        self.tasks.records_deserialized,
+                        self.tasks.full_history_scan_count,
+                    )
+                    page = self.service.list_execution_tasks(limit=limit, **query)
+                    self.assertLessEqual(
+                        self.tasks.records_deserialized - before[0],
+                        len(page["tasks"]),
+                    )
+                    self.assertEqual(self.tasks.full_history_scan_count, before[1])
+
+    # T3 ---------------------------------------------------------------
+
+    def test_terminal_outcome_in_the_index_follows_every_save(self):
+        item = build_task(1)  # preflight, no outcome yet
+        item.task_id, item.plan_id = "9" * 32, "8" * 32
+        item.idempotency_key = "7" * 64
+        for event in item.events:
+            event.changes.update(
+                {key: value for key, value in (
+                    ("task_id", item.task_id), ("plan_id", item.plan_id),
+                    ("idempotency_key", item.idempotency_key),
+                ) if key in event.changes}
+            )
+        self.tasks.save(item)
+        self.assertIsNone(self.tasks._entries[item.task_id].terminal_outcome)
+        at = "2026-08-01T12:05:00+00:00"
+        item.append_event(
+            "task_finished", at, new_state=State.SUCCEEDED_VERIFIED,
+            changes={"completed_at": at, "terminal_outcome": "verified"},
+        )
+        self.tasks.save(item)
+        self.assertEqual(
+            self.tasks._entries[item.task_id].terminal_outcome, "verified"
+        )
+        page = self.service.list_execution_tasks(
+            terminal_outcome="verified", plan_id=item.plan_id
+        )
+        self.assertEqual([row["task_id"] for row in page["tasks"]], [item.task_id])
+
+    def test_a_rebuild_agrees_with_the_records(self):
+        live = {
+            task_id: entry.terminal_outcome
+            for task_id, entry in self.tasks._entries.items()
+        }
+        self.tasks.rebuild_navigation_index()
+        rebuilt = {
+            task_id: entry.terminal_outcome
+            for task_id, entry in self.tasks._entries.items()
+        }
+        stored = {item.task_id: item.terminal_outcome for item in self.items}
+        self.assertEqual(live, stored)
+        self.assertEqual(rebuilt, stored)
+
+
+def _desc(value: str) -> tuple[int, ...]:
+    # Descending string order as a sort key.
+    return tuple(-ord(character) for character in value) + (0,)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,157 @@
+"""HAMCP-738 D2 (T4): task ownership uniqueness without a full-store scan.
+
+A new execution task must own its plan and its idempotency key alone. Today
+``_require_unique`` proves that by deserializing every task record on each
+new-task save. D2 (architect ruling D2-1) proves it from the navigation
+index maps plus the plan-id filename globs over the store root and the
+quarantine, but only while the index is current; a stale index falls back
+to the full scan. These tests hold the refusal behaviour on every path and
+bound the new-task save to no record reads beyond its own.
+
+Fixtures: synthetic tasks built here with fresh random identifiers, and
+synthetic damaged or external files, each named where it is written.
+Offline; no Home Assistant entry point is reached.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+from ha_mcp_engineering.governance.task_models import (  # noqa: E402
+    new_execution_task,
+)
+from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
+    ExecutionTaskRepository,
+    ExecutionTaskStorageError,
+)
+
+STAMP = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc).isoformat()
+
+
+def task(*, plan_id: str | None = None, key: str | None = None):
+    return new_execution_task(
+        task_id=uuid.uuid4().hex,
+        plan_id=plan_id or uuid.uuid4().hex,
+        plan_hash="a" * 64,
+        operation="controlled_reload",
+        target={"target_type": "reload_domain", "target_id": "automation"},
+        timestamp=STAMP,
+        execution_request_id=uuid.uuid4().hex,
+        idempotency_key=key or uuid.uuid4().hex * 2,
+        approval_reference={
+            "approval_kind": "apply",
+            "authority_version": 2,
+            "bound_plan_hash": "a" * 64,
+        },
+        legacy_projection={
+            "plan_status": "approved",
+            "execution_outcome": "not_applied",
+        },
+    )
+
+
+class TaskUniquenessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tasks = ExecutionTaskRepository(Path(self.tmp.name))
+
+    def path(self, item) -> Path:
+        return self.tasks.root / f"{item.plan_id}.{item.task_id}.json"
+
+    def write_external(self, item) -> Path:
+        # Provenance: a valid task record written by another process, byte
+        # for byte as ``save`` would write it, after this index was built.
+        path = self.path(item)
+        path.write_text(
+            json.dumps(item.to_dict(), sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        return path
+
+    def assert_refused(self, item) -> None:
+        with self.assertRaises(ExecutionTaskStorageError):
+            self.tasks.save(item)
+        self.assertFalse(self.path(item).exists())
+        self.assertNotIn(item.task_id, self.tasks._entries)
+
+    def test_duplicate_plan_is_refused(self):
+        first = task()
+        self.tasks.save(first)
+        self.assert_refused(task(plan_id=first.plan_id))
+
+    def test_duplicate_idempotency_key_is_refused(self):
+        first = task()
+        self.tasks.save(first)
+        self.assert_refused(task(key=first.idempotency_key))
+
+    def test_unreadable_same_plan_file_is_refused(self):
+        plan_id = uuid.uuid4().hex
+        # Provenance: a task filename for this plan whose payload no longer
+        # decodes. The index is then marked current, as a process whose
+        # index predates the damage would hold it, so only the filename
+        # glob over the store root can see this ownership.
+        damaged = self.tasks.root / f"{plan_id}.{uuid.uuid4().hex}.json"
+        damaged.write_text("{not json", encoding="utf-8")
+        self.tasks._mark_navigation_current()
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assert_refused(task(plan_id=plan_id))
+        self.assertTrue(damaged.exists())
+
+    def test_quarantined_same_plan_file_is_refused(self):
+        plan_id = uuid.uuid4().hex
+        # Provenance: the quarantine name ``_quarantine`` gives a damaged
+        # task file, ``{plan}.{task}.{epoch}.corrupt``.
+        held = self.tasks.quarantine / (
+            f"{plan_id}.{uuid.uuid4().hex}.1785585600.corrupt"
+        )
+        held.write_text("{not json", encoding="utf-8")
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assert_refused(task(plan_id=plan_id))
+
+    def test_stale_index_falls_back_to_the_full_scan(self):
+        self.tasks.save(task())
+        external = task()
+        self.write_external(external)
+        self.assertTrue(self.tasks._navigation_index_stale())
+        self.assertNotIn(external.idempotency_key, self.tasks._task_by_idempotency)
+        # The guard itself, at the moment the index is stale: the index
+        # maps cannot see the external owner, so only the full scan can.
+        for candidate in (
+            task(key=external.idempotency_key),
+            task(plan_id=external.plan_id),
+        ):
+            with self.subTest(owner="key" if candidate.plan_id != external.plan_id else "plan"):
+                with self.assertRaises(ExecutionTaskStorageError):
+                    self.tasks._require_unique(candidate)
+        # And through ``save``, which reconciles a stale index first.
+        self.assert_refused(task(key=external.idempotency_key))
+
+    def test_the_task_being_saved_is_not_its_own_conflict(self):
+        item = task()
+        self.tasks.save(item)
+        # An existing task's transition is an append, never a new owner.
+        self.tasks._require_unique(item)
+        self.tasks.save(item)
+        self.assertEqual(self.tasks.get_for_plan(item.plan_id).task_id, item.task_id)
+
+    def test_new_task_save_reads_no_other_record_while_the_index_is_current(self):
+        for _ in range(20):
+            self.tasks.save(task())
+        self.assertFalse(self.tasks._navigation_index_stale())
+        before = self.tasks.records_deserialized
+        self.tasks.save(task())
+        self.assertEqual(self.tasks.records_deserialized - before, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
