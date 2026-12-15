@@ -12,9 +12,9 @@ refused without `include_radios=true`. No tool is added (218 tools).
 
 ```text
 radios: schema "radio-health-v1", requested ["thread"],
-        identifier_policy "opaque_per_response_v1",
         outcome ok | partial | radios_admin_required,
-        thread: outcome, source "core_websocket", read_at, complete,
+        thread: outcome, source "core_websocket",
+                identifier_policy "opaque_per_response_v1", read_at, complete,
                 completeness [...], withheld_text_count,
                 datasets, otbr, border_routers, upstream_activity [...]
 ```
@@ -99,7 +99,8 @@ page of node rows; `cursor` continues it. Without `include_radios`, `radio`,
 `detail="nodes"`. No tool is added.
 
 ```text
-matter: outcome, source "core_websocket", read_at, complete, completeness [...],
+matter: outcome, source "core_websocket", identifier_policy "opaque_per_response_v1",
+        read_at, complete, completeness [...],
         withheld_text_count, upstream_activity [...],
         topology: status, graph_assembled_at, observation_age, coverage,
                   connection_semantics,
