@@ -1851,6 +1851,13 @@ jobs:
               break
             fi
           done
+          # verify-image's digest output is the input digest, set before
+          # verification; name it verified only after verification succeeded.
+          if [[ "$VERIFY_IMAGE_RESULT" == "success" && "$SOURCE_IMAGE_VERIFIED" == "true" && -n "$VERIFIED_DIGEST" ]]; then
+            verified_digest="$VERIFIED_DIGEST"
+          else
+            verified_digest="not-verified (verify-image: ${VERIFY_IMAGE_RESULT:-unknown})"
+          fi
           {
             if [[ "$RELEASE_COMPLETE" == "true" ]]; then
               echo "### Engineering release promoted"
@@ -1878,7 +1885,7 @@ jobs:
             echo "- source_mode: $SOURCE_MODE"
             echo "- source_image_verified: $SOURCE_IMAGE_VERIFIED"
             echo "- built_digest: ${BUILT_DIGEST:-none-recorded}"
-            echo "- verified_digest: ${VERIFIED_DIGEST:-not-verified}"
+            echo "- verified_digest: $verified_digest"
             echo "- promoted_digest: ${BOUND_DIGEST:-not-bound}"
             echo "- image_published: $IMAGE_PUBLISHED"
             echo "- image_publication_disposition: $IMAGE_PUBLICATION_DISPOSITION"

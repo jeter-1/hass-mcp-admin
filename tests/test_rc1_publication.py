@@ -3212,6 +3212,23 @@ class PublicationSummaryTruthTests(unittest.TestCase):
                 self.assertNotIn(f"- verified_digest: {SUMMARY_BUILT}", text)
                 self.assertIn("- source_image_verified: false", text)
 
+    def test_unsuccessful_job_that_recorded_verified_is_not_verified(self):
+        # A step can record source_image_verified=true before the job ends
+        # failed or cancelled; the job result still decides.
+        for result in ("failure", "cancelled"):
+            with self.subTest(result=result):
+                text = self.run_summary(
+                    _summary_needs(
+                        verify_image={
+                            "result": result,
+                            "outputs": {"digest": SUMMARY_BUILT, "source_image_verified": "true"},
+                        },
+                        promote={"result": "skipped", "outputs": {}},
+                    )
+                )
+                self.assertIn(f"- verified_digest: not-verified (verify-image: {result})\n", text)
+                self.assertNotIn(f"- verified_digest: {SUMMARY_BUILT}", text)
+
     def test_success_without_a_verified_source_image_is_not_verified(self):
         for flag in ("", "false", "unknown"):
             with self.subTest(source_image_verified=flag or "missing"):
