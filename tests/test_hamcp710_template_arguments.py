@@ -461,9 +461,9 @@ class Tool(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(value[:len(value) // 2 - 3], text)
                 message = reply["details"]["provider_reason"]["message"]
                 assert_whole_markers(self, message)
-                # The marker crosses the cut, so it ends the reply whole (R746-04).
-                marker = "[REDACTED:token]"
-                self.assertEqual(message, lead[:256 - 3 - len(marker)] + marker + "...")
+                # The marker crosses the cut and is the only one, so the
+                # whole text is withheld (R746-04/05).
+                self.assertEqual(message, "[REDACTED:token]")
 
     async def test_the_condition_test_returns_its_result_and_warnings(self):
         reply, _, rest, read, test = await self.call(condition=CONDITION, variables=VARIABLES)
