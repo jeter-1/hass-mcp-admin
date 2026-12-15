@@ -910,15 +910,28 @@ class InspectionPathTests(_Lifecycle):
         self.assertEqual({path: _sha(path) for path in paths}, digests)
 
     async def test_stale_records_never_resolves_or_persists_lifecycle(self):
+        """35b, 35c: on the loop the stale list reads no plan (HAMCP-738
+        J-D1a); off it the read-only branch validates every stored plan.
+        Neither branch resolves or persists a lifecycle transition."""
+
         async for fixture, due, _misfiled in self.fixtures():
-            with self.subTest(fixture=fixture):
-                self.assertTrue(due())
-                self.repository.rebuild_navigation_index()
-                self.assertFalse(self.service._projection_index_current())
-                with self.watched():
-                    records = self.service.stuck_governance_records()
-                self.assertIn("projection_failed_plans", records)
-                self.assertTrue(due())
+            for on_loop in (True, False):
+                with self.subTest(fixture=fixture, on_loop=on_loop):
+                    self.assertTrue(due())
+                    self.repository.rebuild_navigation_index()
+                    self.assertFalse(self.service._projection_index_current())
+                    with self.watched():
+                        if on_loop:
+                            records = self.service.stuck_governance_records()
+                        else:
+                            records = await asyncio.to_thread(
+                                self.service.stuck_governance_records
+                            )
+                    self.assertIn("projection_failed_plans", records)
+                    self.assertEqual(
+                        "projection_failed_plans_status" in records, on_loop
+                    )
+                    self.assertTrue(due())
 
     async def test_projection_rebuild_never_resolves_or_persists_lifecycle(self):
         async for fixture, due, (misfiled, prior) in self.fixtures():
@@ -1339,6 +1352,102 @@ class ListContextTests(_ListStore):
                 # moves again, so the page is refused, never returned.
                 self.assertEqual(raised.exception.details, SUPERSEDED)
 
+    @contextmanager
+    def walk_events(self):
+        """Each walk's capture, in order with the events a test records."""
+
+        events: list[str] = []
+        original = S._capture_validation_context
+
+        def capture(service):
+            if sys._getframe(1).f_code.co_name == "_plan_page_walk":
+                events.append("capture")
+            return original(service)
+
+        with patch.object(S, "_capture_validation_context", capture):
+            yield events
+
+    async def test_rotation_at_the_second_in_row_yield_stops_the_row(self):
+        """H1e: after the summary's stored-record check and its yield, the
+        context is checked before the rest of the row is built."""
+
+        original_check = S._require_v2_persisted_plan_safe
+        original_rest = S._is_effectively_prohibited_plan
+
+        async def sync_call():
+            return self.service.list_plans("", 20)
+
+        async def async_call():
+            return await self.service.async_list_plans("", 20)
+
+        for kind in KINDS:
+            for walk, call in (("sync", sync_call), ("async", async_call)):
+                with self.subTest(kind=kind, walk=walk):
+                    self.service = self.make_service()
+                    expected = await call()
+                    with self.walk_events() as events:
+
+                        def check(service, plan, *args):
+                            original_check(service, plan, *args)
+                            caller = sys._getframe(1).f_code.co_name
+                            if caller == "_public_steps" and "rotate" not in events:
+                                events.append("rotate")
+                                rotate(service, kind)
+
+                        def rest(service, plan):
+                            if sys._getframe(1).f_code.co_name == "_public_steps":
+                                events.append("rest")
+                            return original_rest(service, plan)
+
+                        with patch.object(
+                            S, "_require_v2_persisted_plan_safe", check
+                        ), patch.object(
+                            S, "_is_effectively_prohibited_plan", rest
+                        ):
+                            page = await call()
+                    rotated = events.index("rotate")
+                    self.assertEqual(events[:rotated], ["capture"])
+                    # The row stops at the check: the walk restarts.
+                    self.assertEqual(events[rotated + 1], "capture")
+                    self.assertEqual(events.count("capture"), 2)
+                    self.assertEqual(page["plans"], expected["plans"])
+
+    async def test_rotation_at_the_last_between_row_yield_skips_the_recheck(self):
+        """H1f: the between-row check runs before ``_recheck_plan_page``, so
+        the recheck never runs after a move."""
+
+        original_recheck = S._recheck_plan_page
+        original_rest = S._is_effectively_prohibited_plan
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                self.service = self.make_service()
+                expected = await self.service.async_list_plans("", 20)
+                rows: list[str] = []
+                with self.walk_events() as events:
+
+                    def rest(service, plan):
+                        # The last row, after its last in-row yield and
+                        # check: the next yield is the last between rows.
+                        if sys._getframe(1).f_code.co_name == "_public_steps":
+                            rows.append(plan.plan_id)
+                            if len(rows) == self.PLANS:
+                                events.append("rotate")
+                                rotate(service, kind)
+                        return original_rest(service, plan)
+
+                    def recheck(service, *args, **kwargs):
+                        events.append("recheck")
+                        return original_recheck(service, *args, **kwargs)
+
+                    with patch.object(
+                        S, "_is_effectively_prohibited_plan", rest
+                    ), patch.object(S, "_recheck_plan_page", recheck):
+                        page = await self.service.async_list_plans("", 20)
+                self.assertEqual(
+                    events, ["capture", "rotate", "capture", "recheck"]
+                )
+                self.assertEqual(page["plans"], expected["plans"])
+
     async def test_async_list_rotation_between_rows_restarts_the_page(self):
         """The per-row yield check: rows from the old context are dropped."""
 
@@ -1428,6 +1537,8 @@ class ProjectionCurrencyTests(_ListStore):
         with patch.object(self.service.repository, "read_all_for_inspection", read):
             # On the loop the stuck list stays unlisted (HAMCP-738 J-D1a):
             # stale by the same predicate, it never reads every plan there.
+            # 24f6: for a context cause the rebuild count has not moved, so
+            # a count-only stuck predicate would read every plan here.
             on_loop = self.service.stuck_governance_records()
             self.assertEqual(calls, [])
             self.assertEqual(on_loop["projection_failed_plans_status"], "stale")
