@@ -1219,6 +1219,60 @@ class ListContextTests(_ListStore):
                 self.assertEqual(len(captures), 2)
                 self.assertEqual(page["page_limit_reason"], "time_limit")
 
+    async def test_list_row_screen_uses_the_captured_values(self):
+        """24e: the failure rows are screened with the page's captured
+        values, never the live ones, even after a rotation mid-screen."""
+
+        code = sorted(
+            service_module.PLAN_PROJECTION_FAILURE_CODES, key=lambda c: c.value
+        )[0]
+        real_screen = service_module.record_inspection.screened_record_id
+        real_capture = S._capture_validation_context
+
+        async def sync_call():
+            return self.service.list_plans("", 20)
+
+        async def async_call():
+            return await self.service.async_list_plans("", 20)
+
+        for walk, call in (("sync", sync_call), ("async", async_call)):
+            with self.subTest(walk=walk):
+                self.service = self.make_service()
+                self.service._projection_failure_index = {
+                    "a" * 32: code, "b" * 32: code,
+                }
+                contexts: list = []
+                screens: list[tuple] = []
+
+                def capture(service):
+                    ctx = real_capture(service)
+                    if sys._getframe(1).f_code.co_name == "_plan_page_walk":
+                        contexts.append(ctx)
+                    return ctx
+
+                def screen(plan_id, values):
+                    ctx = contexts[-1]
+                    if not any(seen is ctx for seen, _ in screens):
+                        # Each walk's first row: rotate before its second.
+                        rotate(self.service, "values")
+                    screens.append((ctx, values))
+                    return real_screen(plan_id, values)
+
+                with patch.object(S, "_capture_validation_context", capture), \
+                        patch.object(
+                            service_module.record_inspection,
+                            "screened_record_id", screen,
+                        ):
+                    with self.assertRaises(GovernanceError) as raised:
+                        await call()
+                self.assertEqual(len(contexts), 2)
+                self.assertEqual(len(screens), 4)
+                for ctx, values in screens:
+                    self.assertIs(values, ctx.values)
+                # Second: each walk's final check sees the move; the restart
+                # moves again, so the page is refused, never returned.
+                self.assertEqual(raised.exception.details, SUPERSEDED)
+
     async def test_async_list_rotation_between_rows_restarts_the_page(self):
         """The per-row yield check: rows from the old context are dropped."""
 
