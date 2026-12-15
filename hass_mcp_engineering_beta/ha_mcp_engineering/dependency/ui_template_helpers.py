@@ -57,6 +57,8 @@ class UiHelperDocument:
     config: dict
     entity_id: str | None
     name: str | None
+    #: The helper's platform, whose script fields are walked (HAMCP-580 R1-01).
+    template_type: str
 
 
 def registry_helpers(registry: Iterable[Any]) -> tuple[dict[str, list[Any]], int]:
@@ -162,5 +164,6 @@ def ui_helper_documents(
         name = config.get("name") if isinstance(config.get("name"), str) else None
         documents.append(UiHelperDocument(
             f"{SOURCE_PREFIX}{entry_id}", _replace_withheld(config, reference_withheld), entity, name,
+            template_type,
         ))
     return documents

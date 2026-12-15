@@ -69,6 +69,8 @@ TEMPLATE_PLATFORM_KEYS = (
 )
 # Legacy slug-keyed mappings still accepted in a modern section.
 TEMPLATE_LEGACY_KEYS = ("binary_sensors", "sensors")
+# The platform a legacy key's entities belong to (HAMCP-580 R1-01).
+TEMPLATE_LEGACY_PLATFORMS = {"binary_sensors": "binary_sensor", "sensors": "sensor"}
 TEMPLATE_SHARED_KEYS = (
     "trigger_variables", "triggers", "trigger", "conditions", "condition",
     "actions", "action", "variables",
@@ -234,8 +236,12 @@ def _single(mapping: dict[str, list[str]], key: Any, enabled: bool) -> str | Non
 
 def _template_documents(
     value: Any, origin: str, gaps: Counter,
-) -> list[tuple[str, dict, Any, str | None]]:
-    """(source_id, config, registry unique id, name) per template document."""
+) -> list[tuple[str, dict, Any, str | None, str | None]]:
+    """(source_id, config, registry unique id, name, platform) per template document.
+
+    The platform is None for a section's shared document, whose action list is
+    its only script.
+    """
 
     if value is None:
         return []
@@ -255,11 +261,11 @@ def _template_documents(
         prefix = f"{origin}.template[{index}]" if origin else f"template[{index}]"
         if "use_blueprint" in section:
             gaps["template_blueprint_not_expanded"] += 1
-            documents.append((prefix, section, None, None))
+            documents.append((prefix, section, None, None, None))
             continue
         shared = {key: section[key] for key in TEMPLATE_SHARED_KEYS if key in section}
         if shared:
-            documents.append((prefix, shared, None, None))
+            documents.append((prefix, shared, None, None, None))
         section_uid = section.get("unique_id") if isinstance(section.get("unique_id"), str) else None
         for platform in (*TEMPLATE_PLATFORM_KEYS, *TEMPLATE_LEGACY_KEYS):
             if platform not in section:
@@ -289,7 +295,10 @@ def _template_documents(
                 name = entry.get("name") if isinstance(entry.get("name"), str) else None
                 if name is not None and ("{{" in name or "{%" in name):
                     name = None
-                documents.append((f"{prefix}.{label}", entry, registry_uid, name))
+                documents.append((
+                    f"{prefix}.{label}", entry, registry_uid, name,
+                    TEMPLATE_LEGACY_PLATFORMS.get(platform, platform),
+                ))
     return documents
 
 
@@ -438,7 +447,7 @@ async def collect_yaml_sources(
     # (2,000 sources), so it runs in a worker thread, not on the event loop
     # (HAMCP-749, the 2.17 load rule). It touches only this call's locals.
     def analyse_all(template_env: dict | None, script_env: dict | None) -> tuple:
-        template_docs: list[tuple[str, dict, Any, str | None]] = []
+        template_docs: list[tuple[str, dict, Any, str | None, str | None]] = []
         script_docs: list[tuple[str, dict]] = []
         if template_env is not None:
             _envelope_gaps(template_env, TEMPLATE_PATH, template_gaps)
@@ -460,7 +469,7 @@ async def collect_yaml_sources(
         service_documents: Counter = Counter()
 
         def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
-                    name: str | None, gaps: Counter) -> None:
+                    name: str | None, gaps: Counter, platform: str | None = None) -> None:
             nonlocal findings_bounded
             try:
                 extracted, unresolved, obligations = extract_document_with_obligations(
@@ -472,6 +481,7 @@ async def collect_yaml_sources(
                 return
             refs, ref_gaps = extract_service_references(
                 config, source_type=source_type, source_id=source_id, source_entity_id=entity,
+                template_platform=platform,
             )
             room = MAX_SERVICE_REFERENCES - len(service_refs)
             service_refs.extend(refs[:room])
@@ -496,14 +506,15 @@ async def collect_yaml_sources(
 
         # YAML documents first, then UI helpers, under one cap (HAMCP-580).
         template_sources = [
-            (source_id, config, _single(templates_by_uid, uid, registry_complete), name)
-            for source_id, config, uid, name in template_docs
-        ] + [(item.source_id, item.config, item.entity_id, item.name) for item in ui_documents]
+            (source_id, config, _single(templates_by_uid, uid, registry_complete), name, platform)
+            for source_id, config, uid, name, platform in template_docs
+        ] + [(item.source_id, item.config, item.entity_id, item.name, item.template_type)
+             for item in ui_documents]
         if len(template_sources) > MAX_YAML_TEMPLATE_SOURCES:
             template_gaps["yaml_template_source_limit_exceeded"] += 1
             terminals.append(("template", "dependency_provider", None, "yaml_template_source_limit_exceeded"))
-        for source_id, config, entity, name in template_sources[:MAX_YAML_TEMPLATE_SOURCES]:
-            analyse("template", source_id, config, entity, name, template_gaps)
+        for source_id, config, entity, name, platform in template_sources[:MAX_YAML_TEMPLATE_SOURCES]:
+            analyse("template", source_id, config, entity, name, template_gaps, platform)
         seen: set[str] = set()
         script_ids: list[str] = []
         unique_scripts = []
