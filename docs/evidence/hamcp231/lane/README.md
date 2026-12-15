@@ -167,6 +167,13 @@ store unchanged afterwards. The receipt records the result under
 committed receipts in this directory predate it and carry no `radio_health`
 key. They are not re-run for HAMCP-747.
 
+HAMCP-747 A2 (R2) adds the Matter step to the A2 lane: `get_system_health`
+with `include_radios=true` and `radio="matter"`, once on the healthy stub,
+once in `topology_error` and once with the schema-12 fault. The A2 receipt's
+`radio_health` key records them. The A2 stub record counts two more
+`get_network_topology` commands after the mark (the schema-12 read is never
+forwarded).
+
 The lane is local-only. It refuses unless the checkout is clean and committed,
 the run directory is new and under `.artifacts/`, and the container names and
 port are free. Failure is WITHHELD. Cleanup must read back absence.

@@ -225,6 +225,31 @@ On a pull request, the workflow runs this on the newest eligible Core release
 (2026.12.2 at the time of writing). The lane's own offline tests are in
 `tests/test_core_thread_matter_topology_local.py` (`RadioStep`).
 
+### Matter on the A2 lane (A2, R2)
+
+The A2 lane (`scripts/thread_matter_topology_a2_acceptance.py`, on the
+HAMCP-297 Matter Server stub) runs the same tool with `include_radios=true`
+and `radio="matter"` three times, under the same lease and recording wrapper
+(`matter_health` in the contract module):
+
+- on the healthy stub: exactly `system_health/info` and
+  `matter/network_topology`; the node, link and unresolved-link counts equal
+  the stub expectations; the kind, network-type and availability counts and
+  the derived partition sizes equal ones the lane computes from Core's raw
+  reply on its own; partitions labelled `derived_from_links`;
+  `links_unresolved` disclosed;
+- with the stub's `topology_error`: the topology part `read_error`, and the
+  radios `partial`;
+- with a server reporting schema 12: `schema_below_13`, with the radios `ok`,
+  and Core never forwards the read to the stub.
+
+No canary may appear in any reply. The stub record then counts two more
+`get_network_topology` commands after the mark. The receipt's `radio_health` key
+holds the three summaries. `detail="nodes"` is not run on the lane: the stub
+does not answer the node diagnostics read. The offline tests are in
+`tests/test_core_thread_matter_topology_a2_local.py` (`MatterStep`,
+`MatterPartitionTests`).
+
 ## Not in this unit
 
 HTTP `diagnostics.py` and the OTBR REST API. Z-Wave and Zigbee (A3), and the
