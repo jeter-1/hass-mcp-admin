@@ -193,8 +193,10 @@ def parse_upstream_dashboard_endpoint(
             secrets.append(decoded_path)
     if parsed.query:
         secrets.append(parsed.query)
-        for key, item in parse_qsl(parsed.query, keep_blank_values=True):
-            secrets.extend((key, item))
+        # HAMCP-726 (D68b): the query values only. A key name (``password``,
+        # ``token``) is a word, not a secret: as a known secret it would be
+        # replaced before the rule that reads ``password=`` could see it.
+        secrets.extend(item for _key, item in parse_qsl(parsed.query, keep_blank_values=True))
     if parsed.username:
         secrets.append(parsed.username)
     if parsed.password:

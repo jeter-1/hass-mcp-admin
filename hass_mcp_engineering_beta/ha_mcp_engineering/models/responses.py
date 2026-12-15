@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 from typing import Any
 
-from .. import secret_paths
+from .. import secret_paths, secret_set
 from ..request_context import current_request_id
 
 MAX_CHARS = 60_000
@@ -652,6 +652,17 @@ def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS) -> tuple[str, b
             output = json.dumps(data, indent=2, default=str)
     else:
         output = json.dumps(data, indent=2, default=str)
+    if secret_set.rendered_in(output):
+        # HAMCP-726: the access secret and the Core token (and an endpoint
+        # credential part, already replaced above) never leave in a response,
+        # whatever produced it or failed to screen it; matched as written,
+        # in the text or its JSON escape. Left in a value the tree pass
+        # cannot change (a number), the whole response is withheld.
+        data = secret_set.redact_tree(data)
+        output = json.dumps(data, indent=2, default=str)
+        if secret_set.rendered_in(output):
+            data = secret_set.MARKER
+            output = json.dumps(data, indent=2, default=str)
     if len(output) <= limit:
         return output, False
     compact = _compact_json(data)

@@ -420,6 +420,21 @@ class OverlapTests(Leakage, unittest.TestCase):
 SPLIT_CASES = (("q7kX9v", "b4dR3z", ""), ("q7kX9v", "b4dR3zVwYk", ' password="b4dR3zVwYk"'))
 SPLIT_ENDPOINT = f"https://{HOST}:8123/e1segQz7Kx9Lp2Vb/mcp"
 COLLISION = "[REDACTED:redaction_marker_collision]"
+
+
+def known_word_endpoint(word: str) -> str:
+    """An endpoint whose userinfo user name is ``word``: a known secret on the serialized paths.
+
+    HAMCP-726 (D68b): a query KEY name is no longer an endpoint secret, so the
+    serialized cases that made a marker word known through ``?word=...`` make
+    it known through the user name instead (the full endpoint list keeps it,
+    with no length floor; the process-wide set keeps 8+ characters only).
+    """
+    return f"https://{word}:e1segQz7Kx9Lp2Vb@synthetic-ha.invalid/mcp"
+
+
+def query_key_endpoint(word: str) -> str:
+    return f"https://synthetic-ha.invalid/mcp?{word}=e1segQz7Kx9Lp2Vb"
 # Overlaps itself: "e1kq7" both opens and closes it.
 SELF_OVERLAP = "e1kq7Rv2e1kq7"
 # Wrapped where a shared rule (password=, Bearer, api_key=) ends its match.
@@ -757,10 +772,12 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(right, text)
                     self.assertIs(reply["details"]["redaction"]["applied"], True)
 
-    async def test_a_marker_word_as_a_query_key_never_breaks_the_bound_or_a_marker(self):
-        # R746-05: the key ``token`` is a known secret, and the later screen
+    async def test_a_marker_word_as_a_known_secret_never_breaks_the_bound_or_a_marker(self):
+        # R746-05: the word ``token`` is a known secret, and the later screen
         # replaces it inside any "[REDACTED:token]". A reply holding it is
-        # withheld as the collision marker; the control key changes nothing.
+        # withheld as the collision marker; the control word changes nothing.
+        # HAMCP-726 (D68b): the word is known through the endpoint user name;
+        # as a query key it is no longer known, so it is a control too.
         cookie = wrapped(COOKIE_SECRET, "\n")
         before = f"a {cookie} b " + "y" * 300
         cases = {
@@ -769,14 +786,15 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             "beyond": ("x" * 300 + " " + cookie, MARKER),
             "before and beyond": (before + " " + cookie, expected_cut(f"a {MARKER} b " + "y" * 300)),
         }
-        for key in ("token", "kqz"):
-            endpoint = f"https://synthetic-ha.invalid/mcp?{key}=e1segQz7Kx9Lp2Vb"
+        for via, key, known in (("user", "token", True), ("user", "kqz", False),
+                                ("query", "token", False)):
+            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(key)
             for name, (message, control) in cases.items():
                 for condition in (False, True):
-                    with self.subTest(key=key, case=name, condition=condition):
+                    with self.subTest(via=via, key=key, case=name, condition=condition):
                         reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
                         reason = reply["details"]["provider_reason"]["message"]
-                        expected = COLLISION if key == "token" else control
+                        expected = COLLISION if known else control
                         self.assertEqual(reason, expected)
                         self.assertLessEqual(len(reason), LIMIT)
                         self.assert_whole_markers(reason)
@@ -784,12 +802,14 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         redaction = reply["details"]["redaction"]
                         self.assertIs(redaction["applied"], True)
                         self.assertEqual(redaction["categories"],
-                                         ["redaction_marker_collision" if key == "token" else "token"])
+                                         ["redaction_marker_collision" if known else "token"])
 
     async def test_both_markers_unusable_withholds_the_reason_on_both_paths(self):
-        # R746-06: the query key ``REDACTED`` is in both markers. A reason that
+        # R746-06: the known word ``REDACTED`` is in both markers. A reason that
         # needs a marker is withheld; the refusal keeps its class. Controls: a
-        # key in one marker only, a key in neither, and a reason with no marker.
+        # word in one marker only, a word in neither, and a reason with no marker.
+        # HAMCP-726 (D68b): the word is known through the endpoint user name; as
+        # a query key it is no longer known (last control).
         cookie = f"bad {COOKIE_SECRET} here"
         messages = {"exact": cookie, "wrapped": f"bad {wrapped(COOKIE_SECRET, chr(10))} here",
                     "rule": SECRET_MESSAGES["rule"]}
@@ -797,8 +817,13 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
         cases += [("REDACTED", "plain", "plain words only", "plain words only"),
                   ("token", "exact", cookie, COLLISION),
                   ("kqzwvbnm", "exact", cookie, f"bad {MARKER} here")]
-        for key, name, message, expected in cases:
-            endpoint = f"https://synthetic-ha.invalid/mcp?{key}=e1segQz7Kx9Lp2Vb"
+        cases = [(known_word_endpoint(key), key, name, message, expected)
+                 for key, name, message, expected in cases]
+        cases += [(query_key_endpoint("REDACTED"), "REDACTED as a query key", name, message,
+                   {"exact": f"bad {MARKER} here", "wrapped": f"bad {MARKER} here",
+                    "rule": "bad password=[REDACTED:password] here"}[name])
+                  for name, message in messages.items()]
+        for endpoint, key, name, message, expected in cases:
             for condition in (False, True):
                 with self.subTest(key=key, case=name, condition=condition):
                     reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
@@ -815,19 +840,22 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertIn("access_secret", reply["details"]["redaction"]["classes"])
 
     async def test_secret_marker_wins_when_both_are_usable(self):
-        # The query key ``password`` is in the rule's ``[REDACTED:password]``
+        # The known word ``password`` is in the rule's ``[REDACTED:password]``
         # but in neither fallback marker, so the reply is the first one.
+        # HAMCP-726 (D68b): known through the endpoint user name; as a query
+        # key it is no longer known, and the rule's marker is the reply.
         message = "login failed Password: e1synthPassQz7 here"
         with self.subTest(path="helper"):
             self.assertEqual(rest_module._reason_text(message, LIMIT, SECRETS + ("password",)), MARKER)
-        endpoint = "https://synthetic-ha.invalid/mcp?password=e1segQz7Kx9Lp2Vb"
-        for condition in (False, True):
-            with self.subTest(condition=condition):
-                reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
-                self.assertEqual(reply["error_code"], "home_assistant_api_error")
-                self.assertEqual(reply["details"]["provider_reason"]["message"], MARKER)
-                self.assertNotIn("e1synthPassQz7", text)
-                self.assertNotIn("e1segQz7Kx9Lp2Vb", text)
+        for via, expected in (("user", MARKER), ("query", "login failed Password: [REDACTED:password] here")):
+            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)("password")
+            for condition in (False, True):
+                with self.subTest(via=via, condition=condition):
+                    reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                    self.assertEqual(reply["error_code"], "home_assistant_api_error")
+                    self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
+                    self.assertNotIn("e1synthPassQz7", text)
+                    self.assertNotIn("e1segQz7Kx9Lp2Vb", text)
 
 
 if __name__ == "__main__":

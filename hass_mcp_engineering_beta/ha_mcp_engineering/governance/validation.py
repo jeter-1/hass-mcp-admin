@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .. import secret_set
+
 
 AUTOMATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SENSITIVE_KEYS = {
@@ -117,6 +119,8 @@ def sanitize_context(
 ) -> dict[str, Any]:
     if not context:
         return {}
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    sensitive_values = secret_set.union(tuple(sensitive_values))
     safe: dict[str, Any] = {}
     for key, value in context.items():
         if str(key).lower() in SENSITIVE_KEYS:
