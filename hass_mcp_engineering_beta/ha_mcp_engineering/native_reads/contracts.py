@@ -586,13 +586,20 @@ SYSTEM_HEALTH = ListContract(
         # HAMCP-747: only with include_radios=true.
         "radios_partial",           # a requested radio is partial or failed
         "radios_admin_required",    # every requested radio needs an admin caller
-        "radios_truncated",         # border routers were cut to fit the reply
+        "radios_truncated",         # border routers or partitions were cut to fit the reply
     }),
     paged=False,
     # HAMCP-747 (ruling E1): the radios are read only when asked for; ``radio``
-    # without ``include_radios=true`` is refused before any read.
+    # without ``include_radios=true`` is refused before any read. A2:
+    # ``detail="nodes"`` (``radio="matter"`` only) pages the Matter nodes, and
+    # ``cursor`` continues it; ``paged`` stays false, so ``limit`` is refused.
+    # HAMCP-675 (A3): ``zwave`` and ``zigbee``, named alone, page their rows;
+    # ``entry_id`` picks the config entry when there is more than one.
     filters=(Filter("include_radios", BOOLEAN, False, boolean=True),
-             Filter("radio", re.compile(r"(?:thread)\Z"), False)),
+             Filter("radio", re.compile(r"(?:thread|matter|zwave|zigbee)\Z"), False),
+             Filter("entry_id", core.CONFIG_ENTRY_ID, False),
+             Filter("detail", re.compile(r"(?:summary|nodes)\Z"), False),
+             Filter("cursor", re.compile(r"[A-Za-z0-9_.\-]{1,2048}\Z", re.ASCII), False)),
 )
 SCENE_CONFIG = ListContract(
     name="get_scene_config",
