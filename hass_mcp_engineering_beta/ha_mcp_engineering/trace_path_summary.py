@@ -156,6 +156,46 @@ def kind_of(path: str) -> str:
     return "action"
 
 
+def _test_result(key: str) -> bool:
+    """Whether ``key`` is where Core records the result of a branch test.
+
+    Core 2026.12.2 ``helpers/script.py`` ``_test_conditions`` appends the
+    test's own element at the current path: ``choose/<idx>`` for every option
+    tested, taken or not, ``if``, and ``repeat`` for a while or until.
+    """
+
+    segments = key.split("/")
+    if segments[-1] in ("if", "repeat"):
+        return True
+    return len(segments) > 2 and segments[-2] == "choose" and segments[-1].isdigit()
+
+
+def reached_keys(trace: Any) -> list[str]:
+    """HAMCP-750 (C1a): the trace keys of steps a run reached, in Core's order.
+
+    ``trace`` is Core's path-to-elements mapping. A condition key (a choose
+    option's or an if's conditions, a repeat's while or until, the
+    automation's own conditions) is a test the run evaluated, not a step it
+    reached, so it is left out (design G16); so is the key holding that
+    test's result (a choose option, ``if``, ``repeat``; HAMCP750-R1-01), and
+    a key of no known root. A taken branch whose sequence is empty leaves no
+    key under it. Anything but a mapping reached nothing.
+    """
+
+    if not isinstance(trace, dict):
+        return []
+    return [key for key in trace if isinstance(key, str)
+            and kind_of(key) in ("trigger", "action") and not _test_result(key)]
+
+
+def reaches(trace: Any, path_filter: Iterable[str]) -> bool:
+    """HAMCP-750 (C1a): whether a reached step is a filter path or under it, by whole segments."""
+
+    paths = tuple(path_filter)
+    return any(key == path or key.startswith(path + "/")
+               for key in reached_keys(trace) for path in paths)
+
+
 def _structure(paths: Iterable[str]) -> dict[str, str]:
     """Each path that has choose or if children: ``choose`` or ``if``."""
 

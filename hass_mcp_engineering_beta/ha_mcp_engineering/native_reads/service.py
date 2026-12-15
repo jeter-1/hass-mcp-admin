@@ -34,6 +34,7 @@ from ..search.core_reads import INVALID, iso, project_scene_config
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..tools.compatibility import stored_config_hash
 from . import contracts as c
+from . import radio_health
 from .options_reader import WITHHELD, OptionsRead
 from .projections import (
     calendar_event_identity, project_calendar_event,
@@ -363,11 +364,16 @@ def _list(
                  extra=head_extra)
 
 
-async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any, Any]:
-    """``(session, primary)``; the primary source unreadable refuses."""
+async def _read(contract: c.ListContract, session_factory, reader, *,
+                reads: tuple | None = None) -> tuple[Any, Any]:
+    """``(session, primary)``; the primary source unreadable refuses.
+
+    ``reads`` (HAMCP-747) opens the session for more than the contract's
+    own reads; the first is still the primary.
+    """
 
     try:
-        session = session_factory(contract.reads)
+        session = session_factory(contract.reads if reads is None else reads)
         primary = await reader(session)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
@@ -1266,15 +1272,50 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
 
 
 # HAMCP-707: what this read does not carry, and why, stated in every reply.
+# HAMCP-747 (ruling E1): the radios are in this read, on request.
 SYSTEM_HEALTH_WITHHELD = (
     {
         "section": "radio_networks",
         "domains": ["matter", "thread", "zha", "zwave_js"],
-        "reason": "not_in_this_read_until_2_18",
-        "detail": ("Radio network sections are planned for this read in 2.18; until then "
-                   "ha_get_system_health's radio-network section supplies them."),
+        "reason": "opt_in_include_radios",
+        "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true",
     },
 )
+# HAMCP-747: the reads behind each radio, in the order they are sent, and
+# the domain each radio covers in SYSTEM_HEALTH_WITHHELD.
+RADIO_READS = {"thread": ("thread_datasets", "otbr_info", "thread_routers")}
+RADIO_DOMAINS = {"thread": "thread"}
+
+
+def _withheld(read_radios) -> list[dict]:
+    """SYSTEM_HEALTH_WITHHELD less the domains of the radios read; an entry
+    left with no domain is not stated."""
+
+    read = {RADIO_DOMAINS[radio] for radio in read_radios}
+    entries = []
+    for entry in copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)):
+        entry["domains"] = [domain for domain in entry["domains"] if domain not in read]
+        if entry["domains"]:
+            entries.append(entry)
+    return entries
+
+
+async def _read_radios(session, wanted: tuple[str, ...], known_secrets: tuple) -> tuple[dict, Any]:
+    """Each wanted radio's section, read one command at a time, and the
+    sanitizer summaries of their kept text."""
+
+    sections: dict[str, dict] = {}
+    summaries = []
+    for radio in wanted:
+        if radio == "thread":
+            datasets = await session.thread_datasets()
+            otbr = await session.otbr_info()
+            routers = await session.thread_routers()
+            read_at = session.sources[-1]["observed_at"]
+            sections[radio], summary = radio_health.thread_section(
+                datasets, otbr, routers, read_at=read_at, known_secrets=known_secrets)
+            summaries.append(summary)
+    return sections, summaries
 
 
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
@@ -1288,7 +1329,15 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
     """
 
     contract = c.SYSTEM_HEALTH
-    session, health = await _read(contract, session_factory, lambda session: session.system_health())
+    include_radios = request.get("include_radios") == "true"
+    if request.get("radio") is not None and not include_radios:
+        # HAMCP-747 (ruling E1): refused before any read.
+        raise c.refusal("invalid_arguments")
+    wanted = (request.get("radio"),) if request.get("radio") else radio_health.RADIOS
+    reads = contract.reads + (tuple(name for radio in wanted for name in RADIO_READS[radio])
+                              if include_radios else ())
+    session, health = await _read(contract, session_factory, lambda session: session.system_health(),
+                                  reads=reads)
     reasons = {"malformed_domains" if reason == "malformed_rows" else reason for reason in health.partial}
     value = health.value
     platform: dict[str, Any] = {}
@@ -1320,24 +1369,62 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
 
     tally = _Tally()
     platform = _Cleaner(known_secrets)(platform, dict, tally)
+    radios = None
+    if include_radios:
+        try:
+            sections, summaries = await _read_radios(session, wanted, known_secrets)
+        except core.CoreReadError:
+            # The authority moved between reads: nothing read so far returns.
+            raise c.refusal("authority_unavailable") from None
+        for summary in summaries:
+            if summary.failed_closed:
+                raise c.refusal("sanitization_failed")
+            tally.redacted += summary.redacted_field_count
+            tally.truncated += summary.truncated_field_count
+            tally.categories |= set(summary.redaction_categories)
+        radios = radio_health.radios(sections)
+        if radios["outcome"] == "radios_admin_required":
+            reasons.add("radios_admin_required")
+        elif radios["outcome"] != "ok":
+            reasons.add("radios_partial")
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
-    reasons &= contract.partial_reasons
-    reply = {
-        "schema": contract.schema,
-        "completeness": "partial" if reasons else "complete",
-        "partial_reasons": sorted(reasons),
-        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
-                      "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
-        "stream": "finished" if value["finished"] else "unfinished",
-        "platform": platform,
-        "domain_status": statuses,
-        "invalid_fields": sorted(invalid),
-        "withheld_sections": copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)),
-    }
+
+    def reply_for(reasons: set[str]) -> dict:
+        reasons = reasons & contract.partial_reasons
+        reply = {
+            "schema": contract.schema,
+            "completeness": "partial" if reasons else "complete",
+            "partial_reasons": sorted(reasons),
+            "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                          "truncated_field_count": tally.truncated},
+            "sources": [dict(source) for source in session.sources],
+            "stream": "finished" if value["finished"] else "unfinished",
+            "platform": platform,
+            "domain_status": statuses,
+            "invalid_fields": sorted(invalid),
+            "withheld_sections": _withheld(wanted if include_radios else ()),
+        }
+        if radios is not None:
+            reply["radios"] = radios
+        return reply
+
+    reply = reply_for(reasons)
+    routers = (radios or {}).get("thread", {}).get("border_routers", {})
+    while len(_compact(reply)) > budget and routers.get("items"):
+        # HAMCP-747: border routers are cut from the end, before the reply refuses.
+        routers["items"].pop()
+        routers["truncated"] = True
+        thread = radios["thread"]
+        thread["complete"] = False
+        if thread["outcome"] == "ok":
+            thread["outcome"] = "partial"
+        radios["outcome"] = radio_health.radios_outcome(
+            {radio: radios[radio] for radio in radios["requested"]})
+        reasons.add("radios_truncated")
+        reply = reply_for(reasons)
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
     return reply

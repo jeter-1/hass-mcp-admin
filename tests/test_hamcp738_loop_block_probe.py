@@ -1,0 +1,472 @@
+"""HAMCP-738 D0: the maximum event-loop block per path (Evidence tier only).
+
+A 10 ms sampler runs beside each path on the house-scale fixture
+(``tests.load_fixture``) and records the longest gap between its wakeups. That
+gap, less the sampling interval, is the longest time the path held the event
+loop. The result for every path is printed and written to
+``.artifacts/hamcp738-loop-block.json``, with the call's store-counter deltas on
+the full house (the CI count pins use the smaller ``CI_HOUSE``). The wall-clock
+budgets are left in force here, so these counts are what this host read, not
+pins.
+
+Wall clock depends on the host, so this never runs in CI or in the unit suite:
+it is skipped unless ``HAMCP738_LOOP_BLOCK_PROBE=1``, which only the Evidence
+tier of ``scripts/check.ps1`` sets, in its own step after the unit suite (also
+under ``-ReuseCiRun``). The report records that step's
+``HAMCP738_LOOP_BLOCK_PROBE_NONCE`` and the checked-out head, and Evidence
+fails unless both match, so a skipped probe cannot pass the gate. Evidence runs
+on the final release head, so this is a release gate. A path bounded in
+``tests.test_hamcp738_load_counts.BOUNDS`` fails it on the full house when it:
+
+- blocks the loop for more than the 1,000 ms hard bound (the target is 250 ms;
+  over-target paths are reported); or
+- reads more than its ``PAGE_LIMIT + k`` records, or scans a whole history.
+
+The block and counts of paths still pinned there are reported only; a D PR
+takes on both bounds for a path when it moves the path into ``BOUNDS``.
+
+``probe_failures`` is that decision. The probe asserts it, and the Evidence
+verify step runs it again on the written report (``python -m
+tests.test_hamcp738_loop_block_probe --verify-report <report>``), so the gate
+and the unit tests of the decision run the same code. ``measure_paths`` is the
+measurement; the unit suite runs it on ``CI_HOUSE``
+(``tests.test_hamcp738_load_counts.ProbeMeasuresThePinsTests``), where its
+counts must equal the pins. The house it measures is never listed first: the
+size check counts the template's record files on disk.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tests.load_fixture import (  # noqa: E402
+    HOUSE,
+    HouseTemplate,
+    release_shared_house_template,
+    shared_house_template,
+)
+from tests.test_hamcp738_load_counts import (  # noqa: E402
+    BOUNDS,
+    MEASURED,
+    PAGE_BUDGET,
+    PAGE_LIMIT,
+    READ_SEQUENCE,
+    _client,
+    _first_task_plan,
+    _list_tasks,
+    bound_violations,
+    startup_deltas,
+)
+
+
+ENABLED = os.environ.get("HAMCP738_LOOP_BLOCK_PROBE") == "1"
+SAMPLE_SECONDS = 0.010
+HARD_BOUND_MS = 1_000
+TARGET_MS = 250
+REPORT = ROOT / ".artifacts" / "hamcp738-loop-block.json"
+
+
+async def max_block_ms(work) -> float:
+    """Run ``work()`` beside a sampler; return the longest block in ms."""
+
+    longest = 0.0
+    done = asyncio.Event()
+
+    async def sampler() -> None:
+        nonlocal longest
+        last = time.perf_counter()
+        while not done.is_set():
+            await asyncio.sleep(SAMPLE_SECONDS)
+            now = time.perf_counter()
+            longest = max(longest, now - last - SAMPLE_SECONDS)
+            last = now
+
+    task = asyncio.create_task(sampler())
+    await asyncio.sleep(0)
+    try:
+        await work()
+    finally:
+        # One more wakeup measures a block that ends the work.
+        await asyncio.sleep(SAMPLE_SECONDS)
+        done.set()
+        await task
+    return round(longest * 1000, 1)
+
+
+def template_composition(template: HouseTemplate) -> tuple[int, int]:
+    """(plans, tasks) in a built template, counted on disk.
+
+    The measured copy is never listed before its paths are measured: a full
+    ``list()`` rebuilds the navigation index, and the next ``list_plans``
+    would then rebuild the projection index inside the cold measurement.
+    """
+
+    plans = template.root / "plans"
+    return (
+        len(list(plans.glob("*.json"))),
+        len(list((plans / "execution-tasks-v1").glob("*.json"))),
+    )
+
+
+async def measure_paths(
+    template: HouseTemplate, destination: Path
+) -> tuple[dict[str, float], dict[str, dict[str, int]]]:
+    """Every path ``MEASURED`` in the count module, on a copy of ``template``.
+
+    Returns each path's longest loop block in ms and its store-counter delta.
+    The startup block is one measurement; its two count steps share it.
+    """
+
+    blocks: dict[str, float] = {}
+    counts: dict[str, dict[str, int]] = {}
+    house = None
+
+    async def startup() -> None:
+        nonlocal house
+        house = await template.open_copy(destination)
+
+    startup_block = await max_block_ms(startup)
+    for name, delta in startup_deltas(house).items():
+        blocks[name] = startup_block
+        counts[name] = delta
+    client = _client(house.service)
+
+    async def measure(name: str, work) -> None:
+        before = house.counters()
+        blocks[name] = await max_block_ms(work)
+        after = house.counters()
+        counts[name] = {
+            key: after[key] - before[key]
+            for key in before
+            if after[key] != before[key]
+        }
+
+    try:
+        for name, step in READ_SEQUENCE:
+            await measure(name, lambda step=step: step(house, client))
+        plan_id = await _first_task_plan(house)
+        await measure(
+            "list_execution_tasks plan_id",
+            lambda: _list_tasks(plan_id=plan_id)(house, client),
+        )
+        house.add("synthetic_auto_new")
+        await measure("create plan", lambda: house.update_plan("synthetic_auto_new"))
+        approved = house.service.list_plans(
+            "approved", 1, page_budget_chars=PAGE_BUDGET
+        )["plans"][0]
+        house.tick()
+        await measure(
+            "apply (new task save)",
+            lambda: house.apply(
+                {"plan_id": approved["plan_id"], "plan_hash": approved["plan_hash"]}
+            ),
+        )
+        for index in range(2):
+            house.tick(30)
+            await measure(f"30 s pass {index + 1}", lambda: house.recovery_pass("periodic"))
+    finally:
+        await client.aclose()
+        house.close()
+    return blocks, counts
+
+
+def probe_failures(paths: dict[str, Any]) -> list[str]:
+    """Why a probe result fails the gate; empty when it passes.
+
+    ``paths`` maps a path name to its report row (``max_block_ms`` and
+    ``counts``). Only a path in ``BOUNDS`` can fail, whatever the row claims:
+    it fails when it blocked the loop for more than ``HARD_BOUND_MS``, when its
+    counts break ``bound_violations``, or when it was not measured at all.
+    """
+
+    failures: list[str] = []
+    for name in BOUNDS:
+        row = paths.get(name)
+        if row is None:
+            failures.append(f"{name}: bounded path was not measured")
+            continue
+        block = row["max_block_ms"]
+        if block > HARD_BOUND_MS:
+            failures.append(
+                f"{name}: blocked the loop {block} ms, hard bound {HARD_BOUND_MS} ms"
+            )
+        failures.extend(bound_violations(name, row["counts"]))
+    return failures
+
+
+def verify_report(path: Path) -> list[str]:
+    """``probe_failures`` on a written report, failing closed if unreadable."""
+
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+        return probe_failures(report["paths"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return [f"the report cannot be checked: {type(error).__name__}: {error}"]
+
+
+def write_report(rows: dict[str, dict[str, Any]]) -> None:
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    REPORT.write_text(
+        json.dumps(
+            {
+                "run_nonce": os.environ.get("HAMCP738_LOOP_BLOCK_PROBE_NONCE"),
+                "head_sha": subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=ROOT,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip(),
+                "hard_bound_ms": HARD_BOUND_MS,
+                "target_ms": TARGET_MS,
+                "sample_ms": SAMPLE_SECONDS * 1000,
+                "plans": HOUSE.plans,
+                "tasks": HOUSE.applies,
+                "paths": rows,
+            },
+            indent=1,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+@unittest.skipUnless(ENABLED, "Evidence tier only (HAMCP738_LOOP_BLOCK_PROBE=1)")
+class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
+    template = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        logging.disable(logging.CRITICAL)
+        cls.template = shared_house_template()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        release_shared_house_template(HOUSE)
+        logging.disable(logging.NOTSET)
+
+    async def test_max_loop_block_per_path(self) -> None:
+        """Every path ``MEASURED`` in the count module, on the full house."""
+
+        self.assertEqual(
+            template_composition(self.template), (HOUSE.plans, HOUSE.applies)
+        )
+        with tempfile.TemporaryDirectory(prefix="hamcp738-probe-") as scratch:
+            blocks, counts = await measure_paths(
+                self.template, Path(scratch) / "house"
+            )
+        self.assertEqual(set(blocks), set(MEASURED))
+        rows = {
+            name: {
+                "max_block_ms": blocks[name],
+                "over_target": blocks[name] > TARGET_MS,
+                "over_hard_bound": blocks[name] > HARD_BOUND_MS,
+                "count_bounded": name in BOUNDS,
+                "counts": counts[name],
+            }
+            for name in MEASURED
+        }
+        write_report(rows)
+        for name, row in rows.items():
+            print(
+                f"HAMCP-738 loop block {row['max_block_ms']:9.1f} ms "
+                f"{'bounded' if row['count_bounded'] else 'pinned '} {name} "
+                f"{row['counts']}"
+            )
+        failures = probe_failures(rows)
+        self.assertEqual(failures, [], failures)
+
+
+class ProbeSamplerTests(unittest.IsolatedAsyncioTestCase):
+    """The sampler itself, without the house: runs in the unit suite.
+
+    Only a lower bound is asserted (a 200 ms block always reads at least
+    150 ms), so a slow host cannot fail it.
+    """
+
+    async def test_measures_a_synchronous_block(self) -> None:
+        async def block() -> None:
+            time.sleep(0.2)
+
+        self.assertGreaterEqual(await max_block_ms(block), 150)
+
+    def test_probe_is_skipped_outside_evidence(self) -> None:
+        if not ENABLED:
+            self.assertTrue(
+                getattr(LoopBlockProbe, "__unittest_skip__", False),
+                "the probe must not run without HAMCP738_LOOP_BLOCK_PROBE=1",
+            )
+
+
+class ProbeFailDecisionTests(unittest.TestCase):
+    """``probe_failures`` on synthetic rows: runs in the unit suite."""
+
+    NAME = "list_change_plans cold"
+
+    def row(self, block: float = 1.0, **counts: int) -> dict[str, Any]:
+        return {"max_block_ms": block, "counts": counts}
+
+    def test_a_bounded_path_over_the_hard_bound_fails(self) -> None:
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+            failures = probe_failures({self.NAME: self.row(HARD_BOUND_MS + 0.1)})
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("hard bound", failures[0])
+
+    def test_a_pinned_path_over_the_hard_bound_does_not_fail(self) -> None:
+        with mock.patch.dict(BOUNDS, {}, clear=True):
+            self.assertEqual(
+                probe_failures(
+                    {self.NAME: self.row(HARD_BOUND_MS * 5, plan_full_history_scans=1)}
+                ),
+                [],
+            )
+
+    def test_a_bounded_path_over_the_count_bound_fails(self) -> None:
+        with mock.patch.dict(BOUNDS, {self.NAME: 2}, clear=True):
+            failures = probe_failures(
+                {self.NAME: self.row(plan_records_deserialized=PAGE_LIMIT + 1,
+                                     task_records_deserialized=2)}
+            )
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("records", failures[0])
+
+    def test_a_bounded_path_with_a_full_history_scan_fails(self) -> None:
+        for key in ("plan_full_history_scans", "task_full_history_scans"):
+            with self.subTest(key), mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+                failures = probe_failures({self.NAME: self.row(**{key: 1})})
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn(key, failures[0])
+
+    def test_a_bounded_path_within_both_bounds_passes(self) -> None:
+        with mock.patch.dict(BOUNDS, {self.NAME: 2}, clear=True):
+            self.assertEqual(
+                probe_failures(
+                    {self.NAME: self.row(HARD_BOUND_MS, plan_records_deserialized=PAGE_LIMIT,
+                                         task_records_deserialized=2)}
+                ),
+                [],
+            )
+
+    def test_a_bounded_path_not_measured_fails(self) -> None:
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+            self.assertEqual(
+                probe_failures({}), [f"{self.NAME}: bounded path was not measured"]
+            )
+
+    def test_the_row_cannot_declare_itself_pinned(self) -> None:
+        row = self.row(HARD_BOUND_MS + 1)
+        row["count_bounded"] = False
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+            self.assertTrue(probe_failures({self.NAME: row}))
+
+
+class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
+    """The probe fails through ``probe_failures``, and only through it.
+
+    The probe test runs here with the house measurement replaced by synthetic
+    rows, so removing its call to the decision turns this red.
+    """
+
+    NAME = "list_change_plans cold"
+
+    async def run_probe(self, block: float) -> Path:
+        module = sys.modules[__name__]
+        blocks = {name: 1.0 for name in MEASURED}
+        blocks[self.NAME] = block
+        counts = {name: {} for name in MEASURED}
+
+        async def synthetic(template, destination):
+            return blocks, counts
+
+        scratch = tempfile.TemporaryDirectory(prefix="hamcp738-probe-unit-")
+        self.addCleanup(scratch.cleanup)
+        report = Path(scratch.name) / "report.json"
+        with mock.patch.object(module, "measure_paths", synthetic), \
+                mock.patch.object(module, "template_composition",
+                                  lambda template: (HOUSE.plans, HOUSE.applies)), \
+                mock.patch.object(module, "REPORT", report), \
+                mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True), \
+                mock.patch("builtins.print"):
+            await LoopBlockProbe("test_max_loop_block_per_path").test_max_loop_block_per_path()
+        return report
+
+    async def test_a_bounded_path_over_the_hard_bound_fails_the_probe(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            await self.run_probe(HARD_BOUND_MS + 1)
+        self.assertIn("hard bound", str(raised.exception))
+
+    async def test_a_probe_within_the_bounds_passes_and_reports(self) -> None:
+        report = await self.run_probe(HARD_BOUND_MS)
+        self.assertEqual(set(json.loads(report.read_text(encoding="utf-8"))["paths"]),
+                         set(MEASURED))
+
+
+class VerifyReportTests(unittest.TestCase):
+    """The Evidence verify step's entry point runs ``probe_failures``."""
+
+    NAME = "list_change_plans cold"
+
+    def write(self, payload: Any) -> Path:
+        scratch = tempfile.TemporaryDirectory(prefix="hamcp738-verify-")
+        self.addCleanup(scratch.cleanup)
+        path = Path(scratch.name) / "report.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_a_report_over_a_bound_fails(self) -> None:
+        path = self.write({"paths": {self.NAME: {"max_block_ms": HARD_BOUND_MS + 1, "counts": {}}}})
+        with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+            self.assertEqual(len(verify_report(path)), 1)
+        with mock.patch.dict(BOUNDS, {}, clear=True):
+            self.assertEqual(verify_report(path), [])  # pinned again: reported only
+
+    def test_an_unreadable_report_fails_closed(self) -> None:
+        for payload in ({}, {"paths": None}, []):
+            with self.subTest(payload=payload), \
+                    mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
+                self.assertTrue(verify_report(self.write(payload)))
+        self.assertTrue(verify_report(Path(tempfile.gettempdir()) / "hamcp738-no-such-report.json"))
+
+    def test_the_module_entry_point_exits_on_the_decision(self) -> None:
+        # The subprocess reads the real BOUNDS, so the passing report measures each.
+        rows = {name: {"max_block_ms": 1.0, "counts": {}} for name in (self.NAME, *BOUNDS)}
+        passing = self.write({"paths": rows})
+        failing = self.write({})
+        for path, code in ((passing, 0), (failing, 1)):
+            with self.subTest(code=code):
+                result = subprocess.run(
+                    [sys.executable, "-m", "tests.test_hamcp738_loop_block_probe",
+                     "--verify-report", str(path)],
+                    cwd=ROOT, capture_output=True, text=True, timeout=600,
+                )
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+
+def main(argv: list[str]) -> int:
+    """``--verify-report <path>``: the Evidence gate's decision on a report."""
+
+    failures = verify_report(Path(argv[1]))
+    for failure in failures:
+        print(failure)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--verify-report"] and len(sys.argv) == 3:
+        sys.exit(main(sys.argv[1:]))
+    unittest.main()

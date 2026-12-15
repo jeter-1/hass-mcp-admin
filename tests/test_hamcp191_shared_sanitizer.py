@@ -573,7 +573,9 @@ SANITIZER_SITES = {
     ("backup_inventory/projection.py", "Projector.text", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-294: record sanitization moved from project into the shared
     # _fit used by project and project_window; read echoes a sanitized name.
-    ("clients/logbook.py", "LogbookReader.read", "sanitize_untrusted_data"): (1, "logbook"),
+    # HAMCP-751: read also echoes the name_only name, same sanitizer and secrets;
+    # split sub-window rows still pass through _fit only.
+    ("clients/logbook.py", "LogbookReader.read", "sanitize_untrusted_data"): (2, "logbook"),
     ("clients/logbook.py", "_fit", "sanitize_untrusted_data"): (1, "logbook"),
     # HAMCP-614: Core's 400 reason on a template or configuration POST.
     ("clients/rest.py", "_reason_code", "sanitize_untrusted_data"): (1, "logs"),
