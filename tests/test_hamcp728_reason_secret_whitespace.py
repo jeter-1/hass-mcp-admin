@@ -814,6 +814,21 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                     if name == "exact":
                         self.assertIn("access_secret", reply["details"]["redaction"]["classes"])
 
+    async def test_secret_marker_wins_when_both_are_usable(self):
+        # The query key ``password`` is in the rule's ``[REDACTED:password]``
+        # but in neither fallback marker, so the reply is the first one.
+        message = "login failed Password: e1synthPassQz7 here"
+        with self.subTest(path="helper"):
+            self.assertEqual(rest_module._reason_text(message, LIMIT, SECRETS + ("password",)), MARKER)
+        endpoint = "https://synthetic-ha.invalid/mcp?password=e1segQz7Kx9Lp2Vb"
+        for condition in (False, True):
+            with self.subTest(condition=condition):
+                reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                self.assertEqual(reply["error_code"], "home_assistant_api_error")
+                self.assertEqual(reply["details"]["provider_reason"]["message"], MARKER)
+                self.assertNotIn("e1synthPassQz7", text)
+                self.assertNotIn("e1segQz7Kx9Lp2Vb", text)
+
 
 if __name__ == "__main__":
     unittest.main()
