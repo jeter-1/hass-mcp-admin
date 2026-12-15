@@ -1127,9 +1127,10 @@ def _end_hop(hop: asyncio.Future[None]) -> None:
         hop.set_result(None)
 
 
-class _VanishedCandidate(Exception):
-    """HAMCP-738 D1a: a stale index listed a record that has since gone."""
-
+# HAMCP-738 D1a: a stale index listed a record that has since gone. A
+# sentinel, not an exception class: every package exception is a reply
+# error name (HAMCP-570).
+_VANISHED = object()
 
 # HAMCP-738 D1a: a listed record that moved across an in-row yield.
 _MOVED_ROW = object()
@@ -10595,20 +10596,20 @@ class ChangeGovernanceService:
         failures: list[tuple[ChangePlan, ErrorCode]],
         *,
         rebuilding: bool,
-    ) -> ChangePlan | None:
+    ) -> Any:
         """The loaded, validated plan for one candidate, or None when it is
         not listed.
 
         A projection failure is appended to ``failures``. On a page served
         from a stale index (``rebuilding``) a candidate whose record has gone
-        raises ``_VanishedCandidate`` instead of failing the call (G14).
+        returns ``_VANISHED`` instead of failing the call (G14).
         """
 
         try:
             plans, candidate_failures = self._resolved_plan_ids((plan_id,))
         except GovernanceError as exc:
             if rebuilding and exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
-                raise _VanishedCandidate() from None
+                return _VANISHED
             raise
         failures.extend(candidate_failures)
         if not plans:
@@ -10668,6 +10669,48 @@ class ChangeGovernanceService:
                 next(steps)
             except StopIteration as stop:
                 return stop.value
+
+    def _recheck_plan_page(
+        self,
+        status: str,
+        candidates: tuple[str, ...],
+        appended: list[tuple[str, tuple[Any, ...] | None]],
+        selected: list[dict[str, Any]],
+        positions: list[int],
+        moved_ids: set[str],
+        *,
+        rebuilding: bool,
+    ) -> bool:
+        """HAMCP-738 D1a (R1-01): compare the walk with the store after its
+        last yield; returns whether the page is rebuilding.
+
+        The yields between rows let the loop save, add or remove plans after
+        a row was appended. A row whose fence changed since it was appended
+        is dropped from ``selected`` and ``positions`` and added to
+        ``moved_ids``. An index that is no longer current makes the page
+        ``rebuilding`` (the single-flight job rule is unchanged). On a current
+        index whose candidate list changed, each id that joined or left it is
+        added to ``moved_ids``; when only the order changed, the first
+        candidate is. So ``current`` with ``partial: false`` means nothing
+        moved during the walk.
+        """
+
+        for position in range(len(appended) - 1, -1, -1):
+            plan_id, fence = appended[position]
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                del selected[position]
+                del positions[position]
+                moved_ids.add(plan_id)
+        if rebuilding:
+            return True
+        if not self._projection_index_current():
+            self._start_projection_rebuild()
+            return True
+        now = self.repository.published_navigation_plan_ids(status=status)
+        if now != candidates:
+            changed = set(now).symmetric_difference(candidates)
+            moved_ids.update(changed or {candidates[0]})
+        return False
 
     def list_plans(
         self,
@@ -10736,7 +10779,8 @@ class ChangeGovernanceService:
         Across either, another task can quarantine, retire, rewrite or move
         that record, so the row is built on only while ``record_fence`` is
         unchanged; otherwise it is dropped, counted in ``moved_candidates``
-        and the page is partial.
+        and the page is partial. The yields between rows are checked once,
+        after the last yield (``_recheck_plan_page``, R1-01).
         """
 
         started = time.monotonic()
@@ -10803,17 +10847,17 @@ class ChangeGovernanceService:
         deadline = self._plan_list_clock() + self._plan_list_time_budget
         time_stopped = False
         vanished = 0
-        moved = 0
+        moved_ids: set[str] = set()
+        appended: list[tuple[str, tuple[Any, ...] | None]] = []
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
             row = None
-            try:
-                plan = self._plan_list_candidate(
-                    plan_id, status, failures, rebuilding=rebuilding
-                )
-            except _VanishedCandidate:
+            plan = self._plan_list_candidate(
+                plan_id, status, failures, rebuilding=rebuilding
+            )
+            if plan is _VANISHED:
                 vanished += 1
                 plan = None
             if plan is not None:
@@ -10822,11 +10866,17 @@ class ChangeGovernanceService:
                 )
                 if row is _MOVED_ROW:
                     # Never summarised from the object loaded before a yield.
-                    moved += 1
+                    moved_ids.add(plan_id)
                     row = None
             if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
+                if on_loop:
+                    # No yield since the row's last in-row check, so this is
+                    # the fence the row was built under.
+                    appended.append(
+                        (plan_id, self.repository.record_fence(plan_id))
+                    )
                 if page_budget_chars is not None:
                     size = len(
                         json.dumps(row, separators=(",", ":"), default=str)
@@ -10842,6 +10892,12 @@ class ChangeGovernanceService:
                 time_stopped = True
                 break
             yield
+        if on_loop:
+            rebuilding = self._recheck_plan_page(
+                status, candidates, appended, selected, positions, moved_ids,
+                rebuilding=rebuilding,
+            )
+        moved = len(moved_ids)
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -10888,7 +10944,8 @@ class ChangeGovernanceService:
             "projection_failure_count": len(indexed_failures),
             "projection_failures_truncated": failures_truncated,
             # HAMCP-738 D1a: partial also covers a stale failure set, and a
-            # row dropped because its record moved while the page yielded.
+            # plan that moved while the page yielded (a dropped row, or a
+            # candidate that joined or left the list).
             "partial": bool(indexed_failures) or rebuilding or moved > 0,
             "projection_index": projection_index,
         }

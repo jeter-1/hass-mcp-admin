@@ -638,6 +638,25 @@ class NavigationCurrencyTests(_Store):
     def test_cleanup_does_not_hide_an_external_drop(self) -> None:
         self.assert_external_drop_still_stale(self.cleanup)
 
+    def test_cleanup_keeping_a_plan_does_not_hide_an_external_drop(self) -> None:
+        # R1-02: the test above empties the index, and an empty index finds
+        # the drop by itself. Here one recent plan survives the cleanup, so
+        # only the store's own refresh rule keeps the drop visible.
+        kept = _plan_id(5)
+        _write_record(self.root, kept, updated_at="2029-12-31T00:00:00+00:00")
+        _bump_directory(self.root)
+
+        def cleanup_keeping_one() -> None:
+            removed = self.service.repository.cleanup(
+                now=service_module.datetime(
+                    2030, 1, 1, tzinfo=service_module.timezone.utc
+                )
+            )
+            self.assertEqual(removed, self.PLANS - 1)
+
+        self.assert_external_drop_still_stale(cleanup_keeping_one)
+        self.assertIn(kept, self.service.repository.navigation_plan_ids())
+
     def test_quarantine_keeps_navigation_current(self) -> None:
         self.assert_current_after(self.quarantine)
 
@@ -967,8 +986,14 @@ class InRowYieldTests(_Store):
         # moves, so the row is not trusted either.
         first, events = self.at_first_row(lambda: self.quarantine(_plan_id(20)))
         page = await self.service.async_list_plans("", 5)
-        self.assert_dropped(first, events, page)
+        self.assertNotIn(("summary", first), events)
+        self.assertNotIn(first, [row["plan_id"] for row in page["plans"]])
         self.assertIn(_plan_id(2), [row["plan_id"] for row in page["plans"]])
+        self.assertEqual(page["returned"], 5)
+        self.assertIs(page["partial"], True)
+        # R1-01: the quarantined plan also left the list during the walk, so
+        # it is counted with the dropped row.
+        self.assertEqual(page["moved_candidates"], 2)
 
     async def test_a_row_with_no_concurrent_change_is_unaffected(self) -> None:
         sync_page = self.page(limit=5)
@@ -1052,6 +1077,150 @@ class InRowYieldTests(_Store):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertIsNone(walks[0].gi_frame)
+
+
+class EndOfWalkTests(_Store):
+    """R1-01: the yields between rows let the loop save, add or remove
+    plans after a row was appended. ``current`` with ``partial: false`` is
+    returned only when nothing moved during the walk: after its last yield
+    the walk re-checks every appended row's fence, the index currency and
+    the candidate list."""
+
+    def after_first_append(self, edit):
+        """Run ``edit`` from the loop at the yield after the first row is
+        appended (outside ``_fenced_plan_list_row``)."""
+
+        loop = asyncio.get_running_loop()
+        appended = []
+        real = ChangeGovernanceService._fenced_plan_list_row
+
+        def fenced(service, plan_id, *args):
+            row = yield from real(service, plan_id, *args)
+            if not appended:
+                appended.append(plan_id)
+                loop.call_soon(edit)
+            return row
+
+        active = patch.object(
+            ChangeGovernanceService, "_fenced_plan_list_row", fenced
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        return appended
+
+    def assert_not_complete(self, page) -> None:
+        self.assertFalse(
+            page["projection_index"]["status"] == "current"
+            and page["partial"] is False
+        )
+        self.assertIs(page["partial"], True)
+
+    def retitle(self, plan_id: str) -> None:
+        repository = self.service.repository
+        plan = repository.get(plan_id)
+        plan.title = "synthetic saved title"
+        repository.save(plan)
+
+    async def test_a_save_after_the_last_row_drops_the_row(self) -> None:
+        first = _plan_id(1)
+        appended = self.after_first_append(lambda: self.retitle(first))
+        page = await self.service.async_list_plans("", 1)
+        self.assertEqual(appended, [first])
+        self.assertEqual(
+            self.service.repository.get(first).title, "synthetic saved title"
+        )
+        self.assert_not_complete(page)
+        self.assertEqual(page["plans"], [])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_save_between_rows_drops_the_rows_appended_before_it(
+        self,
+    ) -> None:
+        repository = self.service.repository
+        first = _plan_id(1)
+        appended = self.after_first_append(
+            lambda: repository.save(repository.get(_plan_id(20)))
+        )
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [first])
+        self.assert_not_complete(page)
+        listed = [row["plan_id"] for row in page["plans"]]
+        self.assertEqual(listed, [_plan_id(index) for index in range(2, 6)])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_new_plan_file_after_the_last_row_says_rebuilding(
+        self,
+    ) -> None:
+        new_id = _plan_id(self.PLANS + 5)
+        appended = self.after_first_append(lambda: self.drop_external(new_id))
+        page = await self.service.async_list_plans("", 1)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assert_not_complete(page)
+        self.assertEqual(page["projection_index"]["status"], "rebuilding")
+        # The single-flight job publishes the new plan.
+        self.assertIsNotNone(self.service.projection_rebuild_job())
+        await self.finish_rebuild()
+        self.assertIn(new_id, self.service.repository.navigation_plan_ids())
+
+    async def test_a_candidate_leaving_mid_walk_marks_an_empty_page_partial(
+        self,
+    ) -> None:
+        # Every candidate is filtered out, so no row is appended and no
+        # fence is taken; only the candidate list changed. The candidate
+        # removed is one the walk has already examined.
+        loop = asyncio.get_running_loop()
+        real = ChangeGovernanceService._plan_list_candidate
+        seen = []
+        victim = _plan_id(1)  # first in index order
+
+        def quarantine() -> None:
+            (self.root / f"{victim}.json").write_text("{", encoding="utf-8")
+            with self.assertRaises(Exception):
+                self.service.repository.get(victim)
+
+        def candidate(service, plan_id, *args, **kwargs):
+            if not seen:
+                loop.call_soon(quarantine)
+            seen.append(plan_id)
+            return real(service, plan_id, *args, **kwargs)
+
+        with patch.object(
+            ChangeGovernanceService, "_plan_list_candidate", candidate
+        ), patch.object(
+            ChangeGovernanceService,
+            "_effective_plan_status",
+            lambda service, plan: "synthetic_other",
+        ):
+            page = await self.service.async_list_plans("applied", 1)
+        self.assertEqual(seen[0], victim)
+        self.assertTrue(self.service.repository.navigation_current())
+        self.assertEqual(page["returned"], 0)
+        self.assert_not_complete(page)
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_the_manual_walk_rechecks_after_its_last_yield(self) -> None:
+        # By hand: the third yield of a one-row page is the one after the
+        # row is appended; a save there still drops the row.
+        walk = self.service._plan_page_walk("", 1, cursor="", page_budget_chars=None)
+        for _ in range(3):
+            next(walk)
+        self.retitle(_plan_id(1))
+        with self.assertRaises(StopIteration) as done:
+            next(walk)
+        page = done.exception.value
+        self.assert_not_complete(page)
+        self.assertEqual(page["plans"], [])
+        self.assertEqual(page["moved_candidates"], 1)
+
+    async def test_a_quiet_walk_stays_current_and_complete(self) -> None:
+        appended = self.after_first_append(lambda: None)
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assertIs(page["partial"], False)
+        self.assertEqual(page["returned"], 5)
+        self.assertNotIn("moved_candidates", page)
 
 
 class DueWorkHopTests(_Store):
