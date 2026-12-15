@@ -457,6 +457,7 @@ def create_application(
         lambda: config_files.native_yaml_config_reader(
             audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
+    DEPENDENCY_ANALYSIS.require().index.provider.options_reader_factory = SEARCH.options_reader
     FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
                               HomeAssistantWebSocketClient(settings), audit=audit)
     POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),

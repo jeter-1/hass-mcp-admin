@@ -15,7 +15,8 @@ tests prove, through the real reviewed YAML reader route of
   truncated result is ``partial``; a row is ``complete`` only when no gap
   was counted (HAMCP-749);
 * an absent, retired or failing reader gives a truthful ``unavailable`` row;
-* UI template helpers are counted, never read, and keep the row partial;
+* without the stored-options reader (HAMCP-580), UI template helpers are
+  counted, never read, and keep the row partial;
 * template and YAML script references appear in entity_dependency_analysis,
   change_impact_analysis and the plan disclosure;
 * configuration_integrity_analysis reports the partition's template row (HAMCP-482).
@@ -511,7 +512,7 @@ class TruthfulCompletenessTests(YamlGatewayCase):
 
 
 class UiTemplateHelperTests(YamlGatewayCase):
-    """UI template helpers are counted from the registry and never read."""
+    """Without the stored-options reader (HAMCP-580) UI template helpers are counted, never read."""
 
     async def test_ui_helpers_keep_the_row_partial_and_are_never_read(self):
         factory = await self.gateway_reader()

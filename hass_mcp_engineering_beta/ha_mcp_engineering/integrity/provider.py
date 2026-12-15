@@ -60,6 +60,12 @@ NO_SCRIPT_DIAGNOSTIC_WARNING = (
 # HAMCP-579: the sources whose service-name calls are extracted, and the
 # bounds on the Core service list read to check them.
 SERVICE_CHECK_SOURCE_TYPES = ("automation", "script", "template")
+# HAMCP-580 R1-01: template service coverage is checked only when every template
+# entity's script fields were walked; each of these gaps names one that was not.
+TEMPLATE_UNWALKED_GAPS = (
+    "service_reference_template_platform_unknown",
+    "service_reference_template_blueprint_not_walked",
+)
 MAX_SERVICE_LIST_DOMAINS = 2_000
 MAX_SERVICE_NAMES = 10_000
 MISSING_SERVICE_TYPE = "missing_service_reference"
@@ -608,13 +614,15 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     reference.source_type,
                     admitted,
                 )
-        limited = bool((stored.gaps if stored is not None else {}).get("service_reference_limit_exceeded"))
+        stored_gaps = stored.gaps if stored is not None else {}
+        limited = bool(stored_gaps.get("service_reference_limit_exceeded"))
+        unwalked = {"template": any(stored_gaps.get(code) for code in TEMPLATE_UNWALKED_GAPS)}
         check = {
             "service_list": list_status,
             "sources": {
                 item: {
                     "coverage": (
-                        ("bounded" if limited else "checked")
+                        ("bounded" if limited or unwalked.get(item) else "checked")
                         if documents.get(item, 0) > 0
                         else "no_documents_examined"
                     ),
