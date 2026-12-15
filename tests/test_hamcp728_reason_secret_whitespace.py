@@ -374,6 +374,25 @@ class OverlapTests(Leakage, unittest.TestCase):
                 text = bounded_provider_reason(json.dumps({"message": f"bad {PHRASE} here"}), known)["message"]
                 self.assertEqual(text, f"bad {MARKER} here")
 
+    def test_a_contained_wrapped_secret_is_one_marker_with_its_container(self):
+        # Neither secret is in the text as written, so the screen leaves both.
+        # Unmerged, the inner match would reopen the outer one's tail ("Qz").
+        message = "bad e1qzOuterHostname\nInnerQz here"
+        for known in ((OUTER, INNER), (INNER, OUTER)):
+            with self.subTest(first=known[0][:6]):
+                text = bounded_provider_reason(json.dumps({"message": message}), known)["message"]
+                self.assertEqual(text, f"bad {MARKER} here")
+
+    def test_a_wrapped_secret_running_into_a_marker_takes_the_marker_whole(self):
+        # The screen replaces both exact secrets. LATE then also matches from
+        # the end of the first marker, so its match must absorb that marker.
+        early, late = "e1qzFirstSecretAa", "n]e1qzTailSecretBb"
+        message = f"bad {early}e1qzTail\nSecretBb and {late} here"
+        for known in ((early, late), (late, early)):
+            with self.subTest(first=known[0][:6]):
+                text = bounded_provider_reason(json.dumps({"message": message}), known)["message"]
+                self.assertEqual(text, f"bad {MARKER} and {MARKER} here")
+
 
 class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
     """R746-01/02/03 through the registered tool: the template and the condition refusal replies."""
