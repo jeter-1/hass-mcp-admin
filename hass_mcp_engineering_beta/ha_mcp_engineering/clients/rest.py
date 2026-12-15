@@ -93,8 +93,8 @@ def _reason_code(value: Any, known_secrets: tuple[str, ...]) -> str | None:
 def _wrapped_secret_pattern(compact: str) -> "re.Pattern[str]":
     """A whitespace-free secret, matched with any whitespace between its characters.
 
-    ``\\s*`` sits between literal characters, so a match never backtracks
-    across more than one secret's length.
+    ``\\s*`` sits between literal characters, none of them whitespace, so a
+    failed attempt backtracks only within the whitespace runs it crossed.
     """
     return re.compile(r"\s*".join(map(re.escape, compact)))
 
@@ -123,7 +123,7 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     any whitespace between its characters is rewritten to its own collapsed
     form; the screen then knows each secret as written and collapsed. A
     shorter secret is matched only as written or collapsed. The cut follows
-    the screen, so it can only shorten a marker's text, never a secret's.
+    the screen and drops a marker that would cross it whole (HAMCP-727).
     """
     if type(value) is not str:
         return None
