@@ -814,6 +814,10 @@ class ContractTests(unittest.TestCase):
             with self.subTest(claim):
                 self.assertIn(claim, justification)
         self.assertNotIn("<=16 diagnostics a page", justification)
+        # A Zigbee IEEE address is an EUI-64, a MAC-layer address, and it is
+        # kept, so the row may deny only other MACs (architect, #753 r2 delta).
+        self.assertIn("no TLVs, URLs, IPs, other MACs", justification)
+        self.assertNotIn("URLs, MACs", justification)
         description = " ".join(tool_module.get_system_health.__doc__.split())
         self.assertIn("keep the Z-Wave home and node ids and the Zigbee IEEE address; only Thread and "
                       "Matter carry identifier_policy", description)

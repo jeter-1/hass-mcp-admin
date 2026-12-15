@@ -1479,7 +1479,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
-        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. It starts Core's cloud and version reachability checks (open world, disclosed). Radios: bounded closed reads; Thread/Matter device ids per-reply refs; Z-Wave home/node ids, Zigbee IEEEs, PAN ids kept; pages <=16 Matter, <=128 others; kept text repeats no id; no TLVs, URLs, MACs, IPs.",
+        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. It starts cloud and version reachability checks (open world, disclosed). Radios: bounded closed reads; Thread/Matter device ids per-reply refs; Z-Wave home/node ids, Zigbee IEEEs, PAN ids kept; pages <=16 Matter, <=128 others; kept text repeats no id; no TLVs, URLs, IPs, other MACs.",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {
