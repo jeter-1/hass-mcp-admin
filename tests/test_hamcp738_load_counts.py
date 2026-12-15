@@ -82,6 +82,9 @@ Step = Callable[["House", Any], Awaitable[Any]]
 
 # Baseline pins (HAMCP-738 D0). Only nonzero counters are listed; every other
 # counter must not move. A later D PR lowers its path's entry.
+# HAMCP-738 D2-F1: ``task_name_checks`` is the task store's names-only
+# staleness check (one directory listing, no record opened) on each index
+# read; pinned here so its cost per path is reported.
 PINS: dict[str, dict[str, int]] = {
     "startup: service constructed": {
         "plan_records_deserialized": 202,
@@ -92,6 +95,7 @@ PINS: dict[str, dict[str, int]] = {
         "task_terminal_records_deserialized": 204,
         "task_full_history_scans": 1,
         "task_index_rebuilds": 1,
+        "task_name_checks": 103,
     },
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
@@ -100,27 +104,32 @@ PINS: dict[str, dict[str, int]] = {
         "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 310,
         "task_terminal_records_deserialized": 288,
+        "task_name_checks": 185,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
         "plan_terminal_records_deserialized": 6,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
+        "task_name_checks": 300,
     },
     "list_change_plans warm": {
         "plan_records_deserialized": 20,
         "plan_terminal_records_deserialized": 6,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
+        "task_name_checks": 300,
     },
     "list_change_plans awaiting_approval": {
         "plan_records_deserialized": 14,
+        "task_name_checks": 174,
     },
     "list_change_plans applied": {
         "plan_records_deserialized": 34,
         "plan_terminal_records_deserialized": 20,
         "task_records_deserialized": 260,
         "task_terminal_records_deserialized": 260,
+        "task_name_checks": 274,
     },
     "navigation rebuild": {
         "plan_records_deserialized": 90,
@@ -136,8 +145,8 @@ PINS: dict[str, dict[str, int]] = {
         "plan_terminal_records_deserialized": 76,
         "plan_full_history_scans": 1,
     },
-    "GET /records cold": {},
-    "GET /records warm": {},
+    "GET /records cold": {"task_name_checks": 1},
+    "GET /records warm": {"task_name_checks": 1},
     "navigation rebuild again": {
         "plan_records_deserialized": 90,
         "plan_terminal_records_deserialized": 76,
@@ -145,7 +154,7 @@ PINS: dict[str, dict[str, int]] = {
         "plan_index_rebuilds": 1,
     },
     # J-D1a (D56): on the loop a stale index is reported, never scanned.
-    "GET /records after rebuild": {},
+    "GET /records after rebuild": {"task_name_checks": 1},
     # HAMCP-738 D1a: the projection rebuild job above already checked every
     # plan record through the same health collector, so the plan side reads
     # only the records its memo does not cover.
@@ -155,15 +164,18 @@ PINS: dict[str, dict[str, int]] = {
         "task_records_deserialized": 140,
         "task_terminal_records_deserialized": 136,
         "task_full_history_scans": 1,
+        "task_name_checks": 101,
     },
     "get_server_health warm": {
         "plan_records_deserialized": 14,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 2,
         "task_full_history_scans": 1,
+        "task_name_checks": 1,
     },
     "create plan": {
         "plan_records_deserialized": 15,
+        "task_name_checks": 9,
     },
     # HAMCP-738 D2: ownership uniqueness answers from a current task index
     # (ruling D2-1) and the legacy conflict check reads only nonterminal
@@ -174,16 +186,19 @@ PINS: dict[str, dict[str, int]] = {
         "plan_terminal_records_deserialized": 1,
         "task_records_deserialized": 27,
         "task_terminal_records_deserialized": 8,
+        "task_name_checks": 31,
     },
     "30 s pass 1": {
         "plan_records_deserialized": 4,
         "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 14,
+        "task_name_checks": 21,
     },
     "30 s pass 2": {
         "plan_records_deserialized": 2,
         "plan_terminal_records_deserialized": 2,
         "task_records_deserialized": 8,
+        "task_name_checks": 15,
     },
 }
 

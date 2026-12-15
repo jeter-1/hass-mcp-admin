@@ -49,6 +49,7 @@ _TASK_NAVIGATION_FIELDS = (
     "_task_by_idempotency", "_expected_nonterminal_count", "_total_event_count",
     "_manual_review_count", "_legacy_task_count", "_legacy_active_task_count",
     "_expected_nonterminal_signature", "_expected_f3_nonterminal_signature",
+    "_indexed_names",
 )
 
 
@@ -115,6 +116,10 @@ class ExecutionTaskRepository:
         self._manual_review_count = 0
         self._legacy_task_count = 0
         self._legacy_active_task_count = 0
+        # HAMCP-738 D2-F1: the store-root file name each indexed row was
+        # read from or written to.
+        self._indexed_names: dict[str, str] = {}
+        self.name_check_count = 0
         self.generation = 0
         self.index_rebuild_count = 0
         self.index_update_count = 0
@@ -172,6 +177,7 @@ class ExecutionTaskRepository:
         )
 
     def _remove_entry(self, task_id: str) -> None:
+        self._indexed_names.pop(task_id, None)
         entry = self._entries.pop(task_id, None)
         if entry is None:
             return
@@ -199,10 +205,16 @@ class ExecutionTaskRepository:
             self._task_by_idempotency.pop(entry.idempotency_key, None)
         self._refresh_expected_nonterminal_signature()
 
-    def _put_entry(self, task: ExecutionTask, *, count_update: bool = True) -> None:
+    def _put_entry(
+        self, task: ExecutionTask, *, count_update: bool = True,
+        name: str | None = None,
+    ) -> None:
         self._remove_entry(task.task_id)
         entry = self._navigation_entry(task)
         self._entries[task.task_id] = entry
+        self._indexed_names[task.task_id] = (
+            name or f"{task.plan_id}.{task.task_id}.json"
+        )
         self._task_by_plan[task.plan_id] = task.task_id
         self._task_by_idempotency[task.idempotency_key] = task.task_id
         insort(self._ordered_keys, entry.order_key)
@@ -237,13 +249,38 @@ class ExecutionTaskRepository:
             ) from exc
         return (state.st_mtime_ns, state.st_ctime_ns)
 
+    def _record_names(self) -> set[str]:
+        """HAMCP-738 D2-F1: the store root's task file names, names only.
+
+        The same names ``_record_paths`` globs; no record is opened. Counted
+        in ``name_check_count``.
+        """
+
+        self.name_check_count += 1
+        try:
+            with os.scandir(self.root) as entries:
+                return {
+                    entry.name for entry in entries
+                    if entry.name.endswith(".json")
+                }
+        except OSError as exc:
+            raise ExecutionTaskStorageError(
+                "Unable to inspect execution-task storage names"
+            ) from exc
+
     def _mark_navigation_current(self) -> None:
         self._observed_directory_token = self._directory_token()
 
     def rebuild_navigation_index(self) -> dict[str, int]:
-        """Deep-audit tasks and rebuild navigation from persisted authority."""
+        """Deep-audit tasks and rebuild navigation from persisted authority.
+
+        HAMCP-738 D2-F1: a record that fails to read and stays in the store
+        root is not indexed, so its name keeps the index stale and the next
+        read rebuilds again; a corrupt record leaves for the quarantine.
+        """
 
         with self._lock:
+            self._indexed_names.clear()
             self._entries.clear()
             self._ordered_keys.clear()
             self._nonterminal_ids.clear()
@@ -275,7 +312,7 @@ class ExecutionTaskRepository:
                     raise ExecutionTaskStorageError(
                         "Execution-task ownership is ambiguous"
                     )
-                self._put_entry(task, count_update=False)
+                self._put_entry(task, count_update=False, name=path.name)
                 idempotency_keys.add(task.idempotency_key)
             self.generation += 1
             self.index_rebuild_count += 1
@@ -321,6 +358,11 @@ class ExecutionTaskRepository:
                 != F3_EXECUTION_AUTHORITY
                 for task_id in self._f3_nonterminal_ids
             )
+            # HAMCP-738 D2-F1: the directory stamp can be taken after a file
+            # the index never read (a failed load, or an external write
+            # before a save re-stamps), so the names must match too.
+            or len(self._indexed_names) != len(self._entries)
+            or self._record_names() != set(self._indexed_names.values())
         )
 
     def _ensure_navigation_index(self) -> None:
@@ -493,6 +535,16 @@ class ExecutionTaskRepository:
                 raise ExecutionTaskStorageError(
                     "Execution-task record identity changed"
                 )
+            if (task.state.value, task.terminal_outcome, task.created_at) != (
+                entry.state, entry.terminal_outcome, entry.created_at
+            ):
+                # HAMCP-738 D2-F2 (page-filter half): rewritten in place
+                # since the index read it, so the row may no longer match
+                # the filter or its place. The row follows the record and
+                # the caller selects again.
+                self._put_entry(task)
+                self.index_invalidation_count += 1
+                return None
             return task
 
     def list_nonterminal(self) -> list[ExecutionTask]:
@@ -609,7 +661,7 @@ class ExecutionTaskRepository:
                 finally:
                     os.close(directory_fd)
                 self._inject("after_task_replace")
-                self._put_entry(task)
+                self._put_entry(task, name=path.name)
                 self._mark_navigation_current()
         except ExecutionTaskStorageError as exc:
             if isinstance(exc.__cause__, OSError):
@@ -725,11 +777,12 @@ class ExecutionTaskRepository:
             self._ensure_navigation_index()
             self.rehydration_attempts += 1
             entry = self._entries.get(task_id)
-            task = self._load(
+            path = (
                 self._path(task_id, plan_id=entry.plan_id)
                 if entry is not None
                 else self._path(task_id)
             )
+            task = self._load(path)
             if task is None and entry is None and any(
                 self.quarantine.glob(f"*.{task_id}.*.corrupt")
             ):
@@ -737,7 +790,7 @@ class ExecutionTaskRepository:
                     "Execution-task identifier is quarantined"
                 )
             if task is not None and entry is None:
-                self._put_entry(task)
+                self._put_entry(task, name=path.name)
                 self._mark_navigation_current()
             return task
 
@@ -852,7 +905,7 @@ class ExecutionTaskRepository:
                     "Execution-task plan ownership is corrupt"
                 )
             if task_id is None:
-                self._put_entry(task)
+                self._put_entry(task, name=paths[0].name)
                 self._mark_navigation_current()
             return task
 
@@ -1017,7 +1070,7 @@ class ExecutionTaskRepository:
                 if (task.task_id in staged._entries or task.plan_id in staged._task_by_plan
                         or task.idempotency_key in staged._task_by_idempotency):
                     raise ExecutionTaskStorageError("Execution-task ownership is ambiguous")
-                staged._put_entry(task, count_update=False)
+                staged._put_entry(task, count_update=False, name=entry.name)
                 tasks.append(task)
         if evidence is not None:
             self.health_record_memo.prune(
