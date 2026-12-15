@@ -758,6 +758,21 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
             await self.step()
         self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released), ([], [], ["lease"]))
 
+    async def test_a_refused_revalidation_sends_nothing_and_finishes_the_commit(self):
+        # The lease is consumed once and revalidated on each later dispatch; a
+        # refused revalidation stops the step before Core is sent anything.
+        refusals = []
+
+        def revalidate(lease, commits):
+            refusals.append((lease, commits))
+            return False
+        self.runtime.revalidate = revalidate
+        with self.assertRaisesRegex(AssertionError, "health_tool_failed provider_unavailable"):
+            await self.step()
+        self.assertEqual(refusals, [("lease", ("commit",))])
+        self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released),
+                         ([], [("commit",)], []))
+
     async def test_each_router_window_end_passes(self):
         # core_reads refuses any other end before projection; each kept end passes here.
         for end in sorted(acceptance.ROUTER_WINDOW_ENDS):
