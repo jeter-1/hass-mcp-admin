@@ -20,6 +20,7 @@ system.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -40,6 +41,7 @@ from ha_mcp_engineering.ha_core_readmission import runtime as core_runtime_modul
 
 RECOVERING = "core_authority_recovering"
 PORCH = "light.porch"
+HALL = "light.hall"
 RENAMED = "Porch light"
 WINDOW_KEYS = {
     "reason", "reason_code", "recovery_state", "retired_at",
@@ -206,6 +208,59 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         result = await self.apply(created)
         self.assertEqual(result["task_id"], retained.task_id)
         self.assert_renamed_once(result, created)
+
+    async def test_the_sweep_wait_is_per_child_beside_a_sibling_with_intent(self):
+        # The gate is the child's own dispatch intent, not the task's: after
+        # the first child of a two-entity plan was dispatched and verified,
+        # a stop before the second child leaves a task whose sibling holds
+        # an intent. The second, pre-intent child would reach preflight, so
+        # it waits in the window; the verified sibling is left as it was.
+        authority = await self.use_signed_core()
+        self.add_entity(PORCH)
+        self.add_entity(HALL)
+        created = await self.service.create_entity_availability_exposure_plan(
+            {"operation": "disable", "entity_ids": [PORCH, HALL]}
+        )
+        await self.approve(created)
+        executed = []
+        execute = self.runtime._execute_child
+
+        async def stop_before_the_second(*args, **kwargs):
+            executed.append(args[2]["operation_ordinal"])
+            if len(executed) == 2:
+                raise asyncio.CancelledError("synthetic stop between children")
+            return await execute(*args, **kwargs)
+
+        with patch.object(self.runtime, "_execute_child", stop_before_the_second):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.apply(created)
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        first, second = self.runtime.children.declarations_for_task(task.task_id)
+        sibling = self.runtime.children.get(first["child_id"])
+        self.assertEqual(sibling.normalized_outcome, "succeeded_verified")
+        self.assertIsNotNone(sibling.dispatch_intent)
+        self.assertIsNone(self.runtime.children.get(second["child_id"]))
+        self.assertFalse(self.runtime._pre_intent_task(task))
+        self.assertNotIn(task.state, TERMINAL_TASK_STATES)
+        sibling_before = sibling.to_dict()
+        self.open_window(authority)
+        calls = self.ha_calls()
+        for _sweep in range(2):
+            await self.runtime.recover_once("periodic")
+            task = self.service.task_repository.get(task.task_id)
+            self.assertNotIn(task.state, TERMINAL_TASK_STATES)
+            self.assertIsNone(self.runtime.children.get(second["child_id"]))
+            self.assertEqual(
+                self.runtime.children.get(first["child_id"]).to_dict(), sibling_before
+            )
+            self.assertEqual(self.runtime._readiness_faults, {})
+        self.assertEqual(self.ha_calls(), calls)
+        self.assertEqual(len(self.ws.writes()), 1)
+        await reconcile_through_gate(authority.core, "failure_retry")
+        await self.runtime.recover_once("periodic")
+        task = self.service.task_repository.get(task.task_id)
+        self.assertEqual(task.state, "succeeded_verified")
+        self.assertEqual(len(self.ws.writes()), 2)
 
     async def test_an_unreadable_projection_adds_no_sweep_wait(self):
         # Doubt never newly holds recovery: with a healthy core and a
