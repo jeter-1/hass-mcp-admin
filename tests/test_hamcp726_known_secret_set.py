@@ -39,7 +39,9 @@ from ha_mcp_engineering.configuration_definitions.credentials import (  # noqa: 
 )
 from ha_mcp_engineering.dependency.script_calls import extract_script_calls  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
-from ha_mcp_engineering.governance.validation import sanitize_context  # noqa: E402
+from ha_mcp_engineering.governance.validation import (  # noqa: E402
+    SENSITIVE_KEYS, sanitize_context, validate_automation,
+)
 from ha_mcp_engineering.logging_config import JsonFormatter, log_event, redact_data  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json_with_truncation  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
@@ -208,6 +210,36 @@ class KeyWordTests(Configured):
             self.assertNotIn("synthetic726keyname", values)
             self.assertIn(PASS_VALUE, values)
 
+    def test_a_mixed_case_query_key_drops_a_credential_part_it_matches(self):
+        # The key name and the credential part differ only in case, either way round.
+        for user_part, key in (("Synthetic726KeyName", "Synthetic726KeyName"),
+                               ("synthetic726keyname", "Synthetic726KeyName"),
+                               ("SYNTHETIC726KEYNAME", "synthetic726KeyName")):
+            endpoint = f"https://synthetic726user:{user_part}@{HOST}/mcp?{key}={PASS_VALUE}"
+            with self.subTest(user_part=user_part, key=key):
+                configure(endpoint)
+                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
+                    folded = {value.casefold() for value in values}
+                    self.assertNotIn("synthetic726keyname", folded, name)
+                    self.assertIn(PASS_VALUE, values, name)
+                    self.assertIn("synthetic726user", values, name)
+
+    def test_a_blank_valued_query_key_drops_its_name_elsewhere_in_the_url(self):
+        # A key with an empty value, or with no ``=`` at all, is still a key name.
+        for query in ("synthetic726blankkey=", f"synthetic726blankkey=&q={PASS_VALUE}",
+                      f"q={PASS_VALUE}&synthetic726blankkey"):
+            endpoint = f"https://synthetic726user:synthetic726blankkey@{HOST}/mcp?{query}"
+            with self.subTest(query=query):
+                configure(endpoint)
+                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
+                    self.assertNotIn("synthetic726blankkey", values, name)
+                    self.assertIn("synthetic726user", values, name)
+        # Control: the same name with no such key stays in both lists.
+        endpoint = f"https://synthetic726user:synthetic726blankkey@{HOST}/mcp?q={PASS_VALUE}"
+        configure(endpoint)
+        for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
+            self.assertIn("synthetic726blankkey", values, name)
+
     def test_a_key_word_from_any_field_is_in_neither_list(self):
         # The 726 ruling: one rule for both lists, whatever field it came from.
         for endpoint in (f"https://password:{PASS_VALUE}@{HOST}/mcp",
@@ -227,6 +259,49 @@ class KeyWordTests(Configured):
         for values in (SS.values(), full_endpoint_list(endpoint)):
             self.assertIn("synthetic726user", values)
             self.assertIn(PASS_VALUE, values)
+
+
+class KeyWordSetTests(unittest.TestCase):
+    """#756 moves the key words into ``secret_set``; every word still refuses everywhere."""
+
+    WORDS = ("access_secret", "api_key", "authorization", "cookie", "password", "token", "webhook_id")
+
+    def setUp(self):
+        self.addCleanup(SS.reset)
+        self.addCleanup(SP.reset)
+
+    def test_the_key_words_are_the_seven_governance_words(self):
+        self.assertEqual(SS.KEY_WORDS, frozenset(self.WORDS))
+        self.assertEqual(SENSITIVE_KEYS, set(self.WORDS))
+
+    def test_governance_refuses_each_word_as_a_plan_key_in_any_case(self):
+        refusal = "secret-bearing or webhook fields cannot be persisted in a change plan"
+        for word in self.WORDS:
+            for key in (word, word.upper(), word.title()):
+                with self.subTest(key=key):
+                    proposed = {"alias": "synthetic", "actions": [{"data": {key: "synthetic726value"}}]}
+                    _ok, errors, _warnings = validate_automation("synthetic_726", proposed)
+                    self.assertIn(refusal, errors)
+        _ok, errors, _warnings = validate_automation(
+            "synthetic_726", {"alias": "synthetic", "actions": [{"data": {"synthetic726key": "v"}}]})
+        self.assertNotIn(refusal, errors)
+
+    def test_governance_context_drops_each_word_key_in_any_case(self):
+        for word in self.WORDS:
+            for key in (word, word.upper(), word.title()):
+                with self.subTest(key=key):
+                    safe = sanitize_context({key: "synthetic726value", "synthetic726key": "kept"})
+                    self.assertEqual(safe, {"synthetic726key": "kept"})
+
+    def test_each_word_as_a_credential_part_is_in_neither_list(self):
+        for word in self.WORDS:
+            for form in (word, word.upper()):
+                endpoint = f"https://{form}:synthetic726partner@{HOST}/mcp"
+                with self.subTest(form=form):
+                    configure(endpoint)
+                    for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
+                        self.assertNotIn(word, {value.casefold() for value in values}, name)
+                        self.assertIn("synthetic726partner", values, name)
 
 
 class KeyWordRegressionTests(Configured):
