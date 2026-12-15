@@ -186,6 +186,48 @@ _OBSERVATION_REASONS = frozenset({
     "core_observation_unstable", "transport_unavailable", "authentication_failed",
     "observation_complete",
 })
+# HAMCP-498: the recovery states while withdrawn authority is being
+# re-verified after a connection movement (a Core restart or update).
+CORE_TRANSIENT_RECOVERY_STATES = frozenset({"retrying", "backing_off", "confirming"})
+
+
+def core_recovery_window(recovery: Any) -> dict[str, Any]:
+    """Name an open Core restart window, or return ``{}`` (HAMCP-498/742).
+
+    ``recovery`` is the ``recovery`` member of ``CoreRuntime.health_projection``.
+    Admitted Core authority that a connection movement withdrew is
+    re-verified on recovery pacing; only that open window is reported.  A
+    runtime that was never admitted, is incompatible, stable or restored, or
+    whose projection is malformed is not a window.  Reads and F3 applies
+    share this one rule.
+    """
+
+    if not isinstance(recovery, dict):
+        return {}
+    state = recovery.get("recovery_state")
+    retired_at = recovery.get("retired_at")
+    restored_at = recovery.get("last_restored_at")
+    if state not in CORE_TRANSIENT_RECOVERY_STATES:
+        return {}
+    try:
+        # ``retired_at`` is set only when admitted authority is withdrawn,
+        # and a later restoration closes that window.  Both have one-second
+        # precision, so an equal pair is a new window.
+        retired = datetime.fromisoformat(retired_at)
+        if restored_at is not None and datetime.fromisoformat(restored_at) > retired:
+            return {}
+    except (TypeError, ValueError):
+        return {}
+    return {
+        "reason": "core_authority_recovering",
+        "reason_code": "core_authority_recovering",
+        "recovery_state": state,
+        "retired_at": retired_at,
+        "next_recovery_attempt_at": recovery.get("next_recovery_attempt_at"),
+        "confirmations": recovery.get("confirmations"),
+        "confirmations_required": recovery.get("confirmations_required"),
+        "provider_dispatch_occurred": False,
+    }
 
 
 @dataclass(frozen=True)
