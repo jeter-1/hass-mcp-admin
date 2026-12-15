@@ -162,6 +162,35 @@ THREAD_ROUTERS_BYTES = 1_048_576
 THREAD_ROUTERS_MAX = 64  # distinct routers; one more ends the read, truncated
 _ROUTER_EVENT_KINDS = {"router_discovered": frozenset({"type", "key", "data"}),
                        "router_removed": frozenset({"type", "key"})}
+# HAMCP-747 (2.18 A2): ``matter/network_topology`` (Core 2026.12.2
+# ``matter/api.py``, admin only), Matter Server's cached graph: ``refresh`` is
+# always false. A large house's graph passes ``command``'s 1 MiB read cap, so
+# the read has its own connection, the HAMCP-231 frame cap and timeout, and
+# parses the frame off the event loop. ``unknown_command`` (the integration is
+# not loaded) and ``not_supported`` (a Matter Server schema below 13) keep
+# their code; any other refusal is malformed.
+MATTER_TOPOLOGY_COMMAND = "matter/network_topology"
+MATTER_TOPOLOGY_FRAME_BYTES = 8_388_608
+MATTER_TOPOLOGY_SECONDS = 30.0
+MATTER_TOPOLOGY_ERROR_CODES = frozenset({"unknown_command", "not_supported"})
+# HAMCP-675 (2.18 A3): ``zwave_js/network_status`` (Core 2026.12.2
+# ``zwave_js/api.py`` ``websocket_network_status``, admin only; the entry is
+# resolved by ``async_get_entry``: ``not_found``, ``not_loaded``) and
+# ``zha/devices`` (``zha/websocket_api.py`` ``websocket_get_devices``, admin
+# only), each on its own bounded connection as ``read_matter_topology``.
+# ``unknown_command`` is the command missing; ``unknown_error`` is Core's
+# wrapper for an exception raised by the handler (a driver or gateway fault).
+ZWAVE_NETWORK_COMMAND = "zwave_js/network_status"
+ZWAVE_NETWORK_FRAME_BYTES = 4_194_304
+ZWAVE_NETWORK_SECONDS = 30.0
+ZWAVE_NETWORK_ERROR_CODES = frozenset({"unknown_command", "not_found", "not_loaded", "unknown_error"})
+ZHA_DEVICES_COMMAND = "zha/devices"
+ZHA_DEVICES_FRAME_BYTES = 8_388_608
+ZHA_DEVICES_SECONDS = 30.0
+ZHA_DEVICES_ERROR_CODES = frozenset({"unknown_command", "unknown_error"})
+# The config entry id grammar (``search/core_contracts.CONFIG_ENTRY_ID``; a
+# test binds the two).
+CONFIG_ENTRY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
 
 
 # HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
@@ -761,6 +790,200 @@ class HomeAssistantWebSocketClient:
         # The connection is closed; nothing is published without authority.
         authorized()
         return {"events": events, "end": end, "truncated": end == "cap"}
+
+    async def read_matter_topology(self) -> dict:
+        """HAMCP-747 (2.18 A2): one ``matter/network_topology`` read, ``refresh`` false.
+
+        One connection and one command; no retry, redirect or other command.
+        Authority is checked before the connection and after auth. The result
+        frame is capped at ``MATTER_TOPOLOGY_FRAME_BYTES`` (``response_too_large``)
+        and parsed with the strict JSON hooks in a worker thread. Returns Core's
+        ``result`` dict. ``MATTER_TOPOLOGY_ERROR_CODES`` keep their code as
+        ``provider_error_code``; ``unauthorized`` and ``forbidden`` are an
+        ``AuthorizationError``; anything else is malformed.
+        """
+
+        return await self._read_one(
+            {"type": MATTER_TOPOLOGY_COMMAND, "refresh": False}, frame_bytes=MATTER_TOPOLOGY_FRAME_BYTES,
+            seconds=MATTER_TOPOLOGY_SECONDS, error_codes=MATTER_TOPOLOGY_ERROR_CODES, result_type=dict)
+
+    async def read_zwave_network_status(self, entry_id: str) -> dict:
+        """HAMCP-675 (2.18 A3): one ``zwave_js/network_status`` read for one
+        config entry, as ``read_matter_topology`` (one connection and command,
+        frame cap ``ZWAVE_NETWORK_FRAME_BYTES``, strict parse off the loop).
+        An entry id outside the config entry id grammar connects nowhere.
+        ``ZWAVE_NETWORK_ERROR_CODES`` keep their code."""
+
+        if type(entry_id) is not str or CONFIG_ENTRY_ID.fullmatch(entry_id) is None:
+            raise HomeAssistantApiError(details=self._error_details(ZWAVE_NETWORK_COMMAND))
+        return await self._read_one(
+            {"type": ZWAVE_NETWORK_COMMAND, "entry_id": entry_id}, frame_bytes=ZWAVE_NETWORK_FRAME_BYTES,
+            seconds=ZWAVE_NETWORK_SECONDS, error_codes=ZWAVE_NETWORK_ERROR_CODES, result_type=dict)
+
+    async def read_zha_devices(self) -> list:
+        """HAMCP-675 (2.18 A3): one ``zha/devices`` read, as
+        ``read_matter_topology`` with the frame cap ``ZHA_DEVICES_FRAME_BYTES``.
+        Returns Core's ``result`` list. ``ZHA_DEVICES_ERROR_CODES`` keep their
+        code."""
+
+        return await self._read_one(
+            {"type": ZHA_DEVICES_COMMAND}, frame_bytes=ZHA_DEVICES_FRAME_BYTES, seconds=ZHA_DEVICES_SECONDS,
+            error_codes=ZHA_DEVICES_ERROR_CODES, result_type=list)
+
+    async def _read_one(self, payload: dict, *, frame_bytes: int, seconds: float, error_codes: frozenset,
+                        result_type: type):
+        """One bounded command on its own connection (HAMCP-747 A2, shared by
+        the A3 radio reads): ``payload`` is sent with id 1 and ``result`` must
+        be ``result_type``."""
+
+        import math
+
+        category = payload["type"]
+        telemetry = current_telemetry()
+
+        def authorized():
+            if (telemetry is None or telemetry.core_dispatch_authorizer is None
+                    or not telemetry.authorize_core_dispatch()):
+                if telemetry is not None:
+                    telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
+                raise HomeAssistantUnavailableError(details=self._error_details(category))
+
+        def malformed():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(
+                details=self._error_details(category, provider_response_received=True))
+
+        def too_large():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(details={
+                **self._error_details(category, provider_response_received=True),
+                "reason": "response_too_large",
+            })
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+
+        def constant(_value):
+            raise ValueError("constant")
+
+        def float_value(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError("float")
+            return parsed
+
+        def parse(text):
+            return json.loads(text, object_pairs_hook=pairs, parse_constant=constant,
+                              parse_float=float_value)
+
+        async def no_retry(request, handler):
+            try:
+                return await handler(request)
+            except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError):
+                raise aiohttp.ClientConnectionError() from None
+
+        async def reject_redirect(*_args):
+            raise aiohttp.ClientConnectionError()
+
+        authorized()
+        started = time.perf_counter()
+        telemetry.begin_ha_attempt(started)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(reject_redirect)
+        total = min(seconds, float(self.settings.ha_timeout_seconds))
+        timed_out = False
+        try:
+            async with asyncio.timeout(total):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=total), trust_env=False,
+                    auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
+                ) as session:
+                    async with session.ws_connect(
+                        # aiohttp rejects at >= max_msg_size; the frame cap
+                        # stays inclusive and is checked before decoding.
+                        self.settings.websocket_url, max_msg_size=frame_bytes + 1,
+                        autoping=False, compress=0,
+                        timeout=aiohttp.ClientWSTimeout(ws_receive=total, ws_close=1),
+                    ) as websocket:
+                        async def receive(limit):
+                            frame = await websocket.receive()
+                            if (frame.type == aiohttp.WSMsgType.ERROR
+                                    and isinstance(frame.data, aiohttp.WebSocketError)
+                                    and frame.data.code == aiohttp.WSCloseCode.MESSAGE_TOO_BIG):
+                                raise too_large()
+                            if frame.type != aiohttp.WSMsgType.TEXT:
+                                raise malformed()
+                            if len(frame.data.encode("utf-8")) > limit:
+                                raise too_large()
+                            try:
+                                data = (parse(frame.data) if limit <= SYSTEM_HEALTH_AUTH_BYTES
+                                        else await asyncio.to_thread(parse, frame.data))
+                            except (ValueError, TypeError, RecursionError):
+                                raise malformed() from None
+                            if type(data) is not dict:
+                                raise malformed()
+                            return data
+
+                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if greeting.get("type") != "auth_required":
+                            raise malformed()
+                        await websocket.send_json({"type": "auth", "access_token": self.settings.ha_token})
+                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if auth.get("type") != "auth_ok":
+                            self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                            # HAMCP-181 b2-A: the command frame is not written.
+                            raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
+                        authorized()
+                        await websocket.send_json({"id": 1, **payload})
+                        message = await receive(frame_bytes)
+                        if (message.get("type") != "result" or type(message.get("id")) is not int
+                                or message["id"] != 1 or type(message.get("success")) is not bool):
+                            raise malformed()
+                        if message["success"] is False:
+                            error = message.get("error")
+                            code = error.get("code") if type(error) is dict else None
+                            if code in ("unauthorized", "forbidden"):
+                                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                                raise AuthorizationError(details=self._error_details(
+                                    category, provider_response_received=True))
+                            if code in error_codes:
+                                details = self._error_details(category, provider_response_received=True)
+                                details["provider_error_code"] = code
+                                self._set_error(ErrorCode.HA_API_ERROR)
+                                raise HomeAssistantApiError(details=details)
+                            raise malformed()
+                        if "error" in message or type(message.get("result")) is not result_type:
+                            raise malformed()
+                        result = message["result"]
+        except EngineeringServerError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            timed_out = True
+            self._set_error(ErrorCode.HA_TIMEOUT)
+            raise HomeAssistantTimeoutError(details=self._error_details(category)) from exc
+        except aiohttp.WSServerHandshakeError as exc:
+            status = int(exc.status)
+            if status in {401, 403}:
+                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                raise AuthorizationError(details=self._error_details(category, status=status),
+                                         call_not_sent=True) from None
+            self._set_error(ErrorCode.HA_API_ERROR)
+            raise HomeAssistantApiError(details=self._error_details(category, status=status)) from None
+        except (aiohttp.ClientError, OSError) as exc:
+            self._set_error(ErrorCode.HA_UNAVAILABLE)
+            raise HomeAssistantUnavailableError(details=self._error_details(category)) from exc
+        except (ValueError, TypeError, RecursionError):
+            raise malformed() from None
+        finally:
+            self._record(started, category, timeout=timed_out)
+        # The connection is closed; nothing is published without authority.
+        authorized()
+        return result
 
     def _require_template_authority(self):
         """Raise the flagged ``HomeAssistantUnavailableError`` unless dispatch authority holds."""

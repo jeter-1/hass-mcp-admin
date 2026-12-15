@@ -79,7 +79,10 @@ and sanitized exact System Log correlations.
 A service call can reach an entity through a `device_id`, `area_id`,
 `floor_id` or `label_id` target. The dependency index reads those targets from
 automation actions, the steps of scripts and template actions read from YAML,
-and the device, area, floor and label registries, once per index build. The
+the scripts of template entities (each platform's own script fields, such as a
+button's `press`, from YAML or a UI template helper; HAMCP-580), and the device,
+area, floor and label registries, once per index build. A template entity's
+action list and its script fields share one walk bound. The
 registries are read only when an indexed step names such a target, and each read
 is capped at 20,000 rows. The targets and registry rows are kept in a side field
 outside the snapshot fingerprint; a page cursor binds them through the
@@ -102,9 +105,11 @@ The required `target_kinds` row is:
 
 - `unavailable` when the index build did not read targets;
 - `partial` when a registry read failed, a target or its data is templated, the
-  walk hit a bound, a device target is not in the registry list (a missing
-  device, or a pre-migration composite id Core still resolves, which this read
-  cannot tell apart; HAMCP-786 in 2.19), YAML script or
+  walk hit a bound, a template entity's scripts were not walked (a platform
+  outside the script-field table, or a `use_blueprint` section), a device
+  target is not in the registry list (a missing device, or a pre-migration
+  composite id Core still resolves, which this read cannot tell apart;
+  HAMCP-786 in 2.19), YAML script or
   template targets are withheld, reader scripts were read without their targets,
   or dashboards were requested and the dashboard read was not a complete read of
   no document; and

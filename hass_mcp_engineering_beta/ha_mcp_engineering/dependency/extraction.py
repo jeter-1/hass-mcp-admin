@@ -1361,6 +1361,59 @@ SERVICE_ROOT_KEYS = {
     "script": ("sequence",),
     "template": ("action", "actions"),
 }
+#: HAMCP-580 R1-01: the members of a template entity that hold a script, per
+#: platform, from Core 2026.12.2 (9bb855bb) ``template/<platform>.py``
+#: ``SCRIPT_FIELDS``. Each entity is walked for its own platform's fields only,
+#: never a union: an alarm panel's ``trigger`` is a script, while a template
+#: section's ``trigger`` is its trigger list.
+TEMPLATE_SCRIPT_FIELDS: dict[str, tuple[str, ...]] = {
+    "alarm_control_panel": (
+        "arm_away", "arm_custom_bypass", "arm_home", "arm_night", "arm_vacation",
+        "disarm", "trigger",
+    ),
+    "binary_sensor": (),
+    "button": ("press",),
+    "climate": (
+        "set_fan_mode", "set_humidity", "set_hvac_mode", "set_preset_mode",
+        "set_swing_horizontal_mode", "set_swing_mode", "set_temperature",
+    ),
+    "cover": (
+        "close_cover", "open_cover", "set_cover_position", "stop_cover",
+        "set_cover_tilt_position",
+    ),
+    "device_tracker": (),
+    "event": (),
+    "fan": (
+        "turn_off", "turn_on", "set_direction", "set_oscillating", "set_percentage",
+        "set_preset_mode",
+    ),
+    "image": (),
+    "light": (
+        "set_effect", "set_hs", "set_level", "turn_off", "turn_on", "set_rgb",
+        "set_rgbw", "set_rgbww", "set_temperature", "set_xy",
+    ),
+    "lock": ("lock", "open", "unlock"),
+    "media_player": (
+        "clear_playlist", "media_next_track", "media_pause", "media_play",
+        "media_previous_track", "media_seek", "media_stop", "play_media", "repeat_set",
+        "select_sound_mode", "select_source", "shuffle_set", "turn_off", "turn_on",
+        "volume_down", "volume_mute", "volume_set", "volume_up",
+    ),
+    "number": ("set_value",),
+    "select": ("select_option",),
+    "sensor": (),
+    "switch": ("turn_off", "turn_on"),
+    "update": ("install",),
+    "vacuum": (
+        "clean_segments", "clean_spot", "locate", "pause", "return_to_base",
+        "set_fan_speed", "start", "stop",
+    ),
+    "water_heater": (
+        "turn_off", "turn_on", "set_operation_mode", "set_temperature",
+        "turn_away_mode_off", "turn_away_mode_on",
+    ),
+    "weather": (),
+}
 
 
 def _walk_action_steps(
@@ -1370,6 +1423,7 @@ def _walk_action_steps(
     visit: Callable[[dict[str, Any], str], None],
     gap: Callable[[str], None],
     prefix: str,
+    template_platform: str | None = None,
 ) -> None:
     """Call ``visit`` on each enabled step of a document's action sequence.
 
@@ -1377,6 +1431,11 @@ def _walk_action_steps(
     so both follow the same containers under the same bounds.  Each gap code
     is ``<prefix>_<reason>``.  A step with ``enabled: false`` is skipped; any
     other ``enabled`` value that is not ``true`` is a gap.
+
+    A template entity names its ``template_platform`` (HAMCP-580); each of
+    that platform's ``TEMPLATE_SCRIPT_FIELDS`` present is walked as its own
+    root, under the same node budget as the root walk, so one document's work
+    stays bounded.  A platform outside the table is a named gap, never a guess.
     """
 
     visited = 0
@@ -1429,6 +1488,14 @@ def _walk_action_steps(
     else:
         for key in present:
             walk(config[key], f"$.{key}", 0)
+    if source_type == "template" and template_platform is not None:
+        fields = TEMPLATE_SCRIPT_FIELDS.get(template_platform)
+        if fields is None:
+            gap(f"{prefix}_template_platform_unknown")
+        else:
+            for key in fields:
+                if key in config:
+                    walk(config[key], f"$.{key}", 0)
 
 
 def extract_service_references(
@@ -1437,6 +1504,7 @@ def extract_service_references(
     source_type: str,
     source_id: str,
     source_entity_id: str | None,
+    template_platform: str | None = None,
 ) -> tuple[list[ServiceReference], dict[str, int]]:
     """Return the service names an action sequence calls, parse only.
 
@@ -1446,6 +1514,10 @@ def extract_service_references(
     ``action``/``service``/``service_template``.  A step with ``enabled:
     false`` is skipped.  The walk follows the same action containers as
     ``script_calls`` and never enters service ``data`` or ``target``.
+
+    A template entity names its ``template_platform``; each of that platform's
+    ``TEMPLATE_SCRIPT_FIELDS`` present is walked as its own root. A platform
+    outside the table is a named gap, never a guess.
     """
 
     references: list[ServiceReference] = []
@@ -1486,6 +1558,7 @@ def extract_service_references(
 
     _walk_action_steps(
         config, source_type=source_type, visit=step, gap=gap, prefix="service_reference",
+        template_platform=template_platform,
     )
     return references, gaps
 
@@ -1536,6 +1609,7 @@ def extract_target_steps(
     source_entity_id: str | None,
     source_name: str | None = None,
     origin: str = "automation",
+    template_platform: str | None = None,
 ) -> tuple[list[TargetStep], dict[str, int]]:
     """Return each service call's device, area, floor and label targets.
 
@@ -1545,7 +1619,9 @@ def extract_target_steps(
     ``target`` or ``data``, or a templated id, is named in ``dynamic`` and
     never rendered.  Only a step with a device, area, floor or label target,
     or a dynamic target, is returned: a literal entity id already has its own
-    finding.  The walk is the one ``extract_service_references`` uses.
+    finding.  The walk is the one ``extract_service_references`` uses,
+    including a template entity's ``template_platform`` script fields
+    (HAMCP-580), so a target in a template button's ``press`` is read.
     """
 
     steps: list[TargetStep] = []
@@ -1614,6 +1690,7 @@ def extract_target_steps(
 
     _walk_action_steps(
         config, source_type=source_type, visit=step, gap=gap, prefix="target_reference",
+        template_platform=template_platform,
     )
     return steps, gaps
 
