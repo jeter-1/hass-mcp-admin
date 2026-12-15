@@ -574,11 +574,16 @@ class ArgumentTests(unittest.TestCase):
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.filters, HEALTH.paged),
-                         (("system_health",), (core.BASIC_WEBSOCKET,), (), False))
+        # HAMCP-747: two optional filters; the radios' reads are opened only
+        # with include_radios=true (tests/test_hamcp747_thread_health.py).
+        self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.paged),
+                         (("system_health",), (core.BASIC_WEBSOCKET,), False))
+        self.assertEqual([(rule.name, rule.required, rule.boolean) for rule in HEALTH.filters],
+                         [("include_radios", False, True), ("radio", False, False)])
         self.assertEqual(HEALTH.partial_reasons, {
             "field_drift", "malformed_domains", "stream_unfinished", "values_pending", "domain_failed",
-            "other_domains_truncated", "redacted_by_policy", "truncated_text"})
+            "other_domains_truncated", "redacted_by_policy", "truncated_text",
+            "radios_partial", "radios_admin_required", "radios_truncated"})
 
 
 class ToolTests(HealthBase):
@@ -642,7 +647,13 @@ class RegistrationTests(unittest.TestCase):
     def test_schema_and_annotations(self):
         tool = tool_module.registered_system_health_tool()
         self.assertEqual(tool.name, HEALTH.name)
-        self.assertEqual(tool.parameters["properties"], {})
+        # HAMCP-747: two optional parameters, both strict.
+        self.assertEqual(tool.parameters["properties"], {
+            "include_radios": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None,
+                               "title": "Include Radios"},
+            "radio": {"anyOf": [{"const": "thread", "type": "string"}, {"type": "null"}], "default": None,
+                      "title": "Radio"},
+        })
         self.assertNotIn("required", tool.parameters)
         self.assertFalse(tool.parameters["additionalProperties"])
         annotations = tool.annotations
@@ -665,11 +676,11 @@ class RegistrationTests(unittest.TestCase):
         self.assertTrue(routing.native_list_policy_allows_read(name))
         policy = routing.ANALYTICAL_PROVIDER_POLICIES[name]
         self.assertEqual((policy["policy_id"], policy["access"], policy["writes_allowed"], policy["fallback_policy"]),
-                         ("system_health_read_v1", "read", "none", "none"))
+                         ("system_health_read_v2", "read", "none", "none"))
         entry = capabilities.capability_for_tool(name)
         self.assertEqual((entry["risk"], entry["operation_class"], entry["fallback"], entry["direct_write_allowed"],
                           entry["data_providers"], entry["policy"]),
-                         ("read", "read", "none", False, ["direct_ha_api"], "system_health_read_v1"))
+                         ("read", "read", "none", False, ["direct_ha_api"], "system_health_read_v2"))
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
         self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
                          ("none", HEALTH.profile, "engineering"))
