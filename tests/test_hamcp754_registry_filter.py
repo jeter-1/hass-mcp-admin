@@ -26,6 +26,7 @@ Everything here is synthetic and offline: the fakes from
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict
 import json
 import unittest
@@ -375,6 +376,32 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.target["registry_entry_exists"])
         self.assertNotIn(secret, json.dumps(without_timings(asdict(result)), default=str))
 
+
+    async def test_the_filter_yields_to_the_event_loop(self):
+        # Added with the implementation (Builder C, D4, LOAD RULE): on a
+        # large registry the filter hands the loop back every 500 entries, so
+        # other tasks run while it walks. A ticker task advances only when the
+        # loop is free; the fakes answer without suspending.
+        ticks = 0
+        stop = asyncio.Event()
+
+        async def ticker():
+            nonlocal ticks
+            while not stop.is_set():
+                ticks += 1
+                await asyncio.sleep(0)
+
+        alone = await self.collect(registry(10, middle=[target_entry()]))
+        task = asyncio.create_task(ticker())
+        await asyncio.sleep(0)
+        ticks = 0
+        result = await self.collect(registry(LARGE, middle=[target_entry()]))
+        stop.set()
+        await task
+        self.assertEqual(self.registry_coverage(result).items_examined, LARGE + 1)
+        self.assertTrue(result.target["registry_entry_exists"])
+        self.assertTrue(alone.target["registry_entry_exists"])
+        self.assertGreaterEqual(ticks, (LARGE + 1) // 500)
 
 if __name__ == "__main__":
     unittest.main()
