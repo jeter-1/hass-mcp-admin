@@ -16,6 +16,7 @@ Fixture: ``tests.load_fixture.CI_HOUSE``, written by the current code
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import shutil
@@ -29,6 +30,9 @@ sys.path[:0] = [
     str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT),
 ]
 
+from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
+    ExecutionTaskStorageError,
+)
 from tests.load_fixture import (  # noqa: E402
     CI_HOUSE,
     HouseTemplate,
@@ -99,6 +103,51 @@ class F3SiteTests(unittest.IsolatedAsyncioTestCase):
         before = self.scans()
         self.runtime._validate_readiness_storage()
         self.assertEqual(self.scans() - before, 0)
+
+    # HAMCP-738 D2-F3 (Cursor r1; architect ruling 2026-12-15): the audit's
+    # own task-index read rebuilds a stale index and so refuses ambiguous
+    # ownership. ``_health`` reads the index too, so it is held to a no-op
+    # here: the audit must not depend on what ``_health`` happens to read.
+
+    def make_stale(self) -> None:
+        # Provenance: a marker file made and removed in the task store root.
+        # The directory stamp moves; no record or record name changes.
+        marker = self.tasks.root / "hamcp738-d2-f3-marker.tmp"
+        marker.write_text("", encoding="utf-8")
+        marker.unlink()
+        self.assertTrue(self.tasks._navigation_index_stale())
+
+    def test_readiness_storage_audit_rebuilds_a_stale_task_index(self):
+        self.make_stale()
+        rebuilds, before = self.tasks.index_rebuild_count, self.scans()
+        with mock.patch.object(self.runtime, "_health", return_value={}):
+            self.runtime._validate_readiness_storage()
+        self.assertEqual(self.tasks.index_rebuild_count - rebuilds, 1)
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assertEqual(self.scans() - before, 0)
+
+    def test_readiness_storage_audit_refuses_ambiguous_task_ownership(self):
+        parent = min(self.tasks.indexed_tasks(f3=True), key=lambda t: t.task_id)
+        # Provenance: a second record for that parent's plan, written by
+        # another process: the parent's own stored bytes with a fresh task
+        # identifier and idempotency key (synthetic values), replaced in the
+        # event history too so the record materializes and reads.
+        task_id, key = "d2f3" + "0" * 28, "d2f3" + "0" * 60
+        text = self.tasks._path(parent.task_id, plan_id=parent.plan_id).read_text(
+            encoding="utf-8"
+        )
+        text = text.replace(parent.task_id, task_id).replace(
+            parent.idempotency_key, key
+        )
+        twin = json.loads(text)
+        self.assertEqual((twin["task_id"], twin["idempotency_key"]), (task_id, key))
+        (self.tasks.root / f"{parent.plan_id}.{task_id}.json").write_text(
+            text, encoding="utf-8"
+        )
+        self.assertTrue(self.tasks._navigation_index_stale())
+        with mock.patch.object(self.runtime, "_health", return_value={}):
+            with self.assertRaisesRegex(ExecutionTaskStorageError, "ambiguous"):
+                self.runtime._validate_readiness_storage()
 
     def test_legacy_conflict_check_does_no_full_task_scan(self):
         before = self.scans()
