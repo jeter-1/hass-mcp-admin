@@ -65,8 +65,11 @@ _REASON_INT_LIMIT = 2**63
 _REASON_CUT = "..."
 # HAMCP-728: a known secret this long without whitespace is also matched with
 # whitespace inserted (the access secret is 24+ characters, the Core token far
-# longer); a shorter one would match ordinary words.
+# longer); a shorter one would match ordinary words. A piece this long of a
+# secret present in the text does not survive the screen, unless the text also
+# holds it apart from the secret.
 _WRAPPED_SECRET_FLOOR = 8
+_SECRET_MARKER = "[REDACTED:token]"
 
 
 def provider_reason_route(method: str, route: Any, status: int) -> bool:
@@ -100,49 +103,144 @@ def _wrapped_secret_pattern(compact: str) -> "re.Pattern[str]":
 
 
 def _reason_cut(text: str, limit: int) -> str:
-    """``text`` cut to ``limit`` characters, never inside a redaction marker (HAMCP-727)."""
+    """``text`` cut to ``limit`` characters, never inside a redaction marker (HAMCP-727).
+
+    A marker that would cross the cut is dropped whole. When the cut drops
+    every marker, the first is kept at the end, so a cut never hides that the
+    text was redacted.
+    """
     if len(text) <= limit:
         return text
     end = limit - len(_REASON_CUT)
-    for marker in REDACTION_MARKER.finditer(text):
+    markers = list(REDACTION_MARKER.finditer(text))
+    for marker in markers:
         if marker.start() >= end:
             break
         if end < marker.end():
             end = marker.start()
             break
-    return text[:end] + _REASON_CUT
+    kept = text[:end]
+    if markers and REDACTION_MARKER.search(kept) is None:
+        # No marker starts before ``end``, so none starts before this shorter cut.
+        first = markers[0].group()
+        return text[:max(0, limit - len(_REASON_CUT) - len(first))] + first + _REASON_CUT
+    return kept + _REASON_CUT
+
+
+def _present_secrets(value: str, known_secrets: tuple[str, ...]) -> tuple[str, ...]:
+    """The whitespace-free form of each known secret found in ``value`` with any whitespace."""
+    squashed = "".join(value.split())
+    return tuple(dict.fromkeys(
+        compact for compact in ("".join(secret.split()) for secret in known_secrets)
+        if compact and compact in squashed))
+
+
+def _redact_wrapped(text: str, known_secrets: tuple[str, ...]) -> str:
+    """``text`` with every whitespace-varied occurrence of a known secret replaced by a marker.
+
+    Every occurrence of every secret is found in the same text before any is
+    replaced, and overlapping ones (and any marker they touch) are merged, so
+    the result does not depend on the order of the secrets. A secret of at
+    least ``_WRAPPED_SECRET_FLOOR`` characters without whitespace is matched
+    with any whitespace between its characters; a shorter one only as written
+    with its whitespace collapsed.
+    """
+    present = set(_present_secrets(text, known_secrets))
+    spans: list[tuple[int, int]] = []
+    for secret in known_secrets:
+        compact = "".join(secret.split())
+        if compact not in present:
+            continue
+        pattern = (_wrapped_secret_pattern(compact) if len(compact) >= _WRAPPED_SECRET_FLOOR
+                   else re.compile(re.escape(" ".join(secret.split()))))
+        spans.extend(match.span() for match in pattern.finditer(text))
+    if not spans:
+        return text
+    spans.extend(marker.span() for marker in REDACTION_MARKER.finditer(text))
+    spans.sort()
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    output: list[str] = []
+    position = 0
+    for start, end in merged:
+        output.append(text[position:start])
+        piece = text[start:end]
+        output.append(piece if REDACTION_MARKER.fullmatch(piece) else _SECRET_MARKER)
+        position = end
+    output.append(text[position:])
+    return "".join(output)
+
+
+def _occurrences(text: str, piece: str) -> int:
+    """How many times ``piece`` occurs in ``text``, overlapping occurrences included."""
+    count, index = 0, text.find(piece)
+    while index >= 0:
+        count, index = count + 1, text.find(piece, index + 1)
+    return count
+
+
+def _secret_piece_survives(value: str, safe: str, present: tuple[str, ...]) -> bool:
+    """Whether ``safe`` holds a piece of a secret present in ``value`` that its screen left behind.
+
+    The text is compared without whitespace and without markers. A piece of
+    ``_WRAPPED_SECRET_FLOOR`` characters of a present secret counts as left
+    behind when ``safe`` holds it more often than ``value`` does outside every
+    occurrence of every present secret, so a piece that the input also holds
+    in its own words is not by itself a reason to withhold the text.
+    """
+    squashed = "".join(value.split())
+    spans: list[tuple[int, int]] = []
+    for compact in present:
+        index = squashed.find(compact)
+        while index >= 0:
+            spans.append((index, index + len(compact)))
+            index = squashed.find(compact, index + 1)
+    outside: list[str] = []
+    position = 0
+    for start, end in sorted(spans):
+        outside.append(squashed[position:max(position, start)])
+        position = max(position, end)
+    outside.append(squashed[position:])
+    residue = REDACTION_MARKER.sub("", "".join(outside))
+    screened = REDACTION_MARKER.sub("", "".join(safe.split()))
+    for compact in present:
+        pieces = {compact[index:index + _WRAPPED_SECRET_FLOOR]
+                  for index in range(len(compact) - _WRAPPED_SECRET_FLOOR + 1)}
+        if any(_occurrences(screened, piece) > _occurrences(residue, piece) for piece in pieces):
+            return True
+    return False
 
 
 def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str | None:
     """``value`` as one sanitized line of at most ``limit`` characters, or ``None``.
 
-    HAMCP-728: the whitespace is collapsed for the reply, and a known secret
-    that holds whitespace, or that Core's text wrapped, would no longer match
-    after it. Before the collapse, each known secret of at least
-    ``_WRAPPED_SECRET_FLOOR`` characters without whitespace that appears with
-    any whitespace between its characters is rewritten to its own collapsed
-    form; the screen then knows each secret as written and collapsed. A
-    shorter secret is matched only as written or collapsed. The cut follows
-    the screen and drops a marker that would cross it whole (HAMCP-727).
+    HAMCP-728: the whitespace is collapsed for the reply, so a known secret
+    that holds whitespace, or that Core's text wrapped, no longer matches as
+    written. The collapsed text is screened first exactly as before, so every
+    rule still sees its whole context. Then each whitespace-varied occurrence
+    of a known secret is replaced by a marker. If a piece of
+    ``_WRAPPED_SECRET_FLOOR`` characters of a secret present in ``value``
+    still survives (``_secret_piece_survives``), the whole text is withheld.
+    The cut follows and never ends inside a marker (HAMCP-727).
     """
     if type(value) is not str:
         return None
-    squashed = "".join(value.split())
-    for secret in known_secrets:
-        compact = "".join(secret.split())
-        if len(compact) < _WRAPPED_SECRET_FLOOR or compact not in squashed:
-            continue
-        collapsed = " ".join(secret.split())
-        value = _wrapped_secret_pattern(compact).sub(lambda _match: collapsed, value)
     text = " ".join(value.split())
     if not text:
         return None
-    screen = tuple(dict.fromkeys(
-        (*known_secrets, *(form for form in (" ".join(secret.split()) for secret in known_secrets) if form))))
-    result = sanitize_untrusted_data(text, known_secrets=screen)
+    result = sanitize_untrusted_data(text, known_secrets=known_secrets)
     safe = result.value
     if type(safe) is not str:
         return SANITIZATION_FAILURE_MARKER
+    present = _present_secrets(value, known_secrets)
+    if present:
+        safe = _redact_wrapped(safe, known_secrets)
+        if _secret_piece_survives(value, safe, present):
+            return _SECRET_MARKER
     return _reason_cut(safe, limit)
 
 

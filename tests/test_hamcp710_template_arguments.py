@@ -75,12 +75,14 @@ def condition_reply(result):
 
 
 def assert_whole_markers(case, message):
-    """HAMCP-727: a cut reason keeps only whole markers; one that would cross the cut is dropped."""
-    case.assertEqual(message.count("[REDACTED"), len(REDACTION_MARKER.findall(message)), message)
-    if message.endswith("..."):
-        case.assertLessEqual(len(message), PROVIDER_REASON_MAX_TEXT_CHARS)
-    else:
-        case.assertIn("[REDACTED", message)
+    """HAMCP-727: a cut reason keeps only whole markers; one that would cross the cut is dropped.
+
+    R746-04: no "[" survives outside a whole marker (these messages hold none
+    of their own), and a whole marker always survives the cut (R746-03).
+    """
+    case.assertNotIn("[", REDACTION_MARKER.sub("", message), message)
+    case.assertIsNotNone(REDACTION_MARKER.search(message), message)
+    case.assertLessEqual(len(message), PROVIDER_REASON_MAX_TEXT_CHARS)
 
 
 def assert_flagged(case, payload):
@@ -457,7 +459,11 @@ class Tool(unittest.IsolatedAsyncioTestCase):
                 # What a cut before screening would keep: the secret's first
                 # half, less the cut marker.
                 self.assertNotIn(value[:len(value) // 2 - 3], text)
-                assert_whole_markers(self, reply["details"]["provider_reason"]["message"])
+                message = reply["details"]["provider_reason"]["message"]
+                assert_whole_markers(self, message)
+                # The marker crosses the cut, so it ends the reply whole (R746-04).
+                marker = "[REDACTED:token]"
+                self.assertEqual(message, lead[:256 - 3 - len(marker)] + marker + "...")
 
     async def test_the_condition_test_returns_its_result_and_warnings(self):
         reply, _, rest, read, test = await self.call(condition=CONDITION, variables=VARIABLES)

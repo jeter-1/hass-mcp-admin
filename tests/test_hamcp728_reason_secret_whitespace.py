@@ -8,12 +8,14 @@ could end inside a ``[REDACTED:...]`` marker. Every secret here is synthetic.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import re
 import sys
 import unittest
 from unittest import mock
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BETA_DIR = ROOT / "hass_mcp_engineering_beta"
@@ -22,7 +24,10 @@ sys.path.insert(0, str(BETA_DIR))
 
 from ha_mcp_engineering.clients import rest as rest_module  # noqa: E402
 from ha_mcp_engineering.clients.rest import bounded_provider_reason  # noqa: E402
-from ha_mcp_engineering.sanitization import REDACTION_MARKER  # noqa: E402
+from ha_mcp_engineering.clients.websocket import CONDITION_REFUSAL_MESSAGE  # noqa: E402
+from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.sanitization import REDACTION_MARKER, sanitize_untrusted_data  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 LIMIT = rest_module.PROVIDER_REASON_MAX_TEXT_CHARS
@@ -36,6 +41,8 @@ ENDPOINT = "e1-synthetic\nsegment-credential-qz"
 PLAIN = "e1-synthetic-plain-secret-qz"
 SECRETS = (ACCESS, TOKEN, PLAIN)
 PIECE = 8
+MARKER = "[REDACTED:token]"
+CUT = "..."
 
 
 def squash(text: str) -> str:
@@ -61,7 +68,26 @@ class Leakage:
             self.assertNotIn(piece, compact)
 
     def assert_whole_markers(self, text: str) -> None:
-        self.assertEqual(text.count("[REDACTED:"), len(REDACTION_MARKER.findall(text)), text)
+        # R746-04: no "[" at all outside a whole marker; the texts here hold none of their own.
+        self.assertNotIn("[", REDACTION_MARKER.sub("", text), text)
+
+
+def expected_cut(text: str, limit: int = LIMIT) -> str:
+    """The reply for ``text`` (already screened) cut to ``limit``, worked out by hand (727, R746-03/04).
+
+    A marker that would cross the cut is dropped whole. If that leaves no
+    marker, the first marker in ``text`` ends the reply instead.
+    """
+    if len(text) <= limit:
+        return text
+    end = limit - len(CUT)
+    markers = list(REDACTION_MARKER.finditer(text))
+    crossing = [marker for marker in markers if marker.start() < end < marker.end()]
+    kept = text[:crossing[0].start()] if crossing else text[:end]
+    if markers and not REDACTION_MARKER.search(kept):
+        first = markers[0].group()
+        return text[:end - len(first)] + first + CUT
+    return kept + CUT
 
 
 class ReasonWhitespaceTests(Leakage, unittest.TestCase):
@@ -173,7 +199,7 @@ class ReasonCutTests(Leakage, unittest.TestCase):
                 message = bounded_provider_reason(json.dumps({"message": text}), SECRETS)["message"]
                 self.assertLessEqual(len(message), LIMIT)
                 self.assert_whole_markers(message)
-                self.assertTrue(message.endswith((" tail", "...")), message)
+                self.assertEqual(message, expected_cut("x" * start + " " + MARKER + " tail"))
 
     def test_the_cut_keeps_earlier_whole_markers(self):
         text = f"a {PLAIN} b " + "y" * (LIMIT - 30) + f" {ACCESS} tail"
@@ -181,6 +207,38 @@ class ReasonCutTests(Leakage, unittest.TestCase):
         self.assertTrue(message.startswith("a [REDACTED:"))
         self.assert_whole_markers(message)
         self.assertTrue(message.endswith("..."))
+
+    def test_every_marker_boundary_gives_the_exact_reply(self):
+        # R746-04: an earlier whole marker is kept while a second one sweeps
+        # across the cut, from wholly inside to wholly outside. Keeping even
+        # the "[" of the crossing marker changes the reply.
+        for gap in range(LIMIT - 60, LIMIT - 10):
+            with self.subTest(gap=gap):
+                text = f"a {PLAIN} b " + "y" * gap + f" {TOKEN} tail"
+                message = bounded_provider_reason(json.dumps({"message": text}), SECRETS)["message"]
+                self.assertEqual(message, expected_cut(f"a {MARKER} b " + "y" * gap + f" {MARKER} tail"))
+                self.assertLessEqual(len(message), LIMIT)
+                self.assert_whole_markers(message)
+
+    def test_a_cut_marker_is_never_left_open(self):
+        # R746-04: the cut keeps no "[" of a marker that crosses it.
+        for start in range(LIMIT - 24, LIMIT - 2):
+            with self.subTest(start=start):
+                text = f"a {PLAIN} " + "z" * start + f" {TOKEN}"
+                message = bounded_provider_reason(json.dumps({"message": text}), SECRETS)["message"]
+                for length in range(1, len(MARKER)):
+                    self.assertFalse(message.endswith(MARKER[:length] + CUT), message)
+                self.assert_whole_markers(message)
+
+    def test_a_redacted_reply_keeps_a_marker_whatever_the_cut(self):
+        # R746-03 mitigation: if the cut drops every marker, the first is kept
+        # at the end, so the reply still says it was redacted.
+        for secret in (PLAIN, wrapped(TOKEN, "\n"), wrapped(ACCESS, "\t")):
+            for start in (LIMIT - 4, LIMIT, LIMIT + 40, 1000):
+                with self.subTest(secret=repr(secret[:6]), start=start):
+                    text = "x" * start + " " + secret + " tail"
+                    message = bounded_provider_reason(json.dumps({"message": text}), SECRETS)["message"]
+                    self.assertEqual(message, "x" * (LIMIT - len(CUT) - len(MARKER)) + MARKER + CUT)
 
     def test_a_path_segment_is_cut_on_a_marker_boundary(self):
         for start in range(SEGMENT_LIMIT - 24, SEGMENT_LIMIT + 2):
@@ -193,6 +251,7 @@ class ReasonCutTests(Leakage, unittest.TestCase):
                 self.assertLessEqual(len(cut), SEGMENT_LIMIT)
                 self.assert_no_piece(cut, PLAIN)
                 self.assert_whole_markers(cut)
+                self.assertEqual(cut, expected_cut("s" * start + MARKER, SEGMENT_LIMIT))
 
 
 class TemplateRefusalTests(Leakage, unittest.TestCase):
@@ -221,6 +280,172 @@ class TemplateRefusalTests(Leakage, unittest.TestCase):
                 self.assertLessEqual(len(text), LIMIT)
                 self.assert_whole_markers(text)
                 self.assert_no_piece(text, TOKEN)
+                self.assertEqual(text, expected_cut("x" * start + " " + MARKER + " tail"))
+                self.assertIs(details["redaction"]["applied"], True)
+
+
+# R746-01/02: synthetic values with no eight-character piece in common.
+COOKIE_SECRET = "e1synthCookieKq7RvT3mWx9Lp"
+OTHER_VALUE = "e1otherValHj8Np2Ds4FgQz"
+PHRASE = "e1 kq7 home assistant passkey vw2"
+HOST = "homeassistant"
+OUTER, INNER = "e1qzOuterHostnameInnerQz", "HostnameInner"
+LEFT, RIGHT = "e1qzAlphaBravoCharlie", "CharlieDeltaEcho9q"
+
+
+def base_reply(message: str, known: tuple[str, ...]) -> str:
+    """What the base revision (ee2cb6a2) replied: collapse, one screen with the secrets as passed, cut."""
+    safe = sanitize_untrusted_data(" ".join(message.split()), known_secrets=known).value
+    return safe if len(safe) <= LIMIT else safe[:LIMIT - len(CUT)] + CUT
+
+
+class ScreenNeighbourTests(Leakage, unittest.TestCase):
+    """R746-01: redacting a wrapped secret never uncovers a value the screen withheld."""
+
+    CASES = (
+        "Cookie: session={w}; other={o}",
+        "Cookie: other={o}; session={w}",
+        "Set-Cookie: a={w}; b={o}",
+        'password="{w} {o}"',
+        'password="{o} {w}"',
+    )
+
+    @classmethod
+    def placed(cls) -> list[tuple[str, str]]:
+        """Each message with the known secret in it: wrapped by Core, or holding its own whitespace."""
+        written = [(wrapped(COOKIE_SECRET, separator), COOKIE_SECRET) for separator in ("\n", "\t", "\r\n  ")]
+        written.append((ACCESS, ACCESS))
+        return [(case.format(w=form, o=OTHER_VALUE), secret) for case in cls.CASES for form, secret in written]
+
+    def test_the_reply_withholds_at_least_what_the_base_withheld(self):
+        for message, secret in self.placed():
+            with self.subTest(message=repr(message)):
+                base = base_reply(message, (secret,))
+                head = bounded_provider_reason(json.dumps({"message": message}), (secret,))["message"]
+                for value in (secret, OTHER_VALUE):
+                    # The base withheld both; the head must too.
+                    self.assert_no_piece(base, value)
+                    self.assert_no_piece(head, value)
+                self.assert_whole_markers(head)
+
+
+class OverlapTests(Leakage, unittest.TestCase):
+    """R746-02: overlapping secrets, in either order, leave no piece of either."""
+
+    PAIRS = ((PHRASE, HOST), (OUTER, INNER), (LEFT, RIGHT))
+
+    def messages(self, first: str, second: str) -> list[str]:
+        # LEFT and RIGHT share "Charlie": ``joined`` writes them as one run.
+        joined = LEFT + RIGHT[len("Charlie"):] if (first, second) == (LEFT, RIGHT) else first
+        return [f"bad {first} here", f"bad {wrapped(first, chr(10))} here", f"bad {squash(first)} here",
+                f"bad {joined} here", f"bad {wrapped(joined, chr(9))} here"]
+
+    def test_no_piece_of_either_secret_survives_in_either_order(self):
+        for first, second in self.PAIRS:
+            for message in self.messages(first, second):
+                for known in ((first, second), (second, first)):
+                    with self.subTest(message=repr(message), first=known[0][:6]):
+                        text = bounded_provider_reason(json.dumps({"message": message}), known)["message"]
+                        for secret in known:
+                            self.assert_no_piece(text, secret)
+                        self.assert_whole_markers(text)
+
+    def test_a_secret_the_screen_split_withholds_the_whole_text(self):
+        # Step (3): the screen replaced the hostname inside the access phrase
+        # written without its spaces, leaving the phrase's ends. The base
+        # published them; the reply is now withheld whole.
+        message = "bad e1 kq7 homeassistant passkey vw2 here"
+        for known in ((PHRASE, HOST), (HOST, PHRASE)):
+            with self.subTest(first=known[0][:6]):
+                self.assertIn("e1 kq7", base_reply(message, known))
+                self.assertEqual(bounded_provider_reason(json.dumps({"message": message}), known)["message"],
+                                 MARKER)
+
+    def test_a_piece_the_text_holds_in_its_own_words_keeps_the_text(self):
+        # Step (3) compares with the input outside every occurrence of a
+        # secret, so the same piece written apart from it is not withheld.
+        message = f"near {COOKIE_SECRET[:12]} and {wrapped(COOKIE_SECRET, chr(10))} here"
+        text = bounded_provider_reason(json.dumps({"message": message}), (COOKIE_SECRET,))["message"]
+        self.assertEqual(text, f"near {COOKIE_SECRET[:12]} and {MARKER} here")
+
+    def test_an_exact_secret_beside_its_overlap_keeps_the_rest_of_the_text(self):
+        for known in ((PHRASE, HOST), (HOST, PHRASE)):
+            with self.subTest(first=known[0][:6]):
+                text = bounded_provider_reason(json.dumps({"message": f"bad {PHRASE} here"}), known)["message"]
+                self.assertEqual(text, f"bad {MARKER} here")
+
+
+class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
+    """R746-01/02/03 through the registered tool: the template and the condition refusal replies."""
+
+    async def reply(self, message: str, *, condition: bool, access: str = COOKIE_SECRET,
+                    endpoint: str = "https://synthetic-ha.invalid/e1segQz7Kx9Lp2Vb/mcp") -> tuple[dict, str]:
+        """The reply, and its ``details`` serialized: the rest of the envelope holds fixed words."""
+        if condition:
+            refusal = HomeAssistantApiError(details={
+                "method": "WEBSOCKET", "endpoint_category": "test_condition",
+                "provider_response_received": True, "provider_error_code": "invalid_format"})
+            setattr(refusal, CONDITION_REFUSAL_MESSAGE, message)
+            test, read = AsyncMock(side_effect=refusal), AsyncMock()
+            arguments = {"condition": {"condition": "template", "value_template": "{{ synthetic_value > 1 }}"}}
+        else:
+            test, read = AsyncMock(), AsyncMock(return_value={"outcome": "template_error", "error": message})
+            arguments = {"template": "{{ synthetic }}", "report_errors": True}
+        client = type("Ws", (), {"read_template_render": read, "read_condition_test": test})()
+        telemetry, token = begin_request("synthetic-hamcp728")
+        telemetry.caller_id = "synthetic_authenticated_caller"
+        telemetry.core_dispatch_authorizer = lambda: True
+        try:
+            with patch.object(compatibility, "rest", new=AsyncMock(return_value="ok")), \
+                    patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
+                    patch.object(compatibility, "ACCESS_SECRET", access), \
+                    patch.object(compatibility, "HA_TOKEN", TOKEN), \
+                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
+                        compatibility.SETTINGS, upstream_dashboard_mcp_url=endpoint)):
+                text = await compatibility.render_template(**arguments)
+        finally:
+            end_request(token)
+        reply = json.loads(text)
+        return reply, json.dumps(reply["details"])
+
+    async def test_a_wrapped_secret_never_uncovers_its_neighbour(self):
+        for message, secret in ScreenNeighbourTests.placed():
+            for condition in (False, True):
+                with self.subTest(message=repr(message), condition=condition):
+                    reply, text = await self.reply(message, condition=condition, access=secret)
+                    for value in (secret, OTHER_VALUE):
+                        self.assert_no_piece(text, value)
+                    self.assert_whole_markers(reply["details"]["provider_reason"]["message"])
+                    self.assertIs(reply["details"]["redaction"]["applied"], True)
+
+    async def test_an_access_phrase_holding_the_hostname_leaves_no_piece(self):
+        endpoint = f"https://{HOST}:8123/e1segQz7Kx9Lp2Vb/mcp"
+        for message in (f"bad {PHRASE} here", f"bad {wrapped(PHRASE, chr(10))} here",
+                        "bad e1 kq7 home\n  assistant passkey vw2 here",
+                        "bad e1 kq7 homeassistant passkey vw2 here"):
+            for condition in (False, True):
+                with self.subTest(message=repr(message), condition=condition):
+                    reply, text = await self.reply(message, condition=condition, access=PHRASE,
+                                                   endpoint=endpoint)
+                    self.assert_no_piece(text, PHRASE)
+                    self.assertNotIn(HOST, text)
+                    self.assert_whole_markers(reply["details"]["provider_reason"]["message"])
+                    self.assertIs(reply["details"]["redaction"]["applied"], True)
+
+    async def test_a_wrapped_secret_past_the_cut_keeps_the_redaction_notice(self):
+        # R746-03 mitigation: the wrapped secret is not named (HAMCP-761), but
+        # its marker survives the cut, so the reply still reports redaction.
+        for secret in (COOKIE_SECRET, TOKEN):
+            for start in (LIMIT - 8, LIMIT + 40):
+                for condition in (False, True):
+                    with self.subTest(secret=secret[:6], start=start, condition=condition):
+                        reply, text = await self.reply("x" * start + " " + wrapped(secret, "\n") + " tail",
+                                                       condition=condition)
+                        self.assert_no_piece(text, secret)
+                        self.assertEqual(reply["details"]["provider_reason"]["message"],
+                                         "x" * (LIMIT - len(CUT) - len(MARKER)) + MARKER + CUT)
+                        self.assertIs(reply["details"]["redaction"]["applied"], True)
+                        self.assertIn("token", reply["details"]["redaction"]["categories"])
 
 
 if __name__ == "__main__":
