@@ -28,9 +28,10 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from tests import load_fixture
@@ -38,6 +39,7 @@ from tests.load_fixture import Composition, House, lifted_time_budgets
 from tests.test_2_1a_operational_backup import FakeOperationalGateway
 
 from ha_mcp_engineering.f3.models import MAX_EXECUTION_EVENTS
+from ha_mcp_engineering.f3.operational_models import OPERATIONAL_ADAPTER_ID
 from ha_mcp_engineering.f3_runtime.runtime import (
     F3RuntimeIntegration,
     RECOVERY_CADENCE_SECONDS,
@@ -313,6 +315,115 @@ CONFIGURATION_TODAY = [
     (180.0, "observation_pending", 120, 210.0, False),
     (210.0, "transition_processed", 0, None, True),
 ]
+
+
+class PromptObservationRuleTests(unittest.TestCase):
+    """The doubt rules of ``_prompt_observation_at``, one per guard.
+
+    Each case changes one input of an otherwise eligible child; anything in
+    doubt returns ``None`` (today's doubling backoff decides).
+    """
+
+    NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    CHILD = "child-synthetic-1"
+
+    def setUp(self):
+        self.locks = [
+            self.lock("lock/a", 1, LEASE_SECONDS),
+            self.lock("lock/b", 2, LEASE_SECONDS - 30),
+        ]
+        self.record = SimpleNamespace(
+            terminal=False,
+            adapter_id=OPERATIONAL_ADAPTER_ID,
+            dispatch_intent={
+                "committed_at": (self.NOW - timedelta(seconds=60)).isoformat()
+            },
+            lock_tokens=[
+                {"key": "lock/a", "generation": 1},
+                {"key": "lock/b", "generation": 2},
+            ],
+        )
+
+    def lock(self, key, generation, expires_in, **changes):
+        values = dict(
+            task_id=self.CHILD,
+            key=key,
+            generation=generation,
+            conflict_hold=None,
+            lease_expires_at=(self.NOW + timedelta(seconds=expires_in)).isoformat(),
+        )
+        values.update(changes)
+        return SimpleNamespace(**values)
+
+    def at(self, record=None, now=None):
+        runtime = SimpleNamespace(locks=SimpleNamespace(records=lambda: list(self.locks)))
+        return F3RuntimeIntegration._prompt_observation_at(
+            runtime, self.CHILD, record or self.record, now=now or self.NOW
+        )
+
+    def test_an_eligible_child_waits_for_its_earliest_lease(self):
+        self.assertEqual(
+            self.at(), self.NOW + timedelta(seconds=LEASE_SECONDS - 30)
+        )
+
+    def test_a_terminal_child_is_not_held(self):
+        self.record.terminal = True
+        self.assertIsNone(self.at())
+
+    def test_a_configuration_child_is_not_held(self):
+        self.record.adapter_id = "configuration_synthetic"
+        self.assertIsNone(self.at())
+
+    def test_a_child_without_a_dispatch_intent_is_not_held(self):
+        self.record.dispatch_intent = None
+        self.assertIsNone(self.at())
+
+    def test_a_child_without_lock_tokens_is_not_held(self):
+        self.record.lock_tokens = []
+        self.assertIsNone(self.at())
+
+    def test_the_window_ends_ten_minutes_after_dispatch(self):
+        def committed(seconds_ago):
+            self.record.dispatch_intent = {
+                "committed_at": (self.NOW - timedelta(seconds=seconds_ago)).isoformat()
+            }
+        committed(WINDOW_SECONDS - 1)
+        self.assertIsNotNone(self.at())
+        committed(WINDOW_SECONDS)
+        self.assertIsNone(self.at())
+
+    def test_a_missing_lock_is_doubt(self):
+        self.locks = self.locks[:1]
+        self.assertIsNone(self.at())
+
+    def test_a_lock_of_another_task_is_doubt(self):
+        self.locks[1] = self.lock("lock/b", 2, 60, task_id="child-synthetic-2")
+        self.assertIsNone(self.at())
+
+    def test_a_lock_of_another_generation_is_doubt(self):
+        self.locks[1] = self.lock("lock/b", 3, 60)
+        self.assertIsNone(self.at())
+
+    def test_a_conflict_hold_is_doubt(self):
+        self.locks[1] = self.lock("lock/b", 2, 60, conflict_hold={"reason": "synthetic"})
+        self.assertIsNone(self.at())
+
+    def test_an_expired_lease_is_not_waited_for(self):
+        self.locks[1] = self.lock("lock/b", 2, 0)
+        self.assertIsNone(self.at())
+
+    def test_a_lease_beyond_the_cap_is_doubt(self):
+        self.locks = [self.lock("lock/a", 1, CAP_SECONDS + 1), self.lock("lock/b", 2, CAP_SECONDS + 1)]
+        self.assertIsNone(self.at())
+        self.locks = [self.lock("lock/a", 1, CAP_SECONDS), self.lock("lock/b", 2, CAP_SECONDS)]
+        self.assertEqual(self.at(), self.NOW + timedelta(seconds=CAP_SECONDS))
+
+    def test_an_unreadable_time_is_doubt(self):
+        self.record.dispatch_intent = {"committed_at": "not-a-time"}
+        self.assertIsNone(self.at())
+        self.setUp()
+        self.locks[0] = self.lock("lock/a", 1, 60, lease_expires_at="2026-01-01T12:01:00")
+        self.assertIsNone(self.at())
 
 
 if __name__ == "__main__":

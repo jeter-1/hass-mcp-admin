@@ -709,9 +709,21 @@ class GovernanceError(EngineeringServerError):
         message: str | None = None,
         *,
         details: dict[str, Any] | None = None,
+        retryable: bool | None = None,
     ):
         self.code = code
+        # HAMCP-742: an explicit ``retryable`` overrides the catalog value for
+        # this one refusal (an apply in an open Core restart window answers
+        # as reads in that window do); ``None`` keeps the catalog value.
+        self._retryable_override = retryable
         super().__init__(message, details=details)
+
+    @property
+    def retryable(self) -> bool:
+        override = getattr(self, "_retryable_override", None)
+        if override is not None:
+            return override
+        return ERROR_CATALOG[self.code].retryable
 
 
 # Dashboard-provider failure categories meaning the exact reviewed provider was

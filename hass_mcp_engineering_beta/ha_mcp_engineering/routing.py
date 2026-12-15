@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from datetime import datetime
 import hashlib
 import ipaddress
 import json
@@ -46,6 +45,7 @@ from .ha_core_readmission.routes import (
     static_tool_target,
 )
 from .ha_core_readmission.models import SURFACE as CORE_PROVIDER
+from .ha_core_readmission.runtime import core_recovery_window
 from .logging_config import get_logger, log_event
 from .models import FailureResponse, Timing
 from .observability import METRICS
@@ -75,9 +75,6 @@ UPSTREAM_VERSION_AUDIT_PATTERN = re.compile(
 
 
 _DELEGATED_CORE_ROUTE = StaticCoreRoute(CORE_ROUTE_DELEGATED)
-# HAMCP-498: the Core runtime's recovery states while withdrawn authority is
-# being re-verified after a connection movement (a Core restart or update).
-_CORE_TRANSIENT_RECOVERY_STATES = frozenset({"retrying", "backing_off", "confirming"})
 
 
 def _gateway_core_route(
@@ -721,12 +718,10 @@ class AuthenticatedMcpGateway:
     def _core_recovery_details(self) -> dict:
         """Name an open Core restart window (HAMCP-498), or return ``{}``.
 
-        Admitted Core authority that a connection movement withdrew (a Core
-        restart or update) is re-verified on recovery pacing, and the
-        runtime's public health projection names that window.  Only an open
-        window is reported: a runtime that was never admitted, is
-        incompatible, stable or restored, or whose projection cannot be read
-        keeps the non-retryable refusal.
+        The runtime's public health projection names that window, and
+        ``core_recovery_window`` (shared with F3 applies, HAMCP-742) decides
+        it.  A projection that cannot be read keeps the non-retryable
+        refusal.
         """
 
         projection = getattr(self._core_runtime, "health_projection", None)
@@ -736,32 +731,7 @@ class AuthenticatedMcpGateway:
             recovery = projection().get("recovery")
         except Exception:  # noqa: BLE001 - the generic refusal stands
             return {}
-        if not isinstance(recovery, dict):
-            return {}
-        state = recovery.get("recovery_state")
-        retired_at = recovery.get("retired_at")
-        restored_at = recovery.get("last_restored_at")
-        if state not in _CORE_TRANSIENT_RECOVERY_STATES:
-            return {}
-        try:
-            # ``retired_at`` is set only when admitted authority is
-            # withdrawn, and a later restoration closes that window.  Both
-            # have one-second precision, so an equal pair is a new window.
-            retired = datetime.fromisoformat(retired_at)
-            if restored_at is not None and datetime.fromisoformat(restored_at) > retired:
-                return {}
-        except (TypeError, ValueError):
-            return {}
-        return {
-            "reason": "core_authority_recovering",
-            "reason_code": "core_authority_recovering",
-            "recovery_state": state,
-            "retired_at": retired_at,
-            "next_recovery_attempt_at": recovery.get("next_recovery_attempt_at"),
-            "confirmations": recovery.get("confirmations"),
-            "confirmations_required": recovery.get("confirmations_required"),
-            "provider_dispatch_occurred": False,
-        }
+        return core_recovery_window(recovery)
 
     @classmethod
     async def _respond_mcp_tool_result(
