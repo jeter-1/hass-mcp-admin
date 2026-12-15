@@ -40,6 +40,7 @@ from ha_mcp_engineering.ha_core_readmission import profiles, routes, source  # n
 from ha_mcp_engineering.ha_core_readmission.probe_profiles import CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.sanitization import REDACTION_MARKER  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from tests.test_hamcp591_system_health_transport import TOKEN, Peer  # noqa: E402
 
@@ -71,6 +72,15 @@ CONDITION = {"condition": "template", "value_template": "{{ synthetic_value > 1 
 
 def condition_reply(result):
     return {"id": 1, "type": "result", "success": True, "result": result}
+
+
+def assert_whole_markers(case, message):
+    """HAMCP-727: a cut reason keeps only whole markers; one that would cross the cut is dropped."""
+    case.assertEqual(message.count("[REDACTED"), len(REDACTION_MARKER.findall(message)), message)
+    if message.endswith("..."):
+        case.assertLessEqual(len(message), PROVIDER_REASON_MAX_TEXT_CHARS)
+    else:
+        case.assertIn("[REDACTED", message)
 
 
 def assert_flagged(case, payload):
@@ -447,7 +457,7 @@ class Tool(unittest.IsolatedAsyncioTestCase):
                 # What a cut before screening would keep: the secret's first
                 # half, less the cut marker.
                 self.assertNotIn(value[:len(value) // 2 - 3], text)
-                self.assertIn("[REDACTED", reply["details"]["provider_reason"]["message"])
+                assert_whole_markers(self, reply["details"]["provider_reason"]["message"])
 
     async def test_the_condition_test_returns_its_result_and_warnings(self):
         reply, _, rest, read, test = await self.call(condition=CONDITION, variables=VARIABLES)
@@ -730,7 +740,7 @@ class SecretAcrossTheCut(Loopback):
                 with self.subTest(cls=cls, placed=len(placed)):
                     reply, text = await self.tool([refused("invalid_format", placed)], condition=CONDITION)
                     self.assertEqual(reply["details"]["reason"], "condition_invalid")
-                    self.assertIn("[REDACTED", reply["details"]["provider_reason"]["message"])
+                    assert_whole_markers(self, reply["details"]["provider_reason"]["message"])
                     self.assert_screened(text, value, reply["details"]["redaction"], cls)
 
     async def test_long_report_text_is_still_cut_and_flagged(self):

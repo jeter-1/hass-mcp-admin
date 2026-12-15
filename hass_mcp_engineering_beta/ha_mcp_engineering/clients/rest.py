@@ -20,7 +20,7 @@ from ..errors import (
 )
 from ..observability import METRICS
 from ..request_context import current_telemetry
-from ..sanitization import SANITIZATION_FAILURE_MARKER, sanitize_untrusted_data
+from ..sanitization import REDACTION_MARKER, SANITIZATION_FAILURE_MARKER, sanitize_untrusted_data
 from .paths import Route, request_url, require_route
 from .single_read import SINGLE_READ, session_options, response_text
 from . import logbook
@@ -63,6 +63,10 @@ _REASON_INT_LIMIT = 2**63
 # Engineering marker, so the plan-content screen would rewrite a stored receipt
 # that carried it and the bounded reason would be lost.
 _REASON_CUT = "..."
+# HAMCP-728: a known secret this long without whitespace is also matched with
+# whitespace inserted (the access secret is 24+ characters, the Core token far
+# longer); a shorter one would match ordinary words.
+_WRAPPED_SECRET_FLOOR = 8
 
 
 def provider_reason_route(method: str, route: Any, status: int) -> bool:
@@ -86,20 +90,60 @@ def _reason_code(value: Any, known_secrets: tuple[str, ...]) -> str | None:
     return safe
 
 
+def _wrapped_secret_pattern(compact: str) -> "re.Pattern[str]":
+    """A whitespace-free secret, matched with any whitespace between its characters.
+
+    ``\\s*`` sits between literal characters, so a match never backtracks
+    across more than one secret's length.
+    """
+    return re.compile(r"\s*".join(map(re.escape, compact)))
+
+
+def _reason_cut(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters, never inside a redaction marker (HAMCP-727)."""
+    if len(text) <= limit:
+        return text
+    end = limit - len(_REASON_CUT)
+    for marker in REDACTION_MARKER.finditer(text):
+        if marker.start() >= end:
+            break
+        if end < marker.end():
+            end = marker.start()
+            break
+    return text[:end] + _REASON_CUT
+
+
 def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str | None:
-    """``value`` as one sanitized line of at most ``limit`` characters, or ``None``."""
+    """``value`` as one sanitized line of at most ``limit`` characters, or ``None``.
+
+    HAMCP-728: the whitespace is collapsed for the reply, and a known secret
+    that holds whitespace, or that Core's text wrapped, would no longer match
+    after it. Before the collapse, each known secret of at least
+    ``_WRAPPED_SECRET_FLOOR`` characters without whitespace that appears with
+    any whitespace between its characters is rewritten to its own collapsed
+    form; the screen then knows each secret as written and collapsed. A
+    shorter secret is matched only as written or collapsed. The cut follows
+    the screen, so it can only shorten a marker's text, never a secret's.
+    """
     if type(value) is not str:
         return None
+    squashed = "".join(value.split())
+    for secret in known_secrets:
+        compact = "".join(secret.split())
+        if len(compact) < _WRAPPED_SECRET_FLOOR or compact not in squashed:
+            continue
+        collapsed = " ".join(secret.split())
+        value = _wrapped_secret_pattern(compact).sub(lambda _match: collapsed, value)
     text = " ".join(value.split())
     if not text:
         return None
-    result = sanitize_untrusted_data(text, known_secrets=known_secrets)
+    screen = tuple(dict.fromkeys(
+        (*known_secrets, *(form for form in (" ".join(secret.split()) for secret in known_secrets) if form))))
+    result = sanitize_untrusted_data(text, known_secrets=screen)
     safe = result.value
     if type(safe) is not str:
         return SANITIZATION_FAILURE_MARKER
-    if len(safe) > limit:
-        safe = safe[: limit - len(_REASON_CUT)] + _REASON_CUT
-    return safe
+    return _reason_cut(safe, limit)
 
 
 def _reason_path(value: Any, known_secrets: tuple[str, ...]) -> list[str | int] | None:
