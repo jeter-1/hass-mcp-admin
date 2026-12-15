@@ -10051,6 +10051,20 @@ class F3RuntimeIntegration:
                         # unadmitted plan waits, unchanged, for admission.
                         retry.append(declaration["child_id"])
                         continue
+                    if not post_intent_readback and (
+                        record is None or record.dispatch_intent is None
+                    ):
+                        # HAMCP-742: pre-intent recovery inside an open Core
+                        # restart window waits the same way, before any
+                        # preparation or preflight, so the task stays
+                        # applicable and no readiness fault is recorded.  An
+                        # unreadable projection adds no wait (the entry
+                        # refusal's doubt rule).
+                        try:
+                            self._refuse_core_recovery_window()
+                        except GovernanceError:
+                            retry.append(declaration["child_id"])
+                            continue
                     if post_intent_readback:
                         prepared, requests = await self._load_prepared(
                             plan,
