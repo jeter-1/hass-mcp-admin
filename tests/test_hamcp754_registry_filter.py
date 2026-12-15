@@ -12,7 +12,9 @@ Ruling (architect, 754 addendum): keep only the entries whose lower-cased
 command is unchanged. ``items_examined`` keeps its meaning and value: the
 registry entries read and compared, not the sanitized ones. Disclosed
 difference: reference-marker numbers can differ when a non-target entry held
-a secret.
+a secret. Disclosed and accepted (addendum point 1): a malformed non-target
+entry no longer fails the whole analysis. Unchanged (point 2): a matched entry
+whose sanitized id is not the requested id is not found, as today.
 
 Everything here is synthetic and offline: the fakes from
 ``tests/test_change_impact_analysis.py`` and generated registry entries.
@@ -127,14 +129,16 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def collect(self, answer, *, replacement=None, destination_exists=False):
+    async def collect(
+        self, answer, *, replacement=None, destination_exists=False, secret=SECRET
+    ):
         self.sanitized.clear()
         websocket = Registry(answer)
         provider = DirectHaImpactProvider(
             base.DirectProviderTests.Index(self.harness.snapshot(duplicate_count=2)),
             base.DirectProviderTests.Rest(destination_exists=destination_exists),
             websocket,
-            secret=SECRET,
+            secret=secret,
             ha_token=SECRET,
         )
         result = await provider.collect(
@@ -284,6 +288,58 @@ class RegistryFilterTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(GovernanceError) as refused:
                 await self.collect(registry(LARGE, middle=[target_entry()]))
         self.assertEqual(refused.exception.code, ErrorCode.ANALYSIS_UNAVAILABLE)
+
+    async def test_a_non_target_entry_that_fails_sanitization_no_longer_fails_the_analysis(self):
+        # Ruling (754 addendum, point 1, accepted and disclosed): a malformed
+        # non-target registry entry no longer fails the whole analysis. It is
+        # never sanitized and never output. Today the whole-registry pass
+        # failed closed on it with ANALYSIS_UNAVAILABLE.
+        bad = "sensor.synthetic_00003"
+        real = provider_module.sanitize_untrusted_data
+
+        def failing(value, **kwargs):
+            self.sanitized.extend(registry_entries_in(value))
+            if bad in registry_entries_in(value):
+                return SanitizationResult(
+                    value=None,
+                    redacted_field_count=0,
+                    redaction_categories=(),
+                    failed_closed=True,
+                )
+            return real(value, **kwargs)
+
+        clean = await self.collect(registry(LARGE, middle=[target_entry()]))
+        with patch.object(provider_module, "sanitize_untrusted_data", failing):
+            result = await self.collect(registry(LARGE, middle=[target_entry()]))
+        self.assertNotIn(bad, self.sanitized)
+        self.assertEqual(self.registry_coverage(result).items_examined, LARGE + 1)
+        self.assertNotIn(bad, json.dumps(without_timings(asdict(result)), default=str))
+        self.assertEqual(
+            without_timings(asdict(result)), without_timings(asdict(clean))
+        )
+
+    async def test_a_target_entry_whose_sanitized_id_differs_is_absent_as_today(self):
+        # Ruling (754 addendum, point 2): matching moves to the raw lower-cased
+        # id, but a matched entry whose sanitized id is not the requested id is
+        # treated exactly as today. Today the sanitized registry was keyed by
+        # the sanitized id, so such an entry was not found and not counted:
+        # the answer equals one from a registry without that entry.
+        # Here the provider's known secret is the target's object id, so the
+        # sanitizer rewrites the entry's id (pinned on today's code,
+        # release/2.18.0 0e41d81e).
+        secret = TARGET.split(".", 1)[1]
+        redacted = await self.collect(
+            registry(10, middle=[target_entry(platform="redacted")]), secret=secret
+        )
+        without = await self.collect(registry(10), secret=secret)
+        self.assertFalse(redacted.target["registry_entry_exists"])
+        self.assertEqual(self.registry_coverage(redacted).items_examined, 10)
+        self.assertEqual(
+            without_timings(asdict(redacted)), without_timings(asdict(without))
+        )
+        self.assertNotIn(
+            "redacted", json.dumps(without_timings(asdict(redacted)), default=str)
+        )
 
 
 if __name__ == "__main__":
