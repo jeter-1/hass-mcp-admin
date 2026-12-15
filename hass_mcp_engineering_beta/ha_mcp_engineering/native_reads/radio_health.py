@@ -54,9 +54,13 @@ MATTER_COUNT_KEYS = 16
 MATTER_MAX_FABRICS = 8
 MATTER_DEADLINE_SECONDS = 20.0
 # Diagnostics fields read but never returned: LAN addresses, fabric ids and
-# the Thread network name. They are still observed, so text carrying one is
-# withheld.
+# the Thread network name. The raw values (a Thread node's addresses too) are
+# observed before projection (``core_reads.matter_diagnostics_identifiers``),
+# so text carrying one is withheld.
 DIAGNOSTICS_WITHHELD = ("fabric_id", "ip_addresses", "mac_address", "network_name")
+# Projected node keys a ``detail="nodes"`` row omits: the Thread network name
+# is never returned (#750/HAMCP750-R1-03).
+NODE_ROW_OMITTED = ("network_name", "network_name_withheld")
 DIAGNOSTICS_STATUSES = frozenset({"ok", "admin_required", "read_error", "no_ha_device", "not_read_deadline"})
 PARTITION_BASIS = {"basis": "derived_from_links", "method": "connected_thread_links",
                    "caveat": "not_thread_partition_ids"}
@@ -415,7 +419,8 @@ def _links(reference: str, connections: list[dict]) -> list[dict]:
 
 def _diagnostics(result, aliases, screen) -> dict:
     """One node's ``matter/node_diagnostics`` row; ``DIAGNOSTICS_WITHHELD`` are
-    observed for the screen and dropped."""
+    dropped. The raw values were observed when the reply was read; the
+    projected MAC and addresses are observed again here."""
 
     if result.status == core.UNAVAILABLE:
         return {"status": "admin_required" if result.reason == "permission_failure" else "read_error"}
@@ -478,7 +483,7 @@ def matter_section(graph: MatterGraph, *, read_at: str, known_secrets: tuple, wi
         # Diagnostics addresses are observed above, so text carrying one is withheld here.
         screen.apply(graph.aliases, known_secrets)
         for node in window:
-            row = dict(node)
+            row = {key: value for key, value in node.items() if key not in NODE_ROW_OMITTED}
             row["partition"] = graph.node_partition.get(node["id"])
             links = _links(node["id"], projection["connections"])
             row["links"] = links[:MATTER_NODE_LINKS]

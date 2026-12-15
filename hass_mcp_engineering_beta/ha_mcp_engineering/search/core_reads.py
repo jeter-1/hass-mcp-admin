@@ -1170,6 +1170,32 @@ def project_matter_node_diagnostics(raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(value), partial, dropped)
 
 
+def matter_diagnostics_identifiers(raw: Any) -> tuple[str, ...]:
+    """HAMCP-747 (A2, #750/HAMCP750-R1-01): the raw ``matter/node_diagnostics``
+    values a caller observes so that kept text carrying one is withheld: the
+    MAC, every address (a Thread node's too, which the projection clears),
+    the network name and each fabric's decimal ``fabric_id``. Only strings
+    and plain ints are taken; nothing here is returned."""
+
+    if type(raw) is not dict:
+        return ()
+    found: list[str] = []
+    for key in ("mac_address", "network_name"):
+        if type(raw.get(key)) is str:
+            found.append(raw[key])
+    for key in ("ip_adresses", "ip_addresses"):
+        if type(raw.get(key)) is list:
+            found.extend(address for address in raw[key] if type(address) is str)
+    if type(raw.get("active_fabrics")) is list:
+        for item in raw["active_fabrics"]:
+            number = item.get("fabric_id") if type(item) is dict else None
+            if _plain_int(number):
+                found.append(str(number))
+            elif type(number) is str:
+                found.append(number)
+    return tuple(found)
+
+
 def project_service_translations(raw: Any) -> ReadResult:
     """HAMCP-601: the ``frontend/get_translations`` reply for category
     ``services`` as its flat ``{key: text}`` map.
@@ -1660,7 +1686,7 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_zwave_node_status(raw))
 
-    async def matter_node_diagnostics(self, device_id) -> ReadResult:
+    async def matter_node_diagnostics(self, device_id, observe: Callable[[str], None] | None = None) -> ReadResult:
         """HAMCP-601 (D32): one Matter node's diagnostics, one
         ``matter/node_diagnostics`` read for one device registry id. The one
         production callers: ``list_devices`` with ``include_matter_diagnostics=true``
@@ -1668,12 +1694,17 @@ class CoreReadSession:
         loop; and HAMCP-747's ``get_system_health`` with ``radio="matter"`` and
         ``detail="nodes"``, one device at a time for the nodes of one page (at
         most ``radio_health.MATTER_PAGE_NODES``, under a deadline). Never by
-        default."""
+        default. ``observe`` (that caller only) is given
+        ``matter_diagnostics_identifiers`` of the raw reply before projection;
+        the result is the same with or without it."""
 
         name = "matter_node_diagnostics"
         self._declared(name, "matter_node_diagnostics")
         payload = c.matter_node_diagnostics_payload(device_id)
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        if observe is not None and not reason:
+            for value in matter_diagnostics_identifiers(raw):
+                observe(value)
         return self._record(_unavailable(name, reason) if reason
                             else project_matter_node_diagnostics(raw))
 

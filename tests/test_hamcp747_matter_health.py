@@ -38,7 +38,7 @@ from ha_mcp_engineering import thread_matter_topology as topology  # noqa: E402
 from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
-    AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError,
+    AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, radio_health, service  # noqa: E402
@@ -61,6 +61,9 @@ XA_BR_B = "1A2B3C4D5E6F7082"
 MAC = "02:00:5E:47:47:01"
 IPV4 = "192.0.2.147"
 FABRIC_ID = 9_847_201
+# A Thread mesh-local address and a diagnostics network name (#750/HAMCP750-R1-01).
+THREAD_IP = "fd11:2233:4455:6677:8899:aabb:ccdd:ee01"
+DIAG_NETWORK = "DiagNetName99"
 
 
 def device(index: int) -> str:
@@ -523,6 +526,44 @@ class DiagnosticsTests(MatterBase):
         self.assertEqual(reply["radios"]["matter"]["withheld_text_count"], 2)
         self.assertIn("text_withheld", reply["radios"]["matter"]["completeness"])
 
+    async def embedded(self, value, **values):
+        """Node 1's diagnostics with ``value`` inside the first fabric's
+        ``vendor_name`` and the second fabric's ``fabric_label``."""
+
+        self.per_device[device(1)] = diagnostics(
+            active_fabrics=[fabric(1, vendor_name=f"Vendor {value}"), fabric(2, fabric_label=f"Label {value}")],
+            **values)
+        reply = await self.nodes()
+        self.assertNotIn(value, json.dumps(reply))
+        rows = {row["id"]: row for row in reply["radios"]["matter"]["nodes"]["items"]}
+        found = rows["g2"]["diagnostics"]
+        self.assertEqual([(item["vendor_name"], item["fabric_label"]) for item in found["fabrics"]],
+                         [(None, "Home"), ("SyntheticCo", None)])
+        self.assertTrue(set(radio_health.DIAGNOSTICS_WITHHELD).isdisjoint(found))
+        self.assertEqual(reply["radios"]["matter"]["withheld_text_count"], 2)
+
+    async def test_a_thread_address_in_fabric_text_is_withheld(self):
+        # #750/HAMCP750-R1-01: the projection clears a Thread node's
+        # addresses, so the raw ones are observed before it.
+        await self.embedded(THREAD_IP, ip_adresses=[THREAD_IP])
+
+    async def test_the_diagnostics_network_name_in_fabric_text_is_withheld(self):
+        await self.embedded(DIAG_NETWORK, network_name=DIAG_NETWORK)
+
+    async def test_the_fabric_id_in_fabric_text_is_withheld(self):
+        await self.embedded(str(FABRIC_ID))
+
+    async def test_the_node_row_has_no_network_name(self):
+        # #750/HAMCP750-R1-03: the projected Thread network name is not
+        # returned on a node row.
+        self.values[MATTER]["nodes"][1]["network_name"] = "SynthMeshKept"
+        reply = await self.nodes()
+        self.assertNotIn("SynthMeshKept", json.dumps(reply))
+        for row in reply["radios"]["matter"]["nodes"]["items"]:
+            with self.subTest(row["id"]):
+                self.assertNotIn("network_name", row)
+                self.assertNotIn("network_name_withheld", row)
+
     async def test_fabrics_are_capped_without_fabric_ids(self):
         self.per_device[device(1)] = diagnostics(
             active_fabrics=[fabric(index) for index in range(1, radio_health.MATTER_MAX_FABRICS + 3)])
@@ -655,21 +696,29 @@ TOKEN = "SYNTHETIC_MATTER_TOPOLOGY_TOKEN"
 class TopologyPeer:
     """Core's websocket: auth, then one ``matter/network_topology`` reply."""
 
-    def __init__(self, reply=None, *, raw=None, auth="auth_ok"):
-        self.reply, self.raw, self.auth = reply, raw, auth
+    def __init__(self, reply=None, *, raw=None, auth="auth_ok", on_auth=None):
+        self.reply, self.raw, self.auth, self.on_auth = reply, raw, auth, on_auth
+        self.connections = 0
+        self.auth_frames: list = []
         self.received: list = []
         self.closed = asyncio.Event()
 
     async def handler(self, request):
+        self.connections += 1
         socket = web.WebSocketResponse(max_msg_size=0)
         await socket.prepare(request)
         try:
             await socket.send_json({"type": "auth_required"})
-            await socket.receive_json()
+            self.auth_frames.append((await socket.receive_json())["type"])
+            if self.on_auth is not None:
+                self.on_auth()
             await socket.send_json({"type": self.auth})
             if self.auth != "auth_ok":
                 return socket
-            message = await socket.receive_json()
+            frame = await socket.receive()
+            if frame.type != web.WSMsgType.TEXT:
+                return socket
+            message = json.loads(frame.data)
             self.received.append(message)
             if self.raw is not None:
                 await socket.send_str(self.raw)
@@ -740,12 +789,25 @@ class TopologyTransportTests(unittest.IsolatedAsyncioTestCase):
                     await client.read_matter_topology()
 
     async def test_no_connection_without_dispatch_authority(self):
+        # #750/HAMCP750-R1-02: the check before the connection. Without it the
+        # peer is connected and receives the auth frame (the token).
         peer = TopologyPeer({"success": True, "result": {}})
         client = await self.serve(peer)
         self.authorized = False
-        with self.assertRaises(Exception):
+        with self.assertRaises(HomeAssistantUnavailableError):
             await client.read_matter_topology()
-        self.assertEqual(peer.received, [])
+        self.assertEqual((peer.connections, peer.auth_frames, peer.received), (0, [], []))
+
+    async def test_authority_revoked_during_auth_sends_no_command(self):
+        # #750/HAMCP750-R1-02: the check after ``auth_ok``. Authority is
+        # withdrawn after the auth frame and before ``auth_ok``.
+        peer = TopologyPeer({"success": True, "result": {}})
+        peer.on_auth = lambda: setattr(self, "authorized", False)
+        client = await self.serve(peer)
+        with self.assertRaises(HomeAssistantUnavailableError):
+            await client.read_matter_topology()
+        await asyncio.wait_for(peer.closed.wait(), 2)
+        self.assertEqual((peer.connections, peer.auth_frames, peer.received), (1, ["auth"], []))
 
     async def test_failed_auth_sends_no_command(self):
         peer = TopologyPeer({"success": True, "result": {}}, auth="auth_invalid")
