@@ -162,6 +162,17 @@ THREAD_ROUTERS_BYTES = 1_048_576
 THREAD_ROUTERS_MAX = 64  # distinct routers; one more ends the read, truncated
 _ROUTER_EVENT_KINDS = {"router_discovered": frozenset({"type", "key", "data"}),
                        "router_removed": frozenset({"type", "key"})}
+# HAMCP-747 (2.18 A2): ``matter/network_topology`` (Core 2026.12.2
+# ``matter/api.py``, admin only), Matter Server's cached graph: ``refresh`` is
+# always false. A large house's graph passes ``command``'s 1 MiB read cap, so
+# the read has its own connection, the HAMCP-231 frame cap and timeout, and
+# parses the frame off the event loop. ``unknown_command`` (the integration is
+# not loaded) and ``not_supported`` (a Matter Server schema below 13) keep
+# their code; any other refusal is malformed.
+MATTER_TOPOLOGY_COMMAND = "matter/network_topology"
+MATTER_TOPOLOGY_FRAME_BYTES = 8_388_608
+MATTER_TOPOLOGY_SECONDS = 30.0
+MATTER_TOPOLOGY_ERROR_CODES = frozenset({"unknown_command", "not_supported"})
 
 
 # HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
@@ -761,6 +772,167 @@ class HomeAssistantWebSocketClient:
         # The connection is closed; nothing is published without authority.
         authorized()
         return {"events": events, "end": end, "truncated": end == "cap"}
+
+    async def read_matter_topology(self) -> dict:
+        """HAMCP-747 (2.18 A2): one ``matter/network_topology`` read, ``refresh`` false.
+
+        One connection and one command; no retry, redirect or other command.
+        Authority is checked before the connection and after auth. The result
+        frame is capped at ``MATTER_TOPOLOGY_FRAME_BYTES`` (``response_too_large``)
+        and parsed with the strict JSON hooks in a worker thread. Returns Core's
+        ``result`` dict. ``MATTER_TOPOLOGY_ERROR_CODES`` keep their code as
+        ``provider_error_code``; ``unauthorized`` and ``forbidden`` are an
+        ``AuthorizationError``; anything else is malformed.
+        """
+
+        import math
+
+        category = MATTER_TOPOLOGY_COMMAND
+        telemetry = current_telemetry()
+
+        def authorized():
+            if (telemetry is None or telemetry.core_dispatch_authorizer is None
+                    or not telemetry.authorize_core_dispatch()):
+                if telemetry is not None:
+                    telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
+                raise HomeAssistantUnavailableError(details=self._error_details(category))
+
+        def malformed():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(
+                details=self._error_details(category, provider_response_received=True))
+
+        def too_large():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(details={
+                **self._error_details(category, provider_response_received=True),
+                "reason": "response_too_large",
+            })
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+
+        def constant(_value):
+            raise ValueError("constant")
+
+        def float_value(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError("float")
+            return parsed
+
+        def parse(text):
+            return json.loads(text, object_pairs_hook=pairs, parse_constant=constant,
+                              parse_float=float_value)
+
+        async def no_retry(request, handler):
+            try:
+                return await handler(request)
+            except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError):
+                raise aiohttp.ClientConnectionError() from None
+
+        async def reject_redirect(*_args):
+            raise aiohttp.ClientConnectionError()
+
+        authorized()
+        started = time.perf_counter()
+        telemetry.begin_ha_attempt(started)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(reject_redirect)
+        total = min(MATTER_TOPOLOGY_SECONDS, float(self.settings.ha_timeout_seconds))
+        timed_out = False
+        try:
+            async with asyncio.timeout(total):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=total), trust_env=False,
+                    auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
+                ) as session:
+                    async with session.ws_connect(
+                        # aiohttp rejects at >= max_msg_size; the frame cap
+                        # stays inclusive and is checked before decoding.
+                        self.settings.websocket_url, max_msg_size=MATTER_TOPOLOGY_FRAME_BYTES + 1,
+                        autoping=False, compress=0,
+                        timeout=aiohttp.ClientWSTimeout(ws_receive=total, ws_close=1),
+                    ) as websocket:
+                        async def receive(limit):
+                            frame = await websocket.receive()
+                            if (frame.type == aiohttp.WSMsgType.ERROR
+                                    and isinstance(frame.data, aiohttp.WebSocketError)
+                                    and frame.data.code == aiohttp.WSCloseCode.MESSAGE_TOO_BIG):
+                                raise too_large()
+                            if frame.type != aiohttp.WSMsgType.TEXT:
+                                raise malformed()
+                            if len(frame.data.encode("utf-8")) > limit:
+                                raise too_large()
+                            try:
+                                data = (parse(frame.data) if limit <= SYSTEM_HEALTH_AUTH_BYTES
+                                        else await asyncio.to_thread(parse, frame.data))
+                            except (ValueError, TypeError, RecursionError):
+                                raise malformed() from None
+                            if type(data) is not dict:
+                                raise malformed()
+                            return data
+
+                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if greeting.get("type") != "auth_required":
+                            raise malformed()
+                        await websocket.send_json({"type": "auth", "access_token": self.settings.ha_token})
+                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if auth.get("type") != "auth_ok":
+                            self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                            # HAMCP-181 b2-A: the command frame is not written.
+                            raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
+                        authorized()
+                        await websocket.send_json({"id": 1, "type": MATTER_TOPOLOGY_COMMAND, "refresh": False})
+                        message = await receive(MATTER_TOPOLOGY_FRAME_BYTES)
+                        if (message.get("type") != "result" or type(message.get("id")) is not int
+                                or message["id"] != 1 or type(message.get("success")) is not bool):
+                            raise malformed()
+                        if message["success"] is False:
+                            error = message.get("error")
+                            code = error.get("code") if type(error) is dict else None
+                            if code in ("unauthorized", "forbidden"):
+                                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                                raise AuthorizationError(details=self._error_details(
+                                    category, provider_response_received=True))
+                            if code in MATTER_TOPOLOGY_ERROR_CODES:
+                                details = self._error_details(category, provider_response_received=True)
+                                details["provider_error_code"] = code
+                                self._set_error(ErrorCode.HA_API_ERROR)
+                                raise HomeAssistantApiError(details=details)
+                            raise malformed()
+                        if "error" in message or type(message.get("result")) is not dict:
+                            raise malformed()
+                        result = message["result"]
+        except EngineeringServerError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            timed_out = True
+            self._set_error(ErrorCode.HA_TIMEOUT)
+            raise HomeAssistantTimeoutError(details=self._error_details(category)) from exc
+        except aiohttp.WSServerHandshakeError as exc:
+            status = int(exc.status)
+            if status in {401, 403}:
+                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                raise AuthorizationError(details=self._error_details(category, status=status),
+                                         call_not_sent=True) from None
+            self._set_error(ErrorCode.HA_API_ERROR)
+            raise HomeAssistantApiError(details=self._error_details(category, status=status)) from None
+        except (aiohttp.ClientError, OSError) as exc:
+            self._set_error(ErrorCode.HA_UNAVAILABLE)
+            raise HomeAssistantUnavailableError(details=self._error_details(category)) from exc
+        except (ValueError, TypeError, RecursionError):
+            raise malformed() from None
+        finally:
+            self._record(started, category, timeout=timed_out)
+        # The connection is closed; nothing is published without authority.
+        authorized()
+        return result
 
     def _require_template_authority(self):
         """Raise the flagged ``HomeAssistantUnavailableError`` unless dispatch authority holds."""

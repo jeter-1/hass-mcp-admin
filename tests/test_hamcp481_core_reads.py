@@ -134,6 +134,9 @@ EXPECTED_TABLE = {
     "otbr_info": ("websocket", "otbr/info", "core.basic_websocket_read", False, "otbr_info"),
     "thread_routers": ("websocket", "thread/discover_routers", "core.basic_websocket_read", False,
                        "thread_routers"),
+    # HAMCP-747 (2.18 A2, ruling E0/E3): the Matter graph, refresh false.
+    "matter_topology": ("websocket", "matter/network_topology", "core.basic_websocket_read", False,
+                        "matter_topology"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -364,11 +367,13 @@ class ContractTableTests(unittest.TestCase):
             # HAMCP-747: ``thread/list_datasets``, ``otbr/info`` and
             # ``thread/discover_routers`` only read (Core 2026.12.2); the last
             # starts an mDNS browse that ends when the connection closes.
+            # HAMCP-747 A2: ``matter/network_topology`` with ``refresh``
+            # false returns Matter Server's cached graph (Core 2026.12.2).
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
                                  "{entity_id}?start&end", "{id}", "devices", "node_status",
                                  "get_translations", "node_diagnostics", "get_themes",  # HAMCP-621: get_themes
-                                 "list_datasets", "discover_routers"},
+                                 "list_datasets", "discover_routers", "network_topology"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -435,7 +440,7 @@ class ContractTableTests(unittest.TestCase):
                           "themes", "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
                           "zha_devices", "zwave_node_status", "service_translations",
                           "matter_node_diagnostics", "exposed_entities",
-                          "thread_datasets", "otbr_info", "thread_routers"})
+                          "thread_datasets", "otbr_info", "thread_routers", "matter_topology"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 
