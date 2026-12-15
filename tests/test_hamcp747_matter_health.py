@@ -73,6 +73,8 @@ STRING_FABRIC_ID = "SynthFabricA7"
 MALFORMED_MAC = "SynthMacZZ99"
 LATER_FABRIC_ID = 5_550_123
 LATER_STRING_FABRIC_ID = "SynthFabricB8"
+# Carried by no other node on the page (they all keep FABRIC_ID).
+FIRST_FABRIC_ID = 7_310_446
 
 
 def device(index: int) -> str:
@@ -611,6 +613,18 @@ class DiagnosticsTests(MatterBase):
                             (LATER_STRING_FABRIC_ID, LATER_STRING_FABRIC_ID)):
             with self.subTest(later=later):
                 await self.embedded(text, second_fabric={"fabric_id": later})
+
+    async def test_the_first_fabric_id_alone_in_fabric_text_is_withheld(self):
+        # #750/HAMCP750-R2-01, the mirror case: the first fabric's id is
+        # embedded while the second fabric has a different one, so a walk
+        # that skips the first fabric (or keeps only the last) cannot find
+        # it on the second. Sent as an int and, separately, as a string;
+        # the int is not FABRIC_ID, which the other nodes on the page carry.
+        for first, later in ((FIRST_FABRIC_ID, LATER_FABRIC_ID),
+                             (STRING_FABRIC_ID, LATER_STRING_FABRIC_ID)):
+            with self.subTest(first=first):
+                await self.embedded(str(first), fabric_values={"fabric_id": first},
+                                    second_fabric={"fabric_id": later})
 
     async def test_the_node_row_has_no_network_name(self):
         # #750/HAMCP750-R1-03: the projected Thread network name is not
