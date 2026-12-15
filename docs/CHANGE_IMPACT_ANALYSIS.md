@@ -74,6 +74,61 @@ and sanitized exact System Log correlations.
 | System Log | Bounded sanitized in-memory exact-ID matches | Optional, partial; retention unknown |
 | Static YAML/packages and custom integrations | Not inspected | Explicit limitation |
 
+### Device, area, floor and label targets (HAMCP-619)
+
+A service call can reach an entity through a `device_id`, `area_id`,
+`floor_id` or `label_id` target. The dependency index reads those targets from
+automation actions, the steps of scripts and template actions read from YAML,
+the scripts of template entities (each platform's own script fields, such as a
+button's `press`, from YAML or a UI template helper; HAMCP-580), and the device,
+area, floor and label registries, once per index build. A template entity's
+action list and its script fields share one walk bound. The
+registries are read only when an indexed step names such a target, and each read
+is capped at 20,000 rows. The targets and registry rows are kept in a side field
+outside the snapshot fingerprint; a page cursor binds them through the
+diagnostic identity instead.
+
+Membership is resolved for each query with the rules of Home Assistant Core
+2026.12.2: a label reaches entities that are not hidden; a device, or a label
+on it, reaches its enabled entities that are not hidden and have no entity
+category, and those of its direct child devices; an area, its floor or a label
+on it reaches such entities with that area of their own, and the enabled ones
+with no own area whose device is in the area (a child device with no area takes
+its parent's area when the parent has no parent). An exclude by entity, device,
+area, floor or label that covers the entity removes the call; an excluded group
+is not expanded. The query covers the
+target and, with `include_indirect`, its group and template intermediates. A
+match is a direct finding with relation `target_<kind>_member` and match type
+`target_membership`.
+
+The required `target_kinds` row is:
+
+- `unavailable` when the index build did not read targets;
+- `partial` when a registry read failed, a target or its data is templated, the
+  walk hit a bound, a template entity's scripts were not walked (a platform
+  outside the script-field table, or a `use_blueprint` section), a device
+  target is not in the registry list (a missing device, or a pre-migration
+  composite id Core still resolves, which this read cannot tell apart;
+  HAMCP-786 in 2.19), YAML script or
+  template targets are withheld, reader scripts were read without their targets,
+  or dashboards were requested and the dashboard read was not a complete read of
+  no document; and
+- `complete` otherwise.
+
+The index also reads the targets in the scripts the script reader analysed.
+`entity_dependency_analysis` and the integrity note use them while that reader
+is current. This tool does not consume reader scripts, so its row keeps the
+reader-script reason above, also after that reader's authority is withdrawn: it
+then counts the reader scripts the index build read.
+
+Dashboard card actions are not read for targets yet (HAMCP-771). With
+dashboards requested, the row is `complete` only when a complete dashboard read
+found no saved dashboard (for example only the auto-generated default), so on a
+home with dashboards the row does not claim complete. Unknown area, floor and
+label ids are listed in the warnings but do not make the row partial, because a
+call to an unknown one reaches no entity. Device triggers, conditions and
+device actions are not read for targets.
+
 Every requested or relevant source reports `complete`, `partial`, `unavailable`,
 `not_requested`, or `not_supported`. Optional runtime evidence cannot upgrade
 incomplete static coverage. A source failure cannot become a complete clean
@@ -124,10 +179,9 @@ Exactly one assessment is returned:
   blocking condition was confirmed.
 - `review_required`: known impacts or material uncertainty require review.
 - `no_known_impacts_with_complete_coverage`: no finding exists and every required
-  requested source completed. Every analysis carries the required, unsupported
-  source `unindexed_target_kinds` (device, area, label and floor targets are not
-  read), so a real analysis cannot reach this value until HAMCP-619 reads those
-  targets; it stays defined for that change and for unit tests of the rules.
+  requested source completed. Every analysis carries the required source
+  `target_kinds` (see **Device, area, floor and label targets** below), so a
+  clean result also needs a complete target read.
 - `no_known_impacts_with_incomplete_coverage`: no known impact exists, but required
   evidence is partial, unavailable, unsupported, truncated, or unresolved.
 

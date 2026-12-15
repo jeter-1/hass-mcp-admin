@@ -1,12 +1,12 @@
 """HAMCP-647a: change_impact_analysis never claims complete coverage while
-device, area, label and floor targets are not a dependency source.
+device, area, label and floor targets are not read.
 
-The dependency index records entity references only. An automation that acts
-through ``area_id``, ``device_id``, ``label_id`` or ``floor_id`` can reach the
-target entity without any finding, so an empty finding list is not proof of no
-impact. Until those targets are expanded (HAMCP-619, 2.17), the analysis carries
-a required source that is not supported, and the final assessment can only be
-incomplete.
+An automation that acts through ``area_id``, ``device_id``, ``label_id`` or
+``floor_id`` can reach the target entity without any entity reference, so an
+empty finding list is not proof of no impact. HAMCP-619 (2.18) reads those
+targets into the required ``target_kinds`` row. An index build with no target
+read still leaves that row required and not complete, so the final assessment
+can only be incomplete. The pins changed by HAMCP-619 carry a one-line reason.
 """
 
 import asyncio
@@ -28,7 +28,9 @@ from tests import test_change_impact_analysis as base  # noqa: E402
 REPLACEMENT = base.REPLACEMENT
 TARGET = base.TARGET
 
-UNINDEXED = "unindexed_target_kinds"
+# Pin changed (HAMCP-619): the row is renamed from unindexed_target_kinds because
+# the targets are now read; this harness builds no target read.
+ROW = "target_kinds"
 KINDS = ("device", "area", "label", "floor")
 SOURCE_SETS = (
     ["automation", "blueprint"],
@@ -37,7 +39,7 @@ SOURCE_SETS = (
 )
 
 
-class UnindexedTargetKindTests(unittest.IsolatedAsyncioTestCase):
+class TargetKindCoverageTests(unittest.IsolatedAsyncioTestCase):
     harness = base.DirectProviderTests("snapshot")
 
     async def collect(self, *, source_types, operation="remove_entity", dynamic=False,
@@ -64,16 +66,18 @@ class UnindexedTargetKindTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def item(self, bundle):
-        items = [entry for entry in bundle.coverage if entry.source_type == UNINDEXED]
+        items = [entry for entry in bundle.coverage if entry.source_type == ROW]
         self.assertEqual(len(items), 1, [entry.source_type for entry in bundle.coverage])
         return items[0]
 
-    async def test_unindexed_target_kinds_are_a_required_unsupported_source(self):
+    async def test_unread_target_kinds_are_a_required_unavailable_source(self):
         for sources in SOURCE_SETS:
             with self.subTest(sources=sources):
                 bundle = await self.collect(source_types=sources, duplicates=0)
                 entry = self.item(bundle)
-                self.assertEqual(entry.completeness, "not_supported")
+                # Pin changed (HAMCP-619): not_supported became unavailable, since the
+                # source exists now and only this index build did not read it.
+                self.assertEqual(entry.completeness, "unavailable")
                 self.assertTrue(entry.required_for_assessment)
                 self.assertFalse(entry.assessment_complete)
                 public = entry.public()
@@ -96,8 +100,9 @@ class UnindexedTargetKindTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_findings_with_every_indexed_source_complete_is_incomplete(self):
         bundle = await self.collect(source_types=["automation", "blueprint"], duplicates=0)
+        # Pin changed (HAMCP-619): the filter names the renamed row.
         others = [entry for entry in bundle.coverage
-                  if entry.source_type != UNINDEXED and entry.required_for_assessment]
+                  if entry.source_type != ROW and entry.required_for_assessment]
         self.assertTrue(others)
         self.assertTrue(all(entry.assessment_complete for entry in others),
                         [(e.source_type, e.completeness) for e in others])

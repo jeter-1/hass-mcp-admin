@@ -234,6 +234,9 @@ class TraceSnapshotService:
         self.paused = False
         # The watch polled first; advanced every authorized tick (review M2).
         self.rotation = 0
+        # HAMCP-750 (C1b): watches that skipped a poll for want of Core
+        # authority; polled first, and the poller's catch-up signal. Runtime only.
+        self.behind = set()
         # Withheld automation ID digest -> the ID Core is read with, for this
         # process's watches and lapsed records only (review H2); never written.
         self.watch_sources = {}
@@ -1969,6 +1972,7 @@ class TraceSnapshotService:
         lost = [w["watch_id"] for w in index["watches"] if self._source(w["automation_id"]) is None]
         if lost:
             index = await self._run(self._end_watches, lost, _ms(now))
+        self.behind &= {w["watch_id"] for w in index["watches"]}
         if not index["watches"]:
             self.paused = not authorized
             return False
@@ -1981,14 +1985,17 @@ class TraceSnapshotService:
             deadline = time.monotonic() + c.TICK_SECONDS * c.READ_SHARE
         # HAMCP-296: high-priority watches are polled first when time runs
         # short; each group keeps its own rotation (review M2).
+        # HAMCP-750 (C1b, G23): watches behind come before all others.
         order = []
-        for high in (True, False):
-            group = sorted((w for w in index["watches"]
-                            if (self._meta(index, w["watch_id"])["priority"] == "high") is high),
-                           key=lambda w: (w["created_at_ms"], w["watch_id"]))
-            if group:
-                first = self.rotation % len(group)
-                order += group[first:] + group[:first]
+        for behind in (True, False):
+            for high in (True, False):
+                group = sorted((w for w in index["watches"]
+                                if (w["watch_id"] in self.behind) is behind
+                                and (self._meta(index, w["watch_id"])["priority"] == "high") is high),
+                               key=lambda w: (w["created_at_ms"], w["watch_id"]))
+                if group:
+                    first = self.rotation % len(group)
+                    order += group[first:] + group[:first]
         self.rotation += 1
         for position, watch in enumerate(order):
             share = (deadline - time.monotonic()) / (len(order) - position)
@@ -2003,6 +2010,7 @@ class TraceSnapshotService:
                     await self._skip(rest, ("tick_time_exhausted" if share <= 0
                                             else "core_authority_retired"), _ms(self.clock()))
                 return True
+            self.behind.discard(watch["watch_id"])
         return True
 
     def _end_watches(self, watch_ids, now_ms):
@@ -2037,6 +2045,8 @@ class TraceSnapshotService:
         watch_ids = [w["watch_id"] for w in watches]
         await self._run(self._skip_all, watch_ids, now_ms)
         self._note_skips(watch_ids, reason, now_ms)
+        if reason in c.BEHIND_REASONS:
+            self.behind.update(watch_ids)
 
     def _skip_all(self, watch_ids, now_ms):
         with self.store.transaction():

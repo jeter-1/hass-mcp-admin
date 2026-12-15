@@ -24,6 +24,7 @@ fail the test if it is reached.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -195,10 +196,15 @@ class PlanInspectionNeverMutatesStorageTests(Hamcp253Case):
         # then reads every record as stored instead of from the index.
         self.repository.index_rebuild_count += 1
         await self.assert_reads_leave_storage_unchanged()
+        # HAMCP-738 D1a (J-D1a): on the loop the stale index is not scanned;
+        # without a running loop the stored records are read, as before.
+        on_loop = self.service.stuck_governance_records()
+        self.assertEqual(on_loop["projection_failed_plans_status"], "stale")
+        self.assertEqual(on_loop["projection_failed_plans"]["unacknowledged_ids"], [])
         self.assertEqual(
-            self.service.stuck_governance_records()["projection_failed_plans"][
-                "unacknowledged_ids"
-            ],
+            (await asyncio.to_thread(self.service.stuck_governance_records))[
+                "projection_failed_plans"
+            ]["unacknowledged_ids"],
             [self.stuck],
         )
 
@@ -390,7 +396,11 @@ class StoredMetadataIsNeverEchoedTests(ScreenedServiceMixin, Hamcp253IngressCase
             self.assertIs(view["acknowledgeable"], False)
             outcome = self.acknowledge("change_plan", plan_id)
             self.assertEqual(outcome["refusal_reason"], "record_not_acknowledgeable")
-            stuck = self.service.stuck_governance_records()["projection_failed_plans"]
+            # HAMCP-738 D1a: the stored-record read runs without a running
+            # loop; on the loop a stale index is not scanned.
+            stuck = (await asyncio.to_thread(
+                self.service.stuck_governance_records
+            ))["projection_failed_plans"]
             self.assertEqual(stuck["unrecognized_identifier_count"], 1)
             self.assertEqual(stuck["unacknowledged_ids"], [])
             self.assertEqual(stuck["unacknowledged_count"], 1)

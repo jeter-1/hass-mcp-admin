@@ -150,6 +150,7 @@ class LegacyExpiredAutomationCompatibilityTests(
         )
 
     async def asyncTearDown(self):
+        await self.service.aclose_projection_rebuild()
         self.temporary.cleanup()
 
     def _fixture(self, index: int = 0) -> dict:
@@ -265,6 +266,15 @@ class LegacyExpiredAutomationCompatibilityTests(
                 for event in value["events"]
             ]
 
+        # HAMCP-738 D1a: the fixtures were written behind the store's back,
+        # so on a running loop the first list serves the stale (empty) index
+        # and starts the background rebuild; the counts follow its publish.
+        stale = self.service.list_plans(limit=100)
+        self.assertEqual(stale["projection_index"]["status"], "rebuilding")
+        self.assertTrue(stale["partial"])
+        job = self.service.projection_rebuild_job()
+        if job is not None:
+            await job
         unfiltered = self.service.list_plans(limit=100)
         self.assertEqual(unfiltered["count"], 2)
         self.assertFalse(unfiltered["partial"])
