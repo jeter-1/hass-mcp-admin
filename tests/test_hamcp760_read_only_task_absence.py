@@ -36,6 +36,9 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
 )
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
+    ExecutionTaskStorageError,
+)
 from tests import test_beta34_historical_policy_projection as historical_tests  # noqa: E402
 from tests.test_hamcp253_round1_corrections import (  # noqa: E402
     make_cold,
@@ -197,6 +200,40 @@ class ReadOnlyTaskAbsenceTests(unittest.IsolatedAsyncioTestCase):
                 prepare()
                 await self.assert_read_only(expect_storage_error=plan_id)
                 self.assertTrue(path.exists())
+
+    def assert_plan_read_is_a_storage_error(self, plan_id: str) -> None:
+        before = tree(self.root)
+        tasks_before = task_navigation(self.tasks)
+        with self.assertRaises(GovernanceError) as raised:
+            self.service.get_plan(plan_id)
+        self.assertEqual(raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(task_navigation(self.tasks), tasks_before)
+
+    async def test_plan_read_of_a_corrupt_own_task_is_a_storage_error(self):
+        # The plan read takes the absence check's default: inspection.
+        plan_id = self.profiled[0]
+        path = self.corrupt(plan_id, OWN_TASK)
+        self.assertTrue(self.tasks._navigation_index_stale())
+        self.assert_plan_read_is_a_storage_error(plan_id)
+        self.assertTrue(path.exists())
+        self.assertEqual(list(self.tasks.quarantine.glob("*")), [])
+
+    def test_a_quarantined_own_task_is_never_absence_on_inspection(self):
+        plan_id = self.profiled[0]
+        # Provenance: the quarantine name ``_quarantine`` gives a damaged
+        # task file, ``{plan}.{task}.{epoch}.corrupt``; no stored task file
+        # names the plan, so only the quarantine glob sees the ownership.
+        self.tasks.quarantine.mkdir(parents=True, exist_ok=True)
+        held = self.tasks.quarantine / f"{plan_id}.{OWN_TASK}.1785585600.corrupt"
+        held.write_text("{not json", encoding="utf-8")
+        self.assertEqual(list(self.tasks.root.glob(f"{plan_id}.*.json")), [])
+        before = tree(self.root)
+        tasks_before = task_navigation(self.tasks)
+        with self.assertRaises(ExecutionTaskStorageError):
+            self.tasks.plan_task_for_inspection(plan_id)
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(task_navigation(self.tasks), tasks_before)
 
     async def test_ordinary_list_still_repairs_navigation(self):
         # Negative reachability of the change: the ordinary (non-inspection)
