@@ -604,7 +604,8 @@ SANITIZER_SITES = {
     ("governance/resources.py", "persistence_safety_errors", "rescan_stored_plan"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/semantic_projection.py", "_review_snapshot", "sanitize_untrusted_data"): (1, "governance"),
-    ("governance/service.py", "ChangeGovernanceService._public", "rescan_stored_plan"): (1, "governance"),
+    # HAMCP-738 D1a: the public view's body is _public_steps; _public runs it.
+    ("governance/service.py", "ChangeGovernanceService._public_steps", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._public_plan_observability_projection", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._review_summary", "rescan_stored_plan"): (3, "governance"),
     ("governance/service.py", "ChangeGovernanceService._safety_critical_review", "rescan_stored_plan"): (1, "governance"),
