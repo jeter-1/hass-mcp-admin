@@ -51,7 +51,11 @@ MAX_ZONE_READS = 2
 ZONE_SAMPLE_SECONDS = 60
 
 MAX_SOURCES = 4
-MAX_WINDOW_SECONDS = 6 * 3600
+# HAMCP-751 (ruling Q3 F): 7 days for every source. Locating a window start
+# costs requests by the entries between the tail and the start, never by the
+# window's length, and the probe-count test (test_hamcp751_incident_log_window)
+# shows core and addon:self stay inside the per-call budget over 7 days.
+MAX_WINDOW_SECONDS = 7 * 24 * 3600
 MAX_FUTURE_SKEW_SECONDS = 120
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 200
