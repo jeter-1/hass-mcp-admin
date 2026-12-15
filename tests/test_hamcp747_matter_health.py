@@ -238,7 +238,7 @@ class SummaryTests(MatterBase):
 
     async def test_the_matter_section(self):
         matter = (await self.matter())["radios"]["matter"]
-        self.assertEqual(list(matter), ["outcome", "source", "read_at", "complete", "completeness",
+        self.assertEqual(list(matter), ["outcome", "source", "identifier_policy", "read_at", "complete", "completeness",
                                         "withheld_text_count", "topology", "upstream_activity"])
         self.assertEqual((matter["outcome"], matter["complete"], matter["completeness"]),
                          ("ok", True, []))

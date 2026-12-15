@@ -262,11 +262,14 @@ class ThreadSectionTests(ThreadBase):
         reply = await self.radios()
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
         radios = reply["radios"]
-        self.assertEqual({key: radios[key] for key in ("schema", "requested", "identifier_policy", "outcome")},
-                         {"schema": "radio-health-v1", "requested": ["thread"],
-                          "identifier_policy": "opaque_per_response_v1", "outcome": "ok"})
+        # #753/HAMCP675-R1-02: the identifier policy is the Thread section's,
+        # not the parent's.
+        self.assertEqual(list(radios), ["schema", "requested", "outcome", "thread"])
+        self.assertEqual({key: radios[key] for key in ("schema", "requested", "outcome")},
+                         {"schema": "radio-health-v1", "requested": ["thread"], "outcome": "ok"})
         thread = radios["thread"]
-        self.assertEqual(list(thread), ["outcome", "source", "read_at", "complete", "completeness",
+        self.assertEqual(thread["identifier_policy"], "opaque_per_response_v1")
+        self.assertEqual(list(thread), ["outcome", "source", "identifier_policy", "read_at", "complete", "completeness",
                                         "withheld_text_count", "datasets", "otbr", "border_routers",
                                         "upstream_activity"])
         self.assertEqual((thread["outcome"], thread["source"], thread["complete"], thread["completeness"],

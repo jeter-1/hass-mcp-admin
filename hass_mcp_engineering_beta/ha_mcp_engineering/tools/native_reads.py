@@ -706,7 +706,10 @@ async def get_system_health(
     Z-Wave (Z-Wave JS) is the controller and node counts; Zigbee (ZHA) the
     device counts (Zigbee2MQTT is not covered). Named alone, each pages its
     nodes or devices, 128 a page, with cursor. With several config entries,
-    entries lists them (ambiguous_entry) and entry_id picks one.
+    entries lists them (ambiguous_entry) and entry_id picks one. Their rows
+    keep the Z-Wave home and node ids and the Zigbee IEEE address; only
+    Thread and Matter carry identifier_policy (per-reply references). Name,
+    manufacturer or model text that repeats a radio address is withheld.
     """
 
     return await _run(contracts.SYSTEM_HEALTH, "Returned system health.", _HEALTH_PARTIAL,

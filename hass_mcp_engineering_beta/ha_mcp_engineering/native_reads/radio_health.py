@@ -275,6 +275,7 @@ def thread_section(datasets, otbr, routers, *, read_at: str, known_secrets: tupl
     section = {
         "outcome": outcome,
         "source": SOURCE,
+        "identifier_policy": IDENTIFIER_POLICY,
         "read_at": read_at,
         "complete": outcome == "ok" and not notes - {"discovery_window_only"},
         "completeness": sorted(notes),
@@ -302,7 +303,6 @@ def radios(sections: dict[str, dict]) -> dict:
     return {
         "schema": SCHEMA,
         "requested": list(sections),
-        "identifier_policy": IDENTIFIER_POLICY,
         "outcome": radios_outcome(sections),
         **sections,
     }
@@ -557,6 +557,7 @@ def matter_section(graph: MatterGraph, *, read_at: str, known_secrets: tuple, wi
     section = {
         "outcome": outcome,
         "source": SOURCE,
+        "identifier_policy": IDENTIFIER_POLICY,
         "read_at": read_at,
         "complete": outcome == "ok",
         "completeness": sorted(notes),
@@ -803,23 +804,42 @@ def prepare_zwave(result) -> RadioRead:
 
 
 _ZIGBEE_NEIGHBOR_IDS = ("ieee", "nwk", "extended_pan_id")
+_ZIGBEE_ROUTE_IDS = ("dest_nwk", "next_hop")
+
+
+def _observe_address(aliases, value: Any) -> None:
+    # Core's device_info gives the device NWK as zigpy's integer type, an
+    # int in JSON (#753/HAMCP675-R1-01); kept text may repeat it as Core's
+    # str() form "0x1D2E" or in decimal. Text is observed as it is.
+    if type(value) is int:
+        aliases.observe(f"0x{value:04X}")
+        aliases.observe(str(value))
+    else:
+        aliases.observe(value)
+
+
+def _observe_rows(aliases, rows: Any, keys: tuple[str, ...]) -> None:
+    if type(rows) is list:
+        for row in rows:
+            if type(row) is dict:
+                for key in keys:
+                    _observe_address(aliases, row.get(key))
 
 
 def _observe_zigbee(device: dict, aliases) -> None:
-    """Observe every identifier a ``zha/devices`` row carries, returned or
+    """Observe every address a ``zha/devices`` row carries, returned or
     not, so kept name, manufacturer and model text that repeats one is
-    withheld (#750/HAMCP750-R1-01 class): the device IEEE and NWK addresses
-    and each neighbor's IEEE, NWK and extended PAN ids, with or without
-    ``detail="nodes"``. Linear in the neighbors the bounded read returned."""
+    withheld (#750/HAMCP750-R1-01 class, #753/HAMCP675-R1-01): the device
+    IEEE and NWK addresses, each neighbor's IEEE, NWK and extended PAN ids
+    and each route's destination and next hop, with or without
+    ``detail="nodes"``. Registry ids, entity ids and names are not radio
+    addresses and are not observed. Linear in the neighbors and routes the
+    bounded read returned."""
 
-    aliases.observe(device.get("ieee"))
-    aliases.observe(device.get("nwk"))
-    neighbors = device.get("neighbors")
-    if type(neighbors) is list:
-        for neighbor in neighbors:
-            if type(neighbor) is dict:
-                for key in _ZIGBEE_NEIGHBOR_IDS:
-                    aliases.observe(neighbor.get(key))
+    _observe_address(aliases, device.get("ieee"))
+    _observe_address(aliases, device.get("nwk"))
+    _observe_rows(aliases, device.get("neighbors"), _ZIGBEE_NEIGHBOR_IDS)
+    _observe_rows(aliases, device.get("routes"), _ZIGBEE_ROUTE_IDS)
 
 
 def _neighbors(value: Any, notes: set) -> dict:

@@ -112,6 +112,13 @@ def neighbor(index, **values):
     return record
 
 
+def route(**values):
+    record = {"dest_nwk": NWK, "route_status": "Active", "memory_constrained": False,
+              "many_to_one": False, "route_record_required": False, "next_hop": NWK}
+    record.update(values)
+    return record
+
+
 def zha_device(index, **values):
     record = {
         "ieee": ieee(index), "nwk": NWK, "name": f"SyntheticCo Plug {index}", "user_given_name": None,
@@ -120,8 +127,7 @@ def zha_device(index, **values):
         "signature": {"node_descriptor": "synthetic-signature-needle"},
         "entities": [{"entity_id": f"switch.synthetic_{index}", "name": "Synthetic"}],
         "neighbors": [neighbor(index + 1)],
-        "routes": [{"dest_nwk": NWK, "route_status": "Active", "memory_constrained": False,
-                    "many_to_one": False, "route_record_required": False, "next_hop": NWK}],
+        "routes": [route()],
     }
     record.update(values)
     return record
@@ -611,6 +617,27 @@ class ZigbeeTests(RadioBase):
         await self.withheld("0x5E6F", zha_device(0, manufacturer="SyntheticCo 0x5E6F",
                                                   neighbors=[neighbor(1), neighbor(2, nwk="0x5E6F")]))
 
+    async def test_a_route_dest_nwk_in_kept_text_is_withheld(self):
+        # #753/HAMCP675-R1-01: route addresses are read, never returned; the
+        # route sits after another route, so observing only the first fails.
+        await self.withheld("0xBEEF", zha_device(0, name="Kitchen 0xBEEF", neighbors=[],
+                                                  routes=[route(), route(dest_nwk="0xBEEF")]))
+
+    async def test_a_route_next_hop_in_kept_text_is_withheld(self):
+        await self.withheld("0x00AA", zha_device(0, model="Plug 0x00AA", neighbors=[],
+                                                  routes=[route(), route(next_hop="0x00AA")]))
+
+    async def test_an_integer_device_nwk_in_kept_text_is_withheld(self):
+        # Core's device_info carries the device NWK as zigpy's integer type,
+        # an int in JSON; kept text may carry it in hex or in decimal.
+        for text in ("Plug 0x1D2E", "Plug 7470"):
+            with self.subTest(text=text):
+                await self.withheld(text.split()[1], zha_device(0, nwk=0x1D2E, name=text, neighbors=[]))
+
+    async def test_an_integer_neighbor_nwk_in_kept_text_is_withheld(self):
+        await self.withheld("0x3C4D", zha_device(0, manufacturer="SyntheticCo 0x3C4D",
+                                                  neighbors=[neighbor(1), neighbor(2, nwk=0x3C4D)]))
+
     async def test_the_device_ieee_in_kept_text_is_withheld(self):
         # The IEEE address is returned in its own field, never inside text.
         await self.withheld(ieee(0), zha_device(0, name=f"Plug {ieee(0).replace(':', '')}", neighbors=[]),
@@ -623,6 +650,19 @@ class ZigbeeTests(RadioBase):
     async def test_a_neighbor_extended_pan_id_in_kept_text_is_withheld(self):
         await self.withheld("aa55bb66cc77dd88", zha_device(0, model="Plug aa55bb66cc77dd88",
                                                             neighbors=[neighbor(1), neighbor(2, extended_pan_id="aa55bb66cc77dd88")]))
+
+    async def test_only_thread_and_matter_carry_the_identifier_policy(self):
+        # #753/HAMCP675-R1-02: one parent value cannot be true for four
+        # radios; Z-Wave and Zigbee return their own ids and carry none.
+        radios = (await self.read(include_radios=True))["radios"]
+        self.assertEqual(radios["requested"], ["thread", "matter", "zwave", "zigbee"])
+        self.assertNotIn("identifier_policy", radios)
+        self.assertEqual({name: radios[name].get("identifier_policy") for name in radios["requested"]},
+                         {"thread": "opaque_per_response_v1", "matter": "opaque_per_response_v1",
+                          "zwave": None, "zigbee": None})
+        self.assertNotIn("identifier_policy", json.dumps((radios["zwave"], radios["zigbee"])))
+        (row, *_) = (await self.zigbee())["radios"]["zigbee"]["devices"]["items"]
+        self.assertEqual(row["ieee"], ieee(0))
 
     async def test_only_the_page_text_is_screened_without_rows(self):
         self.values[ZHA] = [zha_device(0, name=f"Plug {SECRET}")]
@@ -766,6 +806,17 @@ class ContractTests(unittest.TestCase):
                    if row["tool"] == "get_system_health")
         self.assertIn("Z-Wave", row["required_semantics"])
         self.assertLessEqual(len(row["required_semantics"]) + len(row["security_justification"]), 912)
+        # #753/HAMCP675-R1-02: the row and the tool description say which
+        # radios alias their ids and which keep them, and the page sizes.
+        justification = row["security_justification"]
+        for claim in ("Thread/Matter device ids per-reply refs", "Z-Wave home/node ids, Zigbee IEEEs",
+                      "pages <=16 Matter, <=128 others", "kept text repeats no id"):
+            with self.subTest(claim):
+                self.assertIn(claim, justification)
+        self.assertNotIn("<=16 diagnostics a page", justification)
+        description = " ".join(tool_module.get_system_health.__doc__.split())
+        self.assertIn("keep the Z-Wave home and node ids and the Zigbee IEEE address; only Thread and "
+                      "Matter carry identifier_policy", description)
 
 
 class ToolTests(RadioBase):
