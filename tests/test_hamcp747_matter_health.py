@@ -71,6 +71,10 @@ THREAD_IP_THIRD = "fd11:2233:4455:6677:8899:aabb:ccdd:ee03"
 THREAD_IP_FOURTH = "fd11:2233:4455:6677:8899:aabb:ccdd:ee04"
 STRING_FABRIC_ID = "SynthFabricA7"
 MALFORMED_MAC = "SynthMacZZ99"
+LATER_FABRIC_ID = 5_550_123
+LATER_STRING_FABRIC_ID = "SynthFabricB8"
+# Carried by no other node on the page (they all keep FABRIC_ID).
+FIRST_FABRIC_ID = 7_310_446
 
 
 def device(index: int) -> str:
@@ -534,15 +538,17 @@ class DiagnosticsTests(MatterBase):
         self.assertEqual(reply["radios"]["matter"]["withheld_text_count"], 2)
         self.assertIn("text_withheld", reply["radios"]["matter"]["completeness"])
 
-    async def embedded(self, value, omit=(), fabric_values=None, **values):
+    async def embedded(self, value, omit=(), fabric_values=None, second_fabric=None, **values):
         """Node 1's diagnostics with ``value`` inside the first fabric's
         ``vendor_name`` and the second fabric's ``fabric_label``; ``omit``
-        drops reply keys and ``fabric_values`` set keys on both fabrics."""
+        drops reply keys, ``fabric_values`` set keys on both fabrics and
+        ``second_fabric`` on the second only."""
 
         fabric_values = fabric_values or {}
         record = diagnostics(
             active_fabrics=[fabric(1, vendor_name=f"Vendor {value}", **fabric_values),
-                            fabric(2, fabric_label=f"Label {value}", **fabric_values)],
+                            fabric(2, fabric_label=f"Label {value}",
+                                   **{**fabric_values, **(second_fabric or {})})],
             **values)
         for key in omit:
             del record[key]
@@ -570,6 +576,17 @@ class DiagnosticsTests(MatterBase):
                 addresses[position] = THREAD_IP
                 await self.embedded(THREAD_IP, ip_adresses=addresses)
 
+    async def test_an_over_cap_thread_address_in_fabric_text_is_withheld(self):
+        """Pins the over-cap behaviour (architect ruling on the #750 Cursor r2
+        cap-at-16 survivor): the projection keeps at most
+        ``MATTER_MAX_ADDRESSES`` addresses (and none for a Thread node), but
+        the raw observation walks every address, so the 17th, embedded in
+        kept fabric text, is withheld."""
+
+        addresses = [f"fd11:2233:4455:6677:8899:aabb:ccdd:{index:04x}"
+                     for index in range(0x100, 0x100 + core_reads.MATTER_MAX_ADDRESSES)]
+        await self.embedded(THREAD_IP, ip_adresses=[*addresses, THREAD_IP])
+
     async def test_the_correct_address_spelling_is_observed(self):
         # P1: a reply with "ip_addresses" and no "ip_adresses".
         await self.embedded(THREAD_IP, omit=("ip_adresses",), ip_addresses=[THREAD_IP])
@@ -588,6 +605,27 @@ class DiagnosticsTests(MatterBase):
 
     async def test_the_fabric_id_in_fabric_text_is_withheld(self):
         await self.embedded(str(FABRIC_ID))
+
+    async def test_a_later_fabric_id_in_fabric_text_is_withheld(self):
+        # #750/HAMCP750-R2-01: every fabric's id is observed, not only the
+        # first. The first fabric keeps FABRIC_ID; the second has a distinct
+        # id, sent as an int and, separately, as a string.
+        for later, text in ((LATER_FABRIC_ID, str(LATER_FABRIC_ID)),
+                            (LATER_STRING_FABRIC_ID, LATER_STRING_FABRIC_ID)):
+            with self.subTest(later=later):
+                await self.embedded(text, second_fabric={"fabric_id": later})
+
+    async def test_the_first_fabric_id_alone_in_fabric_text_is_withheld(self):
+        # #750/HAMCP750-R2-01, the mirror case: the first fabric's id is
+        # embedded while the second fabric has a different one, so a walk
+        # that skips the first fabric (or keeps only the last) cannot find
+        # it on the second. Sent as an int and, separately, as a string;
+        # the int is not FABRIC_ID, which the other nodes on the page carry.
+        for first, later in ((FIRST_FABRIC_ID, LATER_FABRIC_ID),
+                             (STRING_FABRIC_ID, LATER_STRING_FABRIC_ID)):
+            with self.subTest(first=first):
+                await self.embedded(str(first), fabric_values={"fabric_id": first},
+                                    second_fabric={"fabric_id": later})
 
     async def test_the_node_row_has_no_network_name(self):
         # #750/HAMCP750-R1-03: the projected Thread network name is not
