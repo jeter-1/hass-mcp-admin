@@ -1,8 +1,8 @@
-# HAMCP-747: radio health in `get_system_health` (2.18, units A1: Thread and A2: Matter)
+# HAMCP-747: radio health in `get_system_health` (2.18, units A1: Thread, A2: Matter and A3: Z-Wave and Zigbee)
 
-Release 2.18.0, Builder A, units A1 (Thread) and A2 (Matter). HAMCP-333 (the
-delegated twin's `error_class`) is folded in. A later unit adds Z-Wave and
-Zigbee (A3) to the same section.
+Release 2.18.0, Builder A, units A1 (Thread), A2 (Matter) and A3 (Z-Wave and
+Zigbee, HAMCP-675 with HAMCP-677 (e) and (f)). HAMCP-333 (the delegated
+twin's `error_class`) is folded in.
 
 ## Shape
 
@@ -175,6 +175,104 @@ Authority is checked before the connection and after auth.
   caps; a bigger graph refuses as `upstream_response_too_large` or is summarised
   as `nodes_capped`. It is never slower than the caps allow.
 
+## Z-Wave and Zigbee (unit A3, HAMCP-675 and HAMCP-677)
+
+`radio="zwave"` or `radio="zigbee"` (or `include_radios=true` alone, which
+reads all four radios) adds a `zwave` or `zigbee` radio. `entry_id` (a config
+entry id; refused with `radio="thread"` or `"matter"`) names one entry when the
+house has several. No tool is added.
+
+```text
+zwave | zigbee: outcome, source "core_websocket", entry_id, read_at, complete,
+                completeness [...], withheld_text_count,
+                entries {total, by_state, items [{entry_id, state}], truncated}
+                    (only when no entry was read: ambiguous_entry,
+                     entry_not_found, not_loaded),
+                network {status, ...},
+                nodes | devices (the radio named alone): {items, next_cursor, ...},
+                not_covered ["zigbee2mqtt"] (zigbee only),
+                upstream_activity [...]
+```
+
+- **Entry choice.** `config_entries/get` is read once per call and only when a
+  Z-Wave or Zigbee radio is wanted. A radio with no `zwave_js` or `zha` entry
+  is `no_integration` and is not a fault. The entry read is the one `entry_id`
+  names, else the only one; several without `entry_id` is `ambiguous_entry`.
+  An `entry_id` found under neither wanted domain is `entry_not_found`, and
+  nothing more is sent. A chosen entry that is not loaded is `not_loaded`.
+  The entries block lists at most 16 entries, ids and states only (titles are
+  never returned); a state outside `[a-z_]{1,32}` is `unknown` and
+  `field_drift`. `entry_id` is stated once per section (HAMCP-677 (f)).
+- **Z-Wave.** One `zwave_js/network_status` with that `entry_id`. `network`
+  has `client_state` (anything but `connected` is `controller_offline`), the
+  controller allowlist (`home_id` kept by D62; `sdk_version` and
+  `firmware_version` screened as text; `ws_server_url` read only to be
+  withheld) and node counts `{total, by_status, ready}`. A node row is
+  `node_id`, `status`, `status_name` and the typed fields `ready`,
+  `is_routing`, `is_secure`, `highest_security_class`, `zwave_plus_version`,
+  `is_controller_node`, `has_firmware_update_cc`. Core's `not_found` is
+  `entry_not_found`.
+- **Zigbee (ZHA).** One `zha/devices`. `network` has device counts by
+  availability. A device row is the lowercased `ieee` and the typed `name`,
+  `manufacturer`, `model` (screened as text), `lqi`, `rssi` and `available`.
+  `detail="nodes"` adds `active_coordinator` and up to 16 neighbors (ieee,
+  relationship, device type, depth, lqi). Signatures, entities, routes and
+  NWK addresses are never returned. Zigbee2MQTT is `not_covered`.
+- **Rows** come only when that radio is named alone (architect, 2.18 A3), 128
+  a page; `cursor` continues. The cursor is bound to the radio, `detail`,
+  `entry_id` and the set of row ids; a changed set is `STALE_CURSOR`. While
+  more rows remain the section's `complete` is false and its outcome stays
+  `ok`. With no radio named, each section gives counts only.
+- **Typing.** Every kept field is type-checked and never coerced: a missing or
+  mistyped value is `null` plus `field_drift`. A row whose id is malformed
+  (`malformed_rows`) or repeated (`duplicate_rows`, every copy) is dropped.
+- **Outcomes.** A non-admin caller gets `admin_required` for the radio and the
+  rest of the reply. Z-Wave: `controller_offline`, `command_unavailable`,
+  `entry_not_found`. Zigbee: `gateway_unavailable`, `command_unavailable`.
+  Anything else is `read_error`, with the network status naming it.
+
+### Reads and transport (A3)
+
+Two rows in `search/core_contracts.py`, `websocket` and
+`core.basic_websocket_read`, inside the existing lease:
+`zwave_network_status` (`zwave_js/network_status`, admin only in Core
+2026.12.2, `entry_id` argument checked against the config-entry grammar) and
+the existing `zha_devices` (admin only). `clients/websocket.py`
+`read_zwave_network_status` (4 MiB frame) and `read_zha_devices` (8 MiB) each
+open their own connection, send one command, wait at most 30 s and parse the
+frame with the strict JSON hooks in a worker thread, as A2's Matter read
+does. `search/core_reads.py` bounds each at 4,096 nodes or devices
+(`upstream_response_too_large` above that).
+
+With no radio named, the read order is Thread's three, Matter's one,
+`config_entries/get`, then Z-Wave and Zigbee (pinned in
+`tests/test_hamcp675_zwave_zigbee_health.py`).
+
+### Load (A3)
+
+- House-scale fixture (~450 plans, ~350 tasks): unchanged. No store, plan or
+  task is read.
+- Parsing and preparation (the allowlist copy, typing, dedupe, counts) run in
+  worker threads. On the event loop: the row-set digest and the section build
+  for one page. Measured locally on synthetic replies (ZHA devices with 8
+  neighbors each):
+
+  | Scale | Radio | Rows | Frame | Parse (worker) | Prepare (worker) | Digest (loop) | Section, 128 rows (loop) |
+  |---|---|---|---|---|---|---|---|
+  | House | Z-Wave | 60 | 13 KB | 0.1 ms | 0.3 ms | <0.1 ms | 0.6 ms |
+  | House | ZHA | 80 | 193 KB | 1.1 ms | 0.4 ms | <0.1 ms | 4.9 ms |
+  | Large | Z-Wave | 1,000 | 201 KB | 1.1 ms | 1.5 ms | 0.1 ms | 0.7 ms |
+  | Large | ZHA | 1,000 | 2.4 MB | 15 ms | 4.5 ms | 0.2 ms | 7.8 ms |
+  | Bound | Z-Wave | 4,096 | 824 KB | 4.7 ms | 5.7 ms | 0.3 ms | 0.7 ms |
+  | Bound | ZHA | 4,096 | 9.9 MB | 64 ms | 18 ms | 0.6 ms | 8.1 ms |
+  | Bound | ZHA, `detail="nodes"` | 4,096 | 9.9 MB | 75 ms | 205 ms | 0.7 ms | 12 ms |
+
+  The 9.9 MB bound row is above the 8 MiB ZHA frame cap, so a real reply that
+  size refuses as `upstream_response_too_large` before parsing; it is
+  measured to show the cost at the device bound.
+- A large house: at most one page (128 rows) is built on the loop, whatever
+  the house size; counts-only sections cost under 0.1 ms on the loop.
+
 ## HAMCP-333: delegated `error_class`
 
 The delegated twin `ha_get_system_health` keeps `{"error":
@@ -195,6 +293,10 @@ derived partitions, each outcome and part status, node pages and cursor
 staleness, diagnostics rows, withheld values, the deadline, the budget trim,
 the contract rows, the tool envelope, and the topology read against a
 loopback peer).
+`tests/test_hamcp675_zwave_zigbee_health.py` (A3: the gate and refusals, the
+entry choice and `entry_id`, each outcome and part status, typing and
+dropped rows, row pages and cursor binding, withheld text, the budget, the
+lease sends, the read order, and both reads against a loopback peer).
 
 ## Real-Core lane (ruling E0 (i))
 
@@ -252,5 +354,6 @@ does not answer the node diagnostics read. The offline tests are in
 
 ## Not in this unit
 
-HTTP `diagnostics.py` and the OTBR REST API. Z-Wave and Zigbee (A3), and the
-config entry id (A3). Paging beyond the 200 projected Matter nodes.
+HTTP `diagnostics.py` and the OTBR REST API. Paging beyond the 200 projected
+Matter nodes. Radio metrics on the device tool (HAMCP-677 (g)) moved to 2.19
+as HAMCP-776. Zigbee2MQTT.

@@ -294,6 +294,15 @@ time, 20 s in all). Fabric ids, IP and MAC addresses and the Thread network
 name are read but never returned. A Matter Server below schema 13 is
 `schema_below_13`, not a fault. Same lease; no write; tool count unchanged.
 
+Unit A3 (2.18) adds Z-Wave and Zigbee: `radio="zwave"` or `"zigbee"` reads
+`config_entries/get` once and chooses one loaded `zwave_js` or `zha` entry
+(the only one, or the one the new `entry_id` argument names). Z-Wave sends one
+`zwave_js/network_status` with that entry id, Zigbee one `zha/devices` (both
+admin only in Core; own connection, 4 or 8 MiB frame, 30 s, parsed off the
+event loop). Each returns counts; named alone, a radio also pages its node or
+device rows, 128 a page. `ws_server_url`, signatures, entities, routes and NWK
+addresses are never returned. Same lease; no write; tool count unchanged.
+
 ## Zone list and to-do list list (2.14.0 build, HAMCP-591)
 
 `list_zones` and `list_todo_lists` are native, read-only, Engineering-owned

@@ -1035,6 +1035,46 @@ def project_matter_topology(raw: Any) -> ReadResult:
     return _finished(name, raw, set())
 
 
+# HAMCP-675 (A3): ``zwave_js/network_status``'s and ``zha/devices``' kept Core
+# codes (``clients/websocket.py`` ``ZWAVE_NETWORK_ERROR_CODES`` and
+# ``ZHA_DEVICES_ERROR_CODES``). ``not_found``: the entry was removed after
+# ``config_entries/get`` listed it (J-A4, D66b).
+_ZWAVE_NETWORK_CODES = {"unknown_command": "command_unavailable", "not_found": "entry_not_found",
+                        "not_loaded": "integration_not_loaded", "unknown_error": "provider_failure"}
+_ZHA_DEVICES_CODES = {"unknown_command": "command_unavailable", "unknown_error": "provider_failure"}
+# The node and device bounds before projection.
+ZWAVE_MAX_NODES = 4096
+ZHA_MAX_DEVICES = 4096
+
+
+def project_zwave_network_status(raw: Any) -> ReadResult:
+    """HAMCP-675 (A3): the shape and the node bound only; ``value`` is Core's
+    ``result`` as read, projected by ``native_reads/radio_health``
+    ``prepare_zwave`` with its allowlist."""
+
+    name = "zwave_network_status"
+    controller = raw.get("controller") if type(raw) is dict else None
+    if (type(raw) is not dict or type(raw.get("client")) is not dict or type(controller) is not dict
+            or type(controller.get("nodes")) is not list):
+        return _unavailable(name, "invalid_response")
+    if len(controller["nodes"]) > ZWAVE_MAX_NODES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(controller["nodes"]))
+    return _finished(name, raw, set())
+
+
+def project_zha_network(raw: Any) -> ReadResult:
+    """HAMCP-675 (A3): the shape and the device bound only; ``value`` is
+    Core's ``result`` as read, projected by ``native_reads/radio_health``
+    ``prepare_zigbee`` with its allowlist."""
+
+    name = "zha_devices"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > ZHA_MAX_DEVICES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    return _finished(name, raw, set())
+
+
 def project_thread_routers(raw: Any) -> ReadResult:
     """HAMCP-747: the routers left after folding one discovery window's events
     in order (``router_discovered`` sets a router, ``router_removed`` drops
@@ -1755,6 +1795,30 @@ class CoreReadSession:
         self._declared(name, "matter_topology")
         raw, reason = await self._dispatch(self.client.read_matter_topology, _MATTER_TOPOLOGY_CODES)
         return self._record(_unavailable(name, reason) if reason else project_matter_topology(raw))
+
+    async def zwave_network_status(self, entry_id) -> ReadResult:
+        """HAMCP-675 (2.18 A3): one Z-Wave JS network's client and controller
+        state, one ``zwave_js/network_status`` read for one config entry
+        (``clients/websocket.py`` ``read_zwave_network_status``; admin only in
+        Core)."""
+
+        name = "zwave_network_status"
+        self._declared(name, "zwave_network_status")
+        payload = c.zwave_network_status_payload(entry_id)
+        raw, reason = await self._dispatch(lambda: self.client.read_zwave_network_status(payload["entry_id"]),
+                                           _ZWAVE_NETWORK_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_zwave_network_status(raw))
+
+    async def zha_network_devices(self) -> ReadResult:
+        """HAMCP-675 (2.18 A3): every ZHA device for the radio health, one
+        ``zha/devices`` read on its own bounded connection
+        (``clients/websocket.py`` ``read_zha_devices``; admin only in Core).
+        ``zha_device_rows`` keeps ``get_device``'s read."""
+
+        name = "zha_devices"
+        self._declared(name, "zha_devices")
+        raw, reason = await self._dispatch(self.client.read_zha_devices, _ZHA_DEVICES_CODES)
+        return self._record(_unavailable(name, reason) if reason else project_zha_network(raw))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

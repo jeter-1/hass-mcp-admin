@@ -299,8 +299,9 @@ class SummaryTests(MatterBase):
 
     async def test_with_no_radio_named_matter_follows_thread(self):
         reply = await self.read(include_radios=True)
-        self.assertEqual(self.sent(), [COMMAND, *a1.RADIO_COMMANDS, MATTER])
-        self.assertEqual(reply["radios"]["requested"], ["thread", "matter"])
+        # A3 (HAMCP-675): the config entries follow; here they name no Z-Wave or ZHA entry.
+        self.assertEqual(self.sent(), [COMMAND, *a1.RADIO_COMMANDS, MATTER, a1.ENTRIES])
+        self.assertEqual(reply["radios"]["requested"], ["thread", "matter", "zwave", "zigbee"])
         self.assertEqual(reply["radios"]["matter"]["outcome"], "ok")
 
 
@@ -612,7 +613,7 @@ class ContractTests(unittest.TestCase):
                                         [("command", {"type": DIAGNOSTICS})])), 1)
 
     def test_the_closed_sets(self):
-        self.assertEqual(radio_health.RADIOS, ("thread", "matter"))
+        self.assertEqual(radio_health.RADIOS, ("thread", "matter", "zwave", "zigbee"))
         self.assertIn("schema_below_13", radio_health.PART_STATUSES)
         self.assertEqual(radio_health.MATTER_PAGE_NODES, 16)
         self.assertEqual(set(radio_health.DIAGNOSTICS_WITHHELD),

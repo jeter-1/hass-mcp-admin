@@ -60,6 +60,8 @@ RADIO_COMMANDS = (DATASETS, OTBR, ROUTERS)
 # HAMCP-747 (A2): read with Thread when no radio is named; not loaded here
 # unless a test says so (tests/test_hamcp747_matter_health.py covers it).
 MATTER = "matter/network_topology"
+# A3 (HAMCP-675): with no radio named, Z-Wave and Zigbee read the config entries once.
+ENTRIES = "config_entries/get"
 MATTER_NOT_LOADED = HomeAssistantApiError(details={"provider_error_code": "unknown_command"})
 
 # Synthetic LAN identifiers: never returned, only x<k>/b<k> references.
@@ -181,7 +183,7 @@ class ThreadBase(LeaseGuard, health_suite.HealthBase):
         super().setUp()
         self.socket = ThreadSocket(self.values, self.calls)
         self.values.update({DATASETS: {"datasets": [dataset()]}, OTBR: otbr(), ROUTERS: window(),
-                            MATTER: MATTER_NOT_LOADED})
+                            MATTER: MATTER_NOT_LOADED, ENTRIES: []})
 
     async def read(self, budget=health_suite.BUDGET, factory=None, **arguments):
         request = contracts.validate_list_arguments(arguments, HEALTH)
@@ -241,16 +243,18 @@ class OptInTests(ThreadBase):
                 contracts.validate_list_arguments(arguments, HEALTH)
 
     async def test_include_radios_opens_and_sends_the_three_reads_in_order(self):
-        # A2: with no radio named, Matter's one read follows Thread's three.
+        # A2: with no radio named, Matter's one read follows Thread's three;
+        # A3: then the config entries, which here name no Z-Wave or ZHA entry.
         for arguments, matter in (({"include_radios": True}, True),
                                   ({"include_radios": True, "radio": "thread"}, False)):
             with self.subTest(arguments=arguments):
                 self.calls.clear()
                 self.opened.clear()
                 await self.read(**arguments)
-                self.assertEqual(self.sent(), [COMMAND, *RADIO_COMMANDS, *([MATTER] if matter else [])])
+                self.assertEqual(self.sent(), [COMMAND, *RADIO_COMMANDS, *([MATTER, ENTRIES] if matter else [])])
                 self.assertEqual(self.opened, [("system_health", *core.RADIO_READS,
-                                                *(("matter_topology",) if matter else ()))])
+                                                *(("matter_topology", "config_entries", "zwave_network_status",
+                                                   "zha_devices") if matter else ()))])
 
 
 class ThreadSectionTests(ThreadBase):
@@ -663,7 +667,10 @@ class ProjectionTests(unittest.TestCase):
                 radio_health._ext_pan_id(value)
 
     def test_the_closed_sets(self):
-        self.assertEqual(set(radio_health._STATUS_BY_REASON.values()) | {"read_error"}, radio_health.PART_STATUSES)
+        # A3 (HAMCP-675) adds the Z-Wave and Zigbee statuses.
+        self.assertEqual(set(radio_health._STATUS_BY_REASON.values()) | {"read_error"}
+                         | {"command_unavailable", "provider_failure", "entry_not_found", "not_read"},
+                         radio_health.PART_STATUSES)
         self.assertEqual(set(radio_health.UPSTREAM_ACTIVITY), {"datasets", "otbr", "border_routers"})
         self.assertEqual(core_reads._RADIO_CODES, {"unknown_command": "integration_not_loaded",
                                                    "not_loaded": "integration_not_loaded",

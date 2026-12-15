@@ -24,6 +24,7 @@ reads the reply. Upstream error text is never read.
 
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,7 +34,7 @@ from .. import thread_matter_topology as topology
 from ..search import core_contracts as core
 
 SCHEMA = "radio-health-v1"
-RADIOS = ("thread", "matter")
+RADIOS = ("thread", "matter", "zwave", "zigbee")
 SOURCE = "core_websocket"
 IDENTIFIER_POLICY = topology.IDENTIFIER_POLICY
 MAX_OTBR = 16
@@ -61,18 +62,23 @@ DIAGNOSTICS_STATUSES = frozenset({"ok", "admin_required", "read_error", "no_ha_d
 PARTITION_BASIS = {"basis": "derived_from_links", "method": "connected_thread_links",
                    "caveat": "not_thread_partition_ids"}
 
-# Per part, and per radio: ``ok`` or one of these.
+# Per part, and per radio: ``ok`` or one of these. A3 (HAMCP-675): the
+# Z-Wave and Zigbee network statuses add the last four.
 PART_STATUSES = frozenset({
     "admin_required", "integration_not_loaded", "read_error", "malformed_upstream_response",
     "upstream_response_too_large", "schema_below_13",
+    "command_unavailable", "provider_failure", "entry_not_found", "not_read",
 })
 RADIO_OUTCOMES = frozenset({"ok", "partial", "admin_required", "integration_not_loaded", "read_error",
-                            "schema_below_13"})
+                            "schema_below_13",
+                            # HAMCP-675 (design 651 section 4.3).
+                            "no_integration", "ambiguous_entry", "not_loaded", "controller_offline",
+                            "gateway_unavailable", "command_unavailable", "entry_not_found"})
 RADIOS_OUTCOMES = frozenset({"ok", "partial", "radios_admin_required"})
 COMPLETENESS_NOTES = frozenset({
     "discovery_window_only", "routers_capped", "datasets_truncated", "field_drift", "text_withheld",
     "nodes_capped", "links_capped", "links_unresolved", "partitions_capped", "diagnostics_partial",
-    "diagnostics_deadline",
+    "diagnostics_deadline", "duplicate_rows", "malformed_rows",
 })
 # Notes that state what the source covers; every other note makes a radio partial.
 _COVERAGE_NOTES = frozenset({"discovery_window_only", "links_unresolved"})
@@ -276,7 +282,9 @@ def thread_section(datasets, otbr, routers, *, read_at: str, known_secrets: tupl
 
 
 def radios_outcome(sections: dict[str, dict]) -> str:
-    outcomes = [section["outcome"] for section in sections.values()]
+    # HAMCP-675: a radio with no integration is not in the house; it neither
+    # fails nor counts toward radios_admin_required.
+    outcomes = [section["outcome"] for section in sections.values() if section["outcome"] != "no_integration"]
     if outcomes and all(outcome == "admin_required" for outcome in outcomes):
         return "radios_admin_required"
     # An absent capability (no integration, a Matter Server below schema 13)
@@ -551,4 +559,384 @@ def matter_section(graph: MatterGraph, *, read_at: str, known_secrets: tuple, wi
         "topology": part,
         "upstream_activity": activity,
     }
+    return section, screen.summary(), rows
+
+
+# HAMCP-675 (2.18 A3): Z-Wave and Zigbee (design
+# ``docs/HAMCP_651_ZWAVE_ZIGBEE_HEALTH_DESIGN.md``). One
+# ``zwave_js/network_status`` read for the chosen ``zwave_js`` config entry,
+# and one ``zha/devices`` read. The entry is chosen from ``config_entries/get``
+# before either command is sent (design section 4). Each read is projected
+# with the allowlist below in a worker thread; only the text this reply
+# returns is screened, on the loop. Rows (``nodes``, ``devices``) come only
+# with the radio named alone, ``RADIO_PAGE_ROWS`` a page.
+
+RADIO_PAGE_ROWS = 128
+ZIGBEE_NEIGHBORS = 16
+ENTRY_ITEMS = 16
+ENTRY_RADIOS = ("zwave", "zigbee")
+ZWAVE_STATUS_NAMES = {0: "unknown", 1: "asleep", 2: "awake", 3: "dead", 4: "alive"}
+ZIGBEE_NOT_COVERED = ("zigbee2mqtt",)
+# The section key and the identity of each radio's rows.
+RADIO_ROWS = {"zwave": ("nodes", "node_id"), "zigbee": ("devices", "ieee")}
+_RADIO_ACTIVITY = {"zwave": "controller_state_read", "zigbee": "device_list_read"}
+# A failed radio read: its network status, then its outcome (design 4.3).
+_ENTRY_STATUSES = frozenset({"command_unavailable", "provider_failure", "entry_not_found"})
+_FAILED_OUTCOME = {
+    "zwave": {"admin_required": "admin_required", "integration_not_loaded": "controller_offline",
+              "command_unavailable": "command_unavailable", "entry_not_found": "entry_not_found"},
+    "zigbee": {"admin_required": "admin_required", "provider_failure": "gateway_unavailable",
+               "command_unavailable": "command_unavailable"},
+}
+_ZWAVE_CONTROLLER = (
+    ("home_id", int), ("type", int), ("own_node_id", int), ("is_primary", bool), ("is_suc", bool),
+    ("sdk_version", str), ("firmware_version", str), ("status", int), ("inclusion_state", int),
+    ("rf_region", int), ("is_rebuilding_routes", bool), ("supports_long_range", bool),
+)
+_ZWAVE_NODE = (
+    ("status", int), ("ready", bool), ("is_routing", bool), ("is_secure", bool),
+    ("highest_security_class", int), ("zwave_plus_version", int), ("is_controller_node", bool),
+    ("has_firmware_update_cc", bool),
+)
+_ZIGBEE_TEXT = ("name", "manufacturer", "model")
+_IEEE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){7}\Z", re.ASCII)
+_WORD = re.compile(r"[A-Za-z_]{1,32}\Z", re.ASCII)
+_STATE = re.compile(r"[a-z_]{1,32}\Z", re.ASCII)
+_DIGITS = re.compile(r"[0-9]{1,3}\Z", re.ASCII)
+
+
+class _IndexedAliases(topology.AliasTable):
+    """The HAMCP-231 alias table, with the identifier screen looked up by
+    length: a radio can observe thousands of identifiers (one IEEE address a
+    Zigbee device), and the scan in ``AliasTable.contains_identifier`` is
+    per identifier. The answer is the same."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lengths: set[int] = set()
+
+    def observe(self, value: Any) -> None:
+        before = len(self.identifiers)
+        super().observe(value)
+        if len(self.identifiers) != before:
+            self.lengths.add(len(topology.normalize_identifier(value)))
+
+    def contains_identifier(self, text: str) -> bool:
+        normalized = topology.normalize_identifier(text)
+        return any(normalized[start:start + length] in self.identifiers
+                   for length in self.lengths for start in range(len(normalized) - length + 1))
+
+
+@dataclass(frozen=True)
+class EntryChoice:
+    """One radio's config entry (design section 4). ``outcome`` is ``None``
+    when ``entry_id`` is selected and loaded; otherwise no command is sent,
+    and ``status`` is the network status (``not_read`` or why the entry list
+    failed)."""
+
+    outcome: str | None
+    status: str
+    entry_id: str | None = None
+    entries: dict | None = None
+    drift: bool = False
+
+
+def _entry_rows(entries, domain: str) -> list[tuple[str, Any]]:
+    return [(entry_id, row) for entry_id, row in entries.value.items() if row.get("domain") == domain]
+
+
+def choose_entry(entries, domain: str, entry_id: str | None, requested: tuple[str, ...]) -> EntryChoice:
+    """Design section 4, for one radio of ``domain``. ``entries`` is the
+    ``config_entries`` ``ReadResult``; ``requested`` the domains of every
+    requested entry radio. A given ``entry_id`` that is in none of their
+    lists is ``entry_not_found`` before ``ambiguous_entry`` (the section 4.3
+    table; the section 4 list orders rule 4 first)."""
+
+    status = _part_status(entries)
+    if status != "ok":
+        return EntryChoice("admin_required" if status == "admin_required" else "read_error", status)
+    rows = _entry_rows(entries, domain)
+    if not rows:
+        return EntryChoice("no_integration", "not_read")
+    states = {}
+    drift = False
+    for key, row in rows:
+        state = row.get("state")
+        if type(state) is not str or not _STATE.fullmatch(state):
+            state, drift = "unknown", True
+        states[key] = state
+    block = {
+        "total": len(rows),
+        "by_state": dict(sorted(Counter(states.values()).items(), key=lambda item: (-item[1], item[0]))),
+        "items": [{"entry_id": key if core.CONFIG_ENTRY_ID.fullmatch(key) else None, "state": states[key]}
+                  for key, _row in rows[:ENTRY_ITEMS]],
+        "truncated": len(rows) > ENTRY_ITEMS,
+    }
+    listed = {key for other in requested for key, _row in _entry_rows(entries, other)}
+    if entry_id is not None and entry_id in states:
+        chosen = entry_id
+    elif entry_id is not None and entry_id not in listed:
+        return EntryChoice("entry_not_found", "not_read", None, block, drift)
+    elif len(rows) == 1:
+        chosen = rows[0][0]
+    else:
+        return EntryChoice("ambiguous_entry", "not_read", None, block, drift)
+    if states[chosen] != "loaded" or not core.CONFIG_ENTRY_ID.fullmatch(chosen):
+        return EntryChoice("not_loaded", "not_read", chosen if core.CONFIG_ENTRY_ID.fullmatch(chosen) else None,
+                           block, drift)
+    return EntryChoice(None, "ok", chosen, None, drift)
+
+
+@dataclass
+class RadioRead:
+    """One Z-Wave or Zigbee read, projected off the event loop. ``rows`` are
+    every kept row, typed and unscreened; ``identities`` their ids, the
+    page membership a cursor binds (keyed digest only)."""
+
+    status: str
+    notes: set = field(default_factory=set)
+    aliases: Any = field(default_factory=_IndexedAliases)
+    network: dict | None = None
+    texts: tuple = ()
+    rows: list = field(default_factory=list)
+    identities: tuple = ()
+
+
+def _entry_part_status(result) -> str:
+    if result.status == core.UNAVAILABLE and result.reason in _ENTRY_STATUSES:
+        return result.reason
+    return _part_status(result)
+
+
+def failed_read(result) -> RadioRead | None:
+    """The radio read when ``result`` failed (nothing to project), else ``None``."""
+
+    status = _entry_part_status(result)
+    return None if status == "ok" else RadioRead(status=status)
+
+
+def _typed(record: dict, key: str, kind: type, notes: set) -> Any:
+    """``record[key]`` when it is ``None`` or exactly ``kind`` (a bool is
+    not an int); otherwise ``None`` and ``field_drift``. Never coerced."""
+
+    if key not in record:
+        notes.add("field_drift")
+        return None
+    value = record[key]
+    if value is None or type(value) is kind:
+        return value
+    notes.add("field_drift")
+    return None
+
+
+def _closed(value: Any, pattern, notes: set) -> str | None:
+    if value is None:
+        return None
+    if type(value) is str and pattern.fullmatch(value):
+        return value
+    notes.add("field_drift")
+    return None
+
+
+def _keep_once(rows: list[dict], key: str, notes: set) -> list[dict]:
+    """Drop every row of an id claimed twice (``duplicate_rows``)."""
+
+    claims = Counter(row[key] for row in rows)
+    if any(count > 1 for count in claims.values()):
+        notes.add("duplicate_rows")
+    return [row for row in rows if claims[row[key]] == 1]
+
+
+def prepare_zwave(result) -> RadioRead:
+    """``zwave_js/network_status``'s client state, controller and nodes
+    through the allowlist; synchronous and bounded by the read (at most
+    ``core_reads.ZWAVE_MAX_NODES`` nodes), so the caller runs it in a worker
+    thread. The client's server URL, driver and server versions, and every
+    unlisted controller key, are never copied."""
+
+    read = RadioRead(status=_entry_part_status(result))
+    if read.status != "ok":
+        return read
+    notes = read.notes
+    if "field_drift" in result.partial:
+        notes.add("field_drift")
+    client, controller = result.value["client"], result.value["controller"]
+    read.aliases.observe(client.get("ws_server_url"))
+    kept = {}
+    for key, kind in _ZWAVE_CONTROLLER:
+        kept[key] = _typed(controller, key, kind, notes)
+    rows = []
+    for node in controller["nodes"]:
+        if type(node) is not dict:
+            return RadioRead(status="malformed_upstream_response")
+        node_id = node.get("node_id")
+        if type(node_id) is not int or node_id < 0:
+            notes.add("malformed_rows")
+            continue
+        row: dict[str, Any] = {"node_id": node_id}
+        for key, kind in _ZWAVE_NODE:
+            row[key] = _typed(node, key, kind, notes)
+            if key == "status":
+                row["status_name"] = ZWAVE_STATUS_NAMES.get(row["status"], "unknown")
+        rows.append(row)
+    rows = _keep_once(rows, "node_id", notes)
+    read.rows = rows
+    read.identities = tuple(str(row["node_id"]) for row in rows)
+    read.network = {
+        "status": "ok",
+        "client_state": _closed(client.get("state"), _STATE, notes),
+        "controller": kept,
+        "nodes": {
+            "total": len(rows),
+            "by_status": dict(sorted(Counter(row["status_name"] for row in rows).items(),
+                                     key=lambda item: (-item[1], item[0]))),
+            "ready": sum(1 for row in rows if row["ready"] is True),
+        },
+    }
+    read.texts = (("controller", "sdk_version"), ("controller", "firmware_version"))
+    return read
+
+
+def _neighbors(value: Any, aliases, notes: set) -> dict:
+    if value is None:
+        value = []
+    if type(value) is not list:
+        notes.add("field_drift")
+        value = []
+    items = []
+    for neighbor in value:
+        if type(neighbor) is not dict:
+            notes.add("field_drift")
+            continue
+        aliases.observe(neighbor.get("ieee"))
+        if len(items) < ZIGBEE_NEIGHBORS:
+            address = neighbor.get("ieee")
+            address = address.lower() if type(address) is str else address
+            items.append({
+                "ieee": _closed(address, _IEEE, notes),
+                "relationship": _closed(neighbor.get("relationship"), _WORD, notes),
+                "device_type": _closed(neighbor.get("device_type"), _WORD, notes),
+                "depth": _closed(neighbor.get("depth"), _DIGITS, notes),
+                "lqi": _closed(neighbor.get("lqi"), _DIGITS, notes),
+            })
+    return {"items": items, "total": len(value), "truncated": len(value) > ZIGBEE_NEIGHBORS}
+
+
+def prepare_zigbee(result, nodes: bool = False) -> RadioRead:
+    """``zha/devices`` through the allowlist: the IEEE address, the name,
+    manufacturer and model (text, screened only when returned), ``lqi``,
+    ``rssi`` and ``available``; with ``nodes`` also the coordinator flag and
+    at most ``ZIGBEE_NEIGHBORS`` neighbors. NWK and extended PAN ids,
+    signatures, entities, routes and user names are never copied.
+    Synchronous and bounded by the read (``core_reads.ZHA_MAX_DEVICES``)."""
+
+    read = RadioRead(status=_entry_part_status(result))
+    if read.status != "ok":
+        return read
+    notes = read.notes
+    if "field_drift" in result.partial:
+        notes.add("field_drift")
+    rows = []
+    for device in result.value:
+        if type(device) is not dict:
+            return RadioRead(status="malformed_upstream_response")
+        address = device.get("ieee")
+        read.aliases.observe(address)
+        address = address.lower() if type(address) is str else None
+        if address is None or not _IEEE.fullmatch(address):
+            notes.add("malformed_rows")
+            continue
+        row: dict[str, Any] = {"ieee": address}
+        for key in _ZIGBEE_TEXT:
+            row[key] = _typed(device, key, str, notes)
+        row["lqi"] = _typed(device, "lqi", int, notes)
+        row["rssi"] = _typed(device, "rssi", int, notes)
+        row["available"] = _typed(device, "available", bool, notes)
+        if nodes:
+            row["active_coordinator"] = _typed(device, "active_coordinator", bool, notes)
+            row["neighbors"] = _neighbors(device.get("neighbors"), read.aliases, notes)
+        rows.append(row)
+    rows = _keep_once(rows, "ieee", notes)
+    read.rows = rows
+    read.identities = tuple(row["ieee"] for row in rows)
+    read.network = {"status": "ok", "devices": {
+        "total": len(rows),
+        "availability": {
+            "available": sum(1 for row in rows if row["available"] is True),
+            "unavailable": sum(1 for row in rows if row["available"] is False),
+            "unknown": sum(1 for row in rows if row["available"] is None),
+        },
+    }}
+    return read
+
+
+def _entry_section(radio: str, outcome: str, entry_id, read_at: str, notes: set, withheld: int,
+                   network: dict, entries: dict | None, rows_key: str | None, activity: list) -> dict:
+    section: dict[str, Any] = {
+        "outcome": outcome,
+        "source": SOURCE,
+        "entry_id": entry_id,
+        "read_at": read_at,
+        "complete": outcome == "ok" and not notes - _COVERAGE_NOTES,
+        "completeness": sorted(notes),
+        "withheld_text_count": withheld,
+    }
+    if entries is not None:
+        section["entries"] = entries
+    section["network"] = network
+    if rows_key is not None:
+        section[rows_key] = None
+    if radio == "zigbee":
+        section["not_covered"] = list(ZIGBEE_NOT_COVERED)
+    section["upstream_activity"] = activity
+    return section
+
+
+def unread_section(radio: str, choice: EntryChoice, *, read_at: str) -> dict:
+    """A radio whose entry choice sent no command."""
+
+    notes = {"field_drift"} if choice.drift else set()
+    return _entry_section(radio, choice.outcome, choice.entry_id, read_at, notes, 0,
+                          {"status": choice.status}, choice.entries, None, [])
+
+
+def entry_radio_section(radio: str, read: RadioRead, choice: EntryChoice, *, read_at: str,
+                        known_secrets: tuple, window=None) -> tuple[dict, Any, list[dict]]:
+    """The Z-Wave or Zigbee radio, its screen summary and the rows of
+    ``window`` (``None``: the reply carries no rows). Only the summary's
+    controller text and ``window``'s text are screened."""
+
+    screen = topology._Screen()
+    notes = set(read.notes)
+    if choice.drift:
+        notes.add("field_drift")
+    rows_key = None
+    rows: list[dict] = []
+    if read.status != "ok":
+        outcome = _FAILED_OUTCOME[radio].get(read.status, "read_error")
+        section = _entry_section(radio, outcome, choice.entry_id, read_at, notes, 0,
+                                 {"status": read.status}, None, None, [])
+        return section, screen.summary(), rows
+    network = copy.deepcopy(read.network)
+    for container, key in read.texts:
+        screen.text(network[container], key, network[container][key], topology.NAME_CHARS)
+    if window is not None:
+        rows_key = RADIO_ROWS[radio][0]
+        for source in window:
+            row = copy.deepcopy(source)
+            if radio == "zigbee":
+                for key in _ZIGBEE_TEXT:
+                    screen.text(row, key, row[key], topology.NAME_CHARS)
+            rows.append(row)
+    screen.apply(read.aliases, known_secrets)
+    if screen.withheld:
+        notes.add("text_withheld")
+    if radio == "zwave" and network["client_state"] != "connected":
+        outcome = "controller_offline"
+    elif notes - _COVERAGE_NOTES:
+        outcome = "partial"
+    else:
+        outcome = "ok"
+    section = _entry_section(radio, outcome, choice.entry_id, read_at, notes, screen.withheld, network,
+                             None, rows_key, [_RADIO_ACTIVITY[radio]])
     return section, screen.summary(), rows
