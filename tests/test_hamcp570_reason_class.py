@@ -201,11 +201,11 @@ class ContractClassTests(unittest.TestCase):
         window; the same span in whole milliseconds is accepted."""
 
         now = ms("2026-10-19T13:30:00.000")
-        start, end = "2026-10-19T06:00:00.000400Z", "2026-10-19T12:00:00.000400Z"
+        start, end = "2026-10-12T12:00:00.000400Z", "2026-10-19T12:00:00.000400Z"
         with self.assertRaises(ValueError):
             incident_contracts.validate_arguments({"sources": ["core"], "start": start, "end": end}, now_ms=now)
         args = incident_contracts.validate_arguments(
-            {"sources": ["core"], "start": "2026-10-19T06:00:00.000Z", "end": "2026-10-19T12:00:00.000Z"},
+            {"sources": ["core"], "start": "2026-10-12T12:00:00.000Z", "end": "2026-10-19T12:00:00.000Z"},
             now_ms=now)
         self.assertEqual(args["end_ms"] - args["start_ms"], incident_contracts.MAX_WINDOW_SECONDS * 1000)
 

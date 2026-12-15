@@ -25,6 +25,9 @@ PASSED_EVIDENCE_STEPS = (
     "Bound scratch Git discovery",
     "Compile repository Python",
     "Run complete unittest suite",
+    # HAMCP-738 D0: the event-loop block probe and its head-bound report.
+    "Run HAMCP-738 event-loop block probe",
+    "Verify HAMCP-738 probe report",
     "Validate add-on metadata",
     "Parse repository YAML",
     "Check installed dependency consistency",
@@ -379,7 +382,7 @@ def validation_markdown(data: dict[str, Any] | None, missing: str | None) -> lis
             lines.append(
                 f"Unit tests: **reused from CI run `{run_id}` attempt "
                 f"`{clean_field(execution.get('run_attempt'))}`** for tree "
-                f"`{clean_field(execution.get('source_tree'))}`; no unit test ran locally."
+                f"`{clean_field(execution.get('source_tree'))}`; the unit suite did not run locally (the HAMCP-738 loop-block probe runs as its own local step)."
             )
         else:
             lines.append(
