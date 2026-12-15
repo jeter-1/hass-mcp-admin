@@ -58,6 +58,18 @@ TODAY_SECTIONS = [
     "trace_watches",
 ]
 COMPACT_KEEPS = ("server", "uptime_seconds", "home_assistant", "governance")
+# Ruling (addendum point 3): compact keeps Core authority state and recovery,
+# and F3 readiness with its faults (what HA Admin reads), each equal to full.
+COMPACT_KEEPS_PATHS = (
+    ("home_assistant_core_authority", "disposition"),
+    ("home_assistant_core_authority", "configured"),
+    ("home_assistant_core_authority", "initialized"),
+    ("home_assistant_core_authority", "identity_agreement"),
+    ("home_assistant_core_authority", "observed_core_version"),
+    ("home_assistant_core_authority", "recovery"),
+    ("governance", "f3", "readiness"),
+    ("governance", "f3", "execution_ready"),
+)
 COMPACT_OMITS = (
     "latency", "logging", "sanitization", "upstream_dashboard",
     "upstream_read_gateway", "ordinary_fan", "ordinary_power",
@@ -166,9 +178,12 @@ class CompactHealthTests(unittest.TestCase):
                 self.assertIn(section, compact)
         self.assertEqual(compact["server"], full["server"])
         self.assertEqual(compact["home_assistant"], full["home_assistant"])
+        for path in COMPACT_KEEPS_PATHS:
+            with self.subTest(path=path):
+                self.assertEqual(at(compact, path), at(full, path))
         self.assertEqual(
-            compact["home_assistant_core_authority"]["recovery"],
-            full["home_assistant_core_authority"]["recovery"],
+            set(at(compact, ("governance", "f3", "readiness"))),
+            {"request_ready", "execution_ready", "status", "faults"},
         )
 
     def test_compact_leaves_out_the_detail_sections(self):
