@@ -1,6 +1,6 @@
 {
   "model": "helper-manifest-compatibility-v1",
-  "manifest_paths": 582,
+  "manifest_paths": 603,
   "sources": [
     {
       "version": "2026.10.3",
@@ -75,6 +75,8 @@
         "homeassistant/components/marketplace/websocket/decorators.py",
         "homeassistant/components/marketplace/websocket/repositories.py",
         "homeassistant/components/marketplace/websocket/repository.py",
+        "homeassistant/components/matter/camera.py",
+        "homeassistant/components/matter/semantic_tags.py",
         "homeassistant/components/number/entity.py",
         "homeassistant/components/select/entity.py",
         "homeassistant/components/switch/entity.py",
@@ -89,6 +91,7 @@
       "source_archive_sha256": "85f3c42c9f77aa45e01faff4471007beadf5cb50c4324f496a239139eec70ff1",
       "identical_source_inherits": true,
       "missing_paths": [
+        "homeassistant/components/matter/semantic_tags.py",
         "homeassistant/helpers/condition.py"
       ]
     }

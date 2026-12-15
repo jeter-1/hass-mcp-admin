@@ -571,7 +571,7 @@ class SourceManifest(unittest.TestCase):
         profile = value["profiles"][lane.CAPABILITY]
         self.assertEqual(profile, RELIED)
         self.assertEqual(len(profile), 42)
-        self.assertEqual(len(value["paths"]), 582)  # HAMCP-770: + 47 radio read files
+        self.assertEqual(len(value["paths"]), 603)  # HAMCP-770: + 47 radio + 21 Matter read files
         self.assertTrue(set(profile) <= set(value["paths"]))
         self.assertTrue(set(RELIED_ADDED) <= set(profile))
         proof = json.loads(lane.SOURCE_HASHES.read_text())

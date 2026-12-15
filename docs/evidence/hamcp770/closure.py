@@ -1,5 +1,8 @@
 """HAMCP-770: same-component import closure of the radio-health Core handlers.
 
+The handlers are system_health, otbr, zeroconf, zwave_js, zha and matter
+(matter/api.py, matter/network_topology; Cursor #757 r1 R1-01).
+
 Offline and deterministic. The archive is verified against its committed
 release provenance before any member is read; members are read, never
 extracted. Core 2026.12 uses Python 3.14 syntax that older interpreters cannot
@@ -28,7 +31,8 @@ SEEDS = tuple(C + p for p in (
     "otbr/websocket_api.py", "otbr/manifest.json",
     "zeroconf/__init__.py", "zeroconf/websocket_api.py", "zeroconf/manifest.json",
     "zwave_js/api.py", "zwave_js/manifest.json",
-    "zha/websocket_api.py", "zha/manifest.json"))
+    "zha/websocket_api.py", "zha/manifest.json",
+    "matter/api.py", "matter/manifest.json"))
 FROM = re.compile(r"^[ \t]*from[ \t]+(\.+[\w.]*|homeassistant\.components\.[\w.]+)[ \t]+import[ \t]+"
                   r"(\([^)]*\)|[^\n]+)", re.M)
 IMPORT = re.compile(r"^[ \t]*import[ \t]+(homeassistant\.components\.[\w.]+)", re.M)
