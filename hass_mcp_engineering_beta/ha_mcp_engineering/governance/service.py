@@ -30,6 +30,7 @@ from ..clients.rest import (
     HomeAssistantRestClient,
     carried_provider_reason,
 )
+from ..cooperative import yield_to_due_work as _yield_to_due_work
 from ..errors import (
     DASHBOARD_ADMISSION_REFUSAL_CATEGORIES,
     DashboardProviderError,
@@ -1104,30 +1105,6 @@ def _on_running_loop() -> bool:
     return True
 
 
-async def _yield_to_due_work() -> None:
-    """HAMCP-738 D1a: end one cooperative slice.
-
-    The slice resumes from a zero-delay timer, not from ``sleep(0)``. The
-    loop polls I/O and runs the timers that came due during the slice in the
-    same iteration as this timer, which was scheduled after them, so any
-    task they wake is queued ahead of this one. The order does not depend on
-    how many loop steps a wakeup takes.
-    """
-
-    loop = asyncio.get_running_loop()
-    hop = loop.create_future()
-    timer = loop.call_later(0, _end_hop, hop)
-    try:
-        await hop
-    finally:
-        timer.cancel()
-
-
-def _end_hop(hop: asyncio.Future[None]) -> None:
-    if not hop.done():
-        hop.set_result(None)
-
-
 # HAMCP-738 D1a: a stale index listed a record that has since gone. A
 # sentinel, not an exception class: every package exception is a reply
 # error name (HAMCP-570).
@@ -1481,12 +1458,18 @@ class ChangeGovernanceService:
         }
 
     def _projection_failure_for_plan(
-        self, plan: ChangePlan, values: tuple[str, ...] | None = None
+        self,
+        plan: ChangePlan,
+        values: tuple[str, ...] | None = None,
+        *,
+        inspection: bool = True,
     ) -> ErrorCode | None:
         try:
             self._require_v2_persisted_plan_safe(plan, values)
             if plan.policy_decision is not None:
-                self._require_projection_policy_snapshot(plan)
+                self._require_projection_policy_snapshot(
+                    plan, inspection=inspection
+                )
             return None
         except GovernanceError as exc:
             if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
@@ -1502,7 +1485,9 @@ class ChangeGovernanceService:
     ) -> None:
         # HAMCP-768 D1h (H4): validation only. This path never resolves or
         # persists a lifecycle transition.
-        error = self._projection_failure_for_plan(plan, ctx.values)
+        error = self._projection_failure_for_plan(
+            plan, ctx.values, inspection=False
+        )
         if error is not None:
             failures[plan.plan_id] = error
             return
@@ -1708,7 +1693,7 @@ class ChangeGovernanceService:
             )
 
     def _update_projection_failure_index(self, plan: ChangePlan) -> None:
-        error = self._projection_failure_for_plan(plan)
+        error = self._projection_failure_for_plan(plan, inspection=False)
         if error is None:
             self._projection_failure_index.pop(plan.plan_id, None)
             match = (
@@ -1978,19 +1963,30 @@ class ChangeGovernanceService:
                 details={"resource_id": plan.plan_id},
             )
 
-    def _require_projection_policy_snapshot(self, plan: ChangePlan) -> None:
+    def _require_projection_policy_snapshot(
+        self, plan: ChangePlan, *, inspection: bool = True
+    ) -> None:
         """Validate current authority or exact terminal history for reads.
 
         Historical compatibility deliberately exists only at projection and
         readback-only recovery boundaries. Approval, apply, rollback, and
         pre-intent execution continue through current-policy authority.
+
+        HAMCP-760: the task-absence check reads the plan's task file as
+        stored, without rebuilding task navigation or quarantining anything,
+        unless ``inspection`` is False. Only the two projection-index writers
+        pass False and keep the navigating, repairing lookup.
         """
 
         if terminal_nonexecution_projection_match(
             plan, sensitive_values=self.sensitive_values
         ) is not None:
             try:
-                task = self.task_repository.get_for_plan(plan.plan_id)
+                task = (
+                    self.task_repository.plan_task_for_inspection(plan.plan_id)
+                    if inspection
+                    else self.task_repository.get_for_plan(plan.plan_id)
+                )
             except ExecutionTaskStorageError as exc:
                 raise GovernanceError(
                     ErrorCode.EXECUTION_TASK_STORAGE_ERROR
@@ -3282,31 +3278,41 @@ class ChangeGovernanceService:
             {"state": state, "terminal_outcome": terminal_outcome, "plan_id": plan_id}
         )
         position = paging.open_cursor(codec, cursor, fingerprint)
-        try:
-            tasks = self.task_repository.list()
-        except ExecutionTaskStorageError as exc:
-            raise GovernanceError(
-                ErrorCode.EXECUTION_TASK_STORAGE_ERROR
-            ) from exc
-        matched = []
-        for task in tasks:
-            if state and task.state.value != state:
-                continue
-            if (
-                terminal_outcome
-                and task.terminal_outcome != terminal_outcome
-            ):
-                continue
-            if plan_id and task.plan_id != plan_id:
-                continue
-            matched.append(task)
-        # created_at descending, then task_id ascending among equal times.
-        matched.sort(key=lambda task: task.task_id)
-        matched.sort(key=lambda task: task.created_at, reverse=True)
-        digest = paging.set_digest(codec, [task.task_id for task in matched])
-        offset = position.require_set(codec, digest, len(matched))
+        size = max(1, min(int(limit), 100))
+        # HAMCP-738 D2: rows are selected and ordered from the task index and
+        # only the page is read. A row that no longer reads (gone, or corrupt
+        # and quarantined as list() would) leaves the index, and the
+        # selection is made again; a cursor issued over the old set then
+        # fails its set check, as after any other change between pages.
+        for _ in range(size + 1):
+            try:
+                matched = self.task_repository.select_listed(
+                    state=state, terminal_outcome=terminal_outcome,
+                    plan_id=plan_id,
+                )
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                ) from exc
+            digest = paging.set_digest(
+                codec, [entry.task_id for entry in matched]
+            )
+            offset = position.require_set(codec, digest, len(matched))
+            try:
+                page = [
+                    self.task_repository.load_listed(entry)
+                    for entry in matched[offset : offset + size]
+                ]
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                ) from exc
+            if None not in page:
+                break
+        else:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         summaries = []
-        for task in matched[offset : offset + max(1, min(int(limit), 100))]:
+        for task in page:
             # HAMCP-181 S6: the summary carries the same facts and counter
             # qualifiers as get_execution_task.
             facts = self._dispatch_facts(task)

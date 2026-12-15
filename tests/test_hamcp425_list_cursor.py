@@ -9,6 +9,7 @@ binds the walk. All rows and identifiers are synthetic.
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import inspect
@@ -30,6 +31,7 @@ from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.governance import service as governance_service  # noqa: E402
 from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noqa: E402
+from ha_mcp_engineering.governance.task_storage import ExecutionTaskRepository  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CURSOR_TTL_SECONDS, CursorCodec  # noqa: E402
 from ha_mcp_engineering.providers.dispatch import CanonicalProviderDispatcher  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
@@ -538,11 +540,24 @@ class FakeTaskService:
         self.tasks = list(tasks)
         self.reads = 0
         self.projected = []
-        self.task_repository = SimpleNamespace(list=self._list)
+        # HAMCP-738 D2: the list selects and orders from the task index with
+        # the real select_listed, then reads only the page's rows.
+        self.index = SimpleNamespace(_lock=nullcontext(), _entries={},
+                                     _ensure_navigation_index=self._index)
+        self.task_repository = SimpleNamespace(select_listed=self._select, load_listed=self._load)
 
-    def _list(self):
+    def _index(self):
+        self.index._entries = {
+            item.task_id: SimpleNamespace(task_id=item.task_id, plan_id=item.plan_id, created_at=item.created_at,
+                                          state=item.state.value, terminal_outcome=item.terminal_outcome)
+            for item in self.tasks}
+
+    def _select(self, **filters):
         self.reads += 1
-        return list(self.tasks)
+        return ExecutionTaskRepository.select_listed(self.index, **filters)
+
+    def _load(self, entry):
+        return next(item for item in self.tasks if item.task_id == entry.task_id)
 
     def _dispatch_facts(self, task):
         return SimpleNamespace(public_fields=lambda: {})
