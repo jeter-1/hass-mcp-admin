@@ -22,7 +22,7 @@ import uuid
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .. import secret_paths
+from .. import secret_paths, secret_set
 from ..audit import AuditLogger, AuditRecord
 from ..clients.paths import UnsafeRequestPathError, rest_path
 from ..clients.rest import (
@@ -1155,16 +1155,18 @@ def _run_steps(steps: Generator[None, None, Any]) -> Any:
 class ValidationContext:
     """HAMCP-768 D1h: the safety-detector inputs one operation validated with.
 
-    ``values`` is the service's ``sensitive_values`` tuple itself and
-    ``path_generation`` the ``secret_paths`` generation, both read once.
+    ``values`` is the service's ``sensitive_values`` tuple itself,
+    ``path_generation`` the ``secret_paths`` generation and
+    ``set_generation`` the ``secret_set`` generation, each read once.
     ``digest`` keys derived results: an HMAC under the process-local verdict
-    key over the detector version, the values and the generation, so no
+    key over the detector version, the values and both generations, so no
     configured value is kept in a key. Built only by
     ``ChangeGovernanceService._capture_validation_context``.
     """
 
     values: tuple[str, ...]
     path_generation: int
+    set_generation: int
     digest: bytes
 
 
@@ -4042,26 +4044,33 @@ class ChangeGovernanceService:
 
         values = self.sensitive_values
         path_generation = secret_paths.generation()
+        # The detector's known-secret union reads the set too (HAMCP-726).
+        set_generation = secret_set.generation()
         material = json.dumps(
-            [SAFETY_VERDICT_DETECTOR_VERSION, list(values), path_generation],
+            [
+                SAFETY_VERDICT_DETECTOR_VERSION, list(values),
+                path_generation, set_generation,
+            ],
             separators=(",", ":"),
         ).encode("utf-8")
         return ValidationContext(
             values,
             path_generation,
+            set_generation,
             hmac.new(
                 self._safety_verdict_key, material, hashlib.sha256
             ).digest(),
         )
 
     def _context_current(self, ctx: ValidationContext | None) -> bool:
-        """HAMCP-768 D1h: whether neither input of ``ctx`` has moved.
+        """HAMCP-768 D1h: whether no input of ``ctx`` has moved.
 
         ``sensitive_values`` is a tuple of str bound only in ``__init__``, so
         identity is the whole values check.
 
         Synchronization model: reconfiguration (``secret_paths.configure``,
-        or a rebind of ``sensitive_values``) happens only on the event-loop
+        ``secret_set.configure`` through ``configure_secret_set``, or a
+        rebind of ``sensitive_values``) happens only on the event-loop
         thread, and never re-entrantly from inside a governance synchronous
         section. Within that model a check followed by its action with no
         ``await`` between them cannot be interleaved with a reconfiguration.
@@ -4074,6 +4083,7 @@ class ChangeGovernanceService:
             ctx is not None
             and self.sensitive_values is ctx.values
             and secret_paths.generation() == ctx.path_generation
+            and secret_set.generation() == ctx.set_generation
         )
 
     def _require_context(self, ctx: ValidationContext | None) -> None:
@@ -19190,6 +19200,10 @@ class ChangeGovernanceService:
                 except Exception:
                     # A failed scan proves nothing about any cached verdict.
                     self._safety_verdict_invalidate()
+                    # HAMCP-768 D1h (C1): a failure under a moved context is
+                    # the superseded refusal, not a verdict on the plan; the
+                    # next call validates under the new context.
+                    self._require_context(ctx)
                     raise
                 finally:
                     if job.done():

@@ -1,7 +1,8 @@
 """HAMCP-768 D1h: the HAMCP-171 hardening (D52), with Codex r3's H1 and H4.
 
-One ``ValidationContext`` (the sensitive values and the secret-path
-generation, with an HMAC digest of both) is captured once per health scan,
+One ``ValidationContext`` (the sensitive values, the secret-path
+generation and the known-secret set generation, with an HMAC digest of all
+three) is captured once per health scan,
 list page, projection pass, acknowledgement read and sync health build, and
 every derived result is bound to it. A lifecycle transition found by health
 or the plan list re-runs the safety detector on the exact object about to be
@@ -10,8 +11,10 @@ the cooperative projection rebuild and the stale records view, never reach a
 lifecycle write (H4).
 
 Rotation is one input at a time: rebinding ``sensitive_values`` to an equal
-but new tuple, or a synthetic secret-path reconfiguration
-(``secret_paths.reset()``, which moves the generation and adds no fragment).
+but new tuple, a synthetic secret-path reconfiguration
+(``secret_paths.reset()``, which moves the generation and adds no fragment),
+or a synthetic known-secret set reconfiguration (``secret_set.reset()``,
+which moves its generation and adds no value).
 Synthetic fixtures only.
 """
 
@@ -36,7 +39,7 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BETA_DIR))
 
-from ha_mcp_engineering import secret_paths  # noqa: E402
+from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime.health_scan import HealthScanFence  # noqa: E402
 from ha_mcp_engineering import paging  # noqa: E402
@@ -70,7 +73,7 @@ from tests.test_hamcp626_list_plans_budget import _freeze_clock  # noqa: E402
 S = ChangeGovernanceService
 SERVICE_SOURCE = Path(inspect.getsourcefile(service_module))
 PACKAGE = BETA_DIR / "ha_mcp_engineering"
-KINDS = ("values", "path_generation")
+KINDS = ("values", "path_generation", "set_generation")
 SUPERSEDED = {"reason": "health_snapshot_superseded"}
 APPLY_HELPERS = (
     "_apply_plan_expiration_state",
@@ -92,8 +95,11 @@ def rotate(service: ChangeGovernanceService, kind: str) -> None:
         assert values, "an empty tuple is a singleton; rotation needs values"
         service.sensitive_values = tuple(list(values))
         assert service.sensitive_values is not values
-    else:
+    elif kind == "path_generation":
         secret_paths.reset()
+    else:
+        assert kind == "set_generation", kind
+        secret_set.reset()
 
 
 def _sha(path: Path) -> str:
@@ -152,6 +158,7 @@ class _Lifecycle(ConfigurationPlanTestCase):
         self.clock.value = self.service.now()
         self.service.now = self.clock
         self.addCleanup(secret_paths.reset)
+        self.addCleanup(secret_set.reset)
 
     async def plan(self) -> dict:
         return await self.create_automation_plan()
@@ -482,6 +489,23 @@ class HealthContextTests(_Health):
         self.assertEqual(run()["hits"], 0)
         self.assertEqual(run()["misses"], self.PLANS)
 
+    async def test_secret_set_generation_change_misses_every_171_entry(self):
+        """Mx7: the digest covers the known-secret set generation too."""
+
+        def run():
+            return self.service._safety_verdict_last_run
+
+        await self.service.async_health_summary()
+        await self.service.async_health_summary()
+        self.assertEqual(run()["hits"], self.PLANS)
+        secret_set.reset()
+        await self.service.async_health_summary()
+        self.assertEqual(run()["hits"], 0)
+        self.assertEqual(run()["misses"], self.PLANS)
+        # Control: with nothing moved, every entry hits again.
+        await self.service.async_health_summary()
+        self.assertEqual(run()["hits"], self.PLANS)
+
     async def test_health_worker_receives_captured_values(self):
         """14d/29b: the worker validates under the captured tuple."""
 
@@ -528,6 +552,40 @@ class HealthContextTests(_Health):
                     await self.refused()
                 self.assertEqual(stored, [])
                 self.assertEqual(self.service._safety_verdict_cache, {})
+
+    async def test_a_worker_failure_under_a_moved_set_is_the_superseded_refusal(self):
+        """C1: a worker failure after the set moved names the stale context,
+        not unsafe content; with nothing moved it keeps its own reason."""
+
+        unsafe = {"reason": "unsafe_persisted_configuration_plan"}
+
+        def failing(move: bool):
+            def worker(plans, values):
+                if move:
+                    rotate(self.service, "set_generation")
+                # The real worker's refusal, as a memo/sanitizer mismatch
+                # across a set move would give it.
+                raise GovernanceError(
+                    ErrorCode.CHANGE_PLAN_STORAGE_ERROR, details=dict(unsafe)
+                )
+
+            return worker
+
+        for move, expected in ((True, SUPERSEDED), (False, unsafe)):
+            with self.subTest(move=move):
+                self.reset_store()
+                with patch.object(
+                    service_module, "_validate_health_records", failing(move)
+                ):
+                    with self.assertRaises(GovernanceError) as raised:
+                        await self.service.async_health_summary()
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
+                )
+                self.assertEqual(raised.exception.details, expected)
+                self.assertEqual(self.service._safety_verdict_cache, {})
+        # The next call validates under the new context and answers.
+        await self.service.async_health_summary()
 
     async def test_rotation_at_plan_yield_stops_the_scan(self):
         """(c): no plan after the rotation point reaches lifecycle."""
@@ -642,16 +700,20 @@ class HealthContextTests(_Health):
     async def test_assembly_memo_is_restored_only_under_the_scan_context(self):
         """24d: the fingerprint carries the scan's digest."""
 
-        await self.service.async_health_summary()
-        await self.service.async_health_summary()
-        self.assertEqual(
-            self.service._health_incremental_last_run["assembly"], "reused"
-        )
-        secret_paths.reset()
-        await self.service.async_health_summary()
-        self.assertEqual(
-            self.service._health_incremental_last_run["assembly"], "rebuilt"
-        )
+        for reconfigure in (secret_paths.reset, secret_set.reset):
+            with self.subTest(reconfigure=reconfigure.__module__):
+                await self.service.async_health_summary()
+                await self.service.async_health_summary()
+                self.assertEqual(
+                    self.service._health_incremental_last_run["assembly"],
+                    "reused",
+                )
+                reconfigure()
+                await self.service.async_health_summary()
+                self.assertEqual(
+                    self.service._health_incremental_last_run["assembly"],
+                    "rebuilt",
+                )
 
     async def test_acknowledgement_memo_misses_after_rotation(self):
         """24a: the acknowledgement memo key gains the context digest."""
@@ -670,6 +732,9 @@ class HealthContextTests(_Health):
             secret_paths.reset()
             self.assertEqual(self.service._acknowledgement_health(), first)
             self.assertEqual(len(reads), 2)
+            secret_set.reset()
+            self.assertEqual(self.service._acknowledgement_health(), first)
+            self.assertEqual(len(reads), 3)
             # The read-only (Ingress) branch never rebuilds the index, so a
             # context change leaves every other key input unchanged there:
             # only the digest tells the memo the screen moved. (Above, the
@@ -682,7 +747,7 @@ class HealthContextTests(_Health):
                 )
 
             self.assertEqual(await health(), first)
-            self.assertEqual(len(reads), 2)
+            self.assertEqual(len(reads), 3)
             generations = (
                 self.service.repository.generation,
                 self.service.task_repository.generation,
@@ -698,7 +763,7 @@ class HealthContextTests(_Health):
                 ),
                 generations,
             )
-            self.assertEqual(len(reads), 3)
+            self.assertEqual(len(reads), 4)
 
     async def test_sync_health_build_refuses_a_superseded_history(self):
         """The sync build's own capture: a move during resolution refuses."""
@@ -1112,6 +1177,7 @@ class _ListStore(unittest.IsolatedAsyncioTestCase):
         self.root = Path(temporary.name) / "plans"
         _write_terminal_history(self.root, self.PLANS)
         self.addCleanup(secret_paths.reset)
+        self.addCleanup(secret_set.reset)
         self.service = self.make_service()
 
     def make_service(self) -> ChangeGovernanceService:
@@ -1386,23 +1452,29 @@ class ProjectionCurrencyTests(_ListStore):
         self.assertIs(page["partial"], True)
 
     async def test_a_secret_path_change_mid_pass_discards_the_pass(self):
-        """G6c: the rebuild pass checks the generation as well as values."""
+        """G6c: the rebuild pass checks both generations as well as values."""
 
         original = S._index_projection
-        fired: list[int] = []
+        for reconfigure in (secret_paths.reset, secret_set.reset):
+            with self.subTest(reconfigure=reconfigure.__module__):
+                fired: list[int] = []
 
-        def index(service, *args, **kwargs):
-            if not fired:
-                fired.append(1)
-                secret_paths.reset()
-            return original(service, *args, **kwargs)
+                def index(service, *args, **kwargs):
+                    if not fired:
+                        fired.append(1)
+                        reconfigure()
+                    return original(service, *args, **kwargs)
 
-        self.service.repository.rebuild_navigation_index()
-        with patch.object(S, "_index_projection", index):
-            self.assertFalse(await self.service._projection_rebuild_pass())
-            self.assertFalse(self.service._projection_index_current())
-            self.assertTrue(await self.service._projection_rebuild_pass())
-        self.assertTrue(self.service._projection_index_current())
+                self.service.repository.rebuild_navigation_index()
+                with patch.object(S, "_index_projection", index):
+                    self.assertFalse(
+                        await self.service._projection_rebuild_pass()
+                    )
+                    self.assertFalse(self.service._projection_index_current())
+                    self.assertTrue(
+                        await self.service._projection_rebuild_pass()
+                    )
+                self.assertTrue(self.service._projection_index_current())
 
 
 # --- Static pins -----------------------------------------------------------
@@ -1604,6 +1676,7 @@ class StaticPinTests(unittest.TestCase):
     RECONFIGURATION_SITES = {
         ("application.py", "create_application"),
         ("application.py", "main"),
+        ("application.py", "configure_secret_set"),
     }
     OFF_LOOP = {"to_thread", "run_in_executor", "Thread", "submit", "start_new_thread"}
 
@@ -1621,7 +1694,7 @@ class StaticPinTests(unittest.TestCase):
                         isinstance(func, ast.Attribute)
                         and func.attr in {"configure", "reset"}
                         and isinstance(func.value, ast.Name)
-                        and func.value.id == "secret_paths"
+                        and func.value.id in {"secret_paths", "secret_set"}
                     ):
                         sites.add((str(path.relative_to(PACKAGE)), function.name))
             for call in _calls(tree):
@@ -1634,13 +1707,16 @@ class StaticPinTests(unittest.TestCase):
                                 off_loop_targets.add(node.id)
         self.assertEqual(sites, self.RECONFIGURATION_SITES)
         reconfigurers = {name for _path, name in sites} | {
-            "configure", "reset", "secret_paths", "sensitive_values",
+            "configure", "reset", "secret_paths", "secret_set",
+            "sensitive_values",
         }
         self.assertEqual(off_loop_targets & reconfigurers, set())
-        # secret_paths itself defines reset() over configure(); neither is
+        # Each module defines reset() over configure(); neither is
         # reachable from a thread target elsewhere.
-        configure = inspect.getsource(secret_paths.configure)
-        self.assertIn("with _LOCK:", configure)
+        for module in (secret_paths, secret_set):
+            with self.subTest(module=module.__name__):
+                configure = inspect.getsource(module.configure)
+                self.assertIn("with _LOCK:", configure)
 
 
 if __name__ == "__main__":
