@@ -169,6 +169,8 @@ class ExtractionTests(unittest.TestCase):
             ({"target": {"area_id": "{{ 'a1' }}"}}, ("area_templated",)),
             ({"target": {"label_id": 7}}, ("malformed",)),
             ({"target": ["a1"]}, ("malformed",)),
+            ({"target": {"device_id": ""}}, ("malformed",)),
+            ({"target": {"area_id": ["", 7]}}, ("malformed",)),
         ]
         for extra, dynamic in cases:
             with self.subTest(extra=extra):
