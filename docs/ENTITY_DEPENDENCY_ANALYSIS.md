@@ -452,6 +452,32 @@ pass the default-mode credential screen on their original value
 A withheld field keeps its finding, so withholding a name never hides a
 reference; the number of withheld fields is reported in a fixed warning.
 
+### Device, area, floor and label targets — HAMCP-619 (2.18.0)
+
+A service call that targets a `device_id`, `area_id`, `floor_id` or `label_id`
+reaching the target entity is a direct finding with relation
+`target_<kind>_member`. The calls come from automation actions, the scripts and
+template actions read from YAML, and the scripts the script reader analysed.
+Membership is resolved for each query with the rules of Home Assistant Core
+2026.12.2, as described in
+[Change impact analysis](CHANGE_IMPACT_ANALYSIS.md#device-area-floor-and-label-targets-hamcp-619).
+With `include_indirect`, the target's group and template intermediates are
+checked too.
+
+A script reader's targets are used only while that reader is current; a
+withdrawn reader's targets are withheld like its other evidence. A YAML script
+that the reader also analysed is used once, from the reader. Withheld YAML
+targets are not used. A page cursor is bound to the targets and their registry
+rows, which are outside the index fingerprint: when they change, a continuation
+returns `invalid_cursor`.
+
+Limits: this tool adds no `target_kinds` coverage row or warning for these
+targets (the reply shape is unchanged), so a partial target read is reported by
+`change_impact_analysis` and the integrity note, not here. The script call graph
+does not follow a target: an automation that calls a script that targets the
+entity through an area or device is not found as an indirect dependency.
+Dashboard card actions are not read for targets (HAMCP-771).
+
 ## Index, pagination, and invalidation
 
 The process-local index stores bounded normalized edges and safe metadata, not raw

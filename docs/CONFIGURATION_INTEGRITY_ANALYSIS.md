@@ -545,7 +545,10 @@ out of the evidence fingerprint. It counts the calls, names the reasons the
 read is partial (the same reasons as the `target_kinds` row of
 `change_impact_analysis`, including dashboards requested on a home with saved
 dashboards, HAMCP-771) and lists unknown target ids. No note appears when no
-such call is in scope.
+such call is in scope. The calls in the scripts the script reader analysed are
+counted while that reader is current; a YAML script it also analysed is counted
+once. While the reader's authority is withdrawn its calls are not counted and
+the note is partial with the reader-script reason.
 
 ## Read-only guarantees
 

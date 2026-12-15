@@ -108,6 +108,11 @@ The required `target_kinds` row is:
   no document; and
 - `complete` otherwise.
 
+The index also reads the targets in the scripts the script reader analysed.
+`entity_dependency_analysis` and the integrity note use them while that reader
+is current. This tool does not consume reader scripts, so its row keeps the
+reader-script reason above.
+
 Dashboard card actions are not read for targets yet (HAMCP-771). With
 dashboards requested, the row is `complete` only when a complete dashboard read
 found no saved dashboard (for example only the auto-generated default), so on a

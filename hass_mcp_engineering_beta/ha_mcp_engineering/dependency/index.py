@@ -1036,10 +1036,26 @@ MAX_TARGET_UNKNOWN_IDS = 20
 _TARGET_ID_TEXT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
 
 
-def target_step_visible(withheld: frozenset[str]):
-    """A YAML step is withheld while its YAML source type's read is withheld."""
+def target_step_visible(withheld: frozenset[str], reader: frozenset[str] | None = None):
+    """Whether a step's read may lend it current authority.
 
-    return lambda step: not (step.origin == "yaml" and step.source_type in withheld)
+    A YAML step is withheld while its YAML source type's read is withheld.
+    ``reader`` holds the scripts the current script reader analysed, or is
+    ``None`` where the reader's targets are not used or its authority was
+    withdrawn: a ``script_reader`` step is then withheld.  A YAML script the
+    current reader analysed is the reader's, as in ``partition_findings``.
+    """
+
+    def visible(step) -> bool:
+        if step.origin == "script_reader":
+            return reader is not None
+        if step.origin != "yaml":
+            return True
+        if step.source_type in withheld:
+            return False
+        return not (reader and step.source_type == "script" and step.source_id in reader)
+
+    return visible
 
 
 def target_reference_summary(
@@ -1048,15 +1064,17 @@ def target_reference_summary(
     *,
     withheld: frozenset[str] = frozenset(),
     reader_scripts: int = 0,
+    reader: frozenset[str] | None = None,
     dashboard_documents: int | None = 0,
 ) -> dict[str, Any]:
     """The counts and reasons behind the target coverage row and note.
 
     HAMCP-619.  Only steps whose source type is requested and whose read is
-    not withheld count.  ``reasons`` names what keeps the read partial: a
-    registry not read, a dynamic target, a walk gap, a device id no device
-    has, a withheld YAML read, script-reader scripts, whose targets are not
-    read, or, when dashboards are requested, dashboard card actions, which
+    not withheld count (``target_step_visible`` with ``reader``).  ``reasons``
+    names what keeps the read partial: a registry not read, a dynamic target,
+    a walk gap, a device id no device has, a withheld YAML read,
+    ``reader_scripts`` script-reader scripts whose targets the caller does
+    not use, or, when dashboards are requested, dashboard card actions, which
     are not read for targets (Q-B4-3; HAMCP-771 in 2.19).
     ``dashboard_documents`` is the number of dashboard documents read, or
     ``None`` when that read was not complete; only ``0`` proves no card
@@ -1066,7 +1084,7 @@ def target_reference_summary(
     counted in full.
     """
 
-    visible = target_step_visible(withheld)
+    visible = target_step_visible(withheld, reader)
     steps = [
         item for item in references.steps
         if item.source_type in requested and visible(item)
@@ -1171,8 +1189,22 @@ def target_dashboard_documents(global_sources) -> int | None:
     return documents if type(documents) is int and documents >= 0 else None
 
 
+def target_reader_ids(snapshot) -> frozenset[str] | None:
+    """The scripts the current script reader analysed, whose targets it read.
+
+    HAMCP-619: ``None`` when there is no reader, its authority was withdrawn
+    (a withdrawn view carries no targets) or the build read no targets.
+    """
+
+    scripts = getattr(snapshot, "script_diagnostics", None)
+    scripts = scripts.visible() if scripts is not None else None
+    if scripts is None or scripts.target_references is None:
+        return None
+    return frozenset(item for item, _ in scripts.source_providers)
+
+
 def target_reader_scripts(snapshot) -> int:
-    """The scripts the current script reader supplies; their targets are not read."""
+    """The scripts the current script reader supplies, for a caller not using their targets."""
 
     scripts = getattr(snapshot, "script_diagnostics", None)
     scripts = scripts.visible() if scripts is not None else None

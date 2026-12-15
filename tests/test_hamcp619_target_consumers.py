@@ -38,14 +38,20 @@ from ha_mcp_engineering.dependency.extraction import (  # noqa: E402
     extract_target_steps,
     target_membership,
 )
+from ha_mcp_engineering.dependency import script_sources  # noqa: E402
 from ha_mcp_engineering.dependency.index import (  # noqa: E402
+    DependencyIndex,
     target_dashboard_documents,
     target_keys,
     target_membership_findings,
     target_query_entities,
+    target_reader_ids,
     target_reference_summary,
+    target_step_visible,
     target_summary_warnings,
 )
+from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.dependency.models import (  # noqa: E402
     DependencyFinding,
     TargetAreaMember,
@@ -71,6 +77,8 @@ from tests.test_hamcp227_global_sources import (  # noqa: E402
     registry_row,
 )
 from tests.test_hamcp482_integrity_scripts_templates import Harness, rows  # noqa: E402
+from tests.hamcp212_fixtures import SyntheticScriptHome, script  # noqa: E402
+from tests.test_hamcp212_loaded_script_config import provider_for  # noqa: E402
 
 
 LIGHT = "light.synthetic_target_619"
@@ -373,7 +381,7 @@ class QueryEntityTests(unittest.TestCase):
 
 class SummaryTests(unittest.TestCase):
     def summary(self, *steps, requested=("automation",), **kwargs):
-        options = {key: kwargs.pop(key) for key in ("withheld", "reader_scripts", "dashboard_documents")
+        options = {key: kwargs.pop(key) for key in ("withheld", "reader", "reader_scripts", "dashboard_documents")
                    if key in kwargs}
         return target_reference_summary(references(*steps, **kwargs), set(requested), **options)
 
@@ -418,6 +426,18 @@ class SummaryTests(unittest.TestCase):
                               step(("area", "y"), source_type="template", origin="yaml"),
                               requested=("automation", "template"), withheld=frozenset({"template"}))
         self.assertEqual(result["steps"], 1)
+
+
+    def test_the_current_reader_steps_count_and_a_shadowed_yaml_script_does_not(self):
+        reader_step = step(("area", "a1"), source_type="script", origin="script_reader", source_id="s1")
+        yaml_step = step(("area", "a1"), source_type="script", origin="yaml", source_id="s1")
+        other_yaml = step(("area", "a1"), source_type="script", origin="yaml", source_id="s2")
+        current = self.summary(reader_step, yaml_step, other_yaml, requested=("script",),
+                               registries=ALL_READ, reader=frozenset({"s1"}))
+        self.assertEqual((current["steps"], current["reasons"]), (2, []))
+        withdrawn = self.summary(reader_step, yaml_step, other_yaml, requested=("script",),
+                                 registries=ALL_READ, reader_scripts=1)
+        self.assertEqual((withdrawn["steps"], withdrawn["reasons"]), (2, ["script_targets_not_read"]))
 
 
 class DashboardActionTests(unittest.TestCase):
@@ -522,7 +542,7 @@ class _Socket:
 class CollectTests(unittest.IsolatedAsyncioTestCase):
     """The build-time read: lazy, bounded, off the event loop."""
 
-    async def collect(self, steps, values=None, *, yaml_sources=None, entity_complete=True):
+    async def collect(self, steps, values=None, *, yaml_sources=None, entity_complete=True, scripts=None):
         names = []
 
         async def request(name, call):
@@ -535,6 +555,7 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
             yaml_sources=yaml_sources,
             entity_rows=[{"entity_id": LIGHT, "area_id": "a1"}],
             entity_registry_complete=entity_complete,
+            script_diagnostics=scripts,
         )
         return result, names, socket.sent
 
@@ -594,6 +615,20 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.gaps, {"target_reference_depth_exceeded": 1,
                                        "target_reference_limit_exceeded": 2})
         self.assertEqual(result.documents, {"automation": 1, "yaml_template": 4, "yaml_script": 0})
+
+    async def test_the_reader_steps_join_under_the_shared_cap(self):
+        reader = SimpleNamespace(target_references=references(
+            step(("label", "l1"), source_type="script", origin="script_reader", source_id="one"),
+            step(("label", "l1"), source_type="script", origin="script_reader", source_id="two"),
+            gaps={"target_templated": 1}, documents={"script_reader": 2}))
+        with patch.object(dependency_provider, "MAX_TARGET_STEPS", 2):
+            result, _, _ = await self.collect([step(("area", "a1"))], scripts=reader)
+        self.assertEqual([(item.origin, item.source_id) for item in result.steps],
+                         [("automation", "synthetic_a619"), ("script_reader", "one")])
+        self.assertEqual(result.gaps, {"target_templated": 1, "target_reference_limit_exceeded": 1})
+        self.assertEqual(result.documents, {"automation": 1, "script_reader": 2})
+        alone, _, _ = await self.collect([step(("area", "a1"))], scripts=SimpleNamespace(target_references=None))
+        self.assertNotIn("script_reader", alone.documents)
 
     async def test_the_build_runs_in_a_worker_thread(self):
         real = asyncio.to_thread
@@ -690,6 +725,114 @@ class IndexBuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target_kinds_coverage(one, {"automation"}, one.global_sources).completeness, "complete")
 
 
+class ReaderVisibilityTests(unittest.TestCase):
+    """Which steps a query may use: the reader's only while it is current."""
+
+    def test_each_origin(self):
+        reader_step = step(("area", "a1"), source_type="script", origin="script_reader", source_id="s1")
+        shadowed = step(("area", "a1"), source_type="script", origin="yaml", source_id="s1")
+        unshadowed = step(("area", "a1"), source_type="script", origin="yaml", source_id="s2")
+        template = step(("area", "a1"), source_type="template", origin="yaml", source_id="t1")
+        automation = step(("area", "a1"))
+        current = target_step_visible(frozenset({"template"}), frozenset({"s1"}))
+        self.assertEqual([current(item) for item in (reader_step, shadowed, unshadowed, template, automation)],
+                         [True, False, True, False, True])
+        withdrawn = target_step_visible(frozenset())
+        self.assertEqual([withdrawn(item) for item in (reader_step, shadowed, unshadowed, template, automation)],
+                         [False, True, True, True, True])
+        # A current reader that analysed no script hides no YAML script.
+        self.assertTrue(target_step_visible(frozenset(), frozenset())(shadowed))
+        self.assertTrue(target_step_visible(frozenset(), frozenset())(reader_step))
+
+    def test_the_reader_ids_follow_the_visible_view(self):
+        self.assertIsNone(target_reader_ids(SimpleNamespace(script_diagnostics=None)))
+        self.assertIsNone(target_reader_ids(SimpleNamespace()))
+
+
+READER_SCRIPT = "synthetic_s619"
+READER_TARGET = "light.synthetic_downstairs_one"
+
+
+def reader_home(*keys):
+    return SyntheticScriptHome([], [script(key, {"sequence": [LABEL_CALL]}) for key in keys or (READER_SCRIPT,)])
+
+
+class ReaderScriptTests(unittest.IsolatedAsyncioTestCase):
+    """Targets in the scripts the script reader supplies (J-B4)."""
+
+    async def build(self, ha, *, active=True):
+        provider, reader = provider_for(ha)
+        reader.active = active
+        index = DependencyIndex(provider)
+        with patch(BLUEPRINT_READER, side_effect=read_blueprint):
+            await index.get(refresh=True)
+        return index, reader
+
+    async def analyze(self, index, **query):
+        values = {"entity_id": READER_TARGET, "include_indirect": True, **query}
+        with patch(BLUEPRINT_READER, side_effect=read_blueprint):
+            return (await EntityDependencyAnalysisService(index).analyze(**values)).data
+
+    @staticmethod
+    def members(data):
+        return [(item["source_id"], item["relation"], item["configuration_path"])
+                for item in data["findings"] if item["evidence_id"].startswith("tgt_")]
+
+    async def test_the_script_diagnostics_carry_the_reader_steps_outside_their_fingerprint(self):
+        index, _ = await self.build(reader_home())
+        diagnostics = index.snapshot.script_diagnostics
+        refs = diagnostics.target_references
+        self.assertEqual([(item.origin, item.source_id, item.source_entity_id, item.selections) for item in refs.steps],
+                         [("script_reader", READER_SCRIPT, f"script.{READER_SCRIPT}",
+                           (("label", "synthetic_downstairs"),))])
+        self.assertEqual(refs.documents, {"script_reader": 1})
+        self.assertEqual(diagnostics, replace(diagnostics, target_references=None))
+        self.assertEqual(diagnostics.fingerprint, replace(diagnostics, target_references=None).fingerprint)
+        self.assertEqual(index.snapshot.target_references.steps, refs.steps)
+        self.assertEqual(index.snapshot.target_references.documents["script_reader"], 1)
+
+    async def test_the_reader_step_cap_is_a_named_gap(self):
+        with patch.object(script_sources, "MAX_TARGET_STEPS", 1):
+            index, _ = await self.build(reader_home("synthetic_s619a", "synthetic_s619b"))
+        refs = index.snapshot.script_diagnostics.target_references
+        self.assertEqual(len(refs.steps), 1)
+        self.assertEqual(refs.gaps.get("target_reference_limit_exceeded"), 1)
+
+    async def test_a_reader_script_target_is_a_dependency(self):
+        index, _ = await self.build(reader_home())
+        self.assertEqual(self.members(await self.analyze(index)),
+                         [(READER_SCRIPT, "target_label_member", "$.sequence[0]")])
+
+    async def test_a_withdrawn_reader_lends_its_targets_no_authority(self):
+        index, reader = await self.build(reader_home())
+        reader.active = False
+        self.assertIsNone(target_reader_ids(index.snapshot))
+        self.assertEqual(self.members(await self.analyze(index)), [])
+        self.assertIsNone(index.snapshot.script_diagnostics.visible().target_references)
+
+    async def test_with_no_reader_there_is_no_reader_step(self):
+        index, _ = await self.build(reader_home(), active=False)
+        self.assertEqual(index.snapshot.target_references.steps, ())
+        self.assertNotIn("script_reader", index.snapshot.target_references.documents)
+
+    async def test_the_cursor_is_bound_to_the_target_side_field(self):
+        index, _ = await self.build(reader_home("synthetic_s619a", "synthetic_s619b"))
+        first = await self.analyze(index, limit=1)
+        cursor = first["pagination"]["next_cursor"]
+        self.assertTrue(cursor)
+        second = await self.analyze(index, limit=1, cursor=cursor)
+        self.assertEqual(len(self.members(first) + self.members(second)), 2)
+        snapshot = index.snapshot
+        refs = snapshot.target_references
+        # A rebuild whose registries moved: same snapshot, new membership.
+        index.snapshot = replace(snapshot, target_references=replace(refs, fingerprint="synthetic_moved"))
+        self.assertEqual(index.snapshot.fingerprint, snapshot.fingerprint)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.analyze(index, limit=1, cursor=cursor)
+        # As for a changed script or global partition: the query identity moved.
+        self.assertEqual(raised.exception.code, ErrorCode.INVALID_CURSOR)
+
+
 class ImpactTests(unittest.IsolatedAsyncioTestCase):
     """change_impact_analysis: membership findings and the required row."""
 
@@ -778,6 +921,17 @@ class IntegrityNoteTests(Harness):
         reply, _ = await self.bundle({"action": "light.turn_on", "target": {"entity_id": LIGHT}},
                                      source_types=["automation"])
         self.assertNotIn("target_references", rows(reply.data))
+
+    async def test_a_current_reader_script_is_counted_and_a_withdrawn_one_is_named(self):
+        ha = target_home(DEVICE_CALL)
+        ha.scripts = {f"script.{READER_SCRIPT}": script(READER_SCRIPT, {"sequence": [LABEL_CALL]})}
+        await self.setup_home(ha, documents={})
+        current = rows((await self.integrity(source_types=["automation", "script"])).data)["target_references"]
+        self.assertEqual((current["completeness"], current["items_examined"]), ("complete", 2))
+        self.script_reader.active = False
+        withdrawn = rows((await self.integrity(source_types=["automation", "script"])).data)["target_references"]
+        self.assertEqual((withdrawn["completeness"], withdrawn["items_examined"]), ("partial", 1))
+        self.assertIn("Targets in the 1 scripts the script reader supplies", " ".join(withdrawn["warnings"]))
 
     async def test_the_note_is_outside_the_evidence_fingerprint(self):
         _, bundle = await self.bundle(DEVICE_CALL, source_types=["automation"])

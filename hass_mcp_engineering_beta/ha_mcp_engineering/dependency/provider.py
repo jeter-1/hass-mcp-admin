@@ -873,6 +873,7 @@ async def _collect_target_references(
     yaml_sources,
     entity_rows: list[Any],
     entity_registry_complete: bool,
+    script_diagnostics=None,
 ) -> TargetReferences:
     """The device, area, floor and label targets with the registries they resolve by.
 
@@ -883,13 +884,25 @@ async def _collect_target_references(
     ``invalid`` or ``oversized`` and contributes no rows.  The membership and
     its index are built in a worker thread.  A YAML source whose read failed
     contributes nothing, as in ``_merged_service_references``; every origin
-    counts against ``MAX_TARGET_STEPS``.
+    counts against ``MAX_TARGET_STEPS``.  The script reader's steps keep
+    origin ``script_reader``, so a query withholds them while that reader's
+    authority is withdrawn.
     """
 
     dropped = max(0, len(steps) - MAX_TARGET_STEPS)
     steps = list(steps[:MAX_TARGET_STEPS])
     gaps = dict(gaps)
     documents = dict(documents)
+    reader = getattr(script_diagnostics, "target_references", None)
+    if reader is not None:
+        for code, count in reader.gaps.items():
+            gaps[code] = gaps.get(code, 0) + count
+        for item in reader.steps:
+            if len(steps) >= MAX_TARGET_STEPS:
+                dropped += 1
+                continue
+            steps.append(item)
+        documents["script_reader"] = reader.documents.get("script_reader", 0)
     if yaml_sources is not None:
         failed = {
             source_type
@@ -2300,6 +2313,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             steps=target_steps, gaps=target_gaps, documents=target_documents,
             yaml_sources=yaml_sources, entity_rows=registry,
             entity_registry_complete=entity_registry_complete,
+            script_diagnostics=script_diagnostics,
         )
         return DependencyScanResult(
             findings,

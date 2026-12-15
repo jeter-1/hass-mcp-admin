@@ -15,7 +15,7 @@ from ..dependency.bounded_sources import bounded_source_entries
 from ..dependency.global_sources import GlobalBoundedTerminal
 from ..dependency.index import (
     target_dashboard_documents,
-    target_reader_scripts,
+    target_reader_ids,
     target_reference_summary,
     target_summary_warnings,
     target_withheld_yaml,
@@ -938,10 +938,13 @@ def _target_reference_note(snapshot, requested, visible_globals) -> IntegritySou
     references = getattr(snapshot, "target_references", None)
     if references is None:
         return None
+    # The current script reader's targets are read; a withdrawn reader's are not.
+    reader = target_reader_ids(snapshot)
     summary = target_reference_summary(
         references, requested,
         withheld=target_withheld_yaml(visible_globals),
-        reader_scripts=target_reader_scripts(snapshot),
+        reader=reader,
+        reader_scripts=0 if reader is not None else references.documents.get("script_reader", 0),
         dashboard_documents=target_dashboard_documents(visible_globals),
     )
     if not summary["steps"]:
