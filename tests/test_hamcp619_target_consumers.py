@@ -39,6 +39,9 @@ from ha_mcp_engineering.dependency.extraction import (  # noqa: E402
     target_membership,
 )
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
+from ha_mcp_engineering.dependency import yaml_sources  # noqa: E402
+from ha_mcp_engineering.impact import provider as impact_provider  # noqa: E402
+from ha_mcp_engineering.integrity import provider as integrity_provider  # noqa: E402
 from ha_mcp_engineering.dependency import service as dependency_service  # noqa: E402
 from ha_mcp_engineering.dependency.index import (  # noqa: E402
     DependencyIndex,
@@ -85,6 +88,7 @@ from tests.test_hamcp209_fast_dependency_index import (  # noqa: E402
     provider_for as provider_209,
 )
 from tests import test_dependency_build_authority as authority_base  # noqa: E402
+from tests import test_hamcp264_yaml_dependency_sources as yaml_base  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES  # noqa: E402
 
 
@@ -169,6 +173,11 @@ class ExtractionTests(unittest.TestCase):
         )
         self.assertEqual((steps, gaps), ([], {}))
 
+    def test_a_repeated_id_is_one_selection(self):
+        steps, _ = extract({"action": "light.turn_on", "data": {"area_id": "a1"},
+                            "target": {"area_id": ["a1", "a1"], "exclude": {"label_id": ["l", "l"]}}})
+        self.assertEqual((steps[0].selections, steps[0].excludes), ((("area", "a1"),), (("label", "l"),)))
+
     def test_none_in_a_list_is_a_literal_id_as_in_core(self):
         # Core 2026.12.2 _has_match: only the whole value "none" matches nothing.
         steps, gaps = extract({"action": "light.turn_on", "target": {
@@ -201,6 +210,13 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(templated[0].dynamic, ("exclude_templated",))
         malformed, _ = extract({"action": "light.turn_on", "target": {"area_id": "a1", "exclude": 3}})
         self.assertEqual(malformed[0].dynamic, ("exclude_malformed",))
+        # A malformed id in an exclude block outranks a templated one.
+        for block in ({"area_id": 5}, {"area_id": 5, "label_id": "{{ 'l' }}"}):
+            with self.subTest(block=block):
+                bad, _ = extract({"action": "light.turn_on", "target": {"area_id": "a1", "exclude": block}})
+                self.assertEqual(bad[0].dynamic, ("exclude_malformed",))
+        string, _ = extract({"action": "light.turn_on", "target": {"area_id": "a1", "exclude": "{{ 'x' }}"}})
+        self.assertEqual(string[0].dynamic, ("exclude_templated",))
         alone, _ = extract({"action": "light.turn_on", "target": {
             "entity_id": LIGHT, "exclude": "{{ 'x' }}"}})
         self.assertEqual(alone, [])
@@ -240,6 +256,10 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(len(steps[0].selections), extraction.MAX_TARGET_IDS_PER_STEP)
         self.assertIn("malformed", steps[0].dynamic)
         self.assertEqual(gaps, {"target_reference_ids_exceeded": 1})
+        # A top-level entity id list is read for its id cap only, never as a dynamic target.
+        entities = [f"light.synthetic_{index}" for index in range(extraction.MAX_TARGET_IDS_PER_STEP + 1)]
+        steps, gaps = extract({"action": "light.turn_on", "entity_id": entities, "target": {"area_id": "a1"}})
+        self.assertEqual((steps[0].dynamic, gaps), ((), {"target_reference_ids_exceeded": 1}))
         call = {"action": "light.turn_on", "target": {"area_id": "a1"}}
         with patch.object(extraction, "MAX_TARGET_STEPS", 2):
             steps, gaps = extract(call, call, call)
@@ -267,6 +287,8 @@ class MembershipRowTests(unittest.TestCase):
         self.assertEqual(membership.devices, {"d1": TargetDeviceMember("a1", "d0", ("l",))})
         self.assertEqual(membership.areas, {"a1": TargetAreaMember("f1", ())})
         self.assertEqual((membership.floors, membership.labels), (frozenset(), frozenset({"l"})))
+        disabled = target_membership([{"entity_id": LIGHT, "disabled_by": "user"}], None, None, None, None)
+        self.assertEqual(disabled.entities[LIGHT], entity(disabled=True))
 
 
 class CoreMembershipRuleTests(unittest.TestCase):
@@ -359,6 +381,13 @@ class FindingTests(unittest.TestCase):
         kept = self.findings(step(("area", "a1"), excludes=[("device", "other")]))
         self.assertEqual(len(kept), 1)
 
+    def test_an_exclude_reaches_a_category_entity_that_the_device_selection_does_not(self):
+        # Core resolves an exclude block keeping category and hidden entities.
+        self.membership = world(member=entity(device_id="d1", labels=["l1"], primary=False),
+                                devices={"d1": TargetDeviceMember(None, None, ())})
+        self.assertEqual([], self.findings(step(("label", "l1"), excludes=[("device", "d1")])))
+        self.assertEqual(len(self.findings(step(("label", "l1"), excludes=[("device", "other")]))), 1)
+
     def test_a_withheld_step_and_an_empty_side_field_give_nothing(self):
         self.assertEqual([], self.findings(step(("area", "a1")), step_visible=lambda item: False))
         self.assertEqual([], target_membership_findings(None, [LIGHT]))
@@ -380,6 +409,10 @@ class QueryEntityTests(unittest.TestCase):
                          (LIGHT, "group.a"))
         self.assertEqual(target_query_entities(chain, LIGHT, include_indirect=True, max_depth=2),
                          (LIGHT, "group.a", "group.b"))
+        template = replace(self.group(LIGHT, "sensor.synthetic_t"), source_type="template")
+        automation = replace(self.group(LIGHT, "automation.synthetic_a"), source_type="automation")
+        self.assertEqual(target_query_entities([template, automation], LIGHT, include_indirect=True, max_depth=2),
+                         (LIGHT, "sensor.synthetic_t"))
         wide = [self.group(LIGHT, f"group.g{index}") for index in range(5)]
         with patch.object(index_module, "MAX_TARGET_QUERY_ENTITIES", 3):
             self.assertEqual(
@@ -410,6 +443,31 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.summary(step(dynamic=["target_templated"]))["reasons"], ["dynamic_target"])
         self.assertEqual(self.summary(step(("device", "synthetic_absent")))["reasons"],
                          ["unknown_device_target"])
+
+    def test_a_reason_needs_its_condition(self):
+        cases = [
+            {"withheld": frozenset({"template"}), "requested": ("automation", "template"),
+             "documents": {"yaml_template": 0}},
+            {"reader_scripts": 2, "requested": ("automation",)},
+        ]
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(self.summary(step(("area", "synthetic_area")), **kwargs)["reasons"], [])
+
+    def test_unknown_ids_are_listed_only_for_a_read_registry(self):
+        result = self.summary(step(("area", "synthetic_absent")), registries={**ALL_READ, "area": "failed"})
+        self.assertNotIn("area", result["unknown"])
+        self.assertNotIn("area", result["unknown_ids"])
+
+    def test_the_warnings_are_capped_at_ten(self):
+        summary = self.summary(
+            step(("device", "x"), ("area", "x"), ("floor", "x"), ("label", "x"), dynamic=["malformed"]),
+            registries={**ALL_READ, "entity": "failed"}, gaps={"target_reference_nodes_exceeded": 1},
+            documents={"automation": 1, "yaml_template": 1}, withheld=frozenset({"template"}),
+            reader_scripts=1, dashboard_documents=None,
+            requested=("automation", "template", "script", "dashboard"))
+        self.assertEqual((len(summary["reasons"]), len(summary["unknown_ids"])), (7, 4))
+        self.assertEqual(len(target_summary_warnings(summary)), 10)
 
     def test_an_unread_entity_registry_is_named_first(self):
         result = self.summary(step(("area", "synthetic_area")),
@@ -509,6 +567,38 @@ class DashboardActionTests(unittest.TestCase):
                 self.assertIn("Dashboard card actions", " ".join(partial.warnings))
 
 
+class WithheldYamlRowTests(unittest.TestCase):
+    def test_the_impact_row_is_partial_while_a_requested_yaml_read_is_withheld(self):
+        snapshot = SimpleNamespace(target_references=references(
+            step(("area", "synthetic_area")), documents={"automation": 1, "yaml_template": 1}),
+            script_diagnostics=None)
+        requested = {"automation", "template"}
+        self.assertEqual(target_kinds_coverage(snapshot, requested, GlobalSources()).completeness, "complete")
+        withheld = target_kinds_coverage(snapshot, requested, GlobalSources(yaml="unavailable"))
+        self.assertEqual(withheld.completeness, "partial")
+        self.assertIn("template", " ".join(withheld.warnings))
+
+    def test_the_integrity_note_is_partial_while_a_requested_yaml_read_is_withheld(self):
+        snapshot = SimpleNamespace(target_references=references(
+            step(("area", "synthetic_area")), documents={"automation": 1, "yaml_template": 1}),
+            script_diagnostics=None)
+        requested = {"automation", "template"}
+        note = integrity_provider._target_reference_note
+        self.assertEqual(note(snapshot, requested, GlobalSources()).completeness, "complete")
+        self.assertEqual(note(snapshot, requested, GlobalSources(yaml="unavailable")).completeness, "partial")
+
+    def test_the_impact_row_names_the_reader_scripts_it_does_not_use(self):
+        view = SimpleNamespace(coverage=SimpleNamespace(completeness="complete"),
+                               source_providers=(("s1", "p"),))
+        snapshot = SimpleNamespace(target_references=references(step(("area", "synthetic_area"))),
+                                   script_diagnostics=SimpleNamespace(visible=lambda: view))
+        row = target_kinds_coverage(snapshot, {"automation", "script"}, GlobalSources())
+        self.assertEqual(row.completeness, "partial")
+        self.assertIn("Targets in the 1 scripts the script reader supplies", " ".join(row.warnings))
+        self.assertEqual(target_kinds_coverage(snapshot, {"automation"}, GlobalSources()).completeness,
+                         "complete")
+
+
 class FingerprintTests(unittest.TestCase):
     def test_the_side_fingerprint_moves_with_steps_statuses_and_membership(self):
         base = references(step(("area", "synthetic_area")))
@@ -516,6 +606,10 @@ class FingerprintTests(unittest.TestCase):
             references(step(("area", "other"))),
             references(step(("area", "synthetic_area")), registries={**ALL_READ, "floor": "failed"}),
             references(step(("area", "synthetic_area")), membership=world(member=entity(hidden=True))),
+            references(step(("area", "synthetic_area")), membership=world(
+                areas={"synthetic_area": TargetAreaMember(None, ())}, labels=["l1"])),
+            references(step(("area", "synthetic_area")), membership=world(
+                areas={"synthetic_area": TargetAreaMember(None, ())}, floors=["f1"])),
         ]
         self.assertEqual(base.fingerprint, references(step(("area", "synthetic_area"))).fingerprint)
         for item in moved:
@@ -622,6 +716,18 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.gaps, {"target_reference_depth_exceeded": 1,
                                        "target_reference_limit_exceeded": 2})
         self.assertEqual(result.documents, {"automation": 1, "yaml_template": 4, "yaml_script": 0})
+
+    async def test_a_failed_yaml_template_read_counts_no_document(self):
+        yaml = SimpleNamespace(
+            template_coverage=SimpleNamespace(completeness="unavailable"),
+            script_coverage=SimpleNamespace(completeness="complete"),
+            target_steps=(step(("area", "a1"), source_type="template", origin="yaml", path="$.t"),),
+            target_gaps={}, service_references=SimpleNamespace(documents={"template": 4}),
+            script_ids=("one",),
+        )
+        result, _, _ = await self.collect([step(("area", "a1"))], yaml_sources=yaml)
+        self.assertEqual(result.documents, {"automation": 1, "yaml_template": 0, "yaml_script": 1})
+        self.assertEqual([item.source_type for item in result.steps], ["automation"])
 
     async def test_the_reader_steps_join_under_the_shared_cap(self):
         reader = SimpleNamespace(target_references=references(
@@ -758,6 +864,15 @@ class ReaderVisibilityTests(unittest.TestCase):
         self.assertIsNone(target_reader_ids(SimpleNamespace(script_diagnostics=None)))
         self.assertIsNone(target_reader_ids(SimpleNamespace()))
 
+    def test_an_unavailable_reader_supplies_no_script(self):
+        def snapshot(completeness):
+            view = SimpleNamespace(coverage=SimpleNamespace(completeness=completeness),
+                                   source_providers=(("s1", "p"), ("s2", "p")))
+            return SimpleNamespace(script_diagnostics=SimpleNamespace(visible=lambda: view))
+
+        self.assertEqual(index_module.target_reader_scripts(snapshot("complete")), 2)
+        self.assertEqual(index_module.target_reader_scripts(snapshot("unavailable")), 0)
+
 
 READER_SCRIPT = "synthetic_s619"
 READER_TARGET = "light.synthetic_downstairs_one"
@@ -878,6 +993,17 @@ class ReaderScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.code, ErrorCode.INVALID_CURSOR)
 
 
+class YamlStepTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_yaml_script_target_is_a_yaml_step(self):
+        reader = yaml_base.BoundTests.Reader({"script": {"synthetic_y619": {"sequence": [
+            {"action": "light.turn_on", "target": {"area_id": "synthetic_area"}}]}}})
+        result = await yaml_sources.collect_yaml_sources(
+            reader, [], registry_complete=True, secret=yaml_base.SECRET)
+        self.assertEqual(
+            [(item.origin, item.source_type, item.source_id, item.selections) for item in result.target_steps],
+            [("yaml", "script", "synthetic_y619", (("area", "synthetic_area"),))])
+
+
 class ImpactTests(unittest.IsolatedAsyncioTestCase):
     """change_impact_analysis: membership findings and the required row."""
 
@@ -915,6 +1041,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row(bundle).completeness, "complete")
         self.assertTrue(self.row(bundle).required_for_assessment)
         self.assertNotEqual(bundle.diagnostic_fingerprint, "")
+
+    async def test_the_query_scope_reaches_the_membership(self):
+        with patch.object(impact_provider, "target_query_entities",
+                          wraps=impact_provider.target_query_entities) as spy:
+            await self.collect(self.refs(step(("area", "synthetic_area"))), ["automation", "blueprint"])
+        self.assertEqual([(call.kwargs["include_indirect"], call.kwargs["max_depth"])
+                          for call in spy.call_args_list], [(True, 2)])
 
     async def test_with_dashboards_requested_and_no_dashboard_read_the_row_is_partial(self):
         bundle = await self.collect(self.refs(step(("area", "synthetic_area"))),
