@@ -390,7 +390,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
     """Exercise the script with a synthetic Core/transport; never Core evidence."""
 
     async def run_acceptance(self, *, predecessor_available=False, matter_loaded=False, store_extra=None,
-                             echo_source=False, radio_adds_dataset=False):
+                             echo_source=False, radio_adds_dataset=False, entry_adds_dataset=False):
         created, sent_frames, store = [], [], []
 
         class Runtime:
@@ -478,6 +478,11 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
                 store.append(dict(store[0], dataset_id="01JSYNTHETICRADIO0000"))
             return RADIO_SUMMARY
 
+        async def entry_step(_configured, _runtime, _canaries, radio):
+            if entry_adds_dataset and radio == "zigbee":  # an entry radio read that wrote to the store
+                store.append(dict(store[0], dataset_id="01JSYNTHETICENTRY0000"))
+            return {"radio": radio}
+
         registry = SimpleNamespace(refresh=AsyncMock(return_value=True))
         # The raw client refuses any socket but its lane's own (HAMCP-364); its command is patched below.
         configured = SimpleNamespace(websocket_url=acceptance.RAW_CORE_URL, ha_token="synthetic-token",
@@ -492,6 +497,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
                 patch.object(acceptance.TopologyReader, "read", new=read), \
                 patch.object(acceptance.RawCore, "command", new=raw), \
                 patch.object(acceptance, "radio_health", new=AsyncMock(side_effect=radio_step)) as radios, \
+                patch.object(acceptance, "entry_radio_health", new=AsyncMock(side_effect=entry_step)) as entries, \
                 patch.object(acceptance, "close_disposable_authority", new=AsyncMock()) as close:
             result = await acceptance.run(configured, {"version": "2026.11.0", "capabilities": refs},
                                           Path(directory), mode="local")
@@ -504,6 +510,9 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.signed)
         self.assertEqual(len(canaries), 8)
         self.assertIn("synthetic-token", canaries)
+        # HAMCP-675 A3: then Z-Wave and Zigbee, each alone, on the same runtime and canaries.
+        self.assertEqual([call.args for call in entries.await_args_list],
+                         [(configured, runtime, canaries, "zwave"), (configured, runtime, canaries, "zigbee")])
         return result, sent_frames
 
     async def test_pass_scenario_counts_and_refusals(self):
@@ -524,11 +533,17 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result["canary_leaks"], result["topology_refresh"]), (0, False))
         self.assertEqual(result["profile"], acceptance.reference())
         self.assertEqual(result["radio_health"], RADIO_SUMMARY)
+        self.assertEqual(result["entry_radio_health"], {"zwave": {"radio": "zwave"}, "zigbee": {"radio": "zigbee"}})
+        self.assertEqual(result["scope"]["a3_entry_radios"], "no_integration_only_network_commands_not_exercised")
         self.assertFalse(result["production_authority"])
 
     async def test_a_store_changed_by_the_radio_step_fails_the_lane(self):
         with self.assertRaises(AssertionError):
             await self.run_acceptance(radio_adds_dataset=True)
+
+    async def test_a_store_changed_by_an_entry_radio_step_fails_the_lane(self):
+        with self.assertRaises(AssertionError):
+            await self.run_acceptance(entry_adds_dataset=True)
 
     async def test_predecessor_admission_fails_the_lane(self):
         with self.assertRaises(AssertionError):
@@ -565,6 +580,11 @@ def radio_dataset(index, source):
             "preferred_border_agent_id": None, "preferred_extended_address": None, "source": source}
 
 
+def lane_entry(entry_id, domain, state="loaded"):
+    return {"entry_id": entry_id, "domain": domain, "title": "Synthetic", "state": state, "source": "user",
+            "supports_options": False, "disabled_by": None}
+
+
 def radio_router(key):
     return {"type": "router_discovered", "key": key, "data": {
         "instance_name": "Synthetic._meshcop._udp.local.", "addresses": ["192.0.2.7"],
@@ -587,6 +607,10 @@ class RadioCore:
             "otbr/info": HomeAssistantApiError(details={"provider_error_code": "unknown_command"}),
             "thread/discover_routers": {"events": [radio_router("synthetic-a")], "end": "quiet",
                                         "truncated": False},
+            # HAMCP-675 A3: a house with neither zwave_js nor zha, as on the lane.
+            "config_entries/get": [lane_entry("01SYNTHLANEENTRY0000000000A", "met")],
+            "zwave_js/network_status": HomeAssistantApiError(details={"provider_error_code": "not_found"}),
+            "zha/devices": [],
         }
 
     def client(self, configured):
@@ -608,6 +632,12 @@ class RadioCore:
 
             async def read_thread_routers(self):
                 return await self._reply("thread/discover_routers")
+
+            async def read_zwave_network_status(self, entry_id):
+                return await self._reply("zwave_js/network_status")
+
+            async def read_zha_devices(self):
+                return await self._reply("zha/devices")
         return Client()
 
 
@@ -784,6 +814,127 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
                          [("read_outside_lease", "core.non_device_registry_read"),
                           ("command_outside_lease", "config/entity_registry/list")])
         self.assertEqual(acceptance.lease_violations(lease, [], [None]), [("command_outside_lease", None)])
+
+
+class EntryRadioStep(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-675 A3: the lane's Z-Wave and Zigbee step (architect ruling on
+    Raise 1, option (a)) on synthetic data; never Core evidence."""
+
+    RADIOS = {"zwave": ("zwave_js", "zwave_js/network_status"), "zigbee": ("zha", "zha/devices")}
+
+    def setUp(self):
+        self.core, self.runtime = RadioCore(), LeaseRuntime()
+        self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
+                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+        self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
+        search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
+        search.start()
+        self.addCleanup(search.stop)
+
+    async def step(self, radio):
+        return await acceptance.entry_radio_health(self.configured, self.runtime, self.canaries, radio,
+                                                   client=self.core.client)
+
+    def each_radio(self):
+        for radio in self.RADIOS:
+            with self.subTest(radio=radio):
+                self.core, self.runtime = RadioCore(), LeaseRuntime()
+                yield radio
+
+    async def test_each_radio_passes_with_only_the_entry_list_sent(self):
+        for radio in self.each_radio():
+            summary = await self.step(radio)
+            commands = ["system_health/info", "config_entries/get"]
+            self.assertEqual((self.core.received, summary["commands_sent"]), (commands, commands))
+            self.assertEqual(summary["arguments"], {"include_radios": True, "radio": radio})
+            self.assertEqual(self.runtime.acquired, [acceptance.HEALTH_LEASE])
+            self.assertEqual((self.runtime.finished, self.runtime.released), ([("commit",)], []))
+            self.assertEqual(summary["opened"],
+                             [["system_health", "config_entries", acceptance.ENTRY_HEALTH_READS[radio]]])
+            self.assertEqual((summary["outcome"], summary["entry_id"], summary["network"], summary["complete"]),
+                             ("no_integration", None, {"status": "not_read"}, False))
+            self.assertEqual((summary["radios_outcome"], summary["network_command_sent"]), ("ok", False))
+            self.assertEqual((summary["lease_violations"], summary["canary_leaks"]), (0, 0))
+
+    async def test_another_radio_name_fails_before_any_send(self):
+        for radio in ("thread", "matter", "zwave_js"):
+            with self.subTest(radio=radio), self.assertRaisesRegex(AssertionError, "entry_health_radio_unknown"):
+                await self.step(radio)
+        self.assertEqual((self.runtime.acquired, self.core.received), ([], []))
+
+    async def test_an_integration_on_the_lane_fails_the_step(self):
+        # One loaded entry: the network command is sent, which this step does not expect.
+        for radio in self.each_radio():
+            domain, command = self.RADIOS[radio]
+            self.core.replies["config_entries/get"].append(lane_entry("01SYNTHLANEENTRY0000000000B", domain))
+            with self.assertRaisesRegex(AssertionError, "entry_health_commands_sent"):
+                await self.step(radio)
+            self.assertEqual(self.core.received[-1], command)
+
+    async def test_an_entry_that_sends_nothing_but_is_not_absent_fails(self):
+        # Two entries are ambiguous_entry: nothing more is sent, but it is not no_integration.
+        for radio in self.each_radio():
+            domain, _command = self.RADIOS[radio]
+            self.core.replies["config_entries/get"] += [lane_entry("01SYNTHLANEENTRY0000000000C", domain),
+                                                        lane_entry("01SYNTHLANEENTRY0000000000D", domain)]
+            with self.assertRaisesRegex(AssertionError, "entry_health_no_integration"):
+                await self.step(radio)
+            self.assertEqual(self.core.received, ["system_health/info", "config_entries/get"])
+
+    async def test_a_refused_entry_list_fails_the_step(self):
+        for radio in self.each_radio():
+            self.core.replies["config_entries/get"] = HomeAssistantApiError()
+            with self.assertRaisesRegex(AssertionError, "entry_health_no_integration"):
+                await self.step(radio)
+
+    async def test_an_extra_read_opened_but_never_sent_fails(self):
+        for radio in self.each_radio():
+            extra = (*native_service.RADIO_READS[radio], "search_related")
+            with patch.dict(native_service.RADIO_READS, {radio: extra}), \
+                    self.assertRaisesRegex(AssertionError, "entry_health_opened_reads"):
+                await self.step(radio)
+
+    async def test_a_send_outside_the_declared_reads_fails(self):
+        class Stray(acceptance.CoreReadSession):
+            async def inventory(self, name, *args, **kwargs):
+                await self.client.command({"type": "config/entity_registry/list"})
+                return await super().inventory(name, *args, **kwargs)
+        self.core.replies["config/entity_registry/list"] = []
+        with patch.object(acceptance, "CoreReadSession", Stray), \
+                self.assertRaisesRegex(AssertionError, "entry_health_lease_violation .*command_outside_lease"):
+            await self.step("zwave")
+        self.assertEqual(len(self.runtime.finished), 1)  # the lease still closes
+
+    async def test_a_radios_fault_fails_the_step(self):
+        with patch.object(native_service.radio_health, "radios_outcome", return_value="partial"), \
+                self.assertRaisesRegex(AssertionError, "entry_health_fault"):
+            await self.step("zigbee")
+
+    async def test_a_leaked_canary_fails_the_step(self):
+        # A returned value stands in for a canary.
+        self.canaries = (*self.canaries, "radio-health-v1")
+        with self.assertRaisesRegex(AssertionError, "entry_health_canary_leak"):
+            await self.step("zwave")
+
+    async def test_a_failed_tool_reply_fails_the_step(self):
+        self.core.replies["system_health/info"] = HomeAssistantApiError()
+        with self.assertRaisesRegex(AssertionError, "entry_health_tool_failed"):
+            await self.step("zigbee")
+
+    async def test_a_refused_revalidation_sends_nothing_and_finishes_the_commit(self):
+        # #748/HAMCP747-R1-01, swept to this step: a refused revalidation stops it before any send.
+        for radio in self.each_radio():
+            refusals = []
+
+            def revalidate(lease, commits):
+                refusals.append((lease, commits))
+                return False
+            self.runtime.revalidate = revalidate
+            with self.assertRaisesRegex(AssertionError, "entry_health_tool_failed provider_unavailable"):
+                await self.step(radio)
+            self.assertEqual(refusals, [("lease", ("commit",))])
+            self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released),
+                             ([], [("commit",)], []))
 
 
 if __name__ == "__main__":

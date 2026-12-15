@@ -576,14 +576,15 @@ class ArgumentTests(unittest.TestCase):
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        # HAMCP-747: four optional filters; the radios' reads are opened only
+        # HAMCP-747: optional filters; the radios' reads are opened only
         # with include_radios=true (tests/test_hamcp747_thread_health.py), and
         # detail/cursor page Matter nodes (tests/test_hamcp747_matter_health.py).
+        # HAMCP-675 A3: entry_id picks a Z-Wave or Zigbee config entry.
         self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.paged),
                          (("system_health",), (core.BASIC_WEBSOCKET,), False))
         self.assertEqual([(rule.name, rule.required, rule.boolean) for rule in HEALTH.filters],
-                         [("include_radios", False, True), ("radio", False, False), ("detail", False, False),
-                          ("cursor", False, False)])
+                         [("include_radios", False, True), ("radio", False, False), ("entry_id", False, False),
+                          ("detail", False, False), ("cursor", False, False)])
         self.assertEqual(HEALTH.partial_reasons, {
             "field_drift", "malformed_domains", "stream_unfinished", "values_pending", "domain_failed",
             "other_domains_truncated", "redacted_by_policy", "truncated_text",
@@ -652,15 +653,18 @@ class RegistrationTests(unittest.TestCase):
         tool = tool_module.registered_system_health_tool()
         self.assertEqual(tool.name, HEALTH.name)
         # HAMCP-747: four optional parameters, all strict; A2 adds matter,
-        # detail and the shared 2048-character list cursor.
+        # detail and the shared 2048-character list cursor; A3 adds zwave,
+        # zigbee and entry_id (a config entry id).
         self.assertEqual(tool.parameters["properties"], {
             "include_radios": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None,
                                "title": "Include Radios"},
-            "radio": {"anyOf": [{"enum": ["thread", "matter"], "type": "string"}, {"type": "null"}],
+            "radio": {"anyOf": [{"enum": ["thread", "matter", "zwave", "zigbee"], "type": "string"}, {"type": "null"}],
                       "default": None, "title": "Radio"},
             "detail": {"anyOf": [{"enum": ["summary", "nodes"], "type": "string"}, {"type": "null"}],
                        "default": None, "title": "Detail"},
             "cursor": {"default": "", "maxLength": 2048, "title": "Cursor", "type": "string"},
+            "entry_id": {"anyOf": [{"maxLength": 64, "pattern": "^[0-9A-Za-z]+$", "type": "string"},
+                                   {"type": "null"}], "default": None, "title": "Entry Id"},
         })
         self.assertNotIn("required", tool.parameters)
         self.assertFalse(tool.parameters["additionalProperties"])

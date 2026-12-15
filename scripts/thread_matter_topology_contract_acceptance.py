@@ -99,6 +99,11 @@ HEALTH_READS = ("system_health", *core_contracts.RADIO_READS)
 MATTER_HEALTH_ARGUMENTS = {"include_radios": True, "radio": "matter"}
 MATTER_HEALTH_READS = ("system_health", "matter_topology")
 MATTER_HEALTH_STATUSES = ("ok", "read_error", "schema_below_13")
+# HAMCP-675 A3 (architect ruling on Raise 1, option (a)): the Z-Wave and
+# Zigbee radios, each named alone, and the network read each may open. The
+# lane has neither integration, so only config_entries/get may be sent; the
+# network commands are not exercised here (HAMCP-778).
+ENTRY_HEALTH_READS = {"zwave": "zwave_network_status", "zigbee": "zha_devices"}
 HEALTH_CALLER = "hamcp747-disposable-admin"
 RADIO_PARTS = ("datasets", "otbr", "border_routers")
 ROUTER_WINDOW_ENDS = frozenset({"window", "quiet", "cap"})  # clients/websocket.py read_thread_routers
@@ -223,6 +228,14 @@ class RecordingWebSocket:
         self.sent.append(core_contracts.READS["matter_topology"].command)
         return await self.client.read_matter_topology()
 
+    async def read_zwave_network_status(self, entry_id):
+        self.sent.append(core_contracts.READS["zwave_network_status"].command)
+        return await self.client.read_zwave_network_status(entry_id)
+
+    async def read_zha_devices(self):
+        self.sent.append(core_contracts.READS["zha_devices"].command)
+        return await self.client.read_zha_devices()
+
 
 def lease_violations(lease, opened, sent):
     """Each way the recorded reads leave the lease; empty when inside (E0 (i))."""
@@ -321,6 +334,39 @@ async def radio_health(configured, runtime, canaries, *, client=HomeAssistantWeb
             "router_window_end": routers["window"]["end"], "thread_outcome": thread["outcome"],
             "radios_outcome": radios["outcome"], "withheld_text_count": thread["withheld_text_count"],
             "canary_leaks": 0}
+
+
+@diagnostics.checked("operation", "operation_dispatch")
+async def entry_radio_health(configured, runtime, canaries, radio, *, client=HomeAssistantWebSocketClient):
+    """Run the registered get_system_health tool with include_radios=true and
+    ``radio`` ("zwave" or "zigbee") once (``_health_call``). The lane has no
+    zwave_js or zha config entry, so the radio is ``no_integration``: Core's
+    config entry list is the only radio command sent, and the network read
+    the radio would open is never sent."""
+    assert radio in ENTRY_HEALTH_READS, "entry_health_radio_unknown"
+    arguments = {"include_radios": True, "radio": radio}
+    lease, opened, sent, reply = await _health_call(configured, runtime, arguments, client,
+                                                    f"hamcp675-{radio}-health")
+    assert reply.get("success") is True, f"entry_health_tool_failed {reply.get('error_code')}"
+    data = reply["data"]
+    violations = lease_violations(lease, opened, sent)
+    assert violations == [], f"entry_health_lease_violation {violations}"
+    assert opened == [("system_health", "config_entries", ENTRY_HEALTH_READS[radio])], "entry_health_opened_reads"
+    assert sent == [core_contracts.READS[name].command for name in ("system_health", "config_entries")], \
+        "entry_health_commands_sent"
+    radios = data["radios"]
+    assert (radios["schema"], radios["requested"]) == ("radio-health-v1", [radio])
+    section = radios[radio]
+    assert (section["outcome"], section["network"], section["upstream_activity"]) == (
+        "no_integration", {"status": "not_read"}, []), "entry_health_no_integration"
+    # An absent integration is not a fault.
+    assert radios["outcome"] == "ok" and "radios_partial" not in data["partial_reasons"], "entry_health_fault"
+    assert leaks(reply, canaries) == [], "entry_health_canary_leak"
+    return {"tool": HEALTH_TOOL, "arguments": arguments, "lease": list(lease),
+            "opened": [list(reads) for reads in opened], "commands_sent": sent, "lease_violations": 0,
+            "outcome": section["outcome"], "entry_id": section["entry_id"], "network": section["network"],
+            "complete": section["complete"], "radios_outcome": radios["outcome"],
+            "network_command_sent": False, "canary_leaks": 0}
 
 
 def matter_partitions(upstream):
@@ -642,13 +688,17 @@ async def run(configured, entry, directory, *, mode):
             assert after.health_snapshot()["fallback_count"] == 0
         # HAMCP-747 (E0 (i)): the native radio read on the same store, under its own lease.
         radios = await radio_health(configured, after, canaries)
+        # HAMCP-675 A3: Z-Wave and Zigbee, each alone, on the same runtime.
+        entry_radios = {radio: await entry_radio_health(configured, after, canaries, radio)
+                        for radio in ENTRY_HEALTH_READS}
         with diagnostics.check("readback", "value_assertions"):
             assert await raw_datasets() == baseline  # the radio reads changed nothing either
             assert after.health_snapshot()["fallback_count"] == 0
         return {"result": "PASS", "group": "thread_matter_topology", "profile": reference(),
                 "authority_transition": [len(old), len(old) + 1], "predecessor_reads": 0,
                 "scope": {"a1_list_datasets": "success", "a2_network_topology": "matter_not_loaded_only",
-                          "a2_success_lane": "not_run_pending_matter_server_stub"},
+                          "a2_success_lane": "not_run_pending_matter_server_stub",
+                          "a3_entry_radios": "no_integration_only_network_commands_not_exercised"},
                 "seeded_datasets": len(baseline),
                 "topology": {"sections": both["sections"], "completeness": both["completeness"],
                              "partial_reasons": both["partial_reasons"],
@@ -663,7 +713,7 @@ async def run(configured, entry, directory, *, mode):
                              "wrong_core_version": "identity_mismatch",
                              "invalid_arguments": len(INVALID_ARGUMENTS),
                              "matter_not_set_up": "matter_not_loaded"},
-                "radio_health": radios,
+                "radio_health": radios, "entry_radio_health": entry_radios,
                 "fallback_count": 0, "production_authority": False}
     finally:
         with diagnostics.check("cleanup", "service_close"):

@@ -1475,11 +1475,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_system_health", "capability": "configuration_definitions",
-        "required_semantics": "ha_get_system_health's homeassistant, hassio and cloud values, typed values reduced to pending, failed or ok, each domain's status and other domains' names; pending values resolved by update events in a bounded read; partial when the stream is unfinished, a value pending, a domain failed or a field drifts. include_radios=true adds Thread and Matter health.",
+        "required_semantics": "ha_get_system_health's homeassistant, hassio and cloud values, typed values reduced to pending, failed or ok, each domain's status and other domains' names; pending values resolved in a bounded read; partial when the stream is unfinished, a value pending, a domain failed or a field drifts. include_radios adds Thread, Matter, Z-Wave, ZHA health.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
-        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health it starts Core's cloud and version reachability checks (open world, disclosed). include_radios=true only: bounded, closed reads (Thread; cached Matter graph; <=16 node diagnostics a page); LAN ids as per-response refs; no TLVs, URLs, MACs or IPs.",
+        "security_justification": "Fixed reads (search.core_contracts.READS): one non-admin system_health/info subscription bounded in time, frames and bytes, always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info; shared sanitizer; no other command, service call or fallback. It starts cloud and version reachability checks (open world, disclosed). Radios: bounded closed reads; Thread/Matter device ids per-reply refs; Z-Wave home/node ids, Zigbee IEEEs, PAN ids kept; pages <=16 Matter, <=128 others; kept text repeats no id; no TLVs, URLs, IPs, other MACs.",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {
