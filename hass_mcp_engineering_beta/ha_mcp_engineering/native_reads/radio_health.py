@@ -802,7 +802,27 @@ def prepare_zwave(result) -> RadioRead:
     return read
 
 
-def _neighbors(value: Any, aliases, notes: set) -> dict:
+_ZIGBEE_NEIGHBOR_IDS = ("ieee", "nwk", "extended_pan_id")
+
+
+def _observe_zigbee(device: dict, aliases) -> None:
+    """Observe every identifier a ``zha/devices`` row carries, returned or
+    not, so kept name, manufacturer and model text that repeats one is
+    withheld (#750/HAMCP750-R1-01 class): the device IEEE and NWK addresses
+    and each neighbor's IEEE, NWK and extended PAN ids, with or without
+    ``detail="nodes"``. Linear in the neighbors the bounded read returned."""
+
+    aliases.observe(device.get("ieee"))
+    aliases.observe(device.get("nwk"))
+    neighbors = device.get("neighbors")
+    if type(neighbors) is list:
+        for neighbor in neighbors:
+            if type(neighbor) is dict:
+                for key in _ZIGBEE_NEIGHBOR_IDS:
+                    aliases.observe(neighbor.get(key))
+
+
+def _neighbors(value: Any, notes: set) -> dict:
     if value is None:
         value = []
     if type(value) is not list:
@@ -813,7 +833,6 @@ def _neighbors(value: Any, aliases, notes: set) -> dict:
         if type(neighbor) is not dict:
             notes.add("field_drift")
             continue
-        aliases.observe(neighbor.get("ieee"))
         if len(items) < ZIGBEE_NEIGHBORS:
             address = neighbor.get("ieee")
             address = address.lower() if type(address) is str else address
@@ -832,7 +851,8 @@ def prepare_zigbee(result, nodes: bool = False) -> RadioRead:
     manufacturer and model (text, screened only when returned), ``lqi``,
     ``rssi`` and ``available``; with ``nodes`` also the coordinator flag and
     at most ``ZIGBEE_NEIGHBORS`` neighbors. NWK and extended PAN ids,
-    signatures, entities, routes and user names are never copied.
+    signatures, entities, routes and user names are never copied; the ids
+    are observed (``_observe_zigbee``) so kept text never repeats one.
     Synchronous and bounded by the read (``core_reads.ZHA_MAX_DEVICES``)."""
 
     read = RadioRead(status=_entry_part_status(result))
@@ -845,8 +865,8 @@ def prepare_zigbee(result, nodes: bool = False) -> RadioRead:
     for device in result.value:
         if type(device) is not dict:
             return RadioRead(status="malformed_upstream_response")
+        _observe_zigbee(device, read.aliases)
         address = device.get("ieee")
-        read.aliases.observe(address)
         address = address.lower() if type(address) is str else None
         if address is None or not _IEEE.fullmatch(address):
             notes.add("malformed_rows")
@@ -859,7 +879,7 @@ def prepare_zigbee(result, nodes: bool = False) -> RadioRead:
         row["available"] = _typed(device, "available", bool, notes)
         if nodes:
             row["active_coordinator"] = _typed(device, "active_coordinator", bool, notes)
-            row["neighbors"] = _neighbors(device.get("neighbors"), read.aliases, notes)
+            row["neighbors"] = _neighbors(device.get("neighbors"), notes)
         rows.append(row)
     rows = _keep_once(rows, "ieee", notes)
     read.rows = rows

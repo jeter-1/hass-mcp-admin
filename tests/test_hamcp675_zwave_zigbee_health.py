@@ -522,6 +522,42 @@ class ZigbeeTests(RadioBase):
         self.assertNotIn(SECRET, json.dumps(reply))
         self.assertGreater(reply["redaction"]["redacted_field_count"] + reply["radios"]["zigbee"]["withheld_text_count"], 0)
 
+    async def withheld(self, value, device, returned=False):
+        # #750/HAMCP750-R1-01 class sweep: an identifier read but never
+        # returned is observed, so kept text carrying it is withheld, with or
+        # without detail="nodes"; a neighbor's id sits after another neighbor,
+        # so observing only the first neighbor is caught.
+        for detail in (None, "nodes"):
+            with self.subTest(detail=detail):
+                self.values[ZHA] = [device]
+                reply = await (self.zigbee(detail=detail) if detail else self.zigbee())
+                zigbee = reply["radios"]["zigbee"]
+                (row,) = zigbee["devices"]["items"]
+                if not returned:
+                    self.assertNotIn(value, json.dumps(reply))
+                self.assertEqual([row[key] for key in ("name", "manufacturer", "model")].count(None), 1)
+                self.assertEqual(zigbee["withheld_text_count"], 1)
+
+    async def test_the_device_nwk_in_kept_text_is_withheld(self):
+        await self.withheld("0x1D2E", zha_device(0, nwk="0x1D2E", name="Plug 0x1D2E", neighbors=[]))
+
+    async def test_a_neighbor_nwk_in_kept_text_is_withheld(self):
+        await self.withheld("0x5E6F", zha_device(0, manufacturer="SyntheticCo 0x5E6F",
+                                                  neighbors=[neighbor(1), neighbor(2, nwk="0x5E6F")]))
+
+    async def test_the_device_ieee_in_kept_text_is_withheld(self):
+        # The IEEE address is returned in its own field, never inside text.
+        await self.withheld(ieee(0), zha_device(0, name=f"Plug {ieee(0).replace(':', '')}", neighbors=[]),
+                            returned=True)
+
+    async def test_a_neighbor_ieee_in_kept_text_is_withheld(self):
+        await self.withheld(ieee(2), zha_device(0, model=f"Plug {ieee(2).replace(':', '')}",
+                                                neighbors=[neighbor(1), neighbor(2)]), returned=True)
+
+    async def test_a_neighbor_extended_pan_id_in_kept_text_is_withheld(self):
+        await self.withheld("aa55bb66cc77dd88", zha_device(0, model="Plug aa55bb66cc77dd88",
+                                                            neighbors=[neighbor(1), neighbor(2, extended_pan_id="aa55bb66cc77dd88")]))
+
     async def test_only_the_page_text_is_screened_without_rows(self):
         self.values[ZHA] = [zha_device(0, name=f"Plug {SECRET}")]
         reply = await self.read(include_radios=True)
