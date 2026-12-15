@@ -567,6 +567,31 @@ class StoredOptionsReadIsUnchanged(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class ApplicationWiringTests(unittest.TestCase):
+    """J-B3 (D57): the runtime wires the options read with its secrets bound."""
+
+    def setUp(self):
+        from test_beta_observability import preserve_create_application_state
+
+        preserve_create_application_state(self)
+
+    def test_application_wires_the_search_options_reader(self):
+        from ha_mcp_engineering import application
+        from ha_mcp_engineering.tools import search
+        from test_beta_observability import settings
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        application.create_application(settings(str(Path(directory.name) / "audit.jsonl")))
+        provider = application.DEPENDENCY_ANALYSIS.require().index.provider
+        self.assertEqual(provider.options_reader_factory, search.SEARCH.options_reader)
+        calls: list[tuple] = []
+        with patch.object(search, "read_entry_options", side_effect=lambda *args: calls.append(args)):
+            provider.options_reader_factory()()
+        self.assertEqual(calls, [(search.SEARCH.known_secrets,)])
+        self.assertTrue(search.SEARCH.known_secrets)
+
+
 class _Stored:
     def __init__(self, *, options, domain="template", omitted=False, truncated=False, redacted=0):
         self.entry_id = ENTRY
@@ -585,6 +610,14 @@ class _Read:
 
     def __init__(self, entries):
         self.entries = entries
+
+
+def tearDownModule():
+    # ApplicationWiringTests calls create_application, which installs the
+    # process-wide secret-path redaction; reset it for the next module.
+    from ha_mcp_engineering import secret_paths
+
+    secret_paths.reset()
 
 
 if __name__ == "__main__":
