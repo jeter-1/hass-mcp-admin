@@ -9,15 +9,7 @@ from .. import secret_set
 
 
 AUTOMATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-SENSITIVE_KEYS = {
-    "access_secret",
-    "authorization",
-    "cookie",
-    "password",
-    "token",
-    "api_key",
-    "webhook_id",
-}
+SENSITIVE_KEYS = set(secret_set.KEY_WORDS)
 # The top-level fields every shipped writer accepted before HAMCP-419.  Frozen:
 # persisted validation-failed records are recognized by re-running validation
 # with exactly this set, so their recorded error text never changes.

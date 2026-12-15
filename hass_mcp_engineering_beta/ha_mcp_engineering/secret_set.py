@@ -36,6 +36,18 @@ import threading
 from typing import Any, Iterable
 
 MIN_LENGTH = 8
+# The credential key words (governance's ``SENSITIVE_KEYS``). A value equal to
+# one, casefolded, is a dictionary word: it never joins the set or the full
+# endpoint list, or it would be replaced before the rule reading ``password=``.
+KEY_WORDS = frozenset({
+    "access_secret",
+    "authorization",
+    "cookie",
+    "password",
+    "token",
+    "api_key",
+    "webhook_id",
+})
 MARKER = "[REDACTED:token]"
 # A value can never sit inside this one (it is shorter than ``MIN_LENGTH``).
 _SHORT_MARKER = "***"
@@ -94,6 +106,12 @@ def generation() -> int:
 
 def configured() -> bool:
     return _STATE.pattern is not None
+
+
+def marker() -> str:
+    """The marker ``configure`` chose: one no value of the set sits inside."""
+
+    return _STATE.marker
 
 
 def values() -> tuple[str, ...]:
@@ -158,10 +176,15 @@ def _redact_tree(value: Any, depth: int) -> Any:
     if depth > 200:
         return _STATE.marker
     if isinstance(value, dict):
-        return {
-            (redact(key) if type(key) is str else key): _redact_tree(item, depth + 1)
-            for key, item in value.items()
-        }
+        redacted: dict[Any, Any] = {}
+        for key, item in value.items():
+            safe_key = redact(key) if type(key) is str else key
+            if safe_key in redacted:
+                # Two keys now read alike: keeping one would drop the other's
+                # entry unseen, so the whole mapping is withheld instead.
+                return _STATE.marker
+            redacted[safe_key] = _redact_tree(item, depth + 1)
+        return redacted
     if isinstance(value, list):
         return [_redact_tree(item, depth + 1) for item in value]
     if isinstance(value, tuple):

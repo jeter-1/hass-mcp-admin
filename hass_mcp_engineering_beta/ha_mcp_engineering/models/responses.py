@@ -661,7 +661,7 @@ def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS) -> tuple[str, b
         data = secret_set.redact_tree(data)
         output = json.dumps(data, indent=2, default=str)
         if secret_set.rendered_in(output):
-            data = secret_set.MARKER
+            data = secret_set.marker()
             output = json.dumps(data, indent=2, default=str)
     if len(output) <= limit:
         return output, False

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
-from . import secret_paths
+from . import secret_paths, secret_set
 from .errors import ConfigurationError
 from .inbound_security import option_list
 
@@ -206,10 +206,18 @@ def parse_upstream_dashboard_endpoint(
         for segment in credential_segments
         for value in (segment, unquote(segment))
     )
+    # HAMCP-726 ruling: one rule for this list and the shared set. A value
+    # equal (casefold) to a credential key word or a query key name is never
+    # an entry, whatever field it came from; every other value stays.
+    words = secret_set.KEY_WORDS | {
+        key.casefold() for key, _item in parse_qsl(parsed.query, keep_blank_values=True)
+    }
     return UpstreamDashboardEndpoint(
         url=candidate,
         credential_present=True,
-        secret_values=tuple(dict.fromkeys(secret for secret in secrets if secret)),
+        secret_values=tuple(dict.fromkeys(
+            entry for entry in secrets if entry and entry.casefold() not in words
+        )),
     )
 
 

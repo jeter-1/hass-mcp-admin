@@ -429,6 +429,9 @@ def known_word_endpoint(word: str) -> str:
     serialized cases that made a marker word known through ``?word=...`` make
     it known through the user name instead (the full endpoint list keeps it,
     with no length floor; the process-wide set keeps 8+ characters only).
+    HAMCP-726 ruling: a credential key word (``token``, ``password``) is in
+    neither list from any field, so those cases use a piece of the marker
+    that is not a key word (``oken``, ``assword``); the key word is a control.
     """
     return f"https://{word}:e1segQz7Kx9Lp2Vb@synthetic-ha.invalid/mcp"
 
@@ -776,8 +779,9 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
         # R746-05: the word ``token`` is a known secret, and the later screen
         # replaces it inside any "[REDACTED:token]". A reply holding it is
         # withheld as the collision marker; the control word changes nothing.
-        # HAMCP-726 (D68b): the word is known through the endpoint user name;
-        # as a query key it is no longer known, so it is a control too.
+        # HAMCP-726 (D68b and its ruling): ``oken``, a piece of the marker, is
+        # known through the endpoint user name; ``token`` is a key word, known
+        # from no field (user name or query key), so it is a control.
         cookie = wrapped(COOKIE_SECRET, "\n")
         before = f"a {cookie} b " + "y" * 300
         cases = {
@@ -786,8 +790,8 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             "beyond": ("x" * 300 + " " + cookie, MARKER),
             "before and beyond": (before + " " + cookie, expected_cut(f"a {MARKER} b " + "y" * 300)),
         }
-        for via, key, known in (("user", "token", True), ("user", "kqz", False),
-                                ("query", "token", False)):
+        for via, key, known in (("user", "oken", True), ("user", "kqz", False),
+                                ("user", "token", False), ("query", "token", False)):
             endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(key)
             for name, (message, control) in cases.items():
                 for condition in (False, True):
@@ -809,13 +813,15 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
         # needs a marker is withheld; the refusal keeps its class. Controls: a
         # word in one marker only, a word in neither, and a reason with no marker.
         # HAMCP-726 (D68b): the word is known through the endpoint user name; as
-        # a query key it is no longer known (last control).
+        # a query key it is no longer known (last control). Its ruling: ``oken``
+        # stands for ``token``, a key word known from no field (a control).
         cookie = f"bad {COOKIE_SECRET} here"
         messages = {"exact": cookie, "wrapped": f"bad {wrapped(COOKIE_SECRET, chr(10))} here",
                     "rule": SECRET_MESSAGES["rule"]}
         cases = [("REDACTED", name, message, None) for name, message in messages.items()]
         cases += [("REDACTED", "plain", "plain words only", "plain words only"),
-                  ("token", "exact", cookie, COLLISION),
+                  ("oken", "exact", cookie, COLLISION),
+                  ("token", "exact", cookie, f"bad {MARKER} here"),
                   ("kqzwvbnm", "exact", cookie, f"bad {MARKER} here")]
         cases = [(known_word_endpoint(key), key, name, message, expected)
                  for key, name, message, expected in cases]
@@ -842,20 +848,26 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
     async def test_secret_marker_wins_when_both_are_usable(self):
         # The known word ``password`` is in the rule's ``[REDACTED:password]``
         # but in neither fallback marker, so the reply is the first one.
-        # HAMCP-726 (D68b): known through the endpoint user name; as a query
-        # key it is no longer known, and the rule's marker is the reply.
+        # HAMCP-726 (D68b and its ruling): on the serialized paths a key word
+        # is known from no field, so ``assword`` (known through the user name;
+        # the message spells the field in capitals so the word is only in the
+        # rule's marker) is the case, and ``password`` from the user name or a
+        # query key is a control: the rule's marker is the reply.
         message = "login failed Password: e1synthPassQz7 here"
         with self.subTest(path="helper"):
             self.assertEqual(rest_module._reason_text(message, LIMIT, SECRETS + ("password",)), MARKER)
-        for via, expected in (("user", MARKER), ("query", "login failed Password: [REDACTED:password] here")):
-            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)("password")
+        ruled = "login failed Password: [REDACTED:password] here"
+        for via, word, text, expected in (
+                ("user", "assword", "login failed PASSWORD: e1synthPassQz7 here", MARKER),
+                ("user", "password", message, ruled), ("query", "password", message, ruled)):
+            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(word)
             for condition in (False, True):
-                with self.subTest(via=via, condition=condition):
-                    reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                with self.subTest(via=via, word=word, condition=condition):
+                    reply, serialized = await self.reply(text, condition=condition, endpoint=endpoint)
                     self.assertEqual(reply["error_code"], "home_assistant_api_error")
                     self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
-                    self.assertNotIn("e1synthPassQz7", text)
-                    self.assertNotIn("e1segQz7Kx9Lp2Vb", text)
+                    self.assertNotIn("e1synthPassQz7", serialized)
+                    self.assertNotIn("e1segQz7Kx9Lp2Vb", serialized)
 
 
 if __name__ == "__main__":

@@ -202,9 +202,31 @@ class KeyWordTests(Configured):
                 self.assertIn("synthetic726user", SS.values())
 
     def test_a_query_key_equal_to_a_credential_part_drops_that_part(self):
-        configure(f"https://synthetic726user:synthetic726keyname@{HOST}/mcp?synthetic726keyname={PASS_VALUE}")
-        self.assertNotIn("synthetic726keyname", SS.values())
-        self.assertIn(PASS_VALUE, SS.values())
+        endpoint = f"https://synthetic726user:synthetic726keyname@{HOST}/mcp?synthetic726keyname={PASS_VALUE}"
+        configure(endpoint)
+        for values in (SS.values(), full_endpoint_list(endpoint)):
+            self.assertNotIn("synthetic726keyname", values)
+            self.assertIn(PASS_VALUE, values)
+
+    def test_a_key_word_from_any_field_is_in_neither_list(self):
+        # The 726 ruling: one rule for both lists, whatever field it came from.
+        for endpoint in (f"https://password:{PASS_VALUE}@{HOST}/mcp",
+                         f"https://PASSWORD:{PASS_VALUE}@{HOST}/mcp",
+                         f"https://synthetic726user:Authorization@{HOST}/mcp",
+                         f"https://access_token:{PASS_VALUE}@{HOST}/mcp?access_token={TOKEN_VALUE}"):
+            with self.subTest(endpoint=endpoint.split("@")[0]):
+                configure(endpoint)
+                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
+                    folded = {value.casefold() for value in values}
+                    for word in ("password", "authorization", "access_token"):
+                        self.assertNotIn(word, folded, name)
+
+    def test_an_ordinary_userinfo_value_stays_in_both_lists(self):
+        endpoint = f"https://synthetic726user:{PASS_VALUE}@{HOST}/mcp"
+        configure(endpoint)
+        for values in (SS.values(), full_endpoint_list(endpoint)):
+            self.assertIn("synthetic726user", values)
+            self.assertIn(PASS_VALUE, values)
 
 
 class KeyWordRegressionTests(Configured):
@@ -263,30 +285,96 @@ class KeyWordRegressionTests(Configured):
                                                   "diagnostics": []}, known)
 
 
+class ConfiguredValueRegressionTests(Configured):
+    """R-726-K as written: query key ``password``; "bad password=<that value> here"."""
+
+    endpoint = f"https://{HOST}/mcp?password={PASS_VALUE}"
+    REASON = f"bad password={PASS_VALUE} here"
+
+    def known(self) -> tuple[str, ...]:
+        return (ACCESS, TOKEN, *full_endpoint_list(self.endpoint))
+
+    def test_the_rest_provider_reason(self):
+        for known in ((), (ACCESS, TOKEN), self.known()):
+            with self.subTest(known=len(known)):
+                reply = json.dumps(bounded_provider_reason(json.dumps({"message": self.REASON}), known))
+                self.assertNotIn(PASS_VALUE, reply)
+                self.assertIn(MARKER, reply)
+
+    def test_the_template_and_condition_refusal_paths(self):
+        async def run():
+            for condition in (False, True):
+                with self.subTest(condition=condition):
+                    reply, text = await serialized_reply(self.REASON, condition=condition, endpoint=self.endpoint)
+                    self.assertNotIn(PASS_VALUE, text)
+                    self.assertIn(MARKER, reply["details"]["provider_reason"]["message"])
+        import asyncio
+        asyncio.run(run())
+
+    def test_every_primitive(self):
+        reason = self.REASON
+        for known in ((), self.known()):
+            with self.subTest(primitive="P1 sanitizer", known=len(known)):
+                self.assertNotIn(PASS_VALUE, json.dumps(sanitize_untrusted_data(reason, known_secrets=known).value))
+            with self.subTest(primitive="P2 stored plan", known=len(known)):
+                self.assertNotIn(PASS_VALUE, json.dumps(rescan_stored_plan(reason, known_secrets=known).value))
+            with self.subTest(primitive="P4 memo", known=len(known)):
+                memo = SegmentMemo(known)
+                for _ in range(2):
+                    value = sanitize_untrusted_data([reason], known_secrets=known, segment_memo=memo).value
+                    self.assertNotIn(PASS_VALUE, json.dumps(value))
+            with self.subTest(primitive="P5 credential rules", known=len(known)):
+                self.assertIn(RULE_KNOWN_SECRET, credential_rules(reason, known))
+            with self.subTest(primitive="P6 backup projection", known=len(known)):
+                self.assertNotIn(PASS_VALUE, str(Projector(known_secrets=known, key_known=True).text(reason, 500, "/n")))
+            with self.subTest(primitive="P7 yaml screen", known=len(known)):
+                self.assertFalse(yaml_redaction.screen(reason, known, position="value").kept)
+                self.assertIsNotNone(yaml_redaction.scanner_category(reason, known))
+            with self.subTest(primitive="P8 governance context", known=len(known)):
+                # The configured value is dropped; the unrelated value of the
+                # control beside it is kept (it has no rules).
+                self.assertEqual(sanitize_context({"note": reason, "other": RULE_REASON}, known),
+                                 {"other": RULE_REASON})
+            with self.subTest(primitive="P9 REST reason", known=len(known)):
+                self.assertNotIn(PASS_VALUE, json.dumps(bounded_provider_reason(json.dumps({"message": reason}), known)))
+            with self.subTest(primitive="P11 audit baseline store", known=len(known)):
+                with self.assertRaises(capture_contracts.CaptureError):
+                    storage_screen.screen_report({"baseline": {"records": [], "note": reason},
+                                                  "diagnostics": []}, known)
+
+
+class UserinfoKeyWordRegressionTests(ConfiguredValueRegressionTests):
+    """The 726 ruling: userinfo user name ``password``; "bad password=<the password> here"."""
+
+    endpoint = f"https://password:{PASS_VALUE}@{HOST}/mcp"
+
+
 class PrimitiveGuardTests(Configured):
     """G1: each primitive sees the set with no secret from its caller."""
 
-    TEXT = f"seen {TOKEN} here"
+    # The Core token, the access secret and each endpoint credential part.
+    VALUES = (TOKEN, ACCESS, PASS_VALUE, TOKEN_VALUE, PATH_SEGMENT)
 
-    def detections(self) -> dict[str, bool]:
+    def detections(self, value: str = TOKEN) -> dict[str, bool]:
+        text = f"seen {value} here"
         memo = SegmentMemo(())
         return {
-            "P1": TOKEN not in json.dumps(sanitize_untrusted_data(self.TEXT).value),
-            "P2": TOKEN not in json.dumps(rescan_stored_plan(self.TEXT).value),
-            "P4": TOKEN not in json.dumps(sanitize_untrusted_data([self.TEXT], segment_memo=memo).value),
-            "P5": RULE_KNOWN_SECRET in credential_rules(self.TEXT),
-            "P6": TOKEN not in str(Projector(key_known=True).text(self.TEXT, 500, "/n")),
-            "P7": not yaml_redaction.screen(self.TEXT, (), position="value").kept,
-            "P7 scanner": yaml_redaction.scanner_category(self.TEXT, ()) is not None,
-            "P8": TOKEN not in json.dumps(sanitize_context({"note": self.TEXT})),
-            "P9": TOKEN not in json.dumps(bounded_provider_reason(json.dumps({"message": self.TEXT}))),
-            "P11": self.p11(),
+            "P1": value not in json.dumps(sanitize_untrusted_data(text).value),
+            "P2": value not in json.dumps(rescan_stored_plan(text).value),
+            "P4": value not in json.dumps(sanitize_untrusted_data([text], segment_memo=memo).value),
+            "P5": RULE_KNOWN_SECRET in credential_rules(text),
+            "P6": value not in str(Projector(key_known=True).text(text, 500, "/n")),
+            "P7": not yaml_redaction.screen(text, (), position="value").kept,
+            "P7 scanner": yaml_redaction.scanner_category(text, ()) is not None,
+            "P8": value not in json.dumps(sanitize_context({"note": text})),
+            "P9": value not in json.dumps(bounded_provider_reason(json.dumps({"message": text}))),
+            "P11": self.p11(text),
         }
 
     @staticmethod
-    def p11() -> bool:
+    def p11(text: str) -> bool:
         try:
-            storage_screen.screen_report({"baseline": {"records": [], "note": PrimitiveGuardTests.TEXT},
+            storage_screen.screen_report({"baseline": {"records": [], "note": text},
                                           "diagnostics": []})
         except capture_contracts.CaptureError as error:
             return error.reason == "redacted_identity"
@@ -294,17 +382,26 @@ class PrimitiveGuardTests(Configured):
             return False
         return False
 
-    def test_every_primitive_detects_the_core_token_alone(self):
-        for row, detected in self.detections().items():
-            with self.subTest(row=row):
-                self.assertTrue(detected)
+    def test_every_primitive_detects_each_value_of_the_set_alone(self):
+        for value in self.VALUES:
+            for row, detected in self.detections(value).items():
+                with self.subTest(value=value[:12], row=row):
+                    self.assertTrue(detected)
 
     def test_without_the_set_no_primitive_does(self):
-        # The control: the token is caught by the set, not by a rule.
+        # The control: each value is caught by the set, not by a rule or by
+        # the secret-path screen (which also holds the endpoint parts).
         SS.reset()
-        for row, detected in self.detections().items():
-            with self.subTest(row=row):
-                self.assertFalse(detected)
+        SP.reset()
+        # These synthetic names hit the yaml screen's connection_string rule
+        # on their own; its scanner row still shows the set's part.
+        named = (ACCESS, TOKEN_VALUE, PATH_SEGMENT)
+        for value in self.VALUES:
+            for row, detected in self.detections(value).items():
+                with self.subTest(value=value[:12], row=row):
+                    if row == "P7" and value in named:
+                        continue
+                    self.assertFalse(detected)
 
     def test_each_endpoint_credential_part_is_caught_alone(self):
         for value in (PASS_VALUE, TOKEN_VALUE, PATH_SEGMENT, ACCESS):
@@ -598,6 +695,29 @@ class ResponseBackstopTests(Configured):
         SS.configure(("1234567890123",))
         output, _ = dump_json_with_truncation({"n": 1234567890123, "note": "ordinary"})
         self.assertEqual(json.loads(output), MARKER)
+
+    def test_a_withheld_response_uses_the_chosen_marker(self):
+        # A value inside the usual marker: the tree pass and the whole-response
+        # fallback both use the other one, so neither publishes the value.
+        SS.configure(("REDACTED", "1234567890123"))
+        output, _ = dump_json_with_truncation({"n": 1234567890123, "note": "ordinary"})
+        self.assertEqual(json.loads(output), "***")
+        self.assertNotIn("REDACTED", output)
+        output, _ = dump_json_with_truncation({"note": "a REDACTED b"})
+        self.assertEqual(json.loads(output), {"note": "a *** b"})
+        self.assertEqual(json.loads(dump_json_with_truncation({"note": "ordinary"})[0]), {"note": "ordinary"})
+
+    def test_keys_that_redact_alike_withhold_their_mapping(self):
+        for keys in ((f"a {TOKEN}", f"a {ACCESS}"), (f"a {TOKEN}", f"a {MARKER}")):
+            with self.subTest(keys=len(keys[1])):
+                nested = {"outer": {keys[0]: 1, keys[1]: 2, "plain": "x"}, "keep": "ordinary"}
+                self.assertEqual(json.loads(dump_json_with_truncation(nested)[0]),
+                                 {"outer": MARKER, "keep": "ordinary"})
+                top = {keys[0]: 1, keys[1]: 2}
+                self.assertEqual(json.loads(dump_json_with_truncation(top)[0]), MARKER)
+        # Distinct after the rewrite: both entries stay.
+        distinct = {f"a {TOKEN}": 1, f"b {ACCESS}": 2}
+        self.assertEqual(json.loads(dump_json_with_truncation(distinct)[0]), {f"a {MARKER}": 1, f"b {MARKER}": 2})
 
     def test_a_response_without_a_value_is_unchanged(self):
         data = {"note": "ordinary synthetic text", "host": HOST, "items": [1, 2.5, None, True], "k": {"v": "token"}}
