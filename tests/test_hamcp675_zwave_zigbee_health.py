@@ -58,6 +58,9 @@ WS_URL = "ws://192.0.2.61:3000/synthetic-zwave-server-needle"
 DRIVER_VERSION = "15.99.1-synthetic-driver-needle"
 EXT_PAN = "dd11ee22ff33aa44"
 NWK = "0x7A51"
+ZWAVE_CONTROLLER_INTS = ("home_id", "type", "own_node_id", "status", "inclusion_state", "rf_region")
+ZWAVE_NODE_INTS = ("status", "highest_security_class", "zwave_plus_version")
+ZIGBEE_DEVICE_INTS = ("lqi", "rssi")
 HOME_ID = 3_967_100_001
 
 
@@ -417,12 +420,55 @@ class ZwaveTests(RadioBase):
         second = zwave["nodes"]["items"][1]
         self.assertEqual((second["status"], second["status_name"], second["ready"]), (None, "unknown", None))
 
+    def test_the_int_fields_are_the_swept_ones(self):
+        # The bool-as-int sweep below names every int field; a new one must join it.
+        self.assertEqual([key for key, kind in radio_health._ZWAVE_CONTROLLER if kind is int],
+                         list(ZWAVE_CONTROLLER_INTS))
+        self.assertEqual([key for key, kind in radio_health._ZWAVE_NODE if kind is int], list(ZWAVE_NODE_INTS))
+
+    async def test_a_bool_in_an_int_field_is_drift_never_kept(self):
+        # mutA3 typed_coerces: a bool is an int subclass, so only an exact type check refuses it.
+        for value in (True, False):
+            for key in ZWAVE_CONTROLLER_INTS:
+                with self.subTest(value=value, controller=key):
+                    self.values[ZWAVE] = zwave_network(**{key: value})
+                    zwave = (await self.zwave())["radios"]["zwave"]
+                    self.assertIsNone(zwave["network"]["controller"][key])
+                    self.assertEqual((zwave["outcome"], zwave["completeness"]), ("partial", ["field_drift"]))
+            for key in ZWAVE_NODE_INTS:
+                with self.subTest(value=value, node=key):
+                    self.values[ZWAVE] = zwave_network(zwave_node(1), zwave_node(2, **{key: value}))
+                    zwave = (await self.zwave())["radios"]["zwave"]
+                    self.assertIsNone(zwave["nodes"]["items"][1][key])
+                    self.assertEqual((zwave["outcome"], zwave["completeness"]), ("partial", ["field_drift"]))
+
     async def test_a_node_without_an_integer_id_or_claimed_twice_is_dropped(self):
         self.values[ZWAVE] = zwave_network(zwave_node(1), zwave_node("2"), zwave_node(3), zwave_node(3))
         zwave = (await self.zwave())["radios"]["zwave"]
         self.assertEqual([row["node_id"] for row in zwave["nodes"]["items"]], [1])
         self.assertEqual(zwave["completeness"], ["duplicate_rows", "malformed_rows"])
         self.assertEqual(zwave["outcome"], "partial")
+
+    async def test_a_negative_or_bool_node_id_is_dropped(self):
+        # mutA3 malformed_zwave_kept: node ids are non-negative ints, and a bool is not one.
+        for node_id in (-1, True, False):
+            with self.subTest(node_id=node_id):
+                self.values[ZWAVE] = zwave_network(zwave_node(1), zwave_node(node_id))
+                zwave = (await self.zwave())["radios"]["zwave"]
+                self.assertEqual([row["node_id"] for row in zwave["nodes"]["items"]], [1])
+                self.assertEqual((zwave["outcome"], zwave["completeness"]), ("partial", ["malformed_rows"]))
+
+    async def test_the_server_url_in_kept_text_is_withheld(self):
+        # mutA3 ws_url_not_observed: ws_server_url is read only to be observed, so the controller's
+        # kept text (its only text) that repeats it is withheld.
+        for key in ("firmware_version", "sdk_version"):
+            with self.subTest(key=key):
+                self.values[ZWAVE] = zwave_network(**{key: f"7.21 {WS_URL}"})
+                reply = await self.zwave()
+                zwave = reply["radios"]["zwave"]
+                self.assertNotIn(WS_URL, json.dumps(reply))
+                self.assertIsNone(zwave["network"]["controller"][key])
+                self.assertEqual(zwave["withheld_text_count"], 1)
 
     async def test_kept_text_is_screened(self):
         self.values[ZWAVE] = zwave_network(firmware_version=f"7.21 {SECRET}")
@@ -515,6 +561,26 @@ class ZigbeeTests(RadioBase):
         self.assertEqual((zigbee["outcome"], zigbee["completeness"]), ("partial", ["field_drift"]))
         self.assertEqual(zigbee["network"]["devices"]["availability"], {"available": 0, "unavailable": 0,
                                                                          "unknown": 1})
+
+    async def test_a_bool_in_an_int_field_is_drift_never_kept(self):
+        # mutA3 typed_coerces, swept to ZHA: lqi and rssi are its only int fields.
+        for value in (True, False):
+            for key in ZIGBEE_DEVICE_INTS:
+                with self.subTest(value=value, device=key):
+                    self.values[ZHA] = [zha_device(0, **{key: value})]
+                    zigbee = (await self.zigbee())["radios"]["zigbee"]
+                    self.assertIsNone(zigbee["devices"]["items"][0][key])
+                    self.assertEqual((zigbee["outcome"], zigbee["completeness"]), ("partial", ["field_drift"]))
+
+    async def test_a_neighbor_number_that_is_not_digit_text_is_drift(self):
+        # A neighbor's depth and lqi are digit text in zha/devices; a bool or an int is drift.
+        for value in (True, 1):
+            for key in ("depth", "lqi"):
+                with self.subTest(value=value, neighbor=key):
+                    self.values[ZHA] = [zha_device(0, neighbors=[neighbor(1, **{key: value})])]
+                    zigbee = (await self.zigbee(detail="nodes"))["radios"]["zigbee"]
+                    self.assertIsNone(zigbee["devices"]["items"][0]["neighbors"]["items"][0][key])
+                    self.assertEqual((zigbee["outcome"], zigbee["completeness"]), ("partial", ["field_drift"]))
 
     async def test_kept_text_is_screened(self):
         self.values[ZHA] = [zha_device(0, name=f"Plug {SECRET}")]
