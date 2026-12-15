@@ -34,12 +34,15 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, get_registered_server  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.runtime import TRACE_SNAPSHOTS  # noqa: E402
 
 from test_beta_observability import settings  # noqa: E402
 
 COMPACT_LIMIT_BYTES = 8 * 1024
+# Every bounded source at its largest (Builder C, D4): about 10.5 KB.
+WORST_CASE_LIMIT_BYTES = 16 * 1024
 # Today's top-level sections in order (release/2.18.0 0e41d81e, this
 # application): full keeps every one.
 TODAY_SECTIONS = [
@@ -229,6 +232,56 @@ class CompactHealthTests(unittest.TestCase):
         self.assertEqual(detail.get("default"), "full")
         self.assertEqual(sorted(detail.get("enum", [])), ["compact", "full"])
         self.assertNotIn("detail", tool.inputSchema.get("required", []))
+
+    def test_compact_stays_small_on_a_large_house(self):
+        # Added with the implementation (Builder C, D4, LOAD RULE). Compact's
+        # variable parts are bounded at their source: error counts are keyed
+        # by error code, outcome counts by a fixed set, F3 faults by fault
+        # category, and the warnings are fixed strings. Every one is filled
+        # here with large counts, and every free value with a long string.
+        # The 8 KB limit is for the fixture; this worst case has its own.
+        worst = self.data(detail="full")
+        big = 10**15
+        worst["recent_error_counts"] = {code.value: big for code in ErrorCode}
+        worst["domain_outcome_counts"] = {
+            key: big for key in (
+                "entity_not_found", "automation_not_found", "dashboard_not_found",
+                "change_plan_not_found", "execution_task_not_found",
+                "resource_not_found", "addon_not_found", "unsupported_operation",
+            )
+        }
+        authority = worst["home_assistant_core_authority"]
+        for key, value in list(authority.items()):
+            if key != "recovery" and not isinstance(value, (bool, dict)):
+                authority[key] = big if key.endswith("_count") else "v" * 64
+        authority["recovery"] = {key: "r" * 64 for key in authority["recovery"]}
+        governance = worst["governance"]
+        for key, value in list(governance.items()):
+            if isinstance(value, int) and not isinstance(value, bool):
+                governance[key] = big
+        governance["manual_review_warning"] = (
+            "one_or_more_execution_tasks_require_manual_review"
+        )
+        f3 = governance["f3"]
+        for key in ("nonterminal_execution_count", "manual_review_count", "corrupt_record_count"):
+            f3[key] = big
+        f3["readiness"]["faults"] = sorted({
+            "effect_record_upgrade", "execution_storage", "health",
+            "reconciliation", "recovery_child", "recovery_pass", "storage_read",
+            "task_projection", "supervisor_stopped",
+        })
+        worst["uptime_seconds"] = float(big)
+
+        async def replay(connection, **kwargs):
+            answer = copy.deepcopy(worst)
+            answer["home_assistant"] = connection
+            return answer
+
+        with patch.object(compatibility.HEALTH, "async_snapshot", replay):
+            compact_raw, payload = self.answer(detail="compact")
+        self.assertTrue(payload["success"], payload)
+        self.assertEqual(len(payload["data"]["recent_error_counts"]), len(ErrorCode))
+        self.assertLessEqual(len(compact_raw.encode()), WORST_CASE_LIMIT_BYTES)
 
 
 def tearDownModule():
