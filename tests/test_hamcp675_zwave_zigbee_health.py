@@ -638,6 +638,19 @@ class ZigbeeTests(RadioBase):
         await self.withheld("0x3C4D", zha_device(0, manufacturer="SyntheticCo 0x3C4D",
                                                   neighbors=[neighbor(1), neighbor(2, nwk=0x3C4D)]))
 
+    async def test_a_bool_nwk_is_not_an_address(self):
+        # A bool is an int to isinstance; it is not an NWK, so it is never
+        # observed as "0x0001" or "0x0000" and text carrying those is kept.
+        for detail in (None, "nodes"):
+            with self.subTest(detail=detail):
+                self.values[ZHA] = [zha_device(0, nwk=True, name="Plug 0x0001", model="Hub 0x0000",
+                                               neighbors=[neighbor(1), neighbor(2, nwk=False)])]
+                reply = await (self.zigbee(detail=detail) if detail else self.zigbee())
+                zigbee = reply["radios"]["zigbee"]
+                (row,) = zigbee["devices"]["items"]
+                self.assertEqual((row["name"], row["model"]), ("Plug 0x0001", "Hub 0x0000"))
+                self.assertEqual(zigbee["withheld_text_count"], 0)
+
     async def test_the_device_ieee_in_kept_text_is_withheld(self):
         # The IEEE address is returned in its own field, never inside text.
         await self.withheld(ieee(0), zha_device(0, name=f"Plug {ieee(0).replace(':', '')}", neighbors=[]),
