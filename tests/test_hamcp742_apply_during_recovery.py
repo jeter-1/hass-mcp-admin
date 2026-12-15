@@ -35,6 +35,7 @@ from tests.support.core_signed_reference_required import signed_reference_requir
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError, map_exception
 from ha_mcp_engineering.governance import helper_options as contract
+from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 from ha_mcp_engineering.ha_core_readmission import runtime as core_runtime_module
 
 RECOVERING = "core_authority_recovering"
@@ -169,6 +170,58 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         result = await self.apply(created)
         self.assertEqual(result["task_id"], retained.task_id)
         self.assert_renamed_once(result, created)
+
+    async def retained_pre_intent(self) -> tuple[dict, object]:
+        created = await self.approved_metadata()
+        plan = self.service._load(created["plan_id"])
+        await self.runtime._initialize(plan, self.service.plan_hash(plan))
+        retained = self.service.task_repository.get_for_plan(created["plan_id"])
+        self.assertIsNotNone(retained)
+        return created, retained
+
+    async def test_recovery_sweeps_keep_a_retained_pre_intent_task_in_the_window(self):
+        # Cursor r1 HAMCP-742-PREINTENT-SWEEP: the startup and periodic sweeps
+        # wait out the window too. They never fail the retained task, so the
+        # approved plan stays applicable once the window closes.
+        authority = await self.use_signed_core()
+        created, retained = await self.retained_pre_intent()
+        self.open_window(authority)
+        calls = self.ha_calls()
+        for _sweep in range(2):
+            await self.runtime.recover_once("periodic")
+            task = self.service.task_repository.get(retained.task_id)
+            self.assertNotIn(task.state, TERMINAL_TASK_STATES)
+            plan = self.repository.get(created["plan_id"])
+            self.assertNotEqual(plan.status, "failed")
+            self.assertIsNone(plan.approval.consumed_at)
+            for declaration in self.runtime.children.declarations_for_task(task.task_id):
+                child = self.runtime.children.get(declaration["child_id"])
+                self.assertTrue(child is None or not child.terminal)
+                self.assertTrue(child is None or child.dispatch_intent is None)
+            # A wait, not a fault: readiness stays clean.
+            self.assertEqual(self.runtime._readiness_faults, {})
+        self.assertEqual(self.ws.writes(), [])
+        self.assertEqual(self.ha_calls(), calls)
+        await reconcile_through_gate(authority.core, "failure_retry")
+        result = await self.apply(created)
+        self.assertEqual(result["task_id"], retained.task_id)
+        self.assert_renamed_once(result, created)
+
+    async def test_an_unreadable_projection_adds_no_sweep_wait(self):
+        # Doubt never newly holds recovery: with a healthy core and a
+        # projection that throws, the sweep runs the retained task through.
+        await self.use_signed_core()
+        created, retained = await self.retained_pre_intent()
+
+        def unreadable():
+            raise RuntimeError("synthetic projection failure")
+
+        with patch.object(self.runtime.core_runtime, "health_projection", unreadable):
+            await self.runtime.recover_once("periodic")
+        task = self.service.task_repository.get(retained.task_id)
+        self.assertEqual(task.state, "succeeded_verified")
+        self.assertEqual(len(self.ws.writes()), 1)
+        self.assertNotEqual(self.repository.get(created["plan_id"]).status, "failed")
 
     async def test_outside_a_window_the_apply_is_unchanged(self):
         authority = await self.use_signed_core()
