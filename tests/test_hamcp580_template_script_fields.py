@@ -253,6 +253,24 @@ class IntegrityTemplateCoverage(Harness):
         self.assertEqual(2, row["literal_references"])
         self.assertNotIn(UNKNOWN, check["bounded"])
 
+    async def test_a_platform_whose_fields_are_not_known_is_bounded_and_named(self):
+        fields = {key: value for key, value in TEMPLATE_SCRIPT_FIELDS.items() if key != "switch"}
+        with patch.object(extraction, "TEMPLATE_SCRIPT_FIELDS", fields):
+            reply, check = await self.template_check(switch_section(MISSING_SERVICE))
+        self.assertEqual([], found_in(reply, "template"))
+        self.assertEqual("bounded", check["sources"]["template"]["coverage"])
+        self.assertEqual(1, check["bounded"][UNKNOWN])
+
+    async def test_other_source_types_stay_checked_beside_an_unknown_template_platform(self):
+        fields = {key: value for key, value in TEMPLATE_SCRIPT_FIELDS.items() if key != "switch"}
+        with patch.object(extraction, "TEMPLATE_SCRIPT_FIELDS", fields):
+            await self.setup_home(
+                service_home(service_automation("synthetic_t580", {"action": MISSING_SERVICE})),
+                documents={"template": [switch_section(PRESENT_SERVICE)]}, yaml_reader=True)
+        check = (await self.integrity(source_types=["automation", "template"])).data["service_name_check"]
+        self.assertEqual("checked", check["sources"]["automation"]["coverage"])
+        self.assertEqual("bounded", check["sources"]["template"]["coverage"])
+
 
 if __name__ == "__main__":
     unittest.main()
