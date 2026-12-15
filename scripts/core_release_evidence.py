@@ -6,6 +6,7 @@ workflow and its read-only prepare job own artifact admission.
 """
 from __future__ import annotations
 
+import ast
 import copy
 from dataclasses import asdict
 import hashlib
@@ -31,6 +32,9 @@ LANE_GROUPS = ("helper_value", "marketplace_read", "security_metadata", "device_
 # D6: the only group an owner dispatch may withhold; its Core reaches an external store.
 WITHHOLDABLE = frozenset({"marketplace_read"})
 EXTERNAL_DEPENDENCY = "external_dependency_unavailable"
+# HAMCP-755: the file whose REVIEWED_CORE_BINDINGS a refused run's head is checked against.
+BINDINGS_FILE = "scripts/core_lane_bindings.py"
+BINDINGS_NAME = "REVIEWED_CORE_BINDINGS"
 
 
 def canonical(value):
@@ -123,13 +127,15 @@ def version_key(value):
     return tuple(map(int, value.split(".")))
 
 
-def select_release(releases, published, runs, requested=None, *, retry_refused=False, withhold=()):
-    """Pending/success suppress; O3 refusal is terminal except explicit retry.
+def select_release(releases, published, runs, requested=None, *, retry_refused=False, withhold=(), rebound=()):
+    """Pending/success suppress; O3 refusal is terminal except explicit retry or a new binding.
 
     A completed attempt that neither succeeded nor refused (for example assemble's
     external_dependency_unavailable failure) stays selectable for the next schedule.
     An owner withhold (D6) binds to one explicitly requested release and only to
     WITHHOLDABLE groups; it never changes which release is selected.
+    ``rebound`` (HAMCP-755) names releases whose every refusal ran on a head without their
+    now-reviewed binding: those refusals do not suppress, so a schedule retries once.
     """
     if withhold and (not requested or len(set(withhold)) != len(withhold)
                      or not set(withhold) <= WITHHOLDABLE):
@@ -144,11 +150,36 @@ def select_release(releases, published, runs, requested=None, *, retry_refused=F
         if version in published or (published and version_key(version) <= max(map(version_key, published))):
             continue
         if any(r.get("release") == version and (r.get("status") != "completed"
-               or (r.get("outcome") == "refused" and not (retry_refused and requested == version))
+               or (r.get("outcome") == "refused" and not (retry_refused and requested == version)
+                   and version not in rebound)
                or r.get("conclusion") == "success") for r in runs):
             continue
         return version
     return None
+
+
+def bound_releases(raw):
+    """The release keys of REVIEWED_CORE_BINDINGS in one revision of BINDINGS_FILE (HAMCP-755).
+
+    Parsed, never executed. At module level the file must mention the name exactly once: one plain
+    assignment of a dict literal whose keys are all string constants (no unpacking, no later item
+    assignment or update). Anything else raises, and the caller keeps the refusal terminal.
+    """
+    tree = ast.parse(raw.decode("utf-8"), filename=BINDINGS_FILE)
+    mentions = [statement for statement in tree.body
+                if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and any(isinstance(node, ast.Name) and node.id == BINDINGS_NAME for node in ast.walk(statement))]
+    if len(mentions) != 1:
+        raise ValueError("reviewed bindings are not one module-level assignment")
+    (statement,) = mentions
+    if (not isinstance(statement, ast.Assign) or len(statement.targets) != 1
+            or not isinstance(statement.targets[0], ast.Name) or statement.targets[0].id != BINDINGS_NAME
+            or not isinstance(statement.value, ast.Dict)):
+        raise ValueError("reviewed bindings are not a dict literal")
+    keys = statement.value.keys
+    if not all(isinstance(key, ast.Constant) and isinstance(key.value, str) for key in keys):
+        raise ValueError("reviewed binding keys are not string constants")
+    return frozenset(key.value for key in keys)
 
 
 def compare_sources(predecessor, target, paths=None):

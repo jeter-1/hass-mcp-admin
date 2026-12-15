@@ -11,9 +11,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from core_release_evidence import (EXTERNAL_DEPENDENCY, LANE_GROUPS, ROOT, WITHHOLDABLE, canonical,
-    compare_sources, context, derive_binding, digest, groups, manifest, passing_subset, read_json,
-    run_identity, select_release, slot, stable_version, validate_provenance, verify_context, version_key)
+from core_release_evidence import (BINDINGS_FILE, EXTERNAL_DEPENDENCY, LANE_GROUPS, ROOT, SHA, WITHHOLDABLE,
+    bound_releases, canonical, compare_sources, context, derive_binding, digest, groups, manifest,
+    passing_subset, read_json, run_identity, select_release, slot, stable_version, validate_provenance,
+    verify_context, version_key)
 from core_evidence_sources import CORE, REPOSITORY, github, image_provenance, source
 
 
@@ -137,9 +138,57 @@ def observed_attempts(run, artifacts, jobs):
     refused = {job["name"][len(prefix):] for job in jobs
                if job["name"].startswith(prefix) and job.get("conclusion") == "failure"
                and stable_version(job["name"][len(prefix):])}
-    return [{"release": release, "status": run["status"], "conclusion": run["conclusion"],
-             "outcome": "refused" if release in refused else "attempt"}
+    # A refusal keeps its run's head commit: HAMCP-755 checks the binding that head held.
+    return [{"release": release, "status": run["status"], "conclusion": run["conclusion"], "outcome": "refused",
+             "head_sha": run.get("head_sha")} if release in refused else
+            {"release": release, "status": run["status"], "conclusion": run["conclusion"], "outcome": "attempt"}
             for release in sorted(attempt_releases(artifacts, jobs) | refused)]
+
+
+# HAMCP-755 (A): a release refused only before its reviewed binding merged is retried once on schedule.
+# Refusals are few (a schedule skips a refused release), so the distinct heads read are bounded.
+REBOUND_HEAD_BOUND = 10
+BINDINGS_FILE_BOUND = 1024 * 1024
+
+
+def bindings_at(head):
+    """The releases REVIEWED_CORE_BINDINGS held at one exact commit of this repository (contents API)."""
+    if not isinstance(head, str) or not SHA.fullmatch(head):
+        raise ValueError("refusal head is not an exact commit")
+    value = github(f"repos/{REPOSITORY}/contents/{BINDINGS_FILE}?ref={head}")
+    if (not isinstance(value, dict) or value.get("type") != "file" or value.get("encoding") != "base64"
+            or value.get("path") != BINDINGS_FILE or type(value.get("size")) is not int
+            or value["size"] > BINDINGS_FILE_BOUND or not isinstance(value.get("content"), str)):
+        raise ValueError("invalid bindings file")
+    raw = base64.b64decode(value["content"], validate=False)
+    if len(raw) != value["size"]:
+        raise ValueError("bindings file size mismatch")
+    return bound_releases(raw)
+
+
+def rebound(version, runs):
+    """``{version}`` when it is bound now and every refusal of it ran on a head without that binding.
+
+    One contents read per distinct refusal head. Any doubt (no exact head, too many heads, a read or
+    parse failure) keeps the refusal terminal, as before, and says so in the summary.
+    """
+    from core_lane_bindings import REVIEWED_CORE_BINDINGS
+    heads = [r.get("head_sha") for r in runs if r.get("release") == version and r.get("outcome") == "refused"]
+    if version not in REVIEWED_CORE_BINDINGS or not heads:
+        return frozenset()
+    try:
+        if not all(isinstance(head, str) and SHA.fullmatch(head) for head in heads):
+            raise ValueError("a refusal has no exact head commit")
+        distinct = sorted(set(heads))
+        if len(distinct) > REBOUND_HEAD_BOUND:
+            raise ValueError("more refusal heads than the read bound")
+        if any(version in bindings_at(head) for head in distinct):
+            return frozenset()
+    except Exception as error:
+        summary("Binding retry for " + version + " not established (" + type(error).__name__
+                + "); its refusal stays terminal.")
+        return frozenset()
+    return frozenset({version})
 
 
 # The six lane harnesses whose CI gate (core_lane_host.ci_context) admits only their REVIEWED_ANCHORS.
@@ -424,13 +473,16 @@ def prepare(directory, acceptance, requested, withhold=()):
             break
     else:
         raise ValueError("run discovery exceeds pagination bound")
+    retry_refused = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and requested == newest
+    retry_bound = frozenset() if retry_refused else rebound(newest, runs)
     version = select_release(releases, {e["version"] for e in entries}, runs, newest,
-                             retry_refused=(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-                                            and requested == newest), withhold=withhold)
+                             retry_refused=retry_refused, withhold=withhold, rebound=retry_bound)
     if version is None:
         summary("No eligible stable release (already published, pending, succeeded or terminally refused).")
         output(refused=False, run=False, release="none", matrix='{"include":[]} ', groups='{"include":[]}', registry_exists=exists)
         return
+    if version in retry_bound:
+        summary("Retrying " + version + ": every refusal ran on a head without its reviewed binding (HAMCP-755).")
     if version in denied:
         # HAMCP-656 C1: a release the signed journal revokes or denies is never assembled. Terminal, like O3.
         write(directory / "refusal.json", {"reason": REVOKED_REFUSAL, "versions": [version]})
