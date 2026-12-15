@@ -40,6 +40,7 @@ from tests.test_hamcp676_core_lease_sends import LeaseGuard, violations  # noqa:
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient  # noqa: E402
+from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantTimeoutError,
 )
@@ -56,6 +57,12 @@ DATASETS = "thread/list_datasets"
 OTBR = "otbr/info"
 ROUTERS = "thread/discover_routers"
 RADIO_COMMANDS = (DATASETS, OTBR, ROUTERS)
+# HAMCP-747 (A2): read with Thread when no radio is named; not loaded here
+# unless a test says so (tests/test_hamcp747_matter_health.py covers it).
+MATTER = "matter/network_topology"
+# A3 (HAMCP-675): with no radio named, Z-Wave and Zigbee read the config entries once.
+ENTRIES = "config_entries/get"
+MATTER_NOT_LOADED = HomeAssistantApiError(details={"provider_error_code": "unknown_command"})
 
 # Synthetic LAN identifiers: never returned, only x<k>/b<k> references.
 EXTENDED_A = "aa11bb22cc33dd01"
@@ -163,6 +170,9 @@ class ThreadSocket(SyntheticWebSocket):
     async def read_thread_routers(self):
         return await self._subscription(ROUTERS)
 
+    async def read_matter_topology(self):
+        return await self._subscription(MATTER)
+
 
 class ThreadBase(LeaseGuard, health_suite.HealthBase):
     """Every test also proves each send stays inside get_system_health's lease (E0 i)."""
@@ -172,14 +182,18 @@ class ThreadBase(LeaseGuard, health_suite.HealthBase):
     def setUp(self):
         super().setUp()
         self.socket = ThreadSocket(self.values, self.calls)
-        self.values.update({DATASETS: {"datasets": [dataset()]}, OTBR: otbr(), ROUTERS: window()})
+        self.values.update({DATASETS: {"datasets": [dataset()]}, OTBR: otbr(), ROUTERS: window(),
+                            MATTER: MATTER_NOT_LOADED, ENTRIES: []})
 
     async def read(self, budget=health_suite.BUDGET, factory=None, **arguments):
         request = contracts.validate_list_arguments(arguments, HEALTH)
         return await service.get_system_health(request, session_factory=factory or self.factory,
-                                               known_secrets=(SECRET, ID_SECRET), budget=budget)
+                                               known_secrets=(SECRET, ID_SECRET), budget=budget,
+                                               codec=CursorCodec(HEALTH.name))
 
     async def radios(self, **arguments):
+        # Thread alone unless a test names another radio (A2 added Matter).
+        arguments.setdefault("radio", "thread")
         return await self.read(include_radios=True, **arguments)
 
     async def refused(self, reason, **kwargs):
@@ -221,21 +235,26 @@ class OptInTests(ThreadBase):
                 await self.refused("invalid_arguments", **arguments)
         self.assertEqual((self.calls, self.opened), ([], []))
 
-    def test_radio_takes_only_thread_and_include_radios_only_a_boolean(self):
-        for arguments in ({"include_radios": True, "radio": "matter"}, {"include_radios": True, "radio": "Thread"},
+    def test_radio_takes_only_thread_or_matter_and_include_radios_only_a_boolean(self):
+        for arguments in ({"include_radios": True, "radio": "zha"}, {"include_radios": True, "radio": "Thread"},
                           {"include_radios": True, "radio": ""}, {"include_radios": "true"},
                           {"include_radios": 1}, {"include_radios": True, "radio": ["thread"]}):
             with self.subTest(arguments=arguments), self.assertRaises(GovernanceError):
                 contracts.validate_list_arguments(arguments, HEALTH)
 
     async def test_include_radios_opens_and_sends_the_three_reads_in_order(self):
-        for arguments in ({"include_radios": True}, {"include_radios": True, "radio": "thread"}):
+        # A2: with no radio named, Matter's one read follows Thread's three;
+        # A3: then the config entries, which here name no Z-Wave or ZHA entry.
+        for arguments, matter in (({"include_radios": True}, True),
+                                  ({"include_radios": True, "radio": "thread"}, False)):
             with self.subTest(arguments=arguments):
                 self.calls.clear()
                 self.opened.clear()
                 await self.read(**arguments)
-                self.assertEqual(self.sent(), [COMMAND, *RADIO_COMMANDS])
-                self.assertEqual(self.opened, [("system_health", *core.RADIO_READS)])
+                self.assertEqual(self.sent(), [COMMAND, *RADIO_COMMANDS, *([MATTER, ENTRIES] if matter else [])])
+                self.assertEqual(self.opened, [("system_health", *core.RADIO_READS,
+                                                *(("matter_topology", "config_entries", "zwave_network_status",
+                                                   "zha_devices") if matter else ()))])
 
 
 class ThreadSectionTests(ThreadBase):
@@ -243,11 +262,14 @@ class ThreadSectionTests(ThreadBase):
         reply = await self.radios()
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
         radios = reply["radios"]
-        self.assertEqual({key: radios[key] for key in ("schema", "requested", "identifier_policy", "outcome")},
-                         {"schema": "radio-health-v1", "requested": ["thread"],
-                          "identifier_policy": "opaque_per_response_v1", "outcome": "ok"})
+        # #753/HAMCP675-R1-02: the identifier policy is the Thread section's,
+        # not the parent's.
+        self.assertEqual(list(radios), ["schema", "requested", "outcome", "thread"])
+        self.assertEqual({key: radios[key] for key in ("schema", "requested", "outcome")},
+                         {"schema": "radio-health-v1", "requested": ["thread"], "outcome": "ok"})
         thread = radios["thread"]
-        self.assertEqual(list(thread), ["outcome", "source", "read_at", "complete", "completeness",
+        self.assertEqual(thread["identifier_policy"], "opaque_per_response_v1")
+        self.assertEqual(list(thread), ["outcome", "source", "identifier_policy", "read_at", "complete", "completeness",
                                         "withheld_text_count", "datasets", "otbr", "border_routers",
                                         "upstream_activity"])
         self.assertEqual((thread["outcome"], thread["source"], thread["complete"], thread["completeness"],
@@ -648,7 +670,10 @@ class ProjectionTests(unittest.TestCase):
                 radio_health._ext_pan_id(value)
 
     def test_the_closed_sets(self):
-        self.assertEqual(set(radio_health._STATUS_BY_REASON.values()) | {"read_error"}, radio_health.PART_STATUSES)
+        # A3 (HAMCP-675) adds the Z-Wave and Zigbee statuses.
+        self.assertEqual(set(radio_health._STATUS_BY_REASON.values()) | {"read_error"}
+                         | {"command_unavailable", "provider_failure", "entry_not_found", "not_read"},
+                         radio_health.PART_STATUSES)
         self.assertEqual(set(radio_health.UPSTREAM_ACTIVITY), {"datasets", "otbr", "border_routers"})
         self.assertEqual(core_reads._RADIO_CODES, {"unknown_command": "integration_not_loaded",
                                                    "not_loaded": "integration_not_loaded",

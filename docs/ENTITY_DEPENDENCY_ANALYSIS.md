@@ -32,8 +32,8 @@ entity is analyzed normally because stale references may remain.
 | Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; admitted internal `ha_config_get_script` for counted stored fallbacks; exact registry identity |
 | Scenes and groups (HAMCP-227) | complete or partial | Loaded membership from the `entity_id` attribute of the states already read; no extra request; `direct_ha_api` |
 | Dashboards (HAMCP-227) | complete, partial or unavailable | Reviewed `list_dashboards` and analysis read path plus the dashboard walker; `upstream_dashboard`; no fallback |
-| Template source (HAMCP-264) | partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); at most partial; UI template helpers counted, never read |
-| YAML scripts (HAMCP-264) | partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
+| Template source (HAMCP-264) | complete, partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
+| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
 | Static YAML/packages/custom integrations | outside coverage | No arbitrary filesystem or `.storage` scan |
 
 Direct inventory and automation evidence is labeled `direct_ha_api`. Script
@@ -197,20 +197,27 @@ the beta.55 acceptance, section 1.3).
   bounded by 5 s inside a 15 s phase, and caps packages (200), template
   sources (1,000), script sources (1,000) and findings (10,000).
   `!secret` and `!env_var` are never resolved; their markers are replaced by
-  a constant before extraction and only a count is reported. Both rows are at
-  most `partial`: labeled top-level keys (`template x:`), includes, package
-  directories and `scripts.yaml` are not read. UI template helpers are
-  counted from the registry and never read, because their only configuration
-  path is an options flow that can write. The count is reported as the named
-  gap `ui_template_helpers_not_read` (HAMCP-580). Home Assistant Core
-  2026.11.3 has no other read: the template integration has no
-  `diagnostics.py`; `config_entries/get` and `config_entries/get_single`
-  return `as_json_fragment` (`homeassistant/config_entries.py:708`), which
-  carries no options or data; and the template preview subscription
-  (`ws_start_preview`, `components/template/config_flow.py:987`) needs the
-  `flow_id` of an open config or options flow. HAMCP-580 does not open or
-  abort an options flow, so the gap stays until Core offers a read with no
-  side effect. Without an admitted reader, or with
+  a constant before extraction and only a count is reported. Both rows are
+  `partial` when a gap was counted. Since HAMCP-749 the reader returns each
+  path as Core loads it (in-mount includes, `scripts.yaml`, packages and
+  labeled keys such as `template x:`); see the HAMCP-264 design note's
+  supersession paragraph for the current bounds. UI template helpers
+  (HAMCP-580, 2.18.0) are never read through an options flow, which can
+  write. When the provider is given the stored-options reader (the D29 read
+  of `core.config_entries` that `list_helpers` uses), the index makes one
+  read in a worker thread, bounded by 5 s inside the same phase, only when
+  the registry has a template helper and the YAML template read succeeded.
+  Each helper's options are built into a template configuration by Core
+  2026.12.2's `async_setup_template_entry` rule and extracted like a YAML
+  template entity, under the same 1,000-source cap, with source id
+  `config_entry.<entry_id>`. A value the reader withholds is replaced by the
+  same constant as a `!secret` marker; `data` and titles are never copied.
+  A helper that cannot be read is counted and keeps the row partial: the
+  file failed (`ui_template_helper_options_<cause>`), the entry is not yet
+  saved (`ui_template_helper_not_stored`), its options were omitted or cut,
+  a value was withheld, or its type is not one Core's config flow offers.
+  Without the stored-options reader every helper is counted as
+  `ui_template_helpers_not_read`, as before. Without an admitted reader, or with
   a reader captured for another purpose, both rows are `unavailable`
   (provider `none`), never complete. When the reader's authority changes,
   cached YAML evidence is withheld. Template source ids are positional
@@ -457,7 +464,9 @@ reference; the number of withheld fields is reported in a fixed warning.
 A service call that targets a `device_id`, `area_id`, `floor_id` or `label_id`
 reaching the target entity is a direct finding with relation
 `target_<kind>_member`. The calls come from automation actions, the scripts and
-template actions read from YAML, and the scripts the script reader analysed.
+template actions read from YAML, the scripts of template entities (such as a
+button's `press` or a switch's `turn_on`, from YAML or a UI template helper;
+HAMCP-580), and the scripts the script reader analysed.
 Membership is resolved for each query with the rules of Home Assistant Core
 2026.12.2, as described in
 [Change impact analysis](CHANGE_IMPACT_ANALYSIS.md#device-area-floor-and-label-targets-hamcp-619).
