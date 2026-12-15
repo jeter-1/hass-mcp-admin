@@ -53,8 +53,20 @@ def bindings_file(*, bound, raw=None):
             assert raw.count(b'\n}\n') >= 1
             raw = raw.replace(b'\n}\n', line, 1)
             assert ('"' + RELEASE + '"').encode() in raw
+    # As the contents API sends it: base64 wrapped every 60 characters, size the decoded length
+    # (Cursor #758 r1 R1-B64).
+    encoded = base64.b64encode(raw).decode()
+    content = ''.join(encoded[i:i + 60] + '\n' for i in range(0, len(encoded), 60))
     return {'type': 'file', 'encoding': 'base64', 'path': BINDINGS_PATH, 'size': len(raw),
-            'content': base64.b64encode(raw).decode()}
+            'content': content}
+
+
+def canary(sentinel, *, key, where):
+    """A bindings file that writes ``sentinel`` only if it is executed or its values evaluated."""
+    call = '__import__("pathlib").Path(' + repr(str(sentinel)) + ').write_text("ran")'
+    if where == 'module':
+        return (call + '\nREVIEWED_CORE_BINDINGS = {"' + key + '": None}\n').encode()
+    return ('REVIEWED_CORE_BINDINGS = {"' + key + '": ' + call + '}\n').encode()
 
 
 def run(run_id, head, *, refused=True, status='completed', conclusion='failure', attempt=False):
@@ -136,8 +148,10 @@ class BindingRetry(unittest.TestCase):
         return f'repos/{w.REPOSITORY}/contents/{BINDINGS_PATH}?ref={head}'
 
     def test_a_release_refused_before_its_binding_is_retried_on_schedule(self):
+        good = bindings_file(bound=False)
+        self.assertIn('\n', good['content'].rstrip('\n'))  # a wrapped body clears the decode
         selected, outputs, text, reads = self.prepare(
-            [run(278, HEAD_A)], contents={HEAD_A: bindings_file(bound=False)})
+            [run(278, HEAD_A)], contents={HEAD_A: good})
         self.assertTrue(selected)
         self.assertIsNone(outputs)
         self.assertEqual(reads, [self.read_of(HEAD_A)])
@@ -258,6 +272,23 @@ class BindingRetry(unittest.TestCase):
         self.assertEqual(e.bound_releases(BINDINGS), frozenset(lanes.REVIEWED_CORE_BINDINGS))
         self.assertIn(RELEASE, e.bound_releases(base64.b64decode(bindings_file(bound=True)['content'])))
         self.assertNotIn(RELEASE, e.bound_releases(BINDINGS))
+
+    def test_the_parser_never_executes_the_bindings_file(self):
+        # Cursor #758 r1 R1-EXEC: parsed, never run. A call at module level or in a dict value
+        # writes the sentinel only if the file is executed or its values evaluated.
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as tmp:
+            sentinel = Path(tmp) / 'executed'
+            for where in ('module', 'value'):
+                with self.subTest(where=where):
+                    self.assertEqual(e.bound_releases(canary(sentinel, key=RELEASE, where=where)),
+                                     frozenset({RELEASE}))
+                    self.assertFalse(sentinel.exists())
+                    # Through the scheduled retry path too: the head lacks the binding, so it retries.
+                    selected, _, _, reads = self.prepare([run(278, HEAD_A)], contents={
+                        HEAD_A: bindings_file(bound=False, raw=canary(sentinel, key='2026.10.3', where=where))})
+                    self.assertTrue(selected)
+                    self.assertEqual(reads, [self.read_of(HEAD_A)])
+                    self.assertFalse(sentinel.exists())
 
     def test_the_parser_refuses_each_shape_it_cannot_read_exactly(self):
         # Refused by the parser's own checks, not by an incidental error later.
