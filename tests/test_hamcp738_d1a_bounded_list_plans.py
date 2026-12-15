@@ -1222,6 +1222,34 @@ class EndOfWalkTests(_Store):
         self.assertEqual(page["returned"], 5)
         self.assertNotIn("moved_candidates", page)
 
+    async def test_a_reordered_candidate_list_marks_the_page_partial(
+        self,
+    ) -> None:
+        # The same plans in another order: no plan joined or left and no
+        # appended row's record moved, yet the page was cut from a list that
+        # is no longer the published one.
+        repository = self.service.repository
+        real = repository.published_navigation_plan_ids
+        reordered = []
+
+        def published(*args, **kwargs):
+            ids = real(*args, **kwargs)
+            return type(ids)(reversed(ids)) if reordered else ids
+
+        active = patch.object(
+            repository, "published_navigation_plan_ids", published
+        )
+        active.start()
+        self.addCleanup(active.stop)
+        appended = self.after_first_append(lambda: reordered.append(True))
+        page = await self.service.async_list_plans("", 5)
+        self.assertEqual(appended, [_plan_id(1)])
+        self.assertEqual(reordered, [True])
+        self.assertEqual(page["projection_index"]["status"], "current")
+        self.assert_not_complete(page)
+        self.assertEqual(page["returned"], 5)
+        self.assertEqual(page["moved_candidates"], 1)
+
 
 class DueWorkHopTests(_Store):
     """Ruling (ii)(a): the hop between two slices runs a whole loop
