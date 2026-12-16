@@ -38,7 +38,7 @@ this entry with its Evidence, release CI, catalog and rollback.
 - CI machinery: the Core-evidence retry per new reviewed binding and the
   publish summary digest (HAMCP-755, 324, #758), landed last and alone.
 - Known limitations (release notes): HAMCP-779, 761, 788, 789, 790, 791,
-  792, 793, 797, 798 and 765; `list_change_plans` timing and
+  792, 793, 797, 798, 765 and 800; `list_change_plans` timing and
   `moved_candidates`; the records page after the first acknowledgement
   (D81b).
 - Rollback: pending; stated by the final release pull request.

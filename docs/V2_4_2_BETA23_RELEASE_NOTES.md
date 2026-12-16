@@ -308,6 +308,12 @@ rulings are not Josh's words.
   `items_examined` counts a well-formed id that holds a known secret.
 - **Scene labeled keys (HAMCP-765, target 2.19.0).** `scene <label>:` keys
   are not read by the integrity and dependency YAML readers.
+- **`get_system_health` policy text (HAMCP-800, target 2.19.0, R764-01).**
+  The policy scope for `get_system_health` names only the Thread reads.
+  With `include_radios=true` the tool also sends the Matter, Z-Wave and
+  Zigbee (ZHA) reads that its capability entry lists. The text is
+  descriptive, not the allowlist; `include_radios` defaults to false and
+  the tool makes no writes.
 
 ## Evidence
 
