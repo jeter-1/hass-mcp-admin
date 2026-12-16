@@ -357,7 +357,7 @@ pull request's merge commit and review record. On the final head
 
 Publication: publish run 49725460019 attempt 1 (32 of 32 jobs), tag
 `v2.4.2-beta.23` on 45958a39, watchdog runs 49725460014 and
-[[FILL-PUB: 49729545560 result]] (acceptance, section 3).
+49729545560 succeeded (acceptance, section 3).
 
 Installed acceptance: [[FILL-INSTALLED: HA Admin results, attributed]]
 (acceptance, section 4).
