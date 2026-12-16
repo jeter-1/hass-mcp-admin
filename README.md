@@ -20,8 +20,8 @@ The current source version is **2.4.2-beta.23**, the 2.18.0 build. It is
 in progress: its items land through reviewed pull requests into the
 `release/2.18.0` integration branch (native radio and Thread health, a
 global integrity read, runtime evidence, load stalls on large stores and
-security fixes). Every planned item except the last CI-machinery pull
-request has landed there; nothing is published. Read the
+security fixes). Every planned item has landed there; nothing is
+published. Read the
 [2.4.2-beta.23 release notes](docs/V2_4_2_BETA23_RELEASE_NOTES.md) and the
 [2.4.2-beta.23 acceptance contract](docs/V2_4_2_BETA23_ACCEPTANCE.md).
 The most recent merged release is 2.4.2-beta.22, the 2.17.1 hotfix.

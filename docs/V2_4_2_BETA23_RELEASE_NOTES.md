@@ -18,10 +18,10 @@ Per-release records: [release index](RELEASES.md).
 ## Current state
 
 The version is materialized at the base of `release/2.18.0` (#732,
-HAMCP-758). Every planned item below has landed in `release/2.18.0` except
-the CI-machinery pull request #758 (HAMCP-755 and HAMCP-324), which lands
-last and alone (D40, D75b). Nothing is published or deployed. The
-repository tracker for these notes is HAMCP-799.
+HAMCP-758). Every planned item below has landed in `release/2.18.0`; the
+CI-machinery pull request #758 (HAMCP-755 and HAMCP-324) landed last and
+alone (D40, D75b). Nothing is published or deployed. The repository
+tracker for these notes is HAMCP-799.
 
 As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
 `ha_mcp_tools` component stay held.
@@ -76,8 +76,8 @@ As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
 | HAMCP-768 | D1h: HAMCP-171 health verdict cache hardening (D52, D77b, D78b, D81b) | #761 (d3f89e54) |
 | HAMCP-728, HAMCP-727 | E1: provider reasons never carry part of a known secret (D44, D62b, D67b) | #746 (0e41d81e) |
 | HAMCP-726 | E2: one known-secret set for every screen (D63b, D68b) | #756 (4d3c6a79) |
-| HAMCP-783 | Package-read test proves off-loop work without timing it (test only) | #751 (05ef2602) |
-| HAMCP-755, HAMCP-324 | Core-evidence retry per new reviewed binding; publish summary names a verified digest only after verification (D75b, D76b) | #758 (pending) |
+| HAMCP-783 | Package-read test proves off-loop work without timing it; trace-watch retirement tests wait on structure, not time (test only) | #751 (05ef2602), #762 (9509b7a8) |
+| HAMCP-755, HAMCP-324 | Core-evidence retry per new reviewed binding; publish summary names a verified digest only after verification (D75b, D76b) | #758 (ae3a38d8) |
 | HAMCP-799 | These release notes, the acceptance and the release pull request | this pull request (pending) |
 
 Merge trains under the owner's standing rule (D40) carried some items:
@@ -186,7 +186,7 @@ over the plain Core WebSocket under the basic read profile:
   result whose context moved is refused as the existing
   `CHANGE_PLAN_STORAGE_ERROR` with reason `health_snapshot_superseded`.
 
-### CI machinery (HAMCP-755, 324; #758, pending)
+### CI machinery (HAMCP-755, 324; #758)
 
 The scheduled Core-evidence run retries a refused release once per new
 reviewed binding. The publish run summary prints `verified_digest` only

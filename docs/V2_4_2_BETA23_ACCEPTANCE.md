@@ -60,8 +60,8 @@ design note lands, and edits none before that decision (D46).
 | D1 | HAMCP-738, HAMCP-705 | Plan store: bounded reads, cooperative rebuilds and the safety-verdict cache (D42) | D1a landed (#745); the D1b cache is not in 2.18 (HAMCP-767, 2.19.0); D1h landed (#761, HAMCP-768); HAMCP-705 parts (1), (2) moved (HAMCP-788, D69b) |
 | D2 | HAMCP-738 | Task store: per-store navigation and bounded reads | landed (#754, with HAMCP-760) |
 | D3 | HAMCP-742, HAMCP-752 | Apply during recovery; task verification at completion | landed (#760) |
-| D4 | HAMCP-753, HAMCP-754, HAMCP-324 | Compact `get_server_health`; faster `change_impact_analysis`; publish summary digest truthfulness | 753 and 754 landed (#759); 324 moved to #758 (D76b), pending |
-| D5 | HAMCP-755 | Core-evidence retry after a binding pull request merges | pending (#758) |
+| D4 | HAMCP-753, HAMCP-754, HAMCP-324 | Compact `get_server_health`; faster `change_impact_analysis`; publish summary digest truthfulness | 753 and 754 landed (#759); 324 landed (#758, D76b) |
+| D5 | HAMCP-755 | Core-evidence retry after a binding pull request merges | landed (#758) |
 | E1 | HAMCP-728, HAMCP-727 | Secret with a newline published in pieces; reason cut exposing part of a secret (D44) | landed (#746) |
 | E2 | HAMCP-726 | One known-secret set for every screen | landed (#756) |
 | (none) | HAMCP-735 | Retired `ha_get_integration` row removed from the provider matrix (D61b) | landed (#742) |

@@ -31,12 +31,12 @@ this entry with its Evidence, release CI, catalog and rollback.
   (HAMCP-742, 752, #760); opt-in compact `get_server_health` and narrower
   impact-analysis sanitizing (HAMCP-753, 754, #759); count-based tests, the
   house-scale fixture and the Evidence loop-block probe (HAMCP-759, 738,
-  783; #733, #734, #751).
+  783; #733, #734, #751, #762).
 - Security: provider reasons never carry part of a known secret (HAMCP-728,
   727, #746; D44); one known-secret set for every screen (HAMCP-726, #756);
   HAMCP-171 health verdict cache hardening (HAMCP-768, #761; D52).
-- Pending: the Core-evidence retry and the publish summary digest
-  (HAMCP-755, 324, #758), landing last and alone.
+- CI machinery: the Core-evidence retry per new reviewed binding and the
+  publish summary digest (HAMCP-755, 324, #758), landed last and alone.
 - Known limitations (release notes): HAMCP-779, 761, 788, 789, 790, 791,
   792, 793, 797, 798 and 765; `list_change_plans` timing and
   `moved_candidates`; the records page after the first acknowledgement
