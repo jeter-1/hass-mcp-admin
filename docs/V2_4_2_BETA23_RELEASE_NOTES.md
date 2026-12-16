@@ -85,7 +85,7 @@ As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
 | HAMCP-726 | E2: one known-secret set for every screen (D63b, D68b) | #756 (4d3c6a79) |
 | HAMCP-783 | Package-read test proves off-loop work without timing it; trace-watch retirement tests wait on structure, not time (test only) | #751 (05ef2602), #762 (9509b7a8) |
 | HAMCP-755, HAMCP-324 | Core-evidence retry per new reviewed binding; publish summary names a verified digest only after verification (D75b, D76b) | #758 (ae3a38d8) |
-| HAMCP-799 | These release notes, the acceptance and the release pull request | #764 (45958a39); post-release update #PRNUM |
+| HAMCP-799 | These release notes, the acceptance and the release pull request | #764 (45958a39); post-release update #765 |
 
 Merge trains under the owner's standing rule (D40) carried some items:
 #741 (train 1), #744 (train 2), #752 (train 4) and #755 (train 5).
