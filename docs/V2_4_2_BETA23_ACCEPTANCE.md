@@ -1,6 +1,6 @@
 # Engineering 2.4.2-beta.23 acceptance
 
-**Status: released and accepted ([[FILL-D: acceptance D-number, date]]).**
+**Status: released and accepted with notes (D83b, 2026-12-16).**
 This contract covers the 2.18.0 build, released as 2.4.2-beta.23. It
 follows 2.4.2-beta.22 (the 2.17.1 hotfix, HAMCP-744, #729). Its content
 landed through item pull requests into the `release/2.18.0` integration
@@ -194,9 +194,115 @@ succeeded.
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. [[FILL-INSTALLED: acceptance D-number; the architect's verify
-steps; results from the Home Assistant admin session's report, attributed
-and with identifiers withheld.]]
+release. **Accepted with notes (D83b).** It is the architect's post-release
+verify, run by the Home Assistant admin session and reported back to Josh,
+with identifiers withheld. Every step is a read, except the optional step 11:
+0. **Server health.** Engineering version, Core version, Core authority
+   disposition and tool count, with the Core authority recovery counts as
+   the baseline for later steps; then `detail="compact"` (size, and that it
+   shows Core authority state, readiness and faults).
+1. **Radio health (HAMCP-747, HAMCP-333).** `get_system_health` with
+   `include_radios=true`: the Thread and Matter sections, and Zigbee and
+   Z-Wave reported cleanly as not present.
+2. **Integrity read (HAMCP-748, HAMCP-749, HAMCP-580, HAMCP-619).**
+   `configuration_integrity_analysis` with `counts_only=true`, then one
+   `group_by` walk; coverage of `scripts.yaml` and included YAML, UI
+   template helpers, and device, area, label and floor targets.
+3. **Logbook and incident logs (HAMCP-751).** `get_logbook` with
+   `name_only` past 1 MiB with a continuation; `get_incident_logs` call
+   count for 18 days (about 76 before).
+4. **Trace watch (HAMCP-750).** A path-filtered watch on one automation,
+   then the `clear` action.
+5. **Plan list (HAMCP-738).** `list_change_plans` with default arguments:
+   pages, time per page, `partial` and `moved_candidates`, and no new
+   retirement.
+6. **Task list (HAMCP-738, HAMCP-760).** `list_execution_tasks`: time per
+   page and errors.
+7. **Impact analysis (HAMCP-754).** `change_impact_analysis` on one
+   entity (16.9 s before).
+8. **Records page (D81b).** Josh opens the stuck-records page in the panel.
+9. **Audit log.** Core authority reconcile and retirement events since the
+   install.
+10. **Create-plan timing (HAMCP-767).** Only if a plan is created during
+    the run.
+11. **Optional governed backup, only if Josh approves it in the normal
+    governed flow.** One `create_backup_plan`: task state, outcome, and the
+    time from Home Assistant finishing the backup to Engineering marking it
+    verified (about 4 min before).
+
+**Results.** The Home Assistant admin session observed Engineering
+2.4.2-beta.23 (build 45958a39) installed on Core 2026.12.2, and Josh
+accepted that installed release with notes on 2026-12-16 (D83b, "Yes").
+The results below come from the Home Assistant admin session's report
+(2026-12-16, 05:53 CST, with follow-up facts at 06:13 CST) and the
+architect's record; this document does not re-observe them. Startup
+reconcile ran at 05:38:27 CST (41 compatible, 0 withheld), with 0
+retirements through 05:51 CST.
+- Step 0, PASS: the default reply took 1.28 s (about 60 KB); compact took
+  0.81 s (about 2.2 KB). The time from the add-on restart to Engineering's
+  first answer was not readable.
+- Step 1, PASS: Thread showed 1 dataset and 4 border routers; Matter showed
+  13 nodes and 22 links; Zigbee and Z-Wave were reported absent cleanly.
+  The Matter node detail took 22.0 s and was partial: 2 nodes reached the
+  deadline. The four radio and Thread audit blockers are unblocked for the
+  current state.
+- Step 2, PARTIAL: `counts_only` took 23.5 s (52 KB, 1,393 findings);
+  `group_by` took 23.2 s with 49 groups, and its totals matched; a compact
+  page took 21.2 s for 18 rows, then 0.13 s per page. UI template helpers
+  were read (6, from stored options). Script coverage was partial (88
+  examined, 7 failed), and the reply carried two contradictory warnings:
+  the stale HAMCP-264 text that `scripts.yaml` is not followed, and the
+  current text that it is (HAMCP-802). Dashboards: 6 of 7 read; the
+  seventh is the auto-generated default, which has no saved configuration
+  (HAMCP-803). No automation, script or scene on the house targets an
+  area, device or label, so HAMCP-619 could not be shown live; the 0
+  targeted service calls match the configuration. In the follow-up reads,
+  `counts_only` at 06:10:58 CST used dependency index generation 1 (6 of
+  7 dashboards read). An impact analysis 70 s later used a new generation
+  2, built at 06:11:40 in 41.9 s, which read 0 of 7 dashboards, with 7
+  `dashboard_read_timeout` reasons and one
+  `dashboard_scan_budget_exhausted`. What triggered the rebuild is not
+  known (HAMCP-801, root cause pending). The
+  closure re-baseline and its blocked audit finding stay blocked by
+  HAMCP-801, HAMCP-802 and HAMCP-803.
+- Step 3, PASS: `get_logbook` with `name_only` took 1.6 s and returned a
+  continuation; incident logs back to 2026-11-26 (18 days) took 3 calls.
+- Step 4, PASS for the part that could be tested: the filter dropped one
+  run that did not reach the branch, and `clear` worked. No matching run
+  was seen, and no retirement happened, so catch-up was not exercised.
+- Step 5, SAMPLED: 4 pages took 2.14, 2.01, 2.06 and 2.06 s, with 10 to 23
+  rows each (pages are cut at the 2 s budget). Every page said
+  `partial: true`, from 27 plans that fail projection; no
+  `moved_candidates`. The retirement count did not change. The house has
+  436 plans (440 expected). A full walk was not made.
+- Step 6, SAMPLED: one page in 8 ms; 321 tasks. A full walk was not made.
+- Step 7, PASS: 1.15 s (16.9 s before), 144 findings across 31 objects;
+  targeted service calls read: 0.
+- Step 8, seen after step 5 only: the page loaded fast and the ledger was
+  correct. It listed 8 unacknowledged and 4 acknowledged plans, and 2
+  tasks in manual review (both acknowledged); server health counted 1
+  manual-review task.
+- Step 9, PASS: the startup reconcile was the only Core authority event.
+- Step 10, PASS: one plan was created in the run. Create took 0.36 s and
+  approval 0.11 s, with no stall. The about 6 s in the release notes is the
+  450-plan fixture with 70 active plans.
+- Step 11, PASS (Josh approved the backup in the panel): sent at 05:48:50
+  CST; Home Assistant finished at 05:50:19; Engineering marked it verified
+  at 05:51:06, 47 s after Home Assistant finished (about 4 min before). No
+  new retirement. The backup was the same size as the 2026-12-13 test
+  backup (102,051,840 bytes). The exact moment Home Assistant finished
+  writing the backup was not readable.
+
+Also reported as unexpected: audit entries from 2026-12-14 to 2026-12-16
+under the session's caller identity that the session did not make (an
+existing audit finding), and one Matter node shown unavailable in the
+network map but available in diagnostics.
+
+**Notes (D83b).** The radio and Thread audit blockers are unblocked. The
+closure re-baseline stays blocked by HAMCP-801, HAMCP-802 and HAMCP-803,
+found after release (see the release notes, Known limitations). HAMCP-619
+is not exercisable on this house. The release target for those rows is
+not yet decided.
 
 ## Rollback
 

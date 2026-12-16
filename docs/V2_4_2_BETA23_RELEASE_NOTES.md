@@ -1,15 +1,16 @@
 # Engineering 2.4.2-beta.23 release notes
 
-**Status: released and accepted ([[FILL-D: acceptance D-number, date]]).**
+**Status: released and accepted with notes (D83b, 2026-12-16).**
 Engineering 2.4.2-beta.23 is the 2.18.0 build. It builds on 2.4.2-beta.22
 (the 2.17.1 hotfix, HAMCP-744, #729). Its content landed through item pull
 requests into the `release/2.18.0` integration branch, created from `main`
 at 6e7f7acf. Release pull request #764 merged it to `main` as 45958a39 on
 2026-12-15. It is published as tag `v2.4.2-beta.23` (a prerelease) and
 image
-`sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`. [[FILL-INSTALLED: installed
-observation, attributed to the Home Assistant admin session, and Josh's
-acceptance.]]
+`sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`.
+The Home Assistant admin session observed it installed on Core 2026.12.2,
+and Josh accepted it as installed with notes (D83b); three issues found
+after release are listed under Known limitations.
 
 The owner approved the 2.18.0 plan (D48) after re-cutting it around the
 house-audit blockers (D38, D39). It covers native radio and Thread health,
@@ -84,7 +85,7 @@ As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
 | HAMCP-726 | E2: one known-secret set for every screen (D63b, D68b) | #756 (4d3c6a79) |
 | HAMCP-783 | Package-read test proves off-loop work without timing it; trace-watch retirement tests wait on structure, not time (test only) | #751 (05ef2602), #762 (9509b7a8) |
 | HAMCP-755, HAMCP-324 | Core-evidence retry per new reviewed binding; publish summary names a verified digest only after verification (D75b, D76b) | #758 (ae3a38d8) |
-| HAMCP-799 | These release notes, the acceptance and the release pull request | this pull request (pending) |
+| HAMCP-799 | These release notes, the acceptance and the release pull request | #764 (45958a39); post-release update #PRNUM |
 
 Merge trains under the owner's standing rule (D40) carried some items:
 #741 (train 1), #744 (train 2), #752 (train 4) and #755 (train 5).
@@ -252,9 +253,26 @@ rulings are not Josh's words.
   "Ship it without"): D1h ships without the records-page fix, with the
   disclosure below.
 - D82b, "Yes": the H3 audit record moves to 2.19.0.
+- D83b, "Yes": 2.18.0 (Engineering 2.4.2-beta.23) is accepted as
+  installed, with notes (HAMCP-801, HAMCP-802 and HAMCP-803 below).
 
 ## Known limitations
 
+Found after release (installed acceptance, D83b; target not yet decided):
+- **Dashboards on an index rebuild (HAMCP-801).** A dependency index
+  rebuild read 0 of 7 dashboards, with a read timeout on each and the scan
+  budget exhausted; a build 70 s earlier read 6 of 7. Integrity and impact
+  results that depend on dashboards can then miss dashboard consumers.
+  What triggered the rebuild, and the root cause, are not yet known.
+- **Stale script warning (HAMCP-802).** An integrity reply can carry both
+  the old HAMCP-264 warning that `scripts.yaml` and other included files
+  are not followed and the current warning that they are. The current one
+  is correct.
+- **The auto-generated default dashboard (HAMCP-803).** It has no saved
+  configuration, so it is counted as not read, and dashboard coverage
+  stays partial on a house that uses it.
+
+Known at release:
 - **Provider reasons and the shared sanitizer (HAMCP-779, High, target
   2.19.0; pre-existing).** `sanitize_untrusted_data` replaces exact known
   secrets before its credential rules run, so a neighbouring cookie or
@@ -271,10 +289,12 @@ rulings are not Josh's words.
   marker when a safe cut is not possible: a split present secret, a secret
   containing another, a cut that would drop every marker, or a long text
   holding a secret. The refusal keeps its code and class, not its text.
-- **`list_change_plans` timing.** About 1 s per page and about 45 s for a
-  full walk of 450 plans (the cache that would shorten it is HAMCP-767,
-  2.19). After a restart, the first walk takes about 55 s while the index
-  rebuilds. If a page reports `moved_candidates` greater than 0, call that
+- **`list_change_plans` timing.** On the house, about 2 s per page, with
+  pages cut at the 2 s budget (installed acceptance, step 5). The earlier
+  figures here, about 1 s per page and about 45 s for a full walk of 450
+  plans, were measured on the test fixture. The cache that would shorten
+  it is HAMCP-767 (2.19). After a restart, the first walk takes about 55 s
+  while the index rebuilds. If a page reports `moved_candidates` greater than 0, call that
   page again and replace it, or de-duplicate by `plan_id`. A walk-level
   completeness signal is HAMCP-791 (target 2.19.0).
 - **Creating a plan (HAMCP-767, target 2.19.0; pre-existing).** Creating
@@ -283,7 +303,9 @@ rulings are not Josh's words.
   supersede it. Unchanged from beta.22. The safety-verdict cache that
   removes this is HAMCP-767 (2.19). The house probe on the final head
   (report 6b07d7aa) measured 5877 ms, 71 plan reads and 0 index rebuilds;
-  it is a pinned, report-only path (architect ruling, 2026-12-15).
+  it is a pinned, report-only path (architect ruling, 2026-12-15). On the
+  house the create took 0.36 s (installed acceptance, step 10); the about
+  6 s is the 450-plan fixture.
 - **Records page after the first acknowledgement (D81b).** After the first
   acknowledgement on an install, the stuck-records page says "Index stale;
   the next plan list rebuilds it" until the next `list_change_plans`.
@@ -359,8 +381,13 @@ Publication: publish run 49725460019 attempt 1 (32 of 32 jobs), tag
 `v2.4.2-beta.23` on 45958a39, watchdog runs 49725460014 and
 49729545560 succeeded (acceptance, section 3).
 
-Installed acceptance: [[FILL-INSTALLED: HA Admin results, attributed]]
-(acceptance, section 4).
+Installed acceptance: the Home Assistant admin session observed it
+installed on Core 2026.12.2, and Josh accepted it as installed with notes
+(D83b, 2026-12-16). Radio and Thread health, the logbook, trace watch,
+impact analysis (1.15 s, 16.9 s before), the audit log, plan creation
+and a governed backup (verified 47 s after Home Assistant finished, about
+4 min before) passed; the integrity read was partial (HAMCP-801 to 803);
+the plan and task lists were sampled (acceptance, section 4).
 
 ## Tool catalog
 
@@ -368,13 +395,13 @@ Installed acceptance: [[FILL-INSTALLED: HA Admin results, attributed]]
 delegated reads, with ha-mcp 9.2.0, the same as beta.22. The 118 comes from
 `scripts/codex-context.py` (`expected_connector_total`) at the merge commit
 45958a39. No tool is added, removed or renamed; new behavior is opt-in on
-existing tools (see Before you upgrade). [[FILL-INSTALLED: installed tool
-count from the verify, if reported.]]
+existing tools (see Before you upgrade). The installed tool count is not
+stated in the installed acceptance report.
 
 ## Deploy
 
-Josh deployed it ([[FILL-INSTALLED: date, as reported]]). See the
-acceptance, section 4.
+Josh deployed it on 2026-12-16; its startup reconcile ran at 05:38:27 CST
+(Home Assistant admin session's report). See the acceptance, section 4.
 
 ## Rollback
 
