@@ -255,7 +255,7 @@ retirements through 05:51 CST.
   the stale HAMCP-264 text that `scripts.yaml` is not followed, and the
   current text that it is (HAMCP-802). Dashboards: 6 of 7 read, as
   expected; the seventh is the auto-generated default, which has no saved
-  configuration. Dashboard coverage was partial from 495 unsupported card
+  configuration. Dashboard coverage was partial from 495 unsupported
   components and 2 dynamic values on the 6 dashboards read. No
   automation, script or scene on the house targets an area, device or
   label, so HAMCP-619 could not be shown live; the 0
@@ -267,8 +267,9 @@ retirements through 05:51 CST.
   `dashboard_scan_budget_exhausted`. Later live reads (06:27 to 06:33)
   showed that generation 2 was the background refresh after the 600 s
   soft TTL, started 18 ms after the `counts_only` call, while other heavy
-  calls were in flight; generation 3, built on a quiet server, read 6 of 7
-  in 1.47 s (HAMCP-801, root cause not yet confirmed). The closure
+  calls were in flight; generation 3, built in a later `counts_only`
+  call, read 6 of 7 in 1.47 s, and the timeouts were confined to
+  generation 2 (HAMCP-801, root cause not yet confirmed). The closure
   re-baseline and its blocked audit finding stay blocked by
   HAMCP-801, HAMCP-802 and HAMCP-803 (HAMCP-803 later closed: not a
   defect).

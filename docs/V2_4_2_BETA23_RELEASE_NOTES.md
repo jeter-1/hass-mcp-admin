@@ -269,8 +269,9 @@ Found after release (installed acceptance, D83b; target 2.19.0, D84b):
   and impact results that depend on dashboards can then miss dashboard
   consumers until the next refresh. The rebuild was the background
   refresh after the index's 600 s soft TTL, and it ran while other heavy
-  calls were in flight; a later build on a quiet server read 6 of 7 in
-  1.47 s. The root cause is not yet confirmed.
+  calls were in flight. A later build, in a later `counts_only` call,
+  read 6 of 7 in 1.47 s, and the timeouts were confined to generation 2.
+  The root cause is not yet confirmed.
 - Workaround until 2.19: if an integrity or impact result says
   'Dashboards read: 0 of 7' (dashboard_read_timeout), wait about 10
   minutes and run it again before trusting dashboard coverage.
@@ -280,8 +281,8 @@ Found after release (installed acceptance, D83b; target 2.19.0, D84b):
   is correct.
 - The 6-of-7 dashboard count is expected: the auto-generated default
   dashboard has no saved configuration, so there is nothing to read.
-  Partial dashboard coverage comes from unsupported card components (495
-  on the house) and dynamic values (HAMCP-803, closed: not a defect).
+  Partial dashboard coverage comes from unsupported components (495 on
+  the house) and dynamic values (HAMCP-803, closed: not a defect).
 
 Known at release:
 - **Provider reasons and the shared sanitizer (HAMCP-779, High, target
