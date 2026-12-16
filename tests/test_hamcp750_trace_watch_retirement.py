@@ -14,8 +14,9 @@ skip helpers. Every value is synthetic.
 
 HAMCP-783: no wait here has a wall-clock pass criterion. ``PollerClock``
 replaces the poller's own sleeps: each one is recorded as a pause, a check
-for authority waits until the test releases it and the interval sleep never
-ends. A test waits for the poller's next pause and asserts where it stopped.
+for authority and the wait for the next interval last until the test
+releases them. A test waits for the poller's next pause and asserts where it
+stopped.
 The only timeout is a hang guard, which can fail a test but never pass one.
 """
 
@@ -48,9 +49,9 @@ class PollerClock:
     """The poller module's sleeps, timeouts and time readings, under the test.
 
     Each sleep is a pause, recorded in order: ``"check"`` (the catch-up check
-    while authority is not admitted) waits until ``release``; ``"interval"``
-    (the wait for the next regular tick) never ends. ``"runaway"`` is
-    recorded when the poller ticks more than ``RUNAWAY_TICKS`` times. Time
+    while authority is not admitted) and ``"interval"`` (the wait for the
+    next regular tick) last until ``release``. ``"runaway"`` is recorded,
+    and never ends, when the poller ticks more than ``RUNAWAY_TICKS`` times. Time
     is real; ``readings`` holds the poller's ``time.monotonic`` readings and
     ``timeouts`` the seconds of each ``asyncio.timeout`` it enters.
     """
@@ -70,17 +71,14 @@ class PollerClock:
         self.paused.set()
 
     async def sleep(self, seconds):
-        if seconds != self.check:
-            self.record("interval")
-            await asyncio.get_running_loop().create_future()  # never set
-        self.record("check")
-        granted = len([p for p in self.pauses if p == "check"])
+        self.record("check" if seconds == self.check else "interval")
+        granted = len(self.pauses)
         while self.released < granted:
             self.resumed.clear()
             await self.resumed.wait()
 
     def release(self):
-        """Let the poller's current authority check run once more."""
+        """End the poller's current pause: check authority again, or start the next tick."""
 
         self.released += 1
         self.resumed.set()
@@ -153,11 +151,20 @@ class RetirementCase(WatchCase):
         await super().asyncTearDown()
 
     def start(self, check=0.01):
-        # The interval sleep never ends: only a catch-up tick can follow the first.
+        # Until the test releases the interval, only a catch-up tick can follow the first.
         self.clock = PollerClock(check)
+        self.authority_deadlines = []
+        real = poller_module.watch_poll_authority
+
+        def authority(core_runtime, deadline):
+            # The tick's start is the poller's last time reading before this.
+            self.authority_deadlines.append(deadline - self.clock.readings[-1])
+            return real(core_runtime, deadline)
+
         for name, value in (("asyncio", _Module(asyncio, sleep=self.clock.sleep,
                                             timeout=self.clock.timeout)),
-                            ("time", _Module(time, monotonic=self.clock.monotonic))):
+                            ("time", _Module(time, monotonic=self.clock.monotonic)),
+                            ("watch_poll_authority", authority)):
             patch = mock.patch.object(poller_module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -331,6 +338,42 @@ class CatchUpTests(RetirementCase):
         self.assertEqual(self.clock.timeouts, [c.TICK_SECONDS] * 2)
         self.assertAlmostEqual(budgets[0][0], c.TICK_SECONDS * c.READ_SHARE, places=6)
         self.assertLessEqual(budgets[0][1], c.TICK_SECONDS * c.READ_SHARE)
+
+    async def test_normal_and_catch_up_ticks_hold_authority_for_one_tick(self):
+        await self.watched()
+        self.runtime.available = False
+        self.start()
+        self.assertEqual(await self.pause(1), "check")
+        self.runtime.available = True
+        self.clock.release()
+        self.assertEqual(await self.pause(2), "interval")
+        self.assertEqual((self.poller.ticks, self.poller.catch_ups), (2, 1))
+        self.assertEqual(len(self.authority_deadlines), 2)  # the normal tick, then the catch-up
+        for budget in self.authority_deadlines:
+            self.assertAlmostEqual(budget, c.TICK_SECONDS, places=6)
+
+    async def test_a_normal_tick_re_arms_the_catch_up(self):
+        # One catch-up per interval, not one per poller: a later retirement is caught up too.
+        await self.watched()
+
+        def retire_once(payload):
+            self.core.on_get = None
+            self.runtime.generation += 1  # admitted at once: route_status reads available
+
+        self.add_run("r1")
+        self.core.on_get = retire_once
+        self.start()
+        self.assertEqual(await self.pause(1), "interval")
+        self.assertEqual((self.poller.ticks, self.poller.catch_ups), (2, 1))
+        self.assertEqual(self.held(), ["r1"])
+        self.add_run("r2")
+        self.core.on_get = retire_once
+        self.clock.release()  # the next regular tick
+        self.assertEqual(await self.pause(2), "interval")
+        self.assertEqual((self.poller.ticks, self.poller.catch_ups), (4, 2))
+        self.assertEqual(self.held(), ["r1", "r2"])
+        self.assertEqual(self.runtime.generation, 9)
+        self.assertEqual(self.service.behind, set())
 
 
 class GenerationChangeTests(RetirementCase):
