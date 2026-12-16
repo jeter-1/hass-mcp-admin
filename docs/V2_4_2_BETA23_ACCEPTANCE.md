@@ -47,23 +47,25 @@ design note lands, and edits none before that decision (D46).
 
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
-| A1 | HAMCP-747, HAMCP-333 | Native Thread read from Core: all border routers, datasets, OTBR info; system health keeps radio sections and the upstream error | planned; not landed |
-| A2 | HAMCP-747 | Matter mesh read: network topology and node diagnostics | planned; not landed |
-| A3 | HAMCP-675 | ZHA and Z-Wave network health readers from Core (unit-tested only on this house) | planned; not landed |
-| B1 | HAMCP-748 | `configuration_integrity_analysis` counts-only and per-type modes with real paging | planned; not landed |
-| B2 | HAMCP-749 | Read-only coverage of `scripts.yaml` and included YAML files | planned; not landed |
-| B3 | HAMCP-580 | UI template helpers read without the write-capable options flow | planned; not landed |
-| B4 | HAMCP-619 | Device, area, label and floor targets indexed | planned; not landed |
-| C1 | HAMCP-750 | Trace-watch branch and step filter, stale-snapshot clear, polling across authority retirements | planned; not landed |
-| C2 | HAMCP-751 | Logbook name-only lines with a time window and continuation; incident-log search paging | planned; not landed |
-| D0 | (fixture) | Seeded house-scale plan and task store, built through the current writers; CI asserts records read per call | planned; not landed |
-| D1 | HAMCP-738, HAMCP-705 | Plan store: bounded reads, cooperative rebuilds and the safety-verdict cache (D42) | planned; not landed |
-| D2 | HAMCP-738 | Task store: per-store navigation and bounded reads | planned; not landed |
-| D3 | HAMCP-742, HAMCP-752 | Apply during recovery; task verification at completion | planned; not landed |
-| D4 | HAMCP-753, HAMCP-754, HAMCP-324 | Compact `get_server_health`; faster `change_impact_analysis`; publish summary digest truthfulness | planned; not landed |
-| D5 | HAMCP-755 | Core-evidence retry after a binding pull request merges | planned; not landed |
-| E1 | HAMCP-728, HAMCP-727 | Secret with a newline published in pieces; reason cut exposing part of a secret (D44) | planned; not landed |
-| E2 | HAMCP-726 | One known-secret set for every screen | planned; not landed |
+| A1 | HAMCP-747, HAMCP-333 | Native Thread read from Core: all border routers, datasets, OTBR info; system health keeps radio sections and the upstream error | landed (#737; lane step #748) |
+| A2 | HAMCP-747 | Matter mesh read: network topology and node diagnostics | landed (#750) |
+| A3 | HAMCP-675 | ZHA and Z-Wave network health readers from Core (unit-tested only on this house) | landed (#753, with HAMCP-677 (e), (f)); Z-Wave and Zigbee unit-tested only |
+| B1 | HAMCP-748 | `configuration_integrity_analysis` counts-only and per-type modes with real paging | landed (#739) |
+| B2 | HAMCP-749 | Read-only coverage of `scripts.yaml` and included YAML files | landed (#738) |
+| B3 | HAMCP-580 | UI template helpers read without the write-capable options flow | landed (#749) |
+| B4 | HAMCP-619 | Device, area, label and floor targets indexed | landed (#743) |
+| C1 | HAMCP-750 | Trace-watch branch and step filter, stale-snapshot clear, polling across authority retirements | landed (#740, #747) |
+| C2 | HAMCP-751 | Logbook name-only lines with a time window and continuation; incident-log search paging | landed (#735, #736) |
+| D0 | (fixture) | Seeded house-scale plan and task store, built through the current writers; CI asserts records read per call | landed (#734, HAMCP-738; with #733, #751) |
+| D1 | HAMCP-738, HAMCP-705 | Plan store: bounded reads, cooperative rebuilds and the safety-verdict cache (D42) | D1a landed (#745); the D1b cache is not in 2.18 (HAMCP-767, 2.19.0); D1h landed (#761, HAMCP-768); HAMCP-705 parts (1), (2) moved (HAMCP-788, D69b) |
+| D2 | HAMCP-738 | Task store: per-store navigation and bounded reads | landed (#754, with HAMCP-760) |
+| D3 | HAMCP-742, HAMCP-752 | Apply during recovery; task verification at completion | landed (#760) |
+| D4 | HAMCP-753, HAMCP-754, HAMCP-324 | Compact `get_server_health`; faster `change_impact_analysis`; publish summary digest truthfulness | 753 and 754 landed (#759); 324 landed (#758, D76b) |
+| D5 | HAMCP-755 | Core-evidence retry after a binding pull request merges | landed (#758) |
+| E1 | HAMCP-728, HAMCP-727 | Secret with a newline published in pieces; reason cut exposing part of a secret (D44) | landed (#746) |
+| E2 | HAMCP-726 | One known-secret set for every screen | landed (#756) |
+| (none) | HAMCP-735 | Retired `ha_get_integration` row removed from the provider matrix (D61b) | landed (#742) |
+| (none) | HAMCP-770 | Radio handlers in the Core drift inventory | landed (#757) |
 
 ## 1. Source and offline acceptance
 
