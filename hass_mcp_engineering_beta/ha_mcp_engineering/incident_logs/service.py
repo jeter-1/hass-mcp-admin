@@ -358,7 +358,9 @@ class IncidentLogService:
         await self._read_journal(scans, args, budget)
         await self._fill(scans, args, budget)
         await self._bind_zone(scans, args, states)
-        result = self._finish(scans, args, budget)
+        # HAMCP-751: sanitizing, filtering and building the reply run in a
+        # worker thread; the event loop only awaits the result.
+        result = await asyncio.to_thread(self._finish, scans, args, budget)
         telemetry = current_telemetry()
         if telemetry:
             telemetry.result_status = "success" if result["complete"] else "partial"
@@ -456,7 +458,9 @@ class IncidentLogService:
         if addon.name == zone.name:
             args["addon_zone_status"] = "agrees"
             return
-        at = first_offset_difference(zone, addon, args["start_ms"], args["end_ms"],
+        # HAMCP-751: a 7-day window is about 10,000 samples, compared in a
+        # worker thread so the event loop is not held.
+        at = await asyncio.to_thread(first_offset_difference, zone, addon, args["start_ms"], args["end_ms"],
                                      c.ZONE_SAMPLE_SECONDS * 1000)
         if at is None:
             args["addon_zone_status"] = "same_offsets_in_window"

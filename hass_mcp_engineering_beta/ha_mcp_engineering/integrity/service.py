@@ -80,22 +80,55 @@ COMPACT_FINDING_KEYS = (
     "remediation_required",
 )
 COMPACT_CONFIGURATION_PATHS = 3
-# HAMCP-648: a page read with a cursor drops the analysis metadata the first
-# page already carried; the reader is told where it went (``envelope``).
-CONTINUATION_OMITTED_KEYS = (
-    "source_coverage_matrix",
-    "explicit_limitations",
-    "counter_semantics",
-    "index_and_cache_provenance",
-    "dynamic_reference_summary",
-    "findings_by_type",
-    "timing_details",
+# HAMCP-748 (ruling E1c): a compact row omits a key whose value is the common
+# one; every compact page declares these, so a client fills them back in.
+COMPACT_ROW_DEFAULTS = {
+    "confidence": "exact",
+    "disabled_classification": "not_disabled",
+    "manual_review_required": True,
+    "remediation_required": True,
+}
+# HAMCP-648, narrowed by HAMCP-748 (ruling E1d): a page read with a cursor
+# carries its rows, the cursor and the totals only; every analysis section is
+# on the first page, and the reader is told where it went (``envelope``).
+CONTINUATION_KEYS = (
+    "envelope",
+    "analysis_timestamp",
+    "final_assessment",
+    "result_status",
+    "finding_count",
+    "findings_by_severity",
+    "findings_by_source_type",
+    "unique_source_object_count",
+    "unique_target_entity_count",
+    "unique_orphan_candidate_count",
+    "unresolved_dynamic_reference_count",
+    "manual_review_required",
+    # HAMCP-473 discloses a narrowed query on every page: these counts say
+    # what this page's totals exclude.
+    "severity_filter",
+    "findings",
+    "evidence_references",
+    "compact_row_defaults",
+    "pagination",
 )
 CONTINUATION_WARNING = (
-    "Continuation page: the coverage matrix, limitations, counter semantics, "
-    "index provenance, dynamic-reference summary, findings_by_type and timing "
-    "details are on the first page of this result set and are not repeated."
+    "Continuation page: it carries its findings, the cursor, the totals and "
+    "any severity filter only. The coverage matrix, limitations, counter "
+    "semantics, findings_by_type, service-name check, bounded sources, "
+    "dynamic-reference summary, index provenance, timing details and every "
+    "other analysis section are on the first page of this result set and are "
+    "not repeated."
 )
+# HAMCP-748 (ruling E1a): counts_only groups, largest first.
+GROUP_BY_VALUES = ("target_entity", "source_object")
+MAX_COUNT_GROUPS = 100
+COUNTS_ONLY_WALK = {
+    "counts_only": False,
+    "detail_level": COMPACT_DETAIL_LEVEL,
+    "limit": MAX_PAGE_LIMIT,
+    "follow": "next_cursor",
+}
 PAGINATION_SNAPSHOT_TTL_SECONDS = 300.0
 MAX_PAGINATION_SNAPSHOTS = 16
 
@@ -197,7 +230,13 @@ class ConfigurationIntegrityAnalysisService:
         refresh_index: bool = False,
         page_fits: Callable[[IntegrityAnalysisOutput], bool] | None = None,
         severities: list[str] | None = None,
+        counts_only: bool = False,
+        group_by: str = "",
+        page_budget_chars: int | None = None,
     ) -> IntegrityAnalysisOutput:
+        """``page_budget_chars`` is the compact size ``page_fits`` accepts
+        once the wrapper's own fields are taken off (HAMCP-748). It only
+        guides the page search; ``page_fits`` stays the authority."""
         started = time.perf_counter()
         METRICS.record_integrity_analysis_request()
         try:
@@ -210,6 +249,8 @@ class ConfigurationIntegrityAnalysisService:
                 cursor=cursor,
                 refresh_index=refresh_index,
                 severities=severities,
+                counts_only=counts_only,
+                group_by=group_by,
             )
         except InvalidRequestError:
             if cursor:
@@ -233,8 +274,11 @@ class ConfigurationIntegrityAnalysisService:
                 limit=validated["limit"],
                 started=started,
                 page_fits=page_fits,
+                page_budget_chars=page_budget_chars,
             )
 
+        counts_only = validated.pop("counts_only")
+        group_by = validated.pop("group_by")
         analysis_timestamp = _analysis_timestamp(self.clock)
         try:
             result = await asyncio.wait_for(
@@ -374,8 +418,10 @@ class ConfigurationIntegrityAnalysisService:
         effective_limit, clamp_reason = _effective_limit(
             validated["limit"], validated["detail_level"]
         )
-        page = findings[:effective_limit]
-        has_more = len(page) < len(findings)
+        # HAMCP-748 (ruling E1a): counts_only answers with the whole-analysis
+        # totals and no rows, so it never needs a cursor or a snapshot.
+        page = [] if counts_only else findings[:effective_limit]
+        has_more = not counts_only and len(page) < len(findings)
         if analysis_truncated:
             METRICS.record_integrity_truncation()
         source_partial = coverage_incomplete or analysis_truncated
@@ -419,6 +465,33 @@ class ConfigurationIntegrityAnalysisService:
             warnings.append(
                 "Findings were paginated; continue with the returned cursor."
             )
+        if counts_only:
+            pagination = {
+                "mode": "counts_only",
+                "returned": 0,
+                "total": len(findings),
+                "has_more": False,
+                "next_cursor": None,
+                "how_to_walk": dict(COUNTS_ONLY_WALK) if findings else None,
+            }
+        else:
+            pagination = {
+                "requested_limit": validated["limit"],
+                "effective_limit": effective_limit,
+                "maximum_limit": MAX_PAGE_LIMIT,
+                "effective_payload_cap": DETAIL_RESULT_CAPS[
+                    validated["detail_level"]
+                ],
+                "clamped": effective_limit != validated["limit"],
+                "clamp_reason": clamp_reason,
+                "returned": len(page),
+                "total": len(findings),
+                "has_more": has_more,
+                "next_cursor": None,
+                "how_to_walk": _walk_guidance(
+                    has_more, validated["detail_level"]
+                ),
+            }
 
         data = {
             "analysis_timestamp": analysis_timestamp,
@@ -444,6 +517,7 @@ class ConfigurationIntegrityAnalysisService:
                 _public_finding(item, include_evidence, compact) for item in page
             ],
             "evidence_references": public_evidence,
+            **({"compact_row_defaults": dict(COMPACT_ROW_DEFAULTS)} if compact else {}),
             "source_coverage_matrix": coverage,
             # HAMCP-579: what the service-name check did and did not cover.
             "service_name_check": bundle.service_check,
@@ -481,23 +555,7 @@ class ConfigurationIntegrityAnalysisService:
                 "unresolved_dynamic_reference_count": "in_scope_dynamic_references_before_severity_filter",
                 "pagination_changes_whole_analysis_totals": False,
             },
-            "pagination": {
-                "requested_limit": validated["limit"],
-                "effective_limit": effective_limit,
-                "maximum_limit": MAX_PAGE_LIMIT,
-                "effective_payload_cap": DETAIL_RESULT_CAPS[
-                    validated["detail_level"]
-                ],
-                "clamped": effective_limit != validated["limit"],
-                "clamp_reason": clamp_reason,
-                "returned": len(page),
-                "total": len(findings),
-                "has_more": has_more,
-                "next_cursor": None,
-                "how_to_walk": _walk_guidance(
-                    has_more, validated["detail_level"]
-                ),
-            },
+            "pagination": pagination,
             "index_and_cache_provenance": {
                 "index_fingerprint": str(bundle.index.get("fingerprint") or ""),
                 "index_generation": bundle.index.get("generation"),
@@ -545,9 +603,18 @@ class ConfigurationIntegrityAnalysisService:
         output = IntegrityAnalysisOutput(
             data=data, warnings=warnings, metadata=metadata, partial=partial
         )
+        if counts_only:
+            output = self._fit_counts(
+                output,
+                findings=findings,
+                group_by=group_by,
+                detail_level=validated["detail_level"],
+                page_fits=page_fits,
+                page_budget_chars=page_budget_chars,
+            )
         # The public wrapper checks the actual serialized envelope. A page that
         # would otherwise be final also needs a snapshot if its output is too big.
-        if has_more or (page_fits is not None and not page_fits(output)):
+        elif has_more or (page_fits is not None and not page_fits(output)):
             data_base = copy.deepcopy(data)
             for key in ("findings", "evidence_references", "pagination", "timing_details"):
                 data_base.pop(key, None)
@@ -603,7 +670,15 @@ class ConfigurationIntegrityAnalysisService:
                 index_fingerprint=index_fingerprint,
                 offset=len(page),
             )
-            if page_fits is not None and not page_fits(output):
+            # HAMCP-748 (LOAD): a full page the estimate already puts over
+            # the budget is not rendered; the page search starts instead.
+            if page_fits is not None and (
+                (
+                    page_budget_chars is not None
+                    and _output_chars(output) > page_budget_chars
+                )
+                or not page_fits(output)
+            ):
                 output = self._snapshot_page(
                     snapshot=snapshot,
                     snapshot_id=snapshot_id,
@@ -612,6 +687,7 @@ class ConfigurationIntegrityAnalysisService:
                     started=started,
                     page_fits=page_fits,
                     timing_details=data["timing_details"],
+                    page_budget_chars=page_budget_chars,
                 )
                 partial = output.partial
 
@@ -649,6 +725,7 @@ class ConfigurationIntegrityAnalysisService:
         limit: int,
         started: float,
         page_fits: Callable[[IntegrityAnalysisOutput], bool] | None = None,
+        page_budget_chars: int | None = None,
     ) -> IntegrityAnalysisOutput:
         METRICS.record_integrity_cursor_continuation()
         try:
@@ -721,6 +798,7 @@ class ConfigurationIntegrityAnalysisService:
             started=started,
             page_fits=page_fits,
             continuation=True,
+            page_budget_chars=page_budget_chars,
         )
 
     def _snapshot_page(
@@ -734,6 +812,7 @@ class ConfigurationIntegrityAnalysisService:
         page_fits: Callable[[IntegrityAnalysisOutput], bool] | None,
         timing_details: dict[str, Any] | None = None,
         continuation: bool = False,
+        page_budget_chars: int | None = None,
     ) -> IntegrityAnalysisOutput:
         """Advance only by findings delivered in a complete bounded envelope.
 
@@ -742,17 +821,21 @@ class ConfigurationIntegrityAnalysisService:
         findings as the limit allows. HAMCP-492: ``clamp_reason`` names the
         bound that rejected the smallest failing size: ``compact_page_budget``
         for the ``OVER_COMPACT_PAGE_BUDGET`` verdict, else
-        ``response_size_limit``.
+        ``response_size_limit``. HAMCP-748: the search starts from an estimate
+        taken from the rows' compact sizes (see ``_largest_fitting``).
         """
         effective_limit, clamp_reason = _effective_limit(
             limit, snapshot.detail_level
         )
-        # ``fits_below`` is the largest page size known to fit and
-        # ``fails_at`` the smallest known not to; neither is known at first.
-        fits_below: tuple[int, IntegrityAnalysisOutput] | None = None
-        fails_at: int | None = None
-        while True:
-            page = snapshot.findings[offset : offset + effective_limit]
+        maximum = min(effective_limit, len(snapshot.findings) - offset)
+        predicted = _predicted_rejection(snapshot.detail_level)
+
+        def build(size: int, reason: str | None) -> IntegrityAnalysisOutput:
+            # A page shorter than the full size was cut by a bound: it shows
+            # its own size as the effective limit and that bound's reason.
+            shown_limit = effective_limit if size >= maximum else size
+            shown_reason = clamp_reason if size >= maximum else reason
+            page = snapshot.findings[offset : offset + size]
             references = {
                 reference
                 for item in page
@@ -784,7 +867,15 @@ class ConfigurationIntegrityAnalysisService:
                 warnings.append(
                     "Findings were paginated; continue with the returned cursor."
                 )
-            data = copy.deepcopy(snapshot.data_base)
+            if continuation:
+                # HAMCP-648, HAMCP-748 (E1d): rows, cursor and totals only.
+                data = {
+                    key: copy.deepcopy(snapshot.data_base[key])
+                    for key in CONTINUATION_KEYS
+                    if key in snapshot.data_base
+                }
+            else:
+                data = copy.deepcopy(snapshot.data_base)
             data.update(
                 {
                     "result_status": "partial" if partial else "success",
@@ -792,13 +883,13 @@ class ConfigurationIntegrityAnalysisService:
                     "evidence_references": evidence,
                     "pagination": {
                         "requested_limit": limit,
-                        "effective_limit": effective_limit,
+                        "effective_limit": shown_limit,
                         "maximum_limit": MAX_PAGE_LIMIT,
                         "effective_payload_cap": DETAIL_RESULT_CAPS[
                             snapshot.detail_level
                         ],
-                        "clamped": limit != effective_limit,
-                        "clamp_reason": clamp_reason,
+                        "clamped": limit != shown_limit,
+                        "clamp_reason": shown_reason,
                         "returned": len(page),
                         "total": len(snapshot.findings),
                         "has_more": has_more,
@@ -811,10 +902,6 @@ class ConfigurationIntegrityAnalysisService:
                 }
             )
             if continuation:
-                # HAMCP-648: totals, cursor and walk guidance stay; the
-                # repeated analysis metadata does not.
-                for key in CONTINUATION_OMITTED_KEYS:
-                    data.pop(key, None)
                 data["envelope"] = "continuation"
                 warnings.append(CONTINUATION_WARNING)
                 page_metadata = {
@@ -825,47 +912,151 @@ class ConfigurationIntegrityAnalysisService:
                     started, bundle=None
                 )
                 page_metadata = copy.deepcopy(snapshot.metadata)
-            output = IntegrityAnalysisOutput(
+            return IntegrityAnalysisOutput(
                 data=data,
                 warnings=warnings,
                 metadata=page_metadata,
                 partial=partial,
             )
 
+        def final(output: IntegrityAnalysisOutput) -> IntegrityAnalysisOutput:
+            # Retire the snapshot only once its final page has been accepted.
+            if not output.data["pagination"]["has_more"]:
+                self.pagination_snapshots.remove(snapshot_id)
+            return output
+
+        if page_fits is None or maximum <= 0:
+            output = build(max(maximum, 0), clamp_reason)
+            if page_fits is not None and not page_fits(output):
+                raise _no_complete_page()
+            return final(output)
+
+        rendered: dict[int, tuple[IntegrityAnalysisOutput, str | None]] = {}
+        failure: list[str] = []
+
+        def probe(size: int) -> Any:
+            reason = failure[-1] if failure else predicted
+            output = build(size, reason)
             # One probe per size; its verdict says which bound rejected it.
-            verdict = True if page_fits is None else page_fits(output)
-            if verdict and fails_at is None:
-                # The full final page has been serialized successfully. Do not
-                # retire a snapshot merely because an attempted page was final.
-                if not has_more:
-                    self.pagination_snapshots.remove(snapshot_id)
-                return output
+            verdict = page_fits(output)
             if verdict:
-                fits_below = (len(page), output)
+                rendered[size] = (output, reason)
             else:
-                fails_at = len(page)
-                failed_reason = (
-                    "compact_page_budget"
-                    if verdict is OVER_COMPACT_PAGE_BUDGET
-                    else "response_size_limit"
-                )
-            low = fits_below[0] if fits_below else 0
-            if fails_at - low <= 1:
-                if fits_below is None:
-                    # Do not loop or recollect when even one complete finding
-                    # and its disclosures cannot fit a custom response budget.
-                    raise GovernanceError(
-                        ErrorCode.ANALYSIS_UNAVAILABLE,
-                        details=_details(
-                            "response_limit",
-                            "complete_page_exceeds_response_budget",
-                        ),
-                    )
-                # Successful probes only grow, so the wrapper's last accepted
-                # rendering is this page. A smaller page always has more.
-                return fits_below[1]
-            effective_limit = (low + fails_at) // 2
-            clamp_reason = failed_reason
+                failure.append(_rejection_reason(verdict))
+            return verdict
+
+        estimate = None
+        if page_budget_chars is not None:
+            empty = build(0, predicted)
+            costs, seen = [], set()
+            for item in snapshot.findings[offset : offset + maximum]:
+                cost = _compact_chars(item)
+                for reference in item.get("evidence_references", ()):
+                    if reference in snapshot.evidence_by_id and reference not in seen:
+                        seen.add(reference)
+                        cost += _compact_chars(snapshot.evidence_by_id[reference]) + 1
+                costs.append(cost)
+            estimate = _fit_estimate(page_budget_chars, _output_chars(empty), costs)
+        size, verdict = _largest_fitting(maximum, estimate, probe)
+        if size == 0:
+            # Do not loop or recollect when even one complete finding and its
+            # disclosures cannot fit a custom response budget.
+            raise _no_complete_page()
+        output, reason = rendered[size]
+        expected = clamp_reason if verdict is None else _rejection_reason(verdict)
+        if size < maximum and reason != expected:
+            # Rendered before the cutting bound was known: render it once more
+            # with the real reason, so the wrapper's last accepted rendering
+            # is the page returned.
+            output = build(size, expected)
+            if not page_fits(output):
+                raise _no_complete_page()
+        return final(output)
+
+    def _fit_counts(
+        self,
+        output: IntegrityAnalysisOutput,
+        *,
+        findings,
+        group_by: str,
+        detail_level: str,
+        page_fits: Callable[[IntegrityAnalysisOutput], bool] | None,
+        page_budget_chars: int | None,
+    ) -> IntegrityAnalysisOutput:
+        """HAMCP-748 (ruling E1a): totals, and at most 100 groups that fit."""
+
+        if not group_by:
+            return output
+        groups, ungrouped = _count_groups(findings, group_by)
+        maximum = min(len(groups), MAX_COUNT_GROUPS)
+        predicted = _predicted_rejection(detail_level)
+
+        def build(size: int, reason: str | None) -> IntegrityAnalysisOutput:
+            data = dict(output.data)
+            data["groups"] = {
+                "group_by": group_by,
+                f"by_{group_by}": groups[:size],
+                "total_groups": len(groups),
+                "returned_groups": size,
+                "omitted_groups": len(groups) - size,
+                "maximum_groups": MAX_COUNT_GROUPS,
+                "clamped": size < len(groups),
+                "clamp_reason": (
+                    None
+                    if size >= len(groups)
+                    else "maximum_group_limit"
+                    if size >= maximum
+                    else reason
+                ),
+                "ungrouped_finding_count": ungrouped,
+            }
+            return IntegrityAnalysisOutput(
+                data=data,
+                warnings=output.warnings,
+                metadata=output.metadata,
+                partial=output.partial,
+            )
+
+        if page_fits is None:
+            return build(maximum, None)
+        rendered: dict[int, tuple[IntegrityAnalysisOutput, str]] = {}
+        failure: list[str] = []
+
+        def probe(size: int) -> Any:
+            reason = failure[-1] if failure else predicted
+            candidate = build(size, reason)
+            verdict = page_fits(candidate)
+            if verdict:
+                rendered[size] = (candidate, reason)
+            else:
+                failure.append(_rejection_reason(verdict))
+            return verdict
+
+        estimate = None
+        if page_budget_chars is not None:
+            estimate = _fit_estimate(
+                page_budget_chars,
+                _output_chars(build(0, predicted)),
+                [_compact_chars(group) for group in groups[:maximum]],
+            )
+        size, verdict = (
+            _largest_fitting(maximum, estimate, probe) if maximum else (0, None)
+        )
+        if size == 0:
+            # Totals alone must still fit; no group is better than no answer.
+            candidate = build(
+                0, predicted if verdict is None else _rejection_reason(verdict)
+            )
+            if not page_fits(candidate):
+                raise _no_complete_page()
+            return candidate
+        candidate, reason = rendered[size]
+        expected = None if verdict is None else _rejection_reason(verdict)
+        if size < maximum and reason != expected:
+            candidate = build(size, expected)
+            if not page_fits(candidate):
+                raise _no_complete_page()
+        return candidate
 
     def _encode_cursor(self, **values) -> str:
         payload = json.dumps(
@@ -981,6 +1172,28 @@ def _validate_inputs(**values) -> dict[str, Any]:
     severities = _validate_enum_array(
         "severities", values.get("severities"), SEVERITIES, operation
     )
+    # HAMCP-748: counts_only is a first-page question; group_by refines it.
+    counts_only = values.get("counts_only", False)
+    if not isinstance(counts_only, bool):
+        raise InvalidRequestError(
+            details=_details("counts_only", "boolean_required")
+        )
+    group_by = values.get("group_by", "")
+    if group_by != "" and group_by not in GROUP_BY_VALUES:
+        raise InvalidRequestError(
+            details={
+                **_details("group_by", "unsupported_value"),
+                "value": str(group_by)[:64],
+            }
+        )
+    if group_by and not counts_only:
+        raise InvalidRequestError(
+            details=_details("group_by", "counts_only_required")
+        )
+    if counts_only and cursor:
+        raise InvalidRequestError(
+            details=_details("counts_only", "first_page_only_when_cursor_absent")
+        )
     return {
         "source_types": source_types,
         "finding_types": finding_types,
@@ -990,6 +1203,8 @@ def _validate_inputs(**values) -> dict[str, Any]:
         "limit": limit,
         "cursor": cursor,
         "refresh_index": bool(values.get("refresh_index")),
+        "counts_only": counts_only,
+        "group_by": group_by,
     }
 
 
@@ -1049,15 +1264,175 @@ def _public_finding(item, include_evidence: bool, compact: bool) -> dict[str, An
     value = item.public(include_evidence=include_evidence)
     if not compact:
         return value
-    value = {key: value[key] for key in COMPACT_FINDING_KEYS if key in value}
-    if "configuration_paths" in value:
+    value = {
+        key: value[key]
+        for key in COMPACT_FINDING_KEYS
+        if key in value
+        and not (
+            key in COMPACT_ROW_DEFAULTS and value[key] == COMPACT_ROW_DEFAULTS[key]
+        )
+    }
+    paths = value.get("configuration_paths")
+    if paths and len(paths) > COMPACT_CONFIGURATION_PATHS:
         # The count is taken before the compact slice, so a client can tell
-        # when a standard read would return more paths.
-        value["configuration_path_count"] = len(value["configuration_paths"])
-        value["configuration_paths"] = value["configuration_paths"][
-            :COMPACT_CONFIGURATION_PATHS
-        ]
+        # when a standard read would return more paths. HAMCP-748: it is
+        # present only when the slice cut paths.
+        value["configuration_path_count"] = len(paths)
+        value["configuration_paths"] = paths[:COMPACT_CONFIGURATION_PATHS]
     return value
+
+
+def _no_complete_page() -> GovernanceError:
+    return GovernanceError(
+        ErrorCode.ANALYSIS_UNAVAILABLE,
+        details=_details("response_limit", "complete_page_exceeds_response_budget"),
+    )
+
+
+def _compact_chars(value: Any) -> int:
+    """The length of ``value`` in the compact form the wrapper's bound applies to."""
+
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _output_chars(output: IntegrityAnalysisOutput) -> int:
+    return _compact_chars(
+        {"data": output.data, "warnings": output.warnings, "metadata": output.metadata}
+    )
+
+
+def _largest_fitting(
+    maximum: int,
+    estimate: int | None,
+    probe: Callable[[int], Any],
+) -> tuple[int, Any]:
+    """HAMCP-748: the largest size in ``1..maximum`` whose probe fits, else 0.
+
+    ``probe(size)`` renders that size once and returns the wrapper's verdict.
+    With an ``estimate`` of the largest fit, the first probe is just above
+    it and the second settles the boundary, so a page usually costs two
+    renders (LOAD rule); a step that doubles from there, then bisection, ends
+    the search when the estimate is off. Without one, the full size is tried
+    first, then bisection (the HAMCP-473 search). Every accepted probe is
+    larger than the one before, so the wrapper's last accepted rendering is
+    the returned size. Also returns the verdict at the smallest failing size
+    (``None`` when ``maximum`` fit).
+    """
+    low, high, high_verdict = 0, maximum + 1, None
+
+    def run(size: int) -> bool:
+        nonlocal low, high, high_verdict
+        verdict = probe(size)
+        if verdict:
+            low = size
+        else:
+            high, high_verdict = size, verdict
+        return bool(verdict)
+
+    if estimate is None:
+        run(maximum)
+    else:
+        step = 1
+        if run(min(max(estimate, 0) + 1, maximum)):
+            while high - low > 1 and run(min(low + step, maximum)):
+                step *= 2
+        else:
+            while high - low > 1 and not run(max(high - step, low + 1)):
+                step *= 2
+    while high - low > 1:
+        run((low + high) // 2)
+    return low, high_verdict
+
+
+def _fit_estimate(
+    budget: int | None,
+    empty_chars: int,
+    item_chars: list[int],
+) -> int | None:
+    """How many items fit ``budget`` after an envelope of ``empty_chars``."""
+
+    if budget is None:
+        return None
+    used, count = empty_chars, 0
+    for size in item_chars:
+        used += size + (1 if count else 0)
+        if used > budget:
+            break
+        count += 1
+    return count
+
+
+def _rejection_reason(verdict: Any) -> str:
+    return (
+        "compact_page_budget"
+        if verdict is OVER_COMPACT_PAGE_BUDGET
+        else "response_size_limit"
+    )
+
+
+def _predicted_rejection(detail_level: str) -> str:
+    """The bound expected to cut a page, named before any probe has failed.
+
+    The wrapper applies the compact budget to compact pages when it is below
+    the response limit; a wrong guess costs one more render, never a wrong
+    ``clamp_reason`` (the returned page is re-rendered with the real one).
+    """
+    return (
+        "compact_page_budget"
+        if detail_level == COMPACT_DETAIL_LEVEL
+        else "response_size_limit"
+    )
+
+
+def _count_groups(findings, group_by: str) -> tuple[list[dict[str, Any]], int]:
+    """Every group, largest first, and the findings no group can hold."""
+
+    if group_by == "target_entity":
+        counts: Counter = Counter()
+        sources: dict[str, set] = {}
+        for item in findings:
+            if not item.target_entity_id:
+                continue
+            counts[item.target_entity_id] += 1
+            if item.source_type and item.source_id:
+                sources.setdefault(item.target_entity_id, set()).add(
+                    (item.source_type, item.source_id)
+                )
+        groups = [
+            {
+                "target_entity_id": target,
+                "finding_count": count,
+                "source_object_count": len(sources.get(target, ())),
+            }
+            for target, count in counts.items()
+        ]
+        groups.sort(key=lambda group: (-group["finding_count"], group["target_entity_id"]))
+    else:
+        counts = Counter()
+        targets: dict[tuple[str, str], set] = {}
+        for item in findings:
+            if not (item.source_type and item.source_id):
+                continue
+            key = (item.source_type, item.source_id)
+            counts[key] += 1
+            if item.target_entity_id:
+                targets.setdefault(key, set()).add(item.target_entity_id)
+        groups = [
+            {
+                "source_type": key[0],
+                "source_id": key[1],
+                "finding_count": count,
+                "target_entity_count": len(targets.get(key, ())),
+            }
+            for key, count in counts.items()
+        ]
+        groups.sort(
+            key=lambda group: (
+                -group["finding_count"], group["source_type"], group["source_id"]
+            )
+        )
+    grouped = sum(group["finding_count"] for group in groups)
+    return groups, len(findings) - grouped
 
 
 def _effective_limit(requested: int, detail_level: str) -> tuple[int, str | None]:

@@ -656,6 +656,98 @@ class ServiceReferences:
     gaps: dict[str, int] = field(default_factory=dict)
 
 
+#: HAMCP-619: the target kinds a service call reaches entities through.
+TARGET_KINDS = ("device", "area", "floor", "label")
+#: Registry status values per kind; only ``read`` gives membership.
+TARGET_REGISTRY_STATUSES = frozenset({"read", "not_read", "failed", "invalid", "oversized"})
+
+
+@dataclass(frozen=True)
+class TargetStep:
+    """One service call's device, area, floor and label targets, as written.
+
+    ``selections`` and ``excludes`` hold literal ``(kind, id)`` pairs, ids
+    exactly as written (Core matches them case-sensitively).  ``selections``
+    holds only the four target kinds: a literal entity id already has its own
+    finding.  ``excludes`` also holds ``("entity", id)``.  ``dynamic`` names
+    what could not be read literally (``target_templated``,
+    ``data_templated``, ``<kind>_templated``, ``malformed``,
+    ``exclude_templated``, ``exclude_malformed``); a value is never rendered
+    or guessed.
+    """
+
+    source_type: str
+    source_id: str
+    source_entity_id: str | None
+    config_path: str
+    selections: tuple[tuple[str, str], ...] = ()
+    excludes: tuple[tuple[str, str], ...] = ()
+    dynamic: tuple[str, ...] = ()
+    #: ``automation`` or ``yaml``, as for ``ServiceReference``.
+    origin: str = "automation"
+    source_name: str | None = None
+
+
+@dataclass(frozen=True)
+class TargetEntityMember:
+    device_id: str | None
+    area_id: str | None
+    labels: tuple[str, ...]
+    hidden: bool
+    primary: bool
+    disabled: bool
+
+
+@dataclass(frozen=True)
+class TargetDeviceMember:
+    area_id: str | None
+    parent_device_id: str | None
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TargetAreaMember:
+    floor_id: str | None
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TargetMembership:
+    """The registry rows Core resolves a target selection with (2026.12.2).
+
+    Built off the event loop from the entity, device, area, floor and label
+    registry lists.  Only ids and the fields target resolution reads are kept.
+    """
+
+    entities: dict[str, TargetEntityMember] = field(default_factory=dict)
+    devices: dict[str, TargetDeviceMember] = field(default_factory=dict)
+    areas: dict[str, TargetAreaMember] = field(default_factory=dict)
+    floors: frozenset[str] = frozenset()
+    labels: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class TargetReferences:
+    """HAMCP-619: device, area, floor and label targets, resolved at query time.
+
+    A side field of the dependency snapshot, outside ``snapshot_fingerprint``
+    as ``ServiceReferences`` is: membership findings are made per query (E4a
+    F), never stored in ``findings``, so a stored approval or cursor does not
+    move.  ``registries`` gives each kind's read status (``entity`` too);
+    ``by_key`` maps each literal ``(kind, id)`` to the steps selecting it.
+    ``fingerprint`` hashes the steps, the statuses and the membership, so a
+    query cursor can bind it.
+    """
+
+    steps: tuple[TargetStep, ...] = ()
+    documents: dict[str, int] = field(default_factory=dict)
+    gaps: dict[str, int] = field(default_factory=dict)
+    registries: dict[str, str] = field(default_factory=dict)
+    membership: TargetMembership = field(default_factory=TargetMembership)
+    by_key: dict[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
+    fingerprint: str = ""
+
+
 @dataclass
 class DependencyScanResult:
     findings: list[DependencyFinding]
@@ -710,6 +802,12 @@ class DependencyScanResult:
     # check.  Never fingerprinted (see ``ServiceReferences``) and never
     # dependency authority; it is not read by ``entity_dependency_analysis``.
     service_references: ServiceReferences | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-619: device, area, floor and label targets and the registry
+    # membership they resolve through.  Never fingerprinted (see
+    # ``TargetReferences``); it is not read by ``entity_dependency_analysis``.
+    target_references: TargetReferences | None = field(
         default=None, repr=False, compare=False
     )
 
@@ -775,6 +873,12 @@ class DependencyIndexSnapshot:
     # check.  Never fingerprinted (see ``ServiceReferences``) and never
     # dependency authority; it is not read by ``entity_dependency_analysis``.
     service_references: ServiceReferences | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-619: device, area, floor and label targets and the registry
+    # membership they resolve through.  Never fingerprinted (see
+    # ``TargetReferences``); it is not read by ``entity_dependency_analysis``.
+    target_references: TargetReferences | None = field(
         default=None, repr=False, compare=False
     )
     # HAMCP-191 D4: the identity record of the strings this build bounded;

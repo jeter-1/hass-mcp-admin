@@ -717,6 +717,8 @@ class ProviderAndPublicContractTests(unittest.IsolatedAsyncioTestCase):
                 "cursor",
                 "refresh_index",
                 "severities",  # + HAMCP-473
+                "counts_only",  # + HAMCP-748
+                "group_by",  # + HAMCP-748
             },
         )
         self.assertEqual(schema.get("required", []), [])
@@ -728,6 +730,8 @@ class ProviderAndPublicContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(schema["properties"]["cursor"]["default"], "")
         self.assertEqual(schema["properties"]["refresh_index"]["default"], False)
         self.assertEqual(schema["properties"]["severities"]["default"], [])  # + HAMCP-473
+        self.assertEqual(schema["properties"]["counts_only"]["default"], False)  # + HAMCP-748
+        self.assertEqual(schema["properties"]["group_by"]["default"], "")  # + HAMCP-748
 
 
 class AuditContractTests(unittest.IsolatedAsyncioTestCase):

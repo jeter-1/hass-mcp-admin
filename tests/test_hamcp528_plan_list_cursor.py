@@ -30,7 +30,10 @@ from tests.test_governance import CURRENT, Clock, FakeGateway  # noqa: E402
 
 PAGE_KEYS = ("count", "plans", "projection_failures", "projection_failures_listed_on_this_page",
              "projection_failure_count",
-             "projection_failures_truncated", "partial", "returned", "total", "has_more",
+             "projection_failures_truncated", "partial",
+             # HAMCP-738 D1a: additive.
+             "projection_index",
+             "returned", "total", "has_more",
              "next_cursor", "page_limit_reason")
 # Every walk loop is bounded so a broken cursor fails the test instead of hanging it.
 MAX_WALK_PAGES = 1000
@@ -110,7 +113,8 @@ class PlanListWalkTests(PlanListHarness):
         calls = []
 
         class Recorder:
-            def list_plans(self, **arguments):
+            # HAMCP-738 D1a: the tool awaits the page built in slices.
+            async def async_list_plans(self, **arguments):
                 calls.append(arguments)
                 return {"count": 0, "plans": []}
 

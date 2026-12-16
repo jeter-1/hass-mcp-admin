@@ -1216,6 +1216,10 @@ class SeparatorOnlySecretPathTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.addCleanup(SP.reset)
+        # HAMCP-726: main() also installs the process-wide known-secret set.
+        from ha_mcp_engineering import secret_set
+
+        self.addCleanup(secret_set.reset)
         self.assertGreaterEqual(self.ROUTE_WORDS, {"mcp", "sse", "readonly", "catalog", "full", "search"})
 
     def bodies(self) -> dict[str, str]:

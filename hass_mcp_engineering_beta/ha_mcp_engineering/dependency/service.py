@@ -18,7 +18,14 @@ from ..untrusted_text import screen_tree
 from .bounded_sources import EMPTY as EMPTY_BOUNDED, bounded_source_entries, screening_warnings, target_availability
 from .extraction import valid_entity_id
 from .global_sources import GLOBAL_SOURCE_TYPES
-from .index import DependencyIndex
+from .index import (
+    DependencyIndex,
+    target_membership_findings,
+    target_query_entities,
+    target_reader_ids,
+    target_step_visible,
+    target_withheld_yaml,
+)
 from .models import DependencyFinding, SOURCE_TYPES, SourceCoverageItem, _evidence_digest
 from .script_calls import traverse_script_calls, MAX_GRAPH_RESULTS, MAX_GRAPH_STEPS
 from .script_sources import _GAPS as SCRIPT_GAPS
@@ -94,13 +101,17 @@ class EntityDependencyAnalysisService:
             sources = getattr(snapshot, "global_sources", None) if snapshot is not None else None
             return sources.visible() if sources is not None else None
 
-        def query_identity(diagnostic, global_sources=None):
+        def query_identity(diagnostic, global_sources=None, references=None):
             parts = (target, detail_level, include_indirect, max_depth, requested)
             extra = tuple(item.fingerprint for item in (diagnostic, global_sources) if item is not None)
+            # HAMCP-619: target membership is outside the snapshot fingerprint.
+            if references is not None and references.steps:
+                extra += (references.fingerprint,)
             return _query_fingerprint(*parts, *extra) if extra else _query_fingerprint(*parts)
 
         query_fingerprint = query_identity(
-            visible_scripts(self.index.snapshot), visible_globals(self.index.snapshot)
+            visible_scripts(self.index.snapshot), visible_globals(self.index.snapshot),
+            getattr(self.index.snapshot, "target_references", None),
         )
         offset = 0
         if cursor:
@@ -130,9 +141,10 @@ class EntityDependencyAnalysisService:
 
         diagnostic = visible_scripts(snapshot)
         global_sources = visible_globals(snapshot)
-        if cursor and query_fingerprint != query_identity(diagnostic, global_sources):
+        references = getattr(snapshot, "target_references", None)
+        if cursor and query_fingerprint != query_identity(diagnostic, global_sources, references):
             raise GovernanceError(ErrorCode.STALE_CURSOR)
-        query_fingerprint = query_identity(diagnostic, global_sources)
+        query_fingerprint = query_identity(diagnostic, global_sources, references)
         analysis_findings = (
             snapshot.findings
             + (diagnostic.findings if diagnostic else ())
@@ -146,9 +158,20 @@ class EntityDependencyAnalysisService:
             if (x.source_type, x.source_id, x.config_path, x.target_entity_id) not in call_keys) + call_findings
         analysis_dynamic = snapshot.dynamic_references + (diagnostic.dynamic_references if diagnostic else ())
         analysis_coverage = merged_coverage(snapshot.coverage, diagnostic, global_sources)
+        # HAMCP-619 (E4a F): device, area, floor and label membership, resolved
+        # for this query only, for the target and its intermediates.
+        members = target_membership_findings(
+            references,
+            target_query_entities(
+                analysis_findings, target, include_indirect=include_indirect, max_depth=max_depth,
+            ),
+            step_visible=target_step_visible(
+                target_withheld_yaml(global_sources), target_reader_ids(snapshot),
+            ),
+        )
         indirect_gaps: list[str] = []
         direct, findings = select_dependency_findings(
-            analysis_findings,
+            analysis_findings + tuple(members),
             target,
             requested,
             include_indirect=include_indirect,

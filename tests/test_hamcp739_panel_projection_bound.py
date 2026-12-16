@@ -8,8 +8,9 @@ call resolved every stored plan, a whole-store read, although neither view
 reads the projection index. Each view now resolves only its candidates. Every
 candidate still passes ``_load_for_projection``, so no plan reaches the panel
 without that validation, and the output is the same as with a current index.
-Readers that use the index (``list_plans``, the stuck-records page) still find
-it stale and refresh it themselves.
+Readers that use the index still find it stale: ``list_plans`` refreshes it,
+and since HAMCP-738 D1a (D56) the stuck-records page says it is stale instead
+of scanning it on the loop.
 
 Each guard has a mutant: the module source is rewritten in memory (the file
 on disk is never changed) and the same scenario must then fail its check.
@@ -30,7 +31,6 @@ import re
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,6 +99,13 @@ RESTORE_DETAIL_ENSURE = _after_metrics(
 MARK_CURRENT_IN_INBOX = _after_metrics(
     INBOX_ANCHOR,
     "self._observed_plan_index_rebuild_count = self.repository.index_rebuild_count",
+)
+
+
+# HAMCP-738 D1a (D56): what GET /records says on the loop for a stale index.
+RECORDS_STALE = (
+    "<h2>Plans that could not be projected</h2><p>Index stale; the next plan "
+    "list rebuilds it. These plans are not listed until then.</p>"
 )
 
 
@@ -630,6 +637,12 @@ class PanelHttpTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
             await self.check_http_panel(mutant)
 
     # -- T7 (recast): /records output is unchanged by HAMCP-739 ----------------
+    #
+    # HAMCP-738 D1a (J-D1a, D56): on the loop, GET /records no longer scans a
+    # stale index; it says the index is stale. Before HAMCP-739 the panel pages
+    # refreshed the index, so the page listed the plans. The stuck plans
+    # themselves are unchanged: read off the loop, both services report the
+    # same list, and the page never claims a stale index is current.
 
     async def records_after_panel(self, service_class, root):
         target = self.plan_ids[1]
@@ -644,16 +657,22 @@ class PanelHttpTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
             )
             records = await client.get("/records")
         self.assertEqual(records.status_code, 200)
-        return records.text
+        stuck = await asyncio.to_thread(service.stuck_governance_records)
+        return records.text, stuck["projection_failed_plans"]
 
     async def check_records_unchanged(self, service_class=ChangeGovernanceService):
         before_p1 = _load_mutant(
             service_module, RESTORE_INBOX_ENSURE, RESTORE_DETAIL_ENSURE
         )
-        expected = await self.records_after_panel(before_p1, self.copy_store("before-p1"))
+        expected, expected_stuck = await self.records_after_panel(
+            before_p1, self.copy_store("before-p1")
+        )
         self.assertIn(self.plan_ids[1], expected)
-        page = await self.records_after_panel(service_class, self.root)
-        self.assertEqual(page, expected)
+        page, stuck = await self.records_after_panel(service_class, self.root)
+        self.assertIn(RECORDS_STALE, page)
+        self.assertNotIn(self.plan_ids[1], page)
+        self.assertEqual(stuck, expected_stuck)
+        self.assertIn(self.plan_ids[1], json.dumps(stuck))
 
     async def test_records_output_is_unchanged_by_panel_change(self):
         await self.check_records_unchanged()
@@ -690,58 +709,45 @@ def _write_large_history(root: Path, count: int) -> None:
 
 
 class PanelLoopLagTests(_PanelStore, unittest.IsolatedAsyncioTestCase):
-    """T8 (secondary, timing): the inbox does not stall the event loop."""
+    """T8 (secondary): the inbox does not stall the event loop.
+
+    The inbox route runs synchronously on the event loop, so the loop block it
+    causes grows with the stored records it reads. Over a store of large
+    pre-images the served inbox must read only its candidates, never a number
+    that grows with the store. HAMCP-759 replaced the earlier wall-clock gap
+    check with these record counts, which do not depend on runner speed; the
+    loop-block timing belongs to the Evidence-only probe (HAMCP-738 D0).
+    """
 
     write_history = staticmethod(_write_large_history)
     history = 400
 
-    async def inbox_max_gap(self, service) -> float:
-        gaps: list[float] = []
-        stop = asyncio.Event()
-
-        async def ticker():
-            last = time.perf_counter()
-            while not stop.is_set():
-                await asyncio.sleep(0.01)
-                now = time.perf_counter()
-                gaps.append(now - last)
-                last = now
-
-        task = asyncio.create_task(ticker())
-        await asyncio.sleep(0.05)
+    async def check_inbox_reads(self, service_class=ChangeGovernanceService):
+        service = self.fresh(service_class)
+        self.make_stale(service)
+        before = self.counters(service)
         async with self.client(service) as client:
             response = await client.get("/")
-        await asyncio.sleep(0.05)
-        stop.set()
-        await task
+        after = self.counters(service)
         self.assertEqual(response.status_code, 200)
         for plan_id in self.plan_ids:
             self.assertIn(plan_id, response.text)
-        return max(gaps)
-
-    async def check_loop_lag(self, service_class=ChangeGovernanceService):
-        service = self.fresh(service_class)
-        self.make_stale(service)
-        gap = await self.inbox_max_gap(service)
-        started = time.perf_counter()
-        service._rebuild_projection_failure_index()
-        rebuild_seconds = time.perf_counter() - started
-        if rebuild_seconds < 0.2:
-            self.skipTest(
-                f"a whole-store projection rebuild took {rebuild_seconds:.3f}s here, "
-                "too fast to tell a candidate read from a store read"
-            )
-        self.assertLess(gap, 1.0)
-        self.assertLess(gap, rebuild_seconds / 2)
+        delta = {key: after[key] - before[key] for key in before}
+        # Only the externally pending candidates are read, whatever the
+        # history size; no rebuild or whole-history scan runs in the request.
+        self.assertEqual(delta["records_deserialized"], len(self.plan_ids))
+        self.assertLess(delta["records_deserialized"], self.history)
+        self.assertEqual(delta["projection_rebuilds"], 0)
+        self.assertEqual(delta["full_history_scan_count"], 0)
+        self.assertEqual(delta["index_rebuild_count"], 0)
 
     async def test_inbox_does_not_stall_loop_with_stale_index(self):
-        await self.check_loop_lag()
+        await self.check_inbox_reads()
 
     async def test_mutant_inbox_rebuild_stalls_loop(self):
         mutant = _load_mutant(service_module, RESTORE_INBOX_ENSURE)
         with self.assertRaises(AssertionError):
-            await self.check_loop_lag(mutant)
-
+            await self.check_inbox_reads(mutant)
 
 if __name__ == "__main__":
     unittest.main()

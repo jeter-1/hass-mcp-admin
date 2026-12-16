@@ -189,7 +189,8 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
     ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED: ErrorDefinition(
         "The logbook response exceeds a processing limit. Reduce hours or select one entity.",
         False, 413, "invalid_request",
-        safe_detail_fields=("reason", "limit", "endpoint_category"),
+        # HAMCP-751: a skipped oversized sub-window's continuation (G4).
+        safe_detail_fields=("reason", "limit", "endpoint_category", "continuation"),
     ),
     ErrorCode.LOGBOOK_BUSY: ErrorDefinition(
         "A logbook read is still running. Wait for it to finish before another request.",
@@ -708,9 +709,21 @@ class GovernanceError(EngineeringServerError):
         message: str | None = None,
         *,
         details: dict[str, Any] | None = None,
+        retryable: bool | None = None,
     ):
         self.code = code
+        # HAMCP-742: an explicit ``retryable`` overrides the catalog value for
+        # this one refusal (an apply in an open Core restart window answers
+        # as reads in that window do); ``None`` keeps the catalog value.
+        self._retryable_override = retryable
         super().__init__(message, details=details)
+
+    @property
+    def retryable(self) -> bool:
+        override = getattr(self, "_retryable_override", None)
+        if override is not None:
+            return override
+        return ERROR_CATALOG[self.code].retryable
 
 
 # Dashboard-provider failure categories meaning the exact reviewed provider was
@@ -960,6 +973,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "UnrecordedLockAuthorityError",
     "UpstreamEndpointRefused",
     "UpstreamToolPolicyError",
+    "ValidationContextSuperseded",  # HAMCP-768 D1h: internal health context move
     "VerificationError",
     "YamlReadRefusal",
     "_AnalysisLimit",

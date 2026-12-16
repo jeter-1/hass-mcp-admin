@@ -45,7 +45,7 @@ from ..clients.websocket import (
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
-from ..health import HEALTH
+from ..health import HEALTH, compact_health
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.contracts import parse_timestamp_ms
@@ -330,13 +330,21 @@ async def list_capabilities(
 
 
 async def get_server_health(
-    check_ha: bool = True, deep_storage_audit: bool = False
+    check_ha: bool = True,
+    deep_storage_audit: bool = False,
+    detail: Literal["full", "compact"] = "full",
 ) -> str:
     """Return safe beta runtime, connectivity, audit, logging, and latency health.
 
     Set check_ha=False to skip the live read-only Home Assistant probe.
     Set deep_storage_audit=True to discard the in-memory safety verdicts and
     re-validate every persisted plan record (slower; read-only).
+    detail="compact" returns only server identity, runtime, uptime, the Home
+    Assistant connection, configuration, Core authority state and recovery,
+    governance counts with F3 readiness and faults, delegation status, error
+    counts, and the tool call, retry and timeout counts, each equal to the
+    full answer's value, plus full_detail_available. The default "full" is
+    the whole answer.
 
     home_assistant_core_authority carries projection_degraded and
     projection_reason_code only when Engineering refuses an inconsistent Core
@@ -345,6 +353,10 @@ async def get_server_health(
     count_semantics, and the overall call still succeeds.
     """
     async def action():
+        if not isinstance(detail, str) or detail not in ("full", "compact"):
+            raise InvalidRequestError(
+                details={"reason": "invalid_arguments", "argument": "detail"}
+            )
         if not check_ha:
             connection = {
                 "checked": False,
@@ -411,6 +423,8 @@ async def get_server_health(
         if isinstance(server, dict):
             server["build_sha"] = BUILD_SHA
             server["build_dirty"] = BUILD_DIRTY
+        if detail == "compact":
+            return compact_health(snapshot)
         return snapshot
 
     return await run_structured(
@@ -1254,6 +1268,7 @@ async def get_logbook(
     end_time: str | None = None,
     entity_ids: list[str] | None = None,
     name: str | None = None,
+    name_only: Annotated[bool, Field(strict=True)] = False,
 ) -> str:
     """Logbook entries (what happened, triggered by what) for the last N
     hours (positive, maximum 168), optionally filtered to one entity. Acquisition
@@ -1273,12 +1288,24 @@ async def get_logbook(
     more than 10 entity matches is refused with no logbook read. Any of these
     returns one object with effective_interval, filter, completeness_notes and,
     when truncated, a continuation window that may overlap returned rows.
-    Whether the reply is complete is in metadata.source_coverage[].completeness."""
+    Whether the reply is complete is in metadata.source_coverage[].completeness.
+
+    HAMCP-751: name_only=true keeps only lines with no entity_id (with name,
+    those whose own name contains it); alone it selects this windowed mode, it
+    cannot be combined with entity_id or entity_ids, and it reads no states. A
+    window over the 1 MiB, record or structure-item caps is read as smaller
+    sub-windows, earliest first: quarters, then halves, never under 60 seconds
+    (at most 8 logbook reads and 30 seconds). A partial reply has truncated
+    true, a window_split object and a continuation from just before the first
+    unread time. If a 60-second sub-window is still over a cap and nothing was
+    read, the limit error's details.continuation starts after it and names it
+    in skipped_start_time and skipped_end_time."""
     return await LOGBOOK.read(
         REST_CLIENT, hours=hours, entity_id=entity_id,
         response_limit=SETTINGS.response_size_limit,
         secrets=(SETTINGS.ha_token, SETTINGS.access_secret),
         start_time=start_time, end_time=end_time, entity_ids=entity_ids, name=name,
+        name_only=name_only,
     )
 
 

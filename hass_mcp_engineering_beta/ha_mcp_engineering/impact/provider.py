@@ -6,6 +6,7 @@ import asyncio
 from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+import hashlib
 import json
 import re
 import time
@@ -15,6 +16,17 @@ from ..clients.paths import rest_path
 from ..clients.rest import ExpectedHttpStatus
 from ..dependency.models import SOURCE_TYPES
 from ..dependency.global_sources import PARTITION_SOURCE_TYPES
+from ..dependency.index import (
+    target_membership_findings,
+    target_query_entities,
+    target_dashboard_documents,
+    target_reader_ids,
+    target_reader_scripts,
+    target_reference_summary,
+    target_step_visible,
+    target_summary_warnings,
+    target_withheld_yaml,
+)
 from ..dependency.service import merged_coverage, select_dependency_findings
 from ..errors import EntityNotFoundError, ErrorCode, GovernanceError
 from ..providers import (
@@ -44,28 +56,65 @@ TRACE_LOOKBACK_HOURS = 168
 MAX_DYNAMIC_REFERENCES = 100
 
 
-UNINDEXED_TARGET_KINDS = "unindexed_target_kinds"
+TARGET_KINDS_SOURCE = "target_kinds"
 
 
-def UNINDEXED_TARGET_KINDS_COVERAGE() -> ImpactSourceCoverage:
-    """A required source that is not supported, until HAMCP-619 reads these targets.
+def target_diagnostic_identity(global_fingerprint: str, snapshot) -> str:
+    """The diagnostic identity with the target side field folded in (HAMCP-619).
 
-    The dependency index records entity references only, so a device, area,
-    label or floor target reaches the entity with no finding. While that holds,
-    no real analysis may be complete (HAMCP-647).
+    Membership is resolved per query from registry fields outside the
+    snapshot fingerprint, so a page cursor binds them here.  A snapshot with
+    no target step keeps the diagnostic identity it had before.
     """
+
+    references = getattr(snapshot, "target_references", None)
+    if references is None or not references.steps:
+        return global_fingerprint
+    return hashlib.sha256(
+        f"{global_fingerprint}|{references.fingerprint}".encode()
+    ).hexdigest()
+
+
+def target_kinds_coverage(snapshot, requested, global_sources) -> ImpactSourceCoverage:
+    """The device, area, floor and label target read, a required source (HAMCP-619).
+
+    ``unavailable`` when the index build did not read targets; ``partial``
+    for each reason ``target_reference_summary`` names; otherwise complete.
+    Dashboard card actions are not read for targets (HAMCP-771 in 2.19): when
+    dashboards are requested the row is partial unless a complete dashboard
+    read found no document, the one proof that no card action exists (Q-B4-3).
+    """
+
+    references = getattr(snapshot, "target_references", None)
+    if references is None:
+        return ImpactSourceCoverage(
+            TARGET_KINDS_SOURCE, "dependency_index", TARGET_KINDS_SOURCE, "unavailable",
+            warnings=[
+                "Device, area, floor and label targets were not read by this index "
+                "build: a call through one can reach this entity with no finding."
+            ],
+        )
+    # Impact never uses the script reader's steps.  A withdrawn reader's view
+    # names no script, but its steps stay on the snapshot: count them from the
+    # build's documents, as the integrity note does (HAMCP-619 R1-H1).
+    reader_scripts = target_reader_scripts(snapshot) or (
+        references.documents.get("script_reader", 0) if target_reader_ids(snapshot) is None else 0
+    )
+    summary = target_reference_summary(
+        references, requested,
+        withheld=target_withheld_yaml(global_sources),
+        reader_scripts=reader_scripts,
+        dashboard_documents=target_dashboard_documents(global_sources),
+    )
+    warnings = target_summary_warnings(summary)
     return ImpactSourceCoverage(
-        UNINDEXED_TARGET_KINDS,
-        "none",
-        UNINDEXED_TARGET_KINDS,
-        "not_supported",
-        requested=True,
-        required_for_assessment=True,
-        warnings=[
-            "Device, area, label and floor targets are not read: an automation, "
-            "script or scene that acts through one can reach this entity with no "
-            "finding (expansion planned, HAMCP-619)."
-        ],
+        TARGET_KINDS_SOURCE,
+        "dependency_index",
+        TARGET_KINDS_SOURCE,
+        "partial" if summary["reasons"] else "complete",
+        items_examined=summary["steps"],
+        failed_items=summary["dynamic_steps"],
+        warnings=warnings[:10],
     )
 
 
@@ -104,8 +153,12 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
     def active_diagnostic_identity(self) -> str:
         """The committed diagnostic partition as visible now (authority rechecked)."""
 
-        global_sources = getattr(getattr(self.index, "snapshot", None), "global_sources", None)
-        return global_sources.visible().fingerprint if global_sources is not None else ""
+        snapshot = getattr(self.index, "snapshot", None)
+        global_sources = getattr(snapshot, "global_sources", None)
+        return target_diagnostic_identity(
+            global_sources.visible().fingerprint if global_sources is not None else "",
+            snapshot,
+        )
 
     async def fetch(self, request: EvidenceRequest) -> ProviderResult:
         started = time.perf_counter()
@@ -207,7 +260,9 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         )
 
         registry_started = time.perf_counter()
-        registry_values, registry_coverage = await self._entity_registry(markers)
+        registry_values, registry_coverage = await self._entity_registry(
+            markers, (entity_id, replacement)
+        )
         registry_coverage.duration_ms = (
             time.perf_counter() - registry_started
         ) * 1000
@@ -379,9 +434,22 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         # fingerprint that pagination and governance bind to.
         global_sources = getattr(snapshot, "global_sources", None)
         global_sources = global_sources.visible() if global_sources is not None else None
+        indexed = tuple(snapshot.findings) + (
+            tuple(global_sources.findings) if global_sources is not None else ()
+        )
+        # HAMCP-619 (E4a F): device, area, floor and label membership is
+        # resolved for this query only, for the target and its intermediates.
+        members = target_membership_findings(
+            getattr(snapshot, "target_references", None),
+            target_query_entities(
+                indexed, entity_id,
+                include_indirect=bool(query["include_indirect"]),
+                max_depth=int(query["max_depth"]),
+            ),
+            step_visible=target_step_visible(target_withheld_yaml(global_sources)),
+        )
         direct, selected = select_dependency_findings(
-            tuple(snapshot.findings)
-            + (tuple(global_sources.findings) if global_sources is not None else ()),
+            indexed + tuple(members),
             entity_id,
             requested,
             include_indirect=bool(query["include_indirect"]),
@@ -502,7 +570,7 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
             dynamic_truncated_counts=dynamic_truncated_counts,
         )
         coverage.extend(static_coverage)
-        coverage.append(UNINDEXED_TARGET_KINDS_COVERAGE())
+        coverage.append(target_kinds_coverage(snapshot, requested, global_sources))
 
         traces, trace_coverage = await self._recent_traces(
             dependencies, analysis_instant
@@ -563,8 +631,9 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         direct_dependencies = [item for item in dependencies if item["direct"]]
         indirect_dependencies = [item for item in dependencies if not item["direct"]]
         return ImpactEvidenceBundle(
-            diagnostic_fingerprint=(
-                global_sources.fingerprint if global_sources is not None else ""
+            diagnostic_fingerprint=target_diagnostic_identity(
+                global_sources.fingerprint if global_sources is not None else "",
+                snapshot,
             ),
             entity_id=entity_id,
             operation=operation,
@@ -627,7 +696,7 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
         return sanitized.value, False
 
     async def _entity_registry(
-        self, markers: ReferenceMarkerRegistry
+        self, markers: ReferenceMarkerRegistry, wanted: tuple[str | None, ...]
     ) -> tuple[dict[str, dict[str, Any]], ImpactSourceCoverage]:
         try:
             value = await self.websocket_client.command(
@@ -635,29 +704,45 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
             )
             if not isinstance(value, list):
                 raise TypeError("entity registry response is invalid")
+            # HAMCP-754: only the requested entries are sanitized and used.
+            # items_examined counts every distinct well-formed id compared.
+            # The filter yields to the event loop every 500 entries.
+            well_formed = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+            examined: set[str] = set()
+            matched: list[dict[str, Any]] = []
+            for index, item in enumerate(value, 1):
+                if index % 500 == 0:
+                    await asyncio.sleep(0)
+                if not isinstance(item, dict):
+                    continue
+                raw_id = str(item.get("entity_id", "")).lower()
+                if not well_formed.fullmatch(raw_id):
+                    continue
+                examined.add(raw_id)
+                if raw_id in wanted:
+                    matched.append(item)
             sanitized = sanitize_untrusted_data(
-                value,
+                matched,
                 known_secrets=(self.secret, self.ha_token),
                 max_string=500,
                 registry=markers,
             )
             if sanitized.failed_closed or not isinstance(sanitized.value, list):
                 raise GovernanceError(ErrorCode.ANALYSIS_UNAVAILABLE)
+            # Keyed by the sanitized id as before: a matched entry whose
+            # sanitized id is not the requested id is not found.
             entries = {
                 str(item.get("entity_id", "")).lower(): item
                 for item in sanitized.value
                 if isinstance(item, dict)
-                and re.fullmatch(
-                    r"[a-z0-9_]+\.[a-z0-9_]+",
-                    str(item.get("entity_id", "")).lower(),
-                )
+                and well_formed.fullmatch(str(item.get("entity_id", "")).lower())
             }
             return entries, ImpactSourceCoverage(
                 "entity_registry",
                 "direct_ha_api",
                 ProviderCapability.ENTITY_REGISTRY_READ.value,
                 "complete",
-                items_examined=len(entries),
+                items_examined=len(examined),
             )
         except GovernanceError:
             raise

@@ -1,0 +1,153 @@
+{
+  "boundary": "Bytes are copied verbatim from their writers and must not be edited.  With no watch holding a path_filter the current code writes the beta.22 bytes exactly, v2 sidecar slot included.  A store holding a v3 sidecar slot, even a stale one after every filter was cleared, makes the shipped beta.22 reader reset the sidecar: watch priority, renewal, lapsed records, condition flags and filters are lost, while every watch and snapshot of the v1 index, condition-blocked snapshots included, stays listed and readable.",
+  "compatibility_model": "hamcp750-beta22-trace-store-v1",
+  "current_writer": "write_scenario('filtered') and write_scenario('cleared') on the generator's own checkout; the test module writes them again and compares every byte",
+  "files": {
+    "beta22_default/trace-snapshots-v1/.transaction.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "beta22_default/trace-snapshots-v1/index.json": "27f614436c162907a7f22bc65a73fd37356868b10bcfeef7b6e8012f260535dc",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000001.json": "8f95b60686d51c5bdb93fe715cfeba8f5fda1ce2f7cf21dde518c3a62cd6cd27",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000002.json": "1f9e09397dac322e70861b3a367efa04be2a75b6902fcef9dea8faaca64315e2",
+    "beta22_default/trace-snapshots-v1/records/0000000000000000000000000000000b.json": "625e1fa363b887f00e2adc2cc86526eea8bcd37da87f7315f943dfa08123bca6",
+    "beta22_default/trace-snapshots-v1/records/0000000000000000000000000000000e.json": "51a3e38c2fcb95816bb07baaf5ca60f3c0faf4b8067365efe63389336f4ea690",
+    "beta22_default/trace-snapshots-v1/records/0000000000000000000000000000000f.json": "0ac4bf8db83584239bf6ac4360bf226c50ab9d2279d541ee444c4cdbe2e0e3a5",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000011.json": "fe26b8609b7235d85b9da03fe2bd03cb4747a75d308507df3824aef27b12ad45",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000013.json": "8ae2b6317f91b697d1c953c268eb2247892047a877085832b0db6c282783de82",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000015.json": "5c84e5df58810fa9982e594f88450a730e670e91796ab33263f99239a04745ae",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000016.json": "3d33045388e33946fd1a550811940be8368b4e8a8c410c30af6dd36af7888176",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000017.json": "49586c98a037b7ef58ddce68bea04157420fce09836d9e643719d39e523175ed",
+    "beta22_default/trace-snapshots-v1/records/00000000000000000000000000000019.json": "9b92a20b330812af0728231adf50a88644d61407748a63100862c0ad1db67600",
+    "beta22_default/trace-snapshots-v1/records/0000000000000000000000000000001b.json": "74b0b45b1b74949453cf6ce49ac6abd8a76fdd8aaa21f1c7f9805a78c88942bc",
+    "beta22_default/trace-snapshots-v1/watch-sidecar-a.json": "6fac9730f1defe928cc2dee6a0d903de51788cddacef7bc4453421fa24329bce",
+    "beta22_default/trace-snapshots-v1/watch-sidecar-b.json": "48d835ce201d7e8766f39dd3f1f6a2d364f7c5a52b6a7b19ac3e7d15a5ff931d",
+    "current_cleared/trace-snapshots-v1/.transaction.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "current_cleared/trace-snapshots-v1/index.json": "08ebd7a46a443e3dc62a2fc66af5e62ad4a9ebf1aedd0afbd3aedba982cd92a7",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000001.json": "8f95b60686d51c5bdb93fe715cfeba8f5fda1ce2f7cf21dde518c3a62cd6cd27",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000002.json": "1f9e09397dac322e70861b3a367efa04be2a75b6902fcef9dea8faaca64315e2",
+    "current_cleared/trace-snapshots-v1/records/0000000000000000000000000000000b.json": "625e1fa363b887f00e2adc2cc86526eea8bcd37da87f7315f943dfa08123bca6",
+    "current_cleared/trace-snapshots-v1/records/0000000000000000000000000000000e.json": "51a3e38c2fcb95816bb07baaf5ca60f3c0faf4b8067365efe63389336f4ea690",
+    "current_cleared/trace-snapshots-v1/records/0000000000000000000000000000000f.json": "0ac4bf8db83584239bf6ac4360bf226c50ab9d2279d541ee444c4cdbe2e0e3a5",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000011.json": "fe26b8609b7235d85b9da03fe2bd03cb4747a75d308507df3824aef27b12ad45",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000013.json": "8ae2b6317f91b697d1c953c268eb2247892047a877085832b0db6c282783de82",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000015.json": "5c84e5df58810fa9982e594f88450a730e670e91796ab33263f99239a04745ae",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000016.json": "3d33045388e33946fd1a550811940be8368b4e8a8c410c30af6dd36af7888176",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000017.json": "49586c98a037b7ef58ddce68bea04157420fce09836d9e643719d39e523175ed",
+    "current_cleared/trace-snapshots-v1/records/00000000000000000000000000000019.json": "9b92a20b330812af0728231adf50a88644d61407748a63100862c0ad1db67600",
+    "current_cleared/trace-snapshots-v1/records/0000000000000000000000000000001b.json": "74b0b45b1b74949453cf6ce49ac6abd8a76fdd8aaa21f1c7f9805a78c88942bc",
+    "current_cleared/trace-snapshots-v1/watch-sidecar-a.json": "196d2f8cbfebd589e36f346cf825f88a5c6d6e8b981527ac5c70aecc05eb217c",
+    "current_cleared/trace-snapshots-v1/watch-sidecar-b.json": "bedefc70fced442fd15000834afd1b67b4b7dd97c1e1745ff5c26c371b0bd81e",
+    "current_filtered/trace-snapshots-v1/.transaction.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "current_filtered/trace-snapshots-v1/index.json": "27f614436c162907a7f22bc65a73fd37356868b10bcfeef7b6e8012f260535dc",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000001.json": "8f95b60686d51c5bdb93fe715cfeba8f5fda1ce2f7cf21dde518c3a62cd6cd27",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000002.json": "1f9e09397dac322e70861b3a367efa04be2a75b6902fcef9dea8faaca64315e2",
+    "current_filtered/trace-snapshots-v1/records/0000000000000000000000000000000b.json": "625e1fa363b887f00e2adc2cc86526eea8bcd37da87f7315f943dfa08123bca6",
+    "current_filtered/trace-snapshots-v1/records/0000000000000000000000000000000e.json": "51a3e38c2fcb95816bb07baaf5ca60f3c0faf4b8067365efe63389336f4ea690",
+    "current_filtered/trace-snapshots-v1/records/0000000000000000000000000000000f.json": "0ac4bf8db83584239bf6ac4360bf226c50ab9d2279d541ee444c4cdbe2e0e3a5",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000011.json": "fe26b8609b7235d85b9da03fe2bd03cb4747a75d308507df3824aef27b12ad45",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000013.json": "8ae2b6317f91b697d1c953c268eb2247892047a877085832b0db6c282783de82",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000015.json": "5c84e5df58810fa9982e594f88450a730e670e91796ab33263f99239a04745ae",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000016.json": "3d33045388e33946fd1a550811940be8368b4e8a8c410c30af6dd36af7888176",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000017.json": "49586c98a037b7ef58ddce68bea04157420fce09836d9e643719d39e523175ed",
+    "current_filtered/trace-snapshots-v1/records/00000000000000000000000000000019.json": "9b92a20b330812af0728231adf50a88644d61407748a63100862c0ad1db67600",
+    "current_filtered/trace-snapshots-v1/records/0000000000000000000000000000001b.json": "74b0b45b1b74949453cf6ce49ac6abd8a76fdd8aaa21f1c7f9805a78c88942bc",
+    "current_filtered/trace-snapshots-v1/watch-sidecar-a.json": "228a2808aff79aab41df46c5709768e90db826ba4a81101bc6c237e48bf0d869",
+    "current_filtered/trace-snapshots-v1/watch-sidecar-b.json": "2c2f8cce21ce5f25371a81bb13a0a8591cf1b334847c4d2040919f0513a01f4f"
+  },
+  "generated_at": "2026-12-14T21:56:05Z",
+  "generator": "scripts/generate_hamcp750_beta22_trace_store_fixture.py",
+  "generator_command": "python scripts/generate_hamcp750_beta22_trace_store_fixture.py --source-root <exact-beta.22-clone-outside-this-checkout> --output-dir tests/fixtures --generated-at 2026-12-14T21:56:05Z",
+  "generator_sha256": "a5d3e896a9db65cc658b91fa6a8797f54300ed3aff672251061222a187765e90",
+  "schema_version": 1,
+  "source": {
+    "commit": "01da738d127561222e3d710e6950260cdf24181c",
+    "contracts_source_sha256": "2702d576ff855db3e545e7b51f2b58bfd02c37a7f0fc9baa0cd3693a2015ff10",
+    "service_source_sha256": "d65ae05832c0f86367828a777ee77a79b7735f35e06ead665869df97d5c9c504",
+    "store_source_sha256": "2ba90e425512d9645940a1df40fb3111a96383eaf46f3df20be22bcbd41cbc30",
+    "tag": "v2.4.2-beta.22",
+    "version": "2.4.2-beta.22",
+    "writer": "write_scenario('default') through tests.test_hamcp431_trace_watch_session.SkipCase on the exact source revision, secrets.token_hex replaced by a counter"
+  },
+  "verdicts": {
+    "beta22_default": {
+      "condition_blocked_snapshots_readable": 1,
+      "condition_flags_after_load": {
+        "a1": false,
+        "a2": true,
+        "a3": false
+      },
+      "every_v1_snapshot_readable": true,
+      "filter_fields_in_rows": [],
+      "lapsed_after_load": [
+        {
+          "automation_id": "a4",
+          "captured_count": 2,
+          "created_at_ms": 1793000000000,
+          "expired_at_ms": 1793003600000,
+          "mode": "failures",
+          "priority": "normal",
+          "reason": "expired",
+          "watch_id": "00000000000000000000000000000009"
+        }
+      ],
+      "lifecycle_reset": false,
+      "listed_snapshot_ids_equal_v1_index": true,
+      "priorities_after_load": {
+        "a1": "normal",
+        "a2": "normal",
+        "a3": "high"
+      },
+      "watch_ids_kept": true,
+      "watch_meta_after_load": [
+        {
+          "priority": "high",
+          "renewed_at_ms": null,
+          "watch_id": "00000000000000000000000000000007"
+        },
+        {
+          "priority": "normal",
+          "renewed_at_ms": 1793000300000,
+          "watch_id": "00000000000000000000000000000003"
+        }
+      ]
+    },
+    "current_cleared": {
+      "condition_blocked_snapshots_readable": 1,
+      "condition_flags_after_load": {
+        "a1": false,
+        "a2": false,
+        "a3": false
+      },
+      "every_v1_snapshot_readable": true,
+      "filter_fields_in_rows": [],
+      "lapsed_after_load": [],
+      "lifecycle_reset": true,
+      "listed_snapshot_ids_equal_v1_index": true,
+      "priorities_after_load": {
+        "a1": "normal",
+        "a2": "normal",
+        "a3": "normal"
+      },
+      "watch_ids_kept": true,
+      "watch_meta_after_load": []
+    },
+    "current_filtered": {
+      "condition_blocked_snapshots_readable": 1,
+      "condition_flags_after_load": {
+        "a1": false,
+        "a2": false,
+        "a3": false
+      },
+      "every_v1_snapshot_readable": true,
+      "filter_fields_in_rows": [],
+      "lapsed_after_load": [],
+      "lifecycle_reset": true,
+      "listed_snapshot_ids_equal_v1_index": true,
+      "priorities_after_load": {
+        "a1": "normal",
+        "a2": "normal",
+        "a3": "normal"
+      },
+      "watch_ids_kept": true,
+      "watch_meta_after_load": []
+    }
+  }
+}

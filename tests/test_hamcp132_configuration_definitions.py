@@ -1672,7 +1672,8 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
             "self.client.command(dict(c.REGISTRY_COMMAND))", "self.client.command(dict(c.SOURCE_COMMAND))",
             "self.client.command(dict(c.MANIFEST_COMMAND))", "self.client.command(c.entries_payload(domain))"]))
         self.assertEqual(imports, {
-            ".", "..clients.paths", "..configuration_definitions.contracts", "..configuration_definitions.service",
+            # HAMCP-726: ".." is credentials.py's ``from .. import secret_set``.
+            ".", "..", "..clients.paths", "..configuration_definitions.contracts", "..configuration_definitions.service",
             "..entity_ids", "..entity_reconciliation.contracts", "..entity_reconciliation.service", "..errors",
             "..observability", "..recorder_settings.contracts",
             "..recorder_settings.projection", "..request_context", "..sanitization", "..search.yaml_redaction", "..tool_framework",

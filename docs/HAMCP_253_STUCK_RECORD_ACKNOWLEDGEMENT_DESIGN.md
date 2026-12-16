@@ -158,8 +158,11 @@ ambiguous and an ID whose file is already quarantined is a storage error;
 both are reported as `record_unreadable`. The stuck-record list and the
 acknowledgement eligibility checks follow the same rule: with a stale index
 they read every record as stored instead of rebuilding the index, and skip
-an unreadable one. Normal startup, `get`, and storage quarantine behavior
-are unchanged.
+an unreadable one. On the event loop (the Ingress `GET /records` page), from
+2.18.0 the stuck-record list does not read every record either: while the
+index is stale it lists no plans and says why (HAMCP-738 D1a; see
+`hass_mcp_engineering_beta/OBSERVABILITY.md`). Normal startup, `get`, and
+storage quarantine behavior are unchanged.
 
 `record_fingerprint` is the SHA-256 of the view without the acknowledgement
 block. It changes whenever the inspected metadata changes.

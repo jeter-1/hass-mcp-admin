@@ -234,8 +234,14 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(audit, {"yaml_path": "recorder", "provider": "engineering",
                                  "fallback": "none"})
 
-    def test_a_package_merge_is_a_partial_result(self):
+    def test_a_package_merge_is_partial_only_off_core_rules(self):
+        # HAMCP-749 (E2c): recorder merges by Core's own rule, light has none
+        # in the reader.
         reply, _, _ = call(self.files, {"yaml_path": "recorder"})
+        self.assertIn("package_merge_shape_inferred", reply["data"]["limitations"])
+        self.assertEqual(reply["data"]["completeness"], "complete")
+        self.assertEqual(reply["metadata"]["completeness"], "complete")
+        reply, _, _ = call(self.files, {"yaml_path": "light"})
         self.assertEqual(reply["data"]["completeness"], "partial")
         self.assertEqual(reply["metadata"]["completeness"], "partial")
         reply, _, _ = call(self.files, {"yaml_path": "homeassistant.name"})

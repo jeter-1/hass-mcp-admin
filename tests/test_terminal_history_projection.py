@@ -211,13 +211,21 @@ class TerminalHistoryTests(unittest.IsolatedAsyncioTestCase):
     def test_task_presence_and_storage_failure_do_not_grant_compatibility(self):
         for name in NAMES:
             ident = value(name)["plan_id"]
-            with patch.object(self.service.task_repository, "get_for_plan", return_value=object()):
+            # HAMCP-760: the guard reads the plan's task through the
+            # side-effect-free plan_task_for_inspection; the store presents
+            # one state to both reads.
+            for stored in ({"return_value": object()},
+                           {"side_effect": ExecutionTaskStorageError("synthetic failure")}):
+                with patch.object(self.service.task_repository, "get_for_plan", **stored), \
+                        patch.object(self.service.task_repository, "plan_task_for_inspection", **stored):
+                    with self.assertRaises(GovernanceError) as caught:
+                        self.service.get_plan(ident)
+                    if "side_effect" in stored:
+                        self.assertEqual(caught.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            # The guard's own read alone refuses.
+            with patch.object(self.service.task_repository, "plan_task_for_inspection", return_value=object()):
                 with self.assertRaises(GovernanceError):
                     self.service.get_plan(ident)
-            with patch.object(self.service.task_repository, "get_for_plan", side_effect=ExecutionTaskStorageError("synthetic failure")):
-                with self.assertRaises(GovernanceError) as caught:
-                    self.service.get_plan(ident)
-                self.assertEqual(caught.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         self.unchanged()
 
     def test_integrity_mutations_fail_public_reads(self):
@@ -311,7 +319,15 @@ class TerminalHistoryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "terminal_nonexecution_projection_match" for x in ast.walk(node)):
                     calls.add(node.name)
-        self.assertEqual(calls, {"_require_projection_policy_snapshot", "_rebuild_projection_failure_index", "_update_projection_failure_index", "_build_health_summary"})
+        # HAMCP-738 D1a: the full rebuild indexes each plan through
+        # _index_projection, which only the two rebuild paths call.
+        self.assertEqual(calls, {"_require_projection_policy_snapshot", "_index_projection", "_update_projection_failure_index", "_build_health_summary"})
+        indexers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == "_index_projection" for x in ast.walk(node)):
+                    indexers.add(node.name)
+        self.assertEqual(indexers, {"_rebuild_projection_failure_index", "_projection_rebuild_pass"})
 
     def test_malformed_helper_containers_remain_isolated_read_failures(self):
         for field in ("validation_results", "dry_run_results", "baseline", "provider_capability_evidence"):

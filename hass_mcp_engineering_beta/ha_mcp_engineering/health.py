@@ -274,4 +274,64 @@ class HealthRegistry:
         }
 
 
+# HAMCP-753: the paths ``get_server_health(detail="compact")`` keeps. True keeps
+# the whole value; a nested dict keeps only the keys it names.
+COMPACT_HEALTH_PATHS: dict[str, Any] = {
+    "server": True,
+    "runtime": True,
+    "uptime_seconds": True,
+    "home_assistant": True,
+    "configuration": True,
+    "home_assistant_core_authority": {
+        key: True
+        for key in (
+            "disposition", "configured", "initialized", "identity_agreement",
+            "observed_core_version", "current_generation", "compatible_count",
+            "held_count", "quarantined_count", "unavailable_count",
+            "withheld_count", "projection_degraded", "projection_reason_code",
+            "recovery",
+        )
+    },
+    "provider_routing": {"standard_ha_mcp_delegation": True},
+    "recent_error_counts": True,
+    "domain_outcome_counts": True,
+    "tool_call_count": True,
+    "retry_count": True,
+    "timeout_count": True,
+    "governance": {
+        **{
+            key: True
+            for key in (
+                "enabled", "storage_status", "storage_corruption_count",
+                "total_plans", "plans_awaiting_approval", "pending_plan_approvals",
+                "active_apply_operations", "failed_apply_count",
+                "rollback_pending_count", "projection_failure_count",
+                "manual_review_warning",
+            )
+        },
+        "f3": {
+            key: True
+            for key in (
+                "status", "execution_ready", "readiness",
+                "nonterminal_execution_count", "manual_review_count",
+                "corrupt_record_count",
+            )
+        },
+    },
+}
+
+
+def _project(value: Any, paths: Any) -> Any:
+    if paths is True or not isinstance(value, dict):
+        return value
+    return {
+        key: _project(item, paths[key]) for key, item in value.items() if key in paths
+    }
+
+
+def compact_health(full: dict[str, Any]) -> dict[str, Any]:
+    """The compact answer: the full answer's values at the kept paths, in its order."""
+    return {**_project(full, COMPACT_HEALTH_PATHS), "full_detail_available": True}
+
+
 HEALTH = HealthRegistry()

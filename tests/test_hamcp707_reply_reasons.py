@@ -258,14 +258,14 @@ class AutomationTraceNotFound(unittest.IsolatedAsyncioTestCase):
 
 
 class SystemHealthSaysWhatIsWithheld(HealthBase):
-    async def test_radio_sections_are_named_as_withheld_until_2_18(self):
+    async def test_radio_sections_are_named_as_withheld_until_asked_for(self):
         reply = await self.read()
+        # HAMCP-747 (ruling E1): the radios are in this read, on request.
         self.assertEqual(reply["withheld_sections"], [{
             "section": "radio_networks",
             "domains": ["matter", "thread", "zha", "zwave_js"],
-            "reason": "not_in_this_read_until_2_18",
-            "detail": ("Radio network sections are planned for this read in 2.18; until then "
-                       "ha_get_system_health's radio-network section supplies them."),
+            "reason": "opt_in_include_radios",
+            "detail": "Thread, Matter, Z-Wave and Zigbee health: include_radios=true",
         }])
         # The entry is a statement, not data: completeness is unchanged.
         self.assertEqual(reply["completeness"], "complete")

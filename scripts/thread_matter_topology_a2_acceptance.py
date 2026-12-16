@@ -43,7 +43,8 @@ from alarmo_inspection_contract_acceptance import close_disposable_authority
 from entity_metadata_contract_acceptance import RAW_URL_REFUSED
 from prepare_core_release_registry import prepare_candidate, sign_candidate
 from thread_matter_topology_contract_acceptance import (
-    CALLER, CAPABILITY, ObservedReader, RawCore, leaks, reference)
+    CALLER, CAPABILITY, ObservedReader, RawCore, leaks, matter_health, reference)
+from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.signed_registry import canonical_json
@@ -68,6 +69,9 @@ MATTER_NODE_DEVICE = r"deviceid_[0-9A-F]{16}-([0-9A-F]{16})-MatterNodeDevice"
 # components/matter/helpers.py:308-317 (HAMCP-653).
 NODE_DEVICE_IDENTIFIER = {version: re.compile(MATTER_NODE_DEVICE) for version in ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2")}
 TOPOLOGY_READS = 2  # the default read and the topology-only read
+# HAMCP-747 A2 (R2): get_system_health radio="matter", once on the healthy stub
+# and once in fault 1 (fault 2 is never forwarded to the stub).
+MATTER_HEALTH_READS = 2
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REQUIRED_STUB_FILES = ("stub.py", "provenance.json")
 KEPT_HEX = frozenset({"ext_pan_id"})
@@ -324,7 +328,8 @@ async def run(configured, entry, directory, *, mode, anchor, expectations, read_
 
 
 async def _exercise(configured, runtime, upstream, devices, mark, canaries, expectations,
-                    read_stub_record, stub_control, stub_state, reload_matter):
+                    read_stub_record, stub_control, stub_state, reload_matter, *,
+                    health_client=HomeAssistantWebSocketClient):
     expected = expectations["expected"]
     assert runtime.route_status((CAPABILITY,))["available"]
     reader = ObservedReader(configured)
@@ -377,15 +382,22 @@ async def _exercise(configured, runtime, upstream, devices, mark, canaries, expe
         for result in (both, only_topology):
             assert_clean(result)
             assert "connections_dropped_unresolved" in result["partial_reasons"]
+    before = recorded_topology()
+    health = {"ok": await matter_health(configured, runtime, canaries, upstream=upstream, expected=expected,
+                                        status="ok", client=health_client)}
+    with diagnostics.check("readback", "value_assertions"):
+        assert recorded_topology() == before + 1
 
     # Fault 1: Matter Server error_code 7 on get_network_topology.
     with diagnostics.check("operation", "operation_dispatch"):
         await stub_control({"mode": "topology_error"})
         before = recorded_topology()
         failed = await routed({"sections": [TOPOLOGY]})
+        health["read_error"] = await matter_health(configured, runtime, canaries, upstream=upstream,
+                                                   expected=expected, status="read_error", client=health_client)
         await stub_control({"mode": "none"})
     with diagnostics.check("readback", "value_assertions"):
-        assert recorded_topology() == before + 1  # dispatched once, refused by the server
+        assert recorded_topology() == before + 2  # each dispatched once, refused by the server
         assert failed[TOPOLOGY] == {"status": expected["topology_error_status"],
                                     "upstream_activity": list(both[TOPOLOGY]["upstream_activity"])}
         assert failed["completeness"] == "partial" and failed["partial_reasons"] == ["section_unavailable"]
@@ -398,6 +410,9 @@ async def _exercise(configured, runtime, upstream, devices, mark, canaries, expe
     with diagnostics.check("operation", "operation_dispatch"):
         before = recorded_topology()
         old_schema = await routed({"sections": [TOPOLOGY]})
+        health["schema_below_13"] = await matter_health(configured, runtime, canaries, upstream=upstream,
+                                                        expected=expected, status="schema_below_13",
+                                                        client=health_client)
     with diagnostics.check("readback", "value_assertions"):
         assert recorded_topology() == before  # Core never forwarded the read
         assert old_schema[TOPOLOGY]["status"] == expected["schema_fault_status"]
@@ -405,7 +420,7 @@ async def _exercise(configured, runtime, upstream, devices, mark, canaries, expe
         assert_clean(old_schema)
 
     with diagnostics.check("readback", "value_assertions"):
-        engineering_reads = TOPOLOGY_READS + 1
+        engineering_reads = TOPOLOGY_READS + 1 + MATTER_HEALTH_READS
         stub = check_stub_record(stub_commands(read_stub_record()), mark=mark,
                                  topology_reads=engineering_reads,
                                  background_commands=expected["background_commands"])
@@ -420,6 +435,7 @@ async def _exercise(configured, runtime, upstream, devices, mark, canaries, expe
             "faults": {"topology_error": failed[TOPOLOGY]["status"],
                        "schema_version_12": old_schema[TOPOLOGY]["status"],
                        "schema_fault_forwarded_to_server": False},
+            "radio_health": health,
             "canaries_checked": len(canaries), "canary_leaks": 0,
             "stub": {key: expectations["stub"][key] for key in ("owner", "source_pr", "source_commit",
                                                                  "committed_dir", "files")},

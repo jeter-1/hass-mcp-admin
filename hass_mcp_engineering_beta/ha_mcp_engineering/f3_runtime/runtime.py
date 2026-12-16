@@ -18,6 +18,7 @@ from typing import Any, Awaitable, Callable
 
 from ..errors import ErrorCode, GovernanceError
 from ..request_context import observe_provider_frame, observe_provider_send
+from ..cooperative import yield_to_due_work
 from .health_scan import HealthScanFence
 from ..governance.task_storage import TaskHealthSnapshotSuperseded
 from ..governance.operational_lifecycle import LifecycleGatewayError
@@ -36,6 +37,7 @@ from ..ha_core_readmission.routes import (
     f3_entry_admission_profiles,
     f3_requirements,
 )
+from ..ha_core_readmission.runtime import core_recovery_window
 from ..f3.contracts import (
     LockMode,
     LockRequest,
@@ -66,6 +68,7 @@ from ..f3.models import (
     LockOwner,
     LockTiming,
     LockToken,
+    parse_timestamp,
     validate_identifier,
     validate_sha256,
 )
@@ -231,6 +234,12 @@ F3_EXECUTION_AUTHORITY = "f3_child_sequence"
 _INVERSE_LOCK_CAPABILITIES = {"update_automation_configuration", "update_script_configuration"}
 PRODUCTION_LOCK_TIMING = LockTiming(120, 20, 0, 0.05)
 RECOVERY_CADENCE_SECONDS = 30
+# HAMCP-752: for this long after its dispatch intent, a pending
+# observation-only operational child (a backup or lifecycle readback) is
+# eligible again when the lock lease its last pass holds expires, instead of
+# after the doubling backoff: no pass waits on a live lease, and the result is
+# read every lease.  The doubling to the 300 s cap resumes afterwards.
+PROMPT_OBSERVATION_WINDOW_SECONDS = 600
 RECOVERY_BATCH_SIZE = ACTIVE_RECOVERY_CHECKPOINT_LIMIT
 RECOVERY_SWEEP_TIME_BUDGET_SECONDS = 5.0
 # An idle historical-cursor write may wait for an active deep-health fence at
@@ -2444,7 +2453,9 @@ class F3RuntimeIntegration:
         self.children.active_recovery_cursor()
         self.children.recovery_cursor()
         self.locks.snapshot()
-        self.service.task_repository.list()
+        # HAMCP-738 D2: the task index, rebuilt (every record read, ambiguous
+        # ownership refused) only when stale, instead of a full task scan.
+        self.service.task_repository.navigation_metrics()
         for declaration in self.children.all_declarations():
             self.children.get(declaration["child_id"])
             self.children.runtime(declaration["child_id"])
@@ -3738,7 +3749,9 @@ class F3RuntimeIntegration:
             for item in current_requests
             if LockScope.PROVIDER in item.scopes
         )
-        for task in self.service.task_repository.list():
+        # HAMCP-738 D2: only nonterminal tasks can conflict; read just those,
+        # skipping an unreadable record as the full scan did.
+        for task in self.service.task_repository.indexed_tasks(nonterminal=True):
             if (
                 task.state in TERMINAL_TASK_STATES
                 or task.legacy_projection.get("execution_authority")
@@ -4921,6 +4934,33 @@ class F3RuntimeIntegration:
                     },
                 )
 
+    def _refuse_core_recovery_window(self) -> None:
+        """HAMCP-742: refuse an apply inside an open Core restart window.
+
+        Reads in that window refuse with the retryable
+        ``core_authority_recovering`` (HAMCP-498).  An apply that passed entry
+        there used to create its task and fail preflight, leaving the plan
+        unappliable.  This refusal comes after the entry admission check (a
+        pending signed admission keeps precedence, as for reads) and before
+        the task, child, manifest or lock stores change.  A projection that
+        cannot be read adds no refusal: the existing gates still decide.
+        """
+
+        core = self.core_runtime
+        projection = getattr(core, "health_projection", None)
+        if not callable(projection):
+            return
+        try:
+            window = core_recovery_window(projection().get("recovery"))
+        except Exception:  # noqa: BLE001 - doubt never newly blocks an apply
+            return
+        if window:
+            raise GovernanceError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                details={**window, "execution_state_persisted": False},
+                retryable=True,
+            )
+
     def _pre_intent_task(self, task: Any) -> bool:
         """Whether no child of ``task`` holds a durable dispatch intent."""
 
@@ -4952,6 +4992,7 @@ class F3RuntimeIntegration:
         existing = self.service.task_repository.get_for_plan(plan.plan_id)
         if existing is None:
             self._refuse_unadmitted_entry(plan)
+            self._refuse_core_recovery_window()
             try:
                 task, prepared, requests = await self._initialize(
                     plan, expected_plan_hash
@@ -4988,6 +5029,7 @@ class F3RuntimeIntegration:
             # result; a task with a durable intent keeps its recovery path.
             if task.state not in TERMINAL_TASK_STATES and self._pre_intent_task(task):
                 self._refuse_unadmitted_entry(plan)
+                self._refuse_core_recovery_window()
             prepared, requests = await self._load_prepared(plan, task)
         task = self._enter_public_preflight(task)
         if task.state in TERMINAL_TASK_STATES:
@@ -7864,10 +7906,11 @@ class F3RuntimeIntegration:
         lock_records = (self.locks.records() if health_data is None
                         else health_data["lock_records"])
         lock_task_ids = {item.task_id for item in lock_records}
+        # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
+        # task index; no parent record is read for its identifier.
         declarations = (
-            (item for task in self.service.task_repository.list()
-             if task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
-             for item in self.children.declarations_for_task(task.task_id))
+            (item for task_id in self.service.task_repository.f3_task_ids()
+             for item in self.children.declarations_for_task(task_id))
             if health_data is None else
             (item for task in health_data["parents"].values()
              if task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
@@ -8247,7 +8290,7 @@ class F3RuntimeIntegration:
             data["parents"] = {task.task_id: task for task in tasks}
             data["inverse_contexts"] = {}
             for task in tasks:
-                await asyncio.sleep(0)
+                await yield_to_due_work()
                 fence.check()
                 if (task.legacy_projection.get("execution_authority") == F3_EXECUTION_AUTHORITY
                         and task.task_id not in data["manifests"]):
@@ -8256,7 +8299,7 @@ class F3RuntimeIntegration:
             data["lock_records"] = self.locks.records()
             steps = self._reconciliation_steps(data)
             while True:
-                await asyncio.sleep(0)
+                await yield_to_due_work()
                 fence.check()
                 if parent_repository.generation != task_generation:
                     fence.superseded()
@@ -8410,8 +8453,11 @@ class F3RuntimeIntegration:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase."""
 
         if collected is None:
+            # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
+            # task index; only those parents are read, an unreadable record
+            # skipped as the full scan did.
             parents = [
-                task for task in self.service.task_repository.list()
+                task for task in self.service.task_repository.indexed_tasks(f3=True)
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
@@ -8631,6 +8677,13 @@ class F3RuntimeIntegration:
                 runtime["next_eligible_at"] is not None
                 and datetime.fromisoformat(runtime["next_eligible_at"]) > now
             ):
+                continue
+            # HAMCP-752: inside the prompt window, a pending observation-only
+            # child whose lease is still held waits for it without a pass
+            # (the apply's own pass leaves no ``next_eligible_at``).
+            if self._prompt_observation_at(
+                declaration["child_id"], record, now=now
+            ) is not None:
                 continue
             self._active_recovery_mode(record)
             priority = self._active_recovery_priority(
@@ -9842,6 +9895,59 @@ class F3RuntimeIntegration:
         )
         return True
 
+    def _prompt_observation_at(
+        self, child_id: str, record: Any, *, now: datetime
+    ) -> datetime | None:
+        """HAMCP-752: when a pending observation-only child is read next.
+
+        Inside ``PROMPT_OBSERVATION_WINDOW_SECONDS`` after the dispatch intent
+        of a nonterminal operational child, the expiry of the lease its
+        recorded locks hold now.  Otherwise, or on any doubt (no live lease,
+        a conflict hold, a missing lock or an unreadable time), ``None``: the
+        doubling backoff decides, as before.
+        """
+
+        if (
+            record is None
+            or record.terminal
+            or record.adapter_id != OPERATIONAL_ADAPTER_ID
+            or not isinstance(record.dispatch_intent, dict)
+            or not record.lock_tokens
+        ):
+            return None
+        try:
+            committed = parse_timestamp(
+                record.dispatch_intent.get("committed_at"),
+                field_name="committed_at",
+            )
+            if now >= committed + timedelta(
+                seconds=PROMPT_OBSERVATION_WINDOW_SECONDS
+            ):
+                return None
+            tokens = {
+                (item["key"], int(item["generation"]))
+                for item in record.lock_tokens
+            }
+            held = [
+                item
+                for item in self.locks.records()
+                if item.task_id == child_id
+                and (item.key, item.generation) in tokens
+            ]
+            if len(held) != len(tokens) or any(
+                item.conflict_hold for item in held
+            ):
+                return None
+            expiry = min(
+                parse_timestamp(item.lease_expires_at, field_name="lease_expires_at")
+                for item in held
+            )
+        except Exception:  # noqa: BLE001 - doubt keeps the doubling backoff
+            return None
+        if not now < expiry <= now + timedelta(seconds=300):
+            return None
+        return expiry
+
     async def _recover_active_candidates(
         self,
         candidates: tuple[tuple[dict[str, Any], Any | None], ...],
@@ -9954,6 +10060,20 @@ class F3RuntimeIntegration:
                         # unadmitted plan waits, unchanged, for admission.
                         retry.append(declaration["child_id"])
                         continue
+                    if not post_intent_readback and (
+                        record is None or record.dispatch_intent is None
+                    ):
+                        # HAMCP-742: pre-intent recovery inside an open Core
+                        # restart window waits the same way, before any
+                        # preparation or preflight, so the task stays
+                        # applicable and no readiness fault is recorded.  An
+                        # unreadable projection adds no wait (the entry
+                        # refusal's doubt rule).
+                        try:
+                            self._refuse_core_recovery_window()
+                        except GovernanceError:
+                            retry.append(declaration["child_id"])
+                            continue
                     if post_intent_readback:
                         prepared, requests = await self._load_prepared(
                             plan,
@@ -10014,6 +10134,20 @@ class F3RuntimeIntegration:
                     if pending
                     else 0
                 )
+                next_eligible = now + timedelta(seconds=backoff)
+                prompt_at = (
+                    self._prompt_observation_at(
+                        declaration["child_id"], latest, now=now
+                    )
+                    if pending
+                    else None
+                )
+                if prompt_at is not None:
+                    # HAMCP-752: read again when the held lease frees.
+                    next_eligible = prompt_at
+                    backoff = max(
+                        1, int(-(-(prompt_at - now).total_seconds() // 1))
+                    )
                 self.children.update_runtime(
                     declaration["child_id"],
                     changes={
@@ -10025,9 +10159,7 @@ class F3RuntimeIntegration:
                         ),
                         "backoff_seconds": backoff,
                         "next_eligible_at": (
-                            (now + timedelta(seconds=backoff)).isoformat()
-                            if pending
-                            else None
+                            next_eligible.isoformat() if pending else None
                         ),
                     },
                 )

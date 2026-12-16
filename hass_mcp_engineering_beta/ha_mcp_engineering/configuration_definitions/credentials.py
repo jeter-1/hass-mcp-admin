@@ -171,6 +171,7 @@ from urllib.parse import unquote_to_bytes
 
 from ..search.yaml_redaction import MAX_DECODE_ROUNDS, _userinfo, canonical, canonical_forms
 from ..sanitization import sanitize_untrusted_data
+from .. import secret_set
 from . import contracts as c
 
 WITHHELD_MARKER = "[withheld:credential_text]"
@@ -428,6 +429,8 @@ def credential_rules(value: str, known_secrets: tuple[str, ...] = (), *, labelle
 
 def _credential_rules(value: str, known_secrets: tuple[str, ...], labelled: bool,
                       contiguous_user_pass_host: bool = False, *, every: bool = False):
+    # HAMCP-726: every screen also sees the process-wide known-secret set.
+    known_secrets = secret_set.union(tuple(known_secrets))
     if any(secret and secret in value for secret in known_secrets):
         yield RULE_KNOWN_SECRET
     try:

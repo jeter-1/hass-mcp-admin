@@ -30,7 +30,12 @@ import real_ha_contract_tests as harness  # noqa: E402
 import test_hamcp231_thread_matter_topology as base  # noqa: E402
 import thread_matter_topology_a2_acceptance as a2  # noqa: E402
 from ha_mcp_engineering import thread_matter_topology as tm  # noqa: E402
+from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
+from ha_mcp_engineering.native_reads import radio_health  # noqa: E402
+from ha_mcp_engineering.native_reads import service as native_service  # noqa: E402
+import thread_matter_topology_contract_acceptance as acceptance  # noqa: E402
 from thread_matter_topology_contract_acceptance import leaks  # noqa: E402
+import test_core_thread_matter_topology_local as radio_lane  # noqa: E402
 
 FABRIC = "00000000000000AB"
 SPEC = json.loads(lane.EXPECTATIONS.read_text())
@@ -595,6 +600,206 @@ class FaultShapeTests(unittest.TestCase):
         with self.assertRaises(tm.SectionRefused) as caught:
             tm.classify_reply(self.failure("not_supported"), 7, tm.TOPOLOGY)
         self.assertEqual(caught.exception.reason, EXPECTED["schema_fault_status"])
+
+
+class MatterCore(radio_lane.RadioCore):
+    """RadioCore plus ``matter/network_topology``, answered with a stub-shaped reply."""
+
+    def __init__(self, topology):
+        super().__init__()
+        self.replies["matter/network_topology"] = topology
+
+    def client(self, configured):
+        inner = super().client(configured)
+
+        async def read_matter_topology():
+            return await inner._reply("matter/network_topology")
+        inner.read_matter_topology = read_matter_topology
+        return inner
+
+
+def failed(code):
+    return HomeAssistantApiError(details={"provider_error_code": code})
+
+
+class MatterPartitionTests(unittest.TestCase):
+    """The lane's own partition count, apart from ``radio_health``."""
+
+    def test_thread_links_join_unless_both_ends_state_different_pans(self):
+        pan = dict(ext_pan_id="00000000000000AA")
+        reply = {"nodes": [base.node("a", "matter", "thread", **pan), base.node("b", "matter", "thread", **pan),
+                           base.node("c", "matter", "thread", ext_pan_id="00000000000000BB"),
+                           base.node("d", "thread_unknown", "thread"), base.node("w", "matter", "wifi"),
+                           base.node("x", "matter", "thread", **pan)],
+                 "connections": [base.link("a", "b"), base.link("b", "c"), base.link("c", "d"),
+                                 base.link("a", "w", "wifi"), base.link("x", "w"), base.link("x", "ghost")]}
+        # a-b join; b-c is cross-PAN; c-d joins (d states no PAN); wifi node and links never count.
+        self.assertEqual(acceptance.matter_partitions(reply), [2, 2, 1])
+
+    def test_the_stub_shaped_reply_agrees_with_the_tool(self):
+        reply = stub_reply(canaries(), kept_raw())
+        self.assertEqual(acceptance.matter_partitions(reply), [4])
+
+
+class MatterStep(unittest.IsolatedAsyncioTestCase):
+    """The A2 lane's Matter health step (R2) on synthetic data; never Core evidence."""
+
+    def setUp(self):
+        self.values, self.kept = canaries(), kept_raw()
+        self.upstream = stub_reply(self.values, self.kept)
+        self.core, self.runtime = MatterCore(deepcopy(self.upstream)), radio_lane.LeaseRuntime()
+        self.configured = radio_lane.SimpleNamespace(
+            ha_token=radio_lane.RADIO_TOKEN, access_secret=radio_lane.RADIO_SECRET, upstream_dashboard_mcp_url="",
+            websocket_url="ws://127.0.0.1:9/ws")
+        self.canaries = (*[value for key, value in self.values.items() if key != "bssid"],
+                         radio_lane.RADIO_TOKEN, radio_lane.RADIO_SECRET)
+        self.expected = dict(EXPECTED)
+        search = mock.patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
+        search.start()
+        self.addCleanup(search.stop)
+
+    async def step(self, status="ok", upstream=None):
+        return await acceptance.matter_health(
+            self.configured, self.runtime, self.canaries, upstream=self.upstream if upstream is None else upstream,
+            expected=self.expected, status=status, client=self.core.client)
+
+    async def test_the_healthy_stub_passes_inside_the_lease(self):
+        summary = await self.step()
+        commands = ["system_health/info", "matter/network_topology"]
+        self.assertEqual((self.core.received, summary["commands_sent"]), (commands, commands))
+        self.assertEqual(summary["arguments"], {"include_radios": True, "radio": "matter"})
+        self.assertEqual(summary["opened"], [["system_health", "matter_topology"]])
+        self.assertEqual(self.runtime.acquired, [acceptance.HEALTH_LEASE])
+        self.assertEqual((self.runtime.finished, self.runtime.released), ([("commit",)], []))
+        self.assertEqual((summary["topology_status"], summary["matter_outcome"], summary["radios_outcome"]),
+                         ("ok", "ok", "ok"))
+        self.assertEqual((summary["nodes"], summary["links"], summary["links_unresolved"], summary["partitions"]),
+                         (EXPECTED["nodes"], EXPECTED["connections"], EXPECTED["dropped_unresolved"], [4]))
+        self.assertEqual(summary["completeness"], ["links_unresolved"])
+        self.assertEqual((summary["lease_violations"], summary["canary_leaks"]), (0, 0))
+
+    async def test_each_fault_status_passes(self):
+        for status, code in (("read_error", "unknown_error"), ("schema_below_13", "not_supported")):
+            with self.subTest(status=status):
+                self.core = MatterCore(failed(code))
+                summary = await self.step(status)
+                self.assertEqual((summary["topology_status"], summary["matter_outcome"]), (status, status))
+                self.assertEqual(summary["radios_outcome"], "partial" if status == "read_error" else "ok")
+                self.assertEqual(self.core.received, ["system_health/info", "matter/network_topology"])
+
+    async def test_an_unknown_status_fails_before_any_send(self):
+        with self.assertRaisesRegex(AssertionError, "matter_health_status_unknown"):
+            await self.step("integration_not_loaded")
+        self.assertEqual((self.core.received, self.runtime.acquired), ([], []))
+
+    async def test_a_failed_tool_reply_fails_the_lane(self):
+        self.core.replies["system_health/info"] = HomeAssistantApiError()
+        with self.assertRaisesRegex(AssertionError, "matter_health_tool_failed"):
+            await self.step()
+
+    async def test_a_refused_revalidation_sends_nothing_and_finishes_the_commit(self):
+        # #748/HAMCP747-R1-01, swept to this step: a refused revalidation stops it before any send.
+        refusals = []
+
+        def revalidate(lease, commits):
+            refusals.append((lease, commits))
+            return False
+        self.runtime.revalidate = revalidate
+        with self.assertRaisesRegex(AssertionError, "matter_health_tool_failed provider_unavailable"):
+            await self.step()
+        self.assertEqual(refusals, [("lease", ("commit",))])
+        self.assertEqual((self.core.received, self.runtime.finished, self.runtime.released),
+                         ([], [("commit",)], []))
+
+    async def test_an_unavailable_lease_fails_before_any_send(self):
+        self.runtime = radio_lane.LeaseRuntime(available=())
+        with self.assertRaisesRegex(AssertionError, "health_lease_unavailable"):
+            await self.step()
+        self.assertEqual(self.core.received, [])
+
+    async def test_an_extra_read_opened_but_never_sent_fails(self):
+        with mock.patch.dict(native_service.RADIO_READS, {"matter": ("matter_topology", "search_related")}), \
+                self.assertRaisesRegex(AssertionError, "matter_health_opened_reads"):
+            await self.step()
+
+    async def test_a_send_outside_the_declared_reads_fails(self):
+        class Stray(acceptance.CoreReadSession):
+            async def matter_topology(self):
+                await self.client.command({"type": "config/entity_registry/list"})
+                return await super().matter_topology()
+        self.core.replies["config/entity_registry/list"] = []
+        with mock.patch.object(acceptance, "CoreReadSession", Stray), \
+                self.assertRaisesRegex(AssertionError, "matter_health_lease_violation .*command_outside_lease"):
+            await self.step()
+
+    async def test_a_repeated_declared_send_fails(self):
+        class Twice(acceptance.CoreReadSession):
+            async def matter_topology(self):
+                await super().matter_topology()
+                return await super().matter_topology()
+        with mock.patch.object(acceptance, "CoreReadSession", Twice), \
+                self.assertRaisesRegex(AssertionError, "matter_health_commands_sent"):
+            await self.step()
+        self.assertEqual(self.core.received.count("matter/network_topology"), 2)
+
+    async def test_a_topology_status_other_than_expected_fails(self):
+        for status, reply in (("ok", failed("unknown_error")), ("schema_below_13", failed("unknown_error"))):
+            with self.subTest(status=status):
+                self.core = MatterCore(reply)
+                with self.assertRaisesRegex(AssertionError, "matter_health_topology_status"):
+                    await self.step(status)
+
+    async def test_node_or_link_counts_other_than_expected_fail(self):
+        for key, guard in (("nodes", "matter_health_node_counts"), ("connections", "matter_health_link_counts"),
+                           ("dropped_unresolved", "matter_health_link_counts")):
+            with self.subTest(key=key):
+                self.core, self.runtime = MatterCore(deepcopy(self.upstream)), radio_lane.LeaseRuntime()
+                self.expected = {**EXPECTED, key: EXPECTED[key] + 1}
+                with self.assertRaisesRegex(AssertionError, guard):
+                    await self.step()
+
+    async def test_kinds_other_than_the_raw_reply_fail(self):
+        upstream = deepcopy(self.upstream)
+        upstream["nodes"][4]["kind"] = "matter"  # the raw reply Core sent still says thread_unknown
+        with self.assertRaisesRegex(AssertionError, "matter_health_kinds"):
+            await self.step(upstream=upstream)
+
+    async def test_partitions_other_than_the_raw_graph_fail(self):
+        upstream = deepcopy(self.upstream)
+        upstream["nodes"][1]["ext_pan_id"] = "00000000000000AA"  # node 199 on its own PAN splits the group
+        with self.assertRaisesRegex(AssertionError, "matter_health_partition_sizes"):
+            await self.step(upstream=upstream)
+
+    async def test_partitions_not_labelled_derived_fail(self):
+        real = radio_health._partitions
+
+        def relabelled(nodes, connections):
+            partitions, members = real(nodes, connections)
+            return {**partitions, "caveat": "thread_partition_ids"}, members
+        with mock.patch.object(radio_health, "_partitions", relabelled), \
+                self.assertRaisesRegex(AssertionError, "matter_health_partitions"):
+            await self.step()
+
+    async def test_unresolved_links_not_disclosed_fail(self):
+        real = radio_health.matter_section
+
+        def undisclosed(*args, **kwargs):
+            section, summary, rows = real(*args, **kwargs)
+            return {**section, "completeness": []}, summary, rows
+        with mock.patch.object(radio_health, "matter_section", undisclosed), \
+                self.assertRaisesRegex(AssertionError, "matter_health_completeness"):
+            await self.step()
+
+    async def test_a_read_error_not_reported_partial_fails(self):
+        self.core = MatterCore(failed("unknown_error"))
+        with mock.patch.object(radio_health, "radios_outcome", lambda sections: "ok"), \
+                self.assertRaisesRegex(AssertionError, "matter_health_radios_outcome"):
+            await self.step("read_error")
+
+    async def test_a_leaked_canary_fails_the_lane(self):
+        self.canaries = (*self.canaries, "connected_thread_links")  # a returned value stands in for one
+        with self.assertRaisesRegex(AssertionError, "matter_health_canary_leak"):
+            await self.step()
 
 
 if __name__ == "__main__":

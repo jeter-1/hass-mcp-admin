@@ -418,7 +418,9 @@ pins and `test_hamcp591_search_unchanged` pass).
 `values_pending`, `domain_failed`, `field_drift`, `malformed_domains`, `other_domains_truncated`,
 `redacted_by_policy` and `truncated_text`. Admission: `core.basic_websocket_read`. Policy
 `system_health_read_v1`, capability `configuration_definitions`. Annotations: read-only, idempotent, open
-world.
+world. Since HAMCP-747 (2.18) the policy is `system_health_read_v2` and `include_radios=true` adds an opt-in
+`radios` section ([`HAMCP_747_RADIO_HEALTH.md`](HAMCP_747_RADIO_HEALTH.md)); the reply above is unchanged
+without it.
 
 ### 13.4 Parity and gaps
 

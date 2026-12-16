@@ -524,7 +524,7 @@ def _project_section(p: _Projection, name: str, raw: Any) -> dict[str, Any]:
         if not isinstance(raw["error"], str):
             raise ValueError(f"platform_section_invalid:{name}")
         p.reasons.add(f"section_unavailable:{name}")
-        return {"error": "section_unavailable"}
+        return {"error": "section_unavailable", "error_class": section_error_class(raw["error"])}
     if name == "repairs":
         issues = p.items(raw.get("issues"), name)
         total = len(issues)
@@ -795,3 +795,49 @@ def completeness(payload: Any) -> tuple[bool, list[str]]:
         return False, []
     reasons = ", ".join(state.get("reasons") or ())
     return True, [f"The reviewed platform read is partial: {reasons}."]
+
+
+# HAMCP-333 sits at the end so the S7 generator's line citations into this
+# file (docs/evidence/hamcp371/s7) keep pointing at the same code.
+import builtins  # noqa: E402
+
+# HAMCP-333: an unavailable section's closed class, from the fixed texts of
+# ha-mcp 9.2.0 (51e3aac7) ``tools/tools_system.py``. The text itself never
+# leaves; a text matching none of these is ``unclassified``.
+SECTION_ERROR_CLASSES = frozenset({
+    "system_health_unavailable", "integration_not_found", "integration_unavailable",
+    "upstream_exception", "repairs_unavailable", "unclassified",
+})
+_ERROR_EXACT = {
+    "requires the system_health WebSocket, which is unavailable": "system_health_unavailable",
+    "Z-Wave JS integration not found": "integration_not_found",
+    "Matter integration not found": "integration_not_found",
+}
+_ERROR_PREFIXES = (
+    ("ZHA integration not available or error: ", "integration_unavailable"),
+    ("Z-Wave JS integration not available or error: ", "integration_unavailable"),
+    ("Thread/OTBR integration not available: ", "integration_unavailable"),
+    ("Thread/OTBR integration not available or error: ", "integration_unavailable"),
+    ("Matter integration not available or error: ", "integration_unavailable"),
+    ("Repairs data not available: ", "repairs_unavailable"),
+)
+# ``f"{type(exc).__name__}: {exc}"`` for an exception that escaped a section
+# helper; only Python's built-in exception names are recognized.
+_BUILTIN_EXCEPTIONS = frozenset(
+    name for name, value in vars(builtins).items()
+    if isinstance(value, type) and issubclass(value, BaseException)
+)
+
+
+def section_error_class(text: str) -> str:
+    """The closed class of one upstream section error text."""
+
+    if text in _ERROR_EXACT:
+        return _ERROR_EXACT[text]
+    for prefix, error_class in _ERROR_PREFIXES:
+        if text.startswith(prefix):
+            return error_class
+    name, separator, _rest = text[:64].partition(": ")
+    if separator and name in _BUILTIN_EXCEPTIONS:
+        return "upstream_exception"
+    return "unclassified"

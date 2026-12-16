@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from ..sanitization import RedactionTally, sanitize_untrusted_data
+from .. import secret_set
 from . import contracts as c
 
 
@@ -111,7 +112,8 @@ class Projector:
     """Sanitizer chokepoint, omission ledger and signal-input ledger for one response."""
 
     def __init__(self, *, known_secrets: tuple[str, ...] = (), key_known: bool = False):
-        self.known_secrets = tuple(secret for secret in known_secrets if secret)
+        # HAMCP-726: the process-wide known-secret set joins the caller's.
+        self.known_secrets = secret_set.union(tuple(secret for secret in known_secrets if secret))
         self._folded_secrets = tuple(secret.casefold() for secret in self.known_secrets)
         self.key_known = key_known
         self.tally = RedactionTally()

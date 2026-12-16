@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from urllib.parse import unquote
 
 from . import secret_paths
+from . import secret_set
 
 
 # The marker grammar Engineering emits. HAMCP-191: no pass trusts input text
@@ -520,18 +521,20 @@ class SegmentMemo:
     __slots__ = ("known_secrets", "hits", "misses", "_results", "_pass", "_generation")
 
     def __init__(self, known_secrets: tuple[str, ...]) -> None:
-        self.known_secrets = tuple(secret for secret in known_secrets if secret)
+        # HAMCP-726: the same set the sanitizer reads, so the match holds.
+        self.known_secrets = secret_set.union(tuple(secret for secret in known_secrets if secret))
         self.hits = 0
         self.misses = 0
         self._results: dict[str, tuple[Any, ...]] = {}
         # The pass the memo serves, bound on first use: the strict scan and
         # the D11 stored-plan segment scan never share a memo.
         self._pass: str | None = None
-        # HAMCP-288: results hold for one secret-path configuration only.
-        self._generation = secret_paths.generation()
+        # HAMCP-288, HAMCP-726: results hold for one secret-path and one
+        # known-secret set configuration only.
+        self._generation = (secret_paths.generation(), secret_set.generation())
 
     def _current(self) -> dict[str, tuple[Any, ...]]:
-        generation = secret_paths.generation()
+        generation = (secret_paths.generation(), secret_set.generation())
         if self._generation != generation:
             self._results.clear()
             self._generation = generation
@@ -556,7 +559,8 @@ class _Sanitizer:
         registry: ReferenceMarkerRegistry | None = None,
         segment_memo: SegmentMemo | None = None,
     ) -> None:
-        self.known_secrets = tuple(secret for secret in known_secrets if secret)
+        # HAMCP-726: every screen also sees the process-wide known-secret set.
+        self.known_secrets = secret_set.union(tuple(secret for secret in known_secrets if secret))
         self.max_string = max_string
         if preserve_reference_markers is not None and (
             type(preserve_reference_markers) is not ReferenceMarkerRegistry

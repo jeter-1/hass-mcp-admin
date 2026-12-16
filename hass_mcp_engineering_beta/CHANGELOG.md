@@ -1,11 +1,57 @@
 # Changelog
 
+## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
+
+Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). In progress: its
+items land in `release/2.18.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.18.0`, created from `main` at
+  6e7f7acf, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.22 to 2.4.2-beta.23 (HAMCP-758, #732; owner
+  decisions D45 and D48).
+- Radio and Thread health: `get_system_health` `include_radios` for Thread
+  (HAMCP-747, 333, #737), Matter (HAMCP-747, #750), and Z-Wave and Zigbee
+  with an `entry_id` input (HAMCP-675, 677, #753); the real-Core lane step
+  (#748); the retired `ha_get_integration` matrix row removed (HAMCP-735,
+  #742); the radio handlers in the Core drift inventory (HAMCP-770, #757).
+- Integrity read: `configuration_integrity_analysis` `counts_only` and
+  `group_by` (HAMCP-748, #739); `scripts.yaml`, includes and labeled keys
+  (HAMCP-749, #738); UI template helpers from stored options (HAMCP-580,
+  #749); device, area, floor and label targets as consumers (HAMCP-619,
+  #743).
+- Runtime evidence: trace-watch `path_filter` and `clear` (HAMCP-750, #740)
+  and catch-up after a Core authority retirement (#747); `get_logbook`
+  window split and `name_only` (HAMCP-751, #735); 7-day incident logs
+  (#736).
+- Load stalls: bounded `list_change_plans` and `GET /records` with no
+  rebuild on the event loop (HAMCP-738, 705, #745); task store pages from
+  its index (HAMCP-738, 760, #754); apply refused retryably in a Core
+  restart window and prompt readback of observation-only children
+  (HAMCP-742, 752, #760); opt-in compact `get_server_health` and narrower
+  impact-analysis sanitizing (HAMCP-753, 754, #759); count-based tests, the
+  house-scale fixture and the Evidence loop-block probe (HAMCP-759, 738,
+  783; #733, #734, #751, #762).
+- Security: provider reasons never carry part of a known secret (HAMCP-728,
+  727, #746; D44); one known-secret set for every screen (HAMCP-726, #756);
+  HAMCP-171 health verdict cache hardening (HAMCP-768, #761; D52).
+- CI machinery: the Core-evidence retry per new reviewed binding and the
+  publish summary digest (HAMCP-755, 324, #758), landed last and alone.
+- Known limitations (release notes): HAMCP-779, 761, 788, 789, 790, 791,
+  792, 793, 797, 798, 765 and 800; `list_change_plans` timing and
+  `moved_candidates`; the records page after the first acknowledgement
+  (D81b).
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
 
 Builds on 2.4.2-beta.21 (2.17.0 build, HAMCP-709, #724). Items landed in
-`release/2.17.1` through #726, #727 and #728. Not published: the release
-pull request #729 binds the final head's integration review, Evidence tier
-and release CI.
+`release/2.17.1` through #726, #727 and #728. The release pull request #729
+merged to `main` as 01da738d and bound the final head's integration review,
+Evidence tier and release CI. Published as GitHub pre-release
+`v2.4.2-beta.22` (tag object dd190bc4) on 2026-12-13 (22:00 CST,
+2026-12-14 04:00 UTC). Accepted as installed (D37); its
+installed-acceptance notes are carried into 2.18.
 
 - Version materialized on `release/2.17.1`, created from `main` at
   284d0ea1, so item pull requests carry no version change. The release

@@ -474,6 +474,8 @@ async def configuration_integrity_analysis(
     cursor: str = "",
     refresh_index: bool = False,
     severities: list[Literal["high", "medium", "low", "info"]] = [],
+    counts_only: bool = False,
+    group_by: Literal["", "target_entity", "source_object"] = "",
 ) -> str:
     """Audit global Home Assistant configuration integrity using bounded evidence.
 
@@ -486,6 +488,10 @@ async def configuration_integrity_analysis(
     next_cursor; severities and finding_types narrow the walk.
     A compact page holds at most 24000 characters. For the whole-analysis
     counts and coverage with one finding, use detail_level compact with limit 1.
+    counts_only true returns those counts and coverage with no findings;
+    group_by (target_entity or source_object, with counts_only) adds the 100
+    largest groups. To page one finding type or severity, pass finding_types or
+    severities. Pages read with next_cursor carry findings, cursor and totals.
     """
 
     started = time.perf_counter()
@@ -505,16 +511,33 @@ async def configuration_integrity_analysis(
     page_bound = COMPACT_PAGE_BUDGET_CHARS if compact_budget else SETTINGS.response_size_limit
     rejected = OVER_COMPACT_PAGE_BUDGET if compact_budget else False
 
-    def page_fits(output):
-        nonlocal rendered, screened
-        assessment = output.data.get("final_assessment")
-        summary = (
+    def summary_for(assessment):
+        return (
             "Completed bounded configuration-integrity analysis; review is required."
             if assessment == "review_required"
             else "Completed bounded configuration-integrity analysis with incomplete coverage."
             if assessment == "assessment_incomplete"
             else "No confirmed integrity findings were detected within the reported coverage."
         )
+
+    # HAMCP-748: what the service may spend on data, warnings and metadata in
+    # the compact form the bound applies to; the rest is this envelope's own
+    # fields, with the longest summary and room for the timing to grow.
+    skeleton = SuccessResponse(
+        operation="configuration_integrity_analysis",
+        summary=max((summary_for(value) for value in ("review_required", "assessment_incomplete", "")), key=len),
+        data=None,
+        timing=timing_since(started),
+        request_id=current_request_id(),
+    ).as_dict()
+    own_chars = len(json.dumps(skeleton, separators=(",", ":"), default=str)) - len(
+        json.dumps({"data": None, "warnings": [], "metadata": {}}, separators=(",", ":"))
+    )
+    page_budget_chars = page_bound - own_chars - 64
+
+    def page_fits(output):
+        nonlocal rendered, screened
+        summary = summary_for(output.data.get("final_assessment"))
         data, warnings, metadata, hits = _final_screen(
             output, getattr(service, "provider", None)
         )
@@ -547,6 +570,9 @@ async def configuration_integrity_analysis(
             refresh_index=refresh_index,
             page_fits=page_fits,
             severities=severities,
+            counts_only=counts_only,
+            group_by=group_by,
+            page_budget_chars=page_budget_chars,
         )
         if rendered is None and not page_fits(output):
             raise GovernanceError(ErrorCode.ANALYSIS_UNAVAILABLE)

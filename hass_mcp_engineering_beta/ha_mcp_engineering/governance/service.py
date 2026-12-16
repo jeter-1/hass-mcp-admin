@@ -6,7 +6,7 @@ import asyncio
 import base64
 from copy import deepcopy
 from contextlib import AsyncExitStack
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -17,11 +17,12 @@ import re
 import secrets
 import stat
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Generator
 import uuid
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .. import secret_paths, secret_set
 from ..audit import AuditLogger, AuditRecord
 from ..clients.paths import UnsafeRequestPathError, rest_path
 from ..clients.rest import (
@@ -29,6 +30,7 @@ from ..clients.rest import (
     HomeAssistantRestClient,
     carried_provider_reason,
 )
+from ..cooperative import yield_to_due_work as _yield_to_due_work
 from ..errors import (
     DASHBOARD_ADMISSION_REFUSAL_CATEGORIES,
     DashboardProviderError,
@@ -506,6 +508,12 @@ MAX_PLAN_PROJECTION_FAILURES = 20
 # most about this long building rows before it returns a cursor. The row that
 # crosses the line is already built, so a page can overshoot by one row.
 PLAN_LIST_TIME_BUDGET_SECONDS = 2.0
+# HAMCP-738 D1a: on the event loop, list_plans never rebuilds a stale
+# projection index in-call; one service-owned background job does, in passes
+# that a write during the pass discards. A job runs at most this many passes;
+# after a job ends without publishing, no new job starts for this long.
+PROJECTION_REBUILD_MAX_PASSES = 3
+PROJECTION_REBUILD_BACKOFF_SECONDS = 30.0
 PLAN_OBSERVABILITY_CURSOR_VERSION = 3
 PLAN_OBSERVABILITY_ORDERING_VERSION = 2
 PLAN_OBSERVABILITY_DEFAULT_PAGE_SIZE = 20
@@ -1087,11 +1095,81 @@ class AutomationGateway:
         return await self.client.request("POST", rest_path("/config/core/check_config"))
 
 
+def _on_running_loop() -> bool:
+    """True when called on a thread whose event loop is running."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+# HAMCP-738 D1a: a stale index listed a record that has since gone. A
+# sentinel, not an exception class: every package exception is a reply
+# error name (HAMCP-570).
+_VANISHED = object()
+
+# HAMCP-738 D1a: a listed record that moved across an in-row yield.
+_MOVED_ROW = object()
+
+
+def _run_steps(steps: Generator[None, None, Any]) -> Any:
+    """HAMCP-738 D1a: run a step generator to its result in one call.
+
+    The synchronous form of a computation that ``async_list_plans`` splits
+    at the generator's yields; the code run is the same either way.
+    """
+
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
+
+
+@dataclass(frozen=True)
+class ValidationContext:
+    """HAMCP-768 D1h: the safety-detector inputs one operation validated with.
+
+    ``values`` is the service's ``sensitive_values`` tuple itself,
+    ``path_generation`` the ``secret_paths`` generation and
+    ``set_generation`` the ``secret_set`` generation, each read once.
+    ``digest`` keys derived results: an HMAC under the process-local verdict
+    key over the detector version, the values and both generations, so no
+    configured value is kept in a key. Built only by
+    ``ChangeGovernanceService._capture_validation_context``.
+    """
+
+    values: tuple[str, ...]
+    path_generation: int
+    set_generation: int
+    digest: bytes
+
+
+class ValidationContextSuperseded(Exception):
+    """HAMCP-768 D1h: a context input moved after it was captured.
+
+    Internal only. Each consumer turns it into its bounded outcome: the
+    ``health_snapshot_superseded`` refusal, a discarded list page, or an
+    unpublished projection pass.
+    """
+
+
+def _validation_context_refusal() -> GovernanceError:
+    return GovernanceError(
+        ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+        details={"reason": "health_snapshot_superseded"},
+    )
+
+
 class ChangeGovernanceService:
     # HAMCP-626: the clock and budget list_plans measures a page against; a
     # test replaces the clock instead of waiting.
     _plan_list_clock = staticmethod(time.monotonic)
     _plan_list_time_budget = PLAN_LIST_TIME_BUDGET_SECONDS
+    # HAMCP-738 D1a: the clock the projection rebuild backoff is measured on.
+    _projection_rebuild_clock = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -1258,9 +1336,17 @@ class ChangeGovernanceService:
         ] = {}
         self._projection_index_rebuild_count = 0
         self._projection_index_update_count = 0
+        # HAMCP-768 D1h: the context the published index was built under.
+        self._projection_index_context: ValidationContext | None = None
+        # HAMCP-738 D1a: the background projection rebuild (single-flight).
+        self._projection_rebuild_job: asyncio.Task[None] | None = None
+        self._projection_rebuild_passes = 0
+        self._projection_rebuild_retry_at: float | None = None
         self._hot_path_metrics: dict[str, dict[str, Any]] = {}
         self._health_cache_key: tuple[int, int] | None = None
         self._health_cache: dict[str, Any] | None = None
+        # HAMCP-768 D1h: the context ``_health_cache`` was built under.
+        self._health_cache_context: ValidationContext | None = None
         # HAMCP-253: administrator acknowledgements of stuck records. Read
         # only by health and inspection; never by approve, apply or recovery.
         self.acknowledgements = AcknowledgementStore(repository.root)
@@ -1372,38 +1458,73 @@ class ChangeGovernanceService:
         }
 
     def _projection_failure_for_plan(
-        self, plan: ChangePlan
+        self,
+        plan: ChangePlan,
+        values: tuple[str, ...] | None = None,
+        *,
+        inspection: bool = True,
     ) -> ErrorCode | None:
         try:
-            self._require_v2_persisted_plan_safe(plan)
+            self._require_v2_persisted_plan_safe(plan, values)
             if plan.policy_decision is not None:
-                self._require_projection_policy_snapshot(plan)
+                self._require_projection_policy_snapshot(
+                    plan, inspection=inspection
+                )
             return None
         except GovernanceError as exc:
             if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                 raise
             return exc.code
 
+    def _index_projection(
+        self,
+        plan: ChangePlan,
+        failures: dict[str, ErrorCode],
+        historical: dict[str, HistoricalPolicyProjectionMatch],
+        ctx: ValidationContext,
+    ) -> None:
+        # HAMCP-768 D1h (H4): validation only. This path never resolves or
+        # persists a lifecycle transition.
+        error = self._projection_failure_for_plan(
+            plan, ctx.values, inspection=False
+        )
+        if error is not None:
+            failures[plan.plan_id] = error
+            return
+        match = (
+            historical_policy_projection_match(plan)
+            or terminal_nonexecution_projection_match(
+                plan, sensitive_values=ctx.values
+            )
+        )
+        if match is not None:
+            historical[plan.plan_id] = match
+
     def _rebuild_projection_failure_index(
         self, *, invalidate_health: bool = True
     ) -> None:
+        ctx = self._capture_validation_context()
         failures: dict[str, ErrorCode] = {}
         historical: dict[str, HistoricalPolicyProjectionMatch] = {}
         for plan in self.repository.list():
-            error = self._projection_failure_for_plan(plan)
-            if error is not None:
-                failures[plan.plan_id] = error
-                continue
-            match = (
-                historical_policy_projection_match(plan)
-                or terminal_nonexecution_projection_match(
-                    plan, sensitive_values=self.sensitive_values
-                )
-            )
-            if match is not None:
-                historical[plan.plan_id] = match
+            self._index_projection(plan, failures, historical, ctx)
+        self._publish_projection_index(
+            failures, historical, ctx, invalidate_health=invalidate_health
+        )
+
+    def _publish_projection_index(
+        self,
+        failures: dict[str, ErrorCode],
+        historical: dict[str, HistoricalPolicyProjectionMatch],
+        ctx: ValidationContext,
+        *,
+        invalidate_health: bool = True,
+    ) -> None:
+        # HAMCP-738 D1a (G5): both dicts are replaced whole, never filled in
+        # place, so a reader sees the old index or the new one.
         self._projection_failure_index = failures
         self._historical_policy_projection_index = historical
+        self._projection_index_context = ctx
         self._projection_index_rebuild_count += 1
         self._observed_plan_index_rebuild_count = (
             self.repository.index_rebuild_count
@@ -1421,10 +1542,8 @@ class ChangeGovernanceService:
         stale index returns None so callers disclose it instead of scanning.
         """
 
-        current = (
-            self._observed_plan_index_rebuild_count
-            == self.repository.index_rebuild_count
-        )
+        # HAMCP-768 D1h (M6): the one currency predicate.
+        current = self._projection_index_current()
         return {
             "current": current,
             "failure_plan_ids": (
@@ -1432,19 +1551,149 @@ class ChangeGovernanceService:
             ),
         }
 
+    def _projection_index_current(self) -> bool:
+        """HAMCP-738 D1a: navigation and projection both current, read
+        without rebuilding either.
+
+        HAMCP-768 D1h (M6): and the index was built under the current
+        validation context. Every currency reader uses this predicate.
+        """
+
+        return (
+            self.repository.navigation_current()
+            and self._observed_plan_index_rebuild_count
+            == self.repository.index_rebuild_count
+            and self._context_current(self._projection_index_context)
+        )
+
+    def projection_rebuild_job(self) -> asyncio.Task[None] | None:
+        """HAMCP-738 D1a: the running background projection rebuild, if any."""
+
+        job = self._projection_rebuild_job
+        return job if job is not None and not job.done() else None
+
+    def _start_projection_rebuild(self) -> None:
+        """Start the background rebuild unless one runs or a backoff holds."""
+
+        if self.projection_rebuild_job() is not None:
+            return
+        retry_at = self._projection_rebuild_retry_at
+        if retry_at is not None and self._projection_rebuild_clock() < retry_at:
+            return
+        self._projection_rebuild_job = asyncio.get_running_loop().create_task(
+            self._run_projection_rebuild(),
+            name="governance-projection-rebuild",
+        )
+
+    async def aclose_projection_rebuild(self) -> None:
+        """HAMCP-738 D1a (G13): cancel and await the background rebuild.
+
+        At process shutdown ``asyncio.run`` also cancels the job with every
+        other outstanding task; the old index stays published either way.
+        """
+
+        job, self._projection_rebuild_job = self._projection_rebuild_job, None
+        if job is not None and not job.done():
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    async def _run_projection_rebuild(self) -> None:
+        """Rebuild the projection index cooperatively, in at most
+        ``PROJECTION_REBUILD_MAX_PASSES`` passes.
+
+        A pass that saw movement is discarded and run again. A job that ends
+        without publishing leaves the last published index in use (readers
+        keep saying ``rebuilding``), logs a content-free category, raises
+        nothing into a reader, and starts the backoff.
+        """
+
+        outcome = "superseded"
+        passes = 0
+        try:
+            while passes < PROJECTION_REBUILD_MAX_PASSES:
+                if self._projection_index_current():
+                    self._projection_rebuild_retry_at = None
+                    return
+                passes += 1
+                self._projection_rebuild_passes += 1
+                try:
+                    if await self._projection_rebuild_pass():
+                        self._projection_rebuild_retry_at = None
+                        return
+                except ChangePlanStorageError:
+                    # Superseded, or a record that moved, went or was
+                    # quarantined mid-scan: the next pass reads afresh.
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            outcome = "failed"
+        self._projection_rebuild_retry_at = (
+            self._projection_rebuild_clock()
+            + PROJECTION_REBUILD_BACKOFF_SECONDS
+        )
+        log_event(
+            self.logger,
+            logging.WARNING,
+            "governance_projection_rebuild_incomplete",
+            "The background projection index rebuild ended without "
+            "publishing; the last published index stays in use.",
+            context={"outcome": outcome, "passes": passes},
+        )
+
+    async def _projection_rebuild_pass(self) -> bool:
+        """One cooperative pass; True when it published.
+
+        The record scan is ``collect_health``'s: it yields between records,
+        quarantines a corrupt record as ``list()`` does, and publishes a
+        changed navigation index. Each plan's projection check runs in its
+        own slice. The final section, from the fence check to the publish,
+        has no ``await``: it refuses to publish if ``sensitive_values``, the
+        store's generation, index rebuild count or directory token moved, or
+        any record read was added, removed or rewritten (M3).
+        """
+
+        repository = self.repository
+        # HAMCP-768 D1h: the pass's validation context (values and the
+        # secret-path generation); a move of either discards the pass.
+        ctx = self._capture_validation_context()
+
+        def checkpoint() -> None:
+            if not self._context_current(ctx):
+                raise PlanHealthSnapshotSuperseded(
+                    "projection_rebuild_superseded"
+                )
+
+        evidence: dict[str, PlanRecordEvidence] = {}
+        plans = await repository.collect_health(
+            checkpoint=checkpoint,
+            watch=lambda _path: None,
+            evidence=evidence,
+        )
+        fence = repository.projection_fence()
+        failures: dict[str, ErrorCode] = {}
+        historical: dict[str, HistoricalPolicyProjectionMatch] = {}
+        for plan in plans:
+            self._index_projection(plan, failures, historical, ctx)
+            await _yield_to_due_work()
+        # Final section: no await from here to the publish.
+        if not self._context_current(ctx) or not repository.records_unmoved(
+            evidence, fence
+        ):
+            return False
+        self._publish_projection_index(failures, historical, ctx)
+        return True
+
     def _ensure_projection_index_current(
         self, *, invalidate_health: bool = True
     ) -> None:
-        if (
-            self._observed_plan_index_rebuild_count
-            != self.repository.index_rebuild_count
-        ):
+        if not self._projection_index_current():
             self._rebuild_projection_failure_index(
                 invalidate_health=invalidate_health
             )
 
     def _update_projection_failure_index(self, plan: ChangePlan) -> None:
-        error = self._projection_failure_for_plan(plan)
+        error = self._projection_failure_for_plan(plan, inspection=False)
         if error is None:
             self._projection_failure_index.pop(plan.plan_id, None)
             match = (
@@ -1714,19 +1963,30 @@ class ChangeGovernanceService:
                 details={"resource_id": plan.plan_id},
             )
 
-    def _require_projection_policy_snapshot(self, plan: ChangePlan) -> None:
+    def _require_projection_policy_snapshot(
+        self, plan: ChangePlan, *, inspection: bool = True
+    ) -> None:
         """Validate current authority or exact terminal history for reads.
 
         Historical compatibility deliberately exists only at projection and
         readback-only recovery boundaries. Approval, apply, rollback, and
         pre-intent execution continue through current-policy authority.
+
+        HAMCP-760: the task-absence check reads the plan's task file as
+        stored, without rebuilding task navigation or quarantining anything,
+        unless ``inspection`` is False. Only the two projection-index writers
+        pass False and keep the navigating, repairing lookup.
         """
 
         if terminal_nonexecution_projection_match(
             plan, sensitive_values=self.sensitive_values
         ) is not None:
             try:
-                task = self.task_repository.get_for_plan(plan.plan_id)
+                task = (
+                    self.task_repository.plan_task_for_inspection(plan.plan_id)
+                    if inspection
+                    else self.task_repository.get_for_plan(plan.plan_id)
+                )
             except ExecutionTaskStorageError as exc:
                 raise GovernanceError(
                     ErrorCode.EXECUTION_TASK_STORAGE_ERROR
@@ -3018,31 +3278,41 @@ class ChangeGovernanceService:
             {"state": state, "terminal_outcome": terminal_outcome, "plan_id": plan_id}
         )
         position = paging.open_cursor(codec, cursor, fingerprint)
-        try:
-            tasks = self.task_repository.list()
-        except ExecutionTaskStorageError as exc:
-            raise GovernanceError(
-                ErrorCode.EXECUTION_TASK_STORAGE_ERROR
-            ) from exc
-        matched = []
-        for task in tasks:
-            if state and task.state.value != state:
-                continue
-            if (
-                terminal_outcome
-                and task.terminal_outcome != terminal_outcome
-            ):
-                continue
-            if plan_id and task.plan_id != plan_id:
-                continue
-            matched.append(task)
-        # created_at descending, then task_id ascending among equal times.
-        matched.sort(key=lambda task: task.task_id)
-        matched.sort(key=lambda task: task.created_at, reverse=True)
-        digest = paging.set_digest(codec, [task.task_id for task in matched])
-        offset = position.require_set(codec, digest, len(matched))
+        size = max(1, min(int(limit), 100))
+        # HAMCP-738 D2: rows are selected and ordered from the task index and
+        # only the page is read. A row that no longer reads (gone, or corrupt
+        # and quarantined as list() would) leaves the index, and the
+        # selection is made again; a cursor issued over the old set then
+        # fails its set check, as after any other change between pages.
+        for _ in range(size + 1):
+            try:
+                matched = self.task_repository.select_listed(
+                    state=state, terminal_outcome=terminal_outcome,
+                    plan_id=plan_id,
+                )
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                ) from exc
+            digest = paging.set_digest(
+                codec, [entry.task_id for entry in matched]
+            )
+            offset = position.require_set(codec, digest, len(matched))
+            try:
+                page = [
+                    self.task_repository.load_listed(entry)
+                    for entry in matched[offset : offset + size]
+                ]
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                ) from exc
+            if None not in page:
+                break
+        else:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         summaries = []
-        for task in matched[offset : offset + max(1, min(int(limit), 100))]:
+        for task in page:
             # HAMCP-181 S6: the summary carries the same facts and counter
             # qualifiers as get_execution_task.
             facts = self._dispatch_facts(task)
@@ -3166,7 +3436,9 @@ class ChangeGovernanceService:
                 details={"reason": "plan_contains_prohibited_sensitive_data"},
             )
 
-    def _require_v2_persisted_plan_safe(self, plan: ChangePlan) -> None:
+    def _require_v2_persisted_plan_safe(
+        self, plan: ChangePlan, values: tuple[str, ...] | None = None
+    ) -> None:
         """Reject any unsafe contract-v2 record without echoing its contents.
 
         Contract-v2 plans persist exact caller and Home Assistant material for
@@ -3174,10 +3446,15 @@ class ChangeGovernanceService:
         authority, so every loaded or newly saved v2 record fails closed when
         the shared detector finds secret-bearing or otherwise prohibited data.
         Contract-v1 behavior is intentionally unchanged.
+
+        HAMCP-768 D1h: ``values`` is a captured context's values; omitted, the
+        service's current ``sensitive_values``.
         """
 
         try:
-            _require_safe_persisted_plan(plan, self.sensitive_values)
+            _require_safe_persisted_plan(
+                plan, self.sensitive_values if values is None else values
+            )
         except GovernanceError as exc:
             setattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, True)
             raise
@@ -3632,12 +3909,19 @@ class ChangeGovernanceService:
             )
             plan.approval.elevated_risk_acknowledgement.csrf_digest = None
 
-    def _expire_if_needed(self, plan: ChangePlan) -> bool:
+    def _expire_if_needed(
+        self,
+        plan: ChangePlan,
+        *,
+        before_persist: Callable[[], None] | None = None,
+    ) -> bool:
         # A terminal plan has already completed its lifecycle transition.  In
         # particular, an expired plan must never be "expired" again merely
         # because a read surface inspects it.
         if not self._plan_expiration_applies(plan):
             return False
+        if before_persist is not None:
+            before_persist()
         self._apply_plan_expiration_state(plan)
         if plan.approval.challenge_id:
             self._record(
@@ -3707,11 +3991,18 @@ class ChangeGovernanceService:
                 None
             )
 
-    def _invalidate_terminal_challenge_if_needed(self, plan: ChangePlan) -> bool:
+    def _invalidate_terminal_challenge_if_needed(
+        self,
+        plan: ChangePlan,
+        *,
+        before_persist: Callable[[], None] | None = None,
+    ) -> bool:
         """Reconcile an impossible persisted pending challenge on a terminal plan."""
 
         if not self._terminal_challenge_requires_invalidation(plan):
             return False
+        if before_persist is not None:
+            before_persist()
         self._apply_terminal_challenge_invalidation_state(plan)
         self._record(
             plan,
@@ -3725,18 +4016,106 @@ class ChangeGovernanceService:
         )
         return True
 
-    def _resolve_lifecycle(self, plan: ChangePlan) -> tuple[bool, bool]:
+    def _resolve_lifecycle(
+        self,
+        plan: ChangePlan,
+        *,
+        before_persist: Callable[[], None] | None = None,
+    ) -> tuple[bool, bool]:
         """Persist each effective plan or challenge expiry transition once.
 
         Every read and enforcement surface uses this resolver so an expired
         challenge cannot remain actionable until a later apply attempt.
+
+        HAMCP-768 D1h: ``before_persist``, when given, runs once inside each
+        transition helper after it decides the transition is due and before
+        the plan is changed or anything is recorded. If it raises, nothing
+        is changed or recorded.
         """
 
-        plan_expired = self._expire_if_needed(plan)
-        if self._invalidate_terminal_challenge_if_needed(plan):
+        plan_expired = self._expire_if_needed(
+            plan, before_persist=before_persist
+        )
+        if self._invalidate_terminal_challenge_if_needed(
+            plan, before_persist=before_persist
+        ):
             return plan_expired, False
-        challenge_expired = self._expire_challenge_if_needed(plan)
+        challenge_expired = self._expire_challenge_if_needed(
+            plan, before_persist=before_persist
+        )
         return plan_expired, challenge_expired
+
+    def _capture_validation_context(self) -> ValidationContext:
+        """HAMCP-768 D1h: the only constructor of a ``ValidationContext``."""
+
+        values = self.sensitive_values
+        path_generation = secret_paths.generation()
+        # The detector's known-secret union reads the set too (HAMCP-726).
+        set_generation = secret_set.generation()
+        material = json.dumps(
+            [
+                SAFETY_VERDICT_DETECTOR_VERSION, list(values),
+                path_generation, set_generation,
+            ],
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return ValidationContext(
+            values,
+            path_generation,
+            set_generation,
+            hmac.new(
+                self._safety_verdict_key, material, hashlib.sha256
+            ).digest(),
+        )
+
+    def _context_current(self, ctx: ValidationContext | None) -> bool:
+        """HAMCP-768 D1h: whether no input of ``ctx`` has moved.
+
+        ``sensitive_values`` is a tuple of str bound only in ``__init__``, so
+        identity is the whole values check.
+
+        Synchronization model: reconfiguration (``secret_paths.configure``,
+        ``secret_set.configure`` through ``configure_secret_set``, or a
+        rebind of ``sensitive_values``) happens only on the event-loop
+        thread, and never re-entrantly from inside a governance synchronous
+        section. Within that model a check followed by its action with no
+        ``await`` between them cannot be interleaved with a reconfiguration.
+        Reconfiguration from another thread is unsupported: such a path
+        would have to hold the consumer's critical section, and no lock
+        exists for it.
+        """
+
+        return (
+            ctx is not None
+            and self.sensitive_values is ctx.values
+            and secret_paths.generation() == ctx.path_generation
+            and secret_set.generation() == ctx.set_generation
+        )
+
+    def _require_context(self, ctx: ValidationContext | None) -> None:
+        if not self._context_current(ctx):
+            raise ValidationContextSuperseded()
+
+    def _before_lifecycle_write(
+        self,
+        plan: ChangePlan,
+        ctx: ValidationContext,
+        stamp_check: Callable[[], None] | None = None,
+    ) -> None:
+        """HAMCP-768 D1h: the fresh scan before a lifecycle transition write.
+
+        The plan's health verdict is dropped; the context and the caller's
+        record stamp are checked; the detector runs on the exact object about
+        to be written; and the context is checked again, with nothing after
+        it before the helper changes the plan.
+        """
+
+        self._safety_verdict_cache.pop(plan.plan_id, None)
+        self._require_context(ctx)
+        if stamp_check is not None:
+            stamp_check()
+        self._require_v2_persisted_plan_safe(plan, ctx.values)
+        self._require_context(ctx)
 
     def _project_effective_lifecycle(self, plan: ChangePlan) -> ChangePlan:
         """Project clock-effective lifecycle truth without persistence."""
@@ -3773,7 +4152,31 @@ class ChangeGovernanceService:
         include_configs: bool = True,
         dispatch_facts: DispatchFacts | None = None,
     ) -> dict[str, Any]:
+        return _run_steps(
+            self._public_steps(
+                plan,
+                include_configs=include_configs,
+                dispatch_facts=dispatch_facts,
+            )
+        )
+
+    def _public_steps(
+        self,
+        plan: ChangePlan,
+        *,
+        include_configs: bool = True,
+        dispatch_facts: DispatchFacts | None = None,
+    ) -> Generator[None, None, dict[str, Any]]:
+        """The public view of ``plan``, in two steps.
+
+        HAMCP-738 D1a: the one yield follows the full stored-record check,
+        about half the view's cost. The plan list lets the loop run there and
+        re-checks the record's fence before the rest; ``_public`` runs both
+        steps in one call.
+        """
+
         self._require_v2_persisted_plan_safe(plan)
+        yield
         value = plan.to_dict()
         prohibited = self._is_effectively_prohibited_plan(plan)
         if prohibited:
@@ -4141,6 +4544,12 @@ class ChangeGovernanceService:
 
     def _summary(self, plan: ChangePlan) -> dict[str, Any]:
         """Return bounded plan inventory; get_change_plan is the detail path."""
+        return _run_steps(self._summary_steps(plan))
+
+    def _summary_steps(
+        self, plan: ChangePlan
+    ) -> Generator[None, None, dict[str, Any]]:
+        """``_summary`` in the steps of ``_public_steps`` (HAMCP-738 D1a)."""
         value = {
             "plan_id": plan.plan_id,
             "plan_hash": self.plan_hash(plan),
@@ -4179,14 +4588,11 @@ class ChangeGovernanceService:
             "created_at": plan.created_at,
             "updated_at": plan.updated_at,
             "expires_at": plan.expires_at,
-            # HAMCP-626: the public view rescans the stored plan, so it is built
-            # once per row and also feeds execution_task below.
-            "apply_allowed": bool(
-                (public := self._public(plan, include_configs=False))[
-                    "apply_allowed"
-                ]
-            ),
         }
+        # HAMCP-626: the public view rescans the stored plan, so it is built
+        # once per row and also feeds execution_task below.
+        public = yield from self._public_steps(plan, include_configs=False)
+        value["apply_allowed"] = bool(public["apply_allowed"])
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
                 {
@@ -10259,7 +10665,10 @@ class ChangeGovernanceService:
         return self._public(plan)
 
     def _resolved_plans_with_projection_failures(
-        self, *, validate_policy: bool = True
+        self,
+        *,
+        validate_policy: bool = True,
+        ctx: ValidationContext | None = None,
     ) -> tuple[
         list[ChangePlan],
         list[tuple[ChangePlan, ErrorCode]],
@@ -10279,7 +10688,17 @@ class ChangeGovernanceService:
                 self._require_v2_persisted_plan_safe(plan)
                 if validate_policy and plan.policy_decision is not None:
                     self._require_projection_policy_snapshot(plan)
-                self._resolve_lifecycle(plan)
+                # HAMCP-768 D1h: sync health passes its context; load,
+                # detector and transition share one synchronous section.
+                self._resolve_lifecycle(
+                    plan,
+                    before_persist=(
+                        None if ctx is None
+                        else lambda plan=plan: self._before_lifecycle_write(
+                            plan, ctx
+                        )
+                    ),
+                )
             except GovernanceError as exc:
                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                     raise
@@ -10296,6 +10715,7 @@ class ChangeGovernanceService:
         plan_ids: tuple[str, ...],
         *,
         validate_policy: bool = True,
+        ctx: ValidationContext | None = None,
     ) -> tuple[
         list[ChangePlan],
         list[tuple[ChangePlan, ErrorCode]],
@@ -10311,7 +10731,16 @@ class ChangeGovernanceService:
                     if validate_policy
                     else self._load(plan_id)
                 )
-                self._resolve_lifecycle(plan)
+                # HAMCP-768 D1h: the list candidate passes its page context.
+                self._resolve_lifecycle(
+                    plan,
+                    before_persist=(
+                        None if ctx is None
+                        else lambda plan=plan: self._before_lifecycle_write(
+                            plan, ctx
+                        )
+                    ),
+                )
             except GovernanceError as exc:
                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                     raise
@@ -10341,6 +10770,145 @@ class ChangeGovernanceService:
             )
         return plans
 
+    def _plan_list_candidate(
+        self,
+        plan_id: str,
+        status: str,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+        *,
+        rebuilding: bool,
+        ctx: ValidationContext,
+    ) -> Any:
+        """The loaded, validated plan for one candidate, or None when it is
+        not listed.
+
+        A projection failure is appended to ``failures``. On a page served
+        from a stale index (``rebuilding``) a candidate whose record has gone
+        returns ``_VANISHED`` instead of failing the call (G14).
+        """
+
+        try:
+            plans, candidate_failures = self._resolved_plan_ids(
+                (plan_id,), ctx=ctx
+            )
+        except GovernanceError as exc:
+            if rebuilding and exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
+                return _VANISHED
+            raise
+        failures.extend(candidate_failures)
+        if not plans:
+            return None
+        plan = plans[0]
+        try:
+            effective_status = self._effective_plan_status(plan)
+        except GovernanceError as exc:
+            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                raise
+            failures.append((plan, exc.code))
+            return None
+        if status and effective_status != status:
+            return None
+        return plan
+
+    def _plan_list_summary(
+        self,
+        plan: ChangePlan,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+    ) -> Generator[None, None, dict[str, Any] | None]:
+        """The page row for a listed plan, in the steps of ``_summary_steps``;
+        a projection failure is appended to ``failures`` instead."""
+
+        try:
+            return (yield from self._summary_steps(plan))
+        except GovernanceError as exc:
+            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                raise
+            failures.append((plan, exc.code))
+            return None
+
+    def _fenced_plan_list_row(
+        self,
+        plan_id: str,
+        plan: ChangePlan,
+        failures: list[tuple[ChangePlan, ErrorCode]],
+        ctx: ValidationContext,
+    ) -> Generator[None, None, Any]:
+        """HAMCP-738 D1a: the row for a loaded plan, built between in-row
+        yields; ``_MOVED_ROW`` if the record moved across any of them.
+
+        The first yield follows the load, the next ones are the row's own
+        steps. After every yield the record's fence is compared with the one
+        taken at the load before ``plan`` is used again, so no part of the
+        row is built from a copy that is no longer the stored record.
+
+        HAMCP-768 D1h (H1): every in-row yield is first followed by the
+        page's context check, so no part of the row is built after a move.
+        """
+
+        fence = self.repository.record_fence(plan_id)
+        steps = None
+        while True:
+            yield
+            self._require_context(ctx)
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                return _MOVED_ROW
+            if steps is None:
+                steps = self._plan_list_summary(plan, failures)
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return stop.value
+
+    def _recheck_plan_page(
+        self,
+        status: str,
+        candidates: tuple[str, ...],
+        appended: list[tuple[str, tuple[Any, ...] | None, int]],
+        selected: list[dict[str, Any]],
+        positions: list[int],
+        moved_ids: set[str],
+        *,
+        own_bumps: int,
+        rebuilding: bool,
+    ) -> bool:
+        """HAMCP-738 D1a (R1-01): compare the walk with the store after its
+        last yield; returns whether the page is rebuilding.
+
+        The yields between rows let the loop save, add or remove plans after
+        a row was appended. A row whose fence changed since it was appended
+        is dropped from ``selected`` and ``positions`` and added to
+        ``moved_ids``. The walk's own lifecycle saves after a row are not a
+        change to it: its fence must show the store generation it was
+        appended under plus exactly the walk's own bumps since then
+        (``own_bumps``, a running count each ``appended`` entry also holds),
+        so any other writer's bump still drops it. An index that is no
+        longer current makes the page ``rebuilding`` (the single-flight job
+        rule is unchanged). On a current index whose candidate list changed,
+        each id that joined or left it is added to ``moved_ids``; when only
+        the order changed, the first candidate is. So ``current`` with
+        ``partial: false`` means nothing moved during the walk other than
+        the walk's own lifecycle saves.
+        """
+
+        for position in range(len(appended) - 1, -1, -1):
+            plan_id, fence, bumps_before = appended[position]
+            if fence is not None:
+                fence = (fence[0] + own_bumps - bumps_before, *fence[1:])
+            if fence is None or self.repository.record_fence(plan_id) != fence:
+                del selected[position]
+                del positions[position]
+                moved_ids.add(plan_id)
+        if rebuilding:
+            return True
+        if not self._projection_index_current():
+            self._start_projection_rebuild()
+            return True
+        now = self.repository.published_navigation_plan_ids(status=status)
+        if now != candidates:
+            changed = set(now).symmetric_difference(candidates)
+            moved_ids.update(changed or {candidates[0]})
+        return False
+
     def list_plans(
         self,
         status: str = "",
@@ -10349,7 +10917,101 @@ class ChangeGovernanceService:
         cursor: str = "",
         page_budget_chars: int | None = None,
     ) -> dict[str, Any]:
+        """One page of plan summaries, built in a single call.
+
+        HAMCP-738 D1a: on the event loop this blocks it for the whole page;
+        ``async_list_plans`` builds the same page in slices.
+        """
+
+        # HAMCP-768 D1h: a page whose validation context moved is discarded
+        # and walked once more from the same cursor, on the same deadline; a
+        # second move refuses.
+        deadline = self._plan_list_clock() + self._plan_list_time_budget
+        for attempt in range(2):
+            walk = self._plan_page_walk(
+                status, limit, cursor=cursor,
+                page_budget_chars=page_budget_chars, deadline=deadline,
+            )
+            try:
+                while True:
+                    try:
+                        next(walk)
+                    except StopIteration as stop:
+                        return stop.value
+            except ValidationContextSuperseded:
+                if attempt:
+                    raise _validation_context_refusal() from None
+        raise AssertionError("unreachable")
+
+    async def async_list_plans(
+        self,
+        status: str = "",
+        limit: int = 20,
+        *,
+        cursor: str = "",
+        page_budget_chars: int | None = None,
+    ) -> dict[str, Any]:
+        """HAMCP-738 D1a: ``list_plans``, yielding the event loop inside and
+        between rows, so the loop is blocked for about half a row at a time.
+
+        The page budget stays wall-clock time, so other work that runs while
+        this yields also uses it.
+
+        HAMCP-768 D1h: as ``list_plans``, a page whose validation context
+        moved is walked once more from the same cursor and deadline, and a
+        second move refuses.
+        """
+
+        deadline = self._plan_list_clock() + self._plan_list_time_budget
+        for attempt in range(2):
+            walk = self._plan_page_walk(
+                status, limit, cursor=cursor,
+                page_budget_chars=page_budget_chars, deadline=deadline,
+            )
+            try:
+                while True:
+                    try:
+                        next(walk)
+                    except StopIteration as stop:
+                        return stop.value
+                    await _yield_to_due_work()
+            except ValidationContextSuperseded:
+                if attempt:
+                    raise _validation_context_refusal() from None
+            finally:
+                walk.close()
+        raise AssertionError("unreachable")
+
+    def _plan_page_walk(
+        self,
+        status: str,
+        limit: int,
+        *,
+        cursor: str,
+        page_budget_chars: int | None,
+        deadline: float | None = None,
+    ) -> Generator[None, None, dict[str, Any]]:
+        """The page walk for both entry points; each bare ``yield`` is a
+        point where ``async_list_plans`` lets the loop run.
+
+        HAMCP-738 D1a: two yields sit inside a row: after the plan is loaded
+        and validated, and after the summary's full stored-record check.
+        Across either, another task can quarantine, retire, rewrite or move
+        that record, so the row is built on only while ``record_fence`` is
+        unchanged; otherwise it is dropped, counted in ``moved_candidates``
+        and the page is partial. The yields between rows are checked once,
+        after the last yield (``_recheck_plan_page``, R1-01).
+
+        HAMCP-768 D1h: the page validates under one context captured here.
+        Every yield, in a row or between rows, is followed by its check, so
+        ``_recheck_plan_page`` runs under it, and the single ``return``
+        checks it last. A move raises ``ValidationContextSuperseded`` to the
+        driver, which discards the page. ``deadline`` is the driver's, kept
+        across that one restart.
+        """
+
         started = time.monotonic()
+        ctx = self._capture_validation_context()
         # HAMCP-528 (PC-1): the cursor is checked before the read. The match
         # set is the navigation index's candidates for the status filter, in
         # index order, read without loading any plan; the set digest, offset
@@ -10357,10 +11019,36 @@ class ChangeGovernanceService:
         codec = PLAN_LIST_CURSORS
         fingerprint = codec.fingerprint({"status": status or ""})
         position = paging.open_cursor(codec, cursor, fingerprint)
+        # HAMCP-738 D1a: on the event loop a stale index is never rebuilt
+        # in-call (13.8 s at house scale). The page is served from the last
+        # published navigation and projection indexes, says so, and one
+        # background job rebuilds them. Every returned row is still loaded and
+        # rescanned below, as before. Without a running loop (sync callers,
+        # startup) the in-call rebuild is unchanged.
         try:
-            plan_metrics = self.repository.navigation_metrics()
-            self._ensure_projection_index_current()
-            candidates = self.repository.navigation_plan_ids(status=status)
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop = False
+        else:
+            on_loop = True
+        rebuilding = False
+        try:
+            if on_loop:
+                rebuilding = not self._projection_index_current()
+                if rebuilding:
+                    self._start_projection_rebuild()
+                plan_metrics = self.repository.navigation_metrics(
+                    validated=True
+                )
+                candidates = self.repository.published_navigation_plan_ids(
+                    status=status
+                )
+            else:
+                plan_metrics = self.repository.navigation_metrics()
+                self._ensure_projection_index_current()
+                candidates = self.repository.navigation_plan_ids(
+                    status=status
+                )
         except ChangePlanStorageError as exc:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
@@ -10379,44 +11067,81 @@ class ChangeGovernanceService:
         # budget is not counted: fill_page may omit it by name instead of
         # stopping, so counting it could cut a page the earlier walk filled.
         budget_chars = 0
-        # HAMCP-626 (D25): the same stop on wall-clock time. It is checked only
-        # after a row is kept, so every page builds at least one row, and it
-        # leaves scan_end at the next unexamined candidate for the cursor.
-        deadline = self._plan_list_clock() + self._plan_list_time_budget
+        # HAMCP-626 (D25): the same stop on wall-clock time. HAMCP-738 D1a
+        # (G2, G3): it is checked after every examined candidate, kept or
+        # skipped, so a filter that skips many candidates also stops on time;
+        # the first candidate is always examined, so scan_end advances and
+        # the cursor moves on even when the page has no rows.
+        if deadline is None:
+            deadline = self._plan_list_clock() + self._plan_list_time_budget
         time_stopped = False
+        vanished = 0
+        moved_ids: set[str] = set()
+        appended: list[tuple[str, tuple[Any, ...] | None, int]] = []
+        # HAMCP-738 D1a (self-save ruling): the store generation bumps this
+        # walk caused itself, by resolving a candidate's lifecycle (an expiry
+        # or challenge invalidation is saved there).
+        own_bumps = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
             enumerated += 1
-            plans, candidate_failures = self._resolved_plan_ids((plan_id,))
-            failures.extend(candidate_failures)
-            if not plans:
-                continue
-            plan = plans[0]
-            try:
-                effective_status = self._effective_plan_status(plan)
-                if status and effective_status != status:
-                    continue
-                row = self._summary(plan)
+            row = None
+            generation = self.repository.generation
+            plan = self._plan_list_candidate(
+                plan_id, status, failures, rebuilding=rebuilding, ctx=ctx
+            )
+            # No yield inside the call, and plans are saved only on the loop
+            # thread, so every bump across it is this walk's own.
+            own_bumps += self.repository.generation - generation
+            if plan is _VANISHED:
+                vanished += 1
+                plan = None
+            if plan is not None:
+                row = yield from self._fenced_plan_list_row(
+                    plan_id, plan, failures, ctx
+                )
+                if row is _MOVED_ROW:
+                    # Never summarised from the object loaded before a yield.
+                    moved_ids.add(plan_id)
+                    row = None
+            if row is not None:
                 selected.append(row)
                 positions.append(index - 1)
-            except GovernanceError as exc:
-                if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
-                    raise
-                failures.append((plan, exc.code))
-                continue
-            if page_budget_chars is not None:
-                size = len(json.dumps(row, separators=(",", ":"), default=str))
-                if size <= page_budget_chars // 2:
-                    budget_chars += size + 1
-                    if budget_chars >= page_budget_chars:
-                        break
+                if on_loop:
+                    # No yield since the row's last in-row check, so this is
+                    # the fence the row was built under.
+                    appended.append(
+                        (
+                            plan_id,
+                            self.repository.record_fence(plan_id),
+                            own_bumps,
+                        )
+                    )
+                if page_budget_chars is not None:
+                    size = len(
+                        json.dumps(row, separators=(",", ":"), default=str)
+                    )
+                    if size <= page_budget_chars // 2:
+                        budget_chars += size + 1
+                        if budget_chars >= page_budget_chars:
+                            break
             if (
                 len(selected) < bounded_limit
                 and self._plan_list_clock() >= deadline
             ):
                 time_stopped = True
                 break
+            yield
+            # HAMCP-768 D1h (H1): the between-row check; with the in-row
+            # ones, no yield precedes _recheck_plan_page unchecked.
+            self._require_context(ctx)
+        if on_loop:
+            rebuilding = self._recheck_plan_page(
+                status, candidates, appended, selected, positions, moved_ids,
+                own_bumps=own_bumps, rebuilding=rebuilding,
+            )
+        moved = len(moved_ids)
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -10429,9 +11154,7 @@ class ChangeGovernanceService:
                 # HAMCP-253 R2-M1 (Josh, 2026-11-03): the health rows' screen.
                 # Order, bound and count still use the stored identifier.
                 "plan_id": (
-                    record_inspection.screened_record_id(
-                        plan_id, self.sensitive_values
-                    )
+                    record_inspection.screened_record_id(plan_id, ctx.values)
                     or record_inspection.UNRECOGNIZED
                 ),
                 "error_code": error_code.value,
@@ -10449,7 +11172,27 @@ class ChangeGovernanceService:
             started=started,
             records_enumerated=enumerated,
             plans_before=plan_metrics,
+            validated=on_loop,
         )
+        projection_index: dict[str, Any] = {
+            "status": "rebuilding" if rebuilding else "current",
+            "published_at_rebuild": self._projection_index_rebuild_count,
+        }
+        if rebuilding:
+            projection_index["vanished_candidates"] = vanished
+        extra: dict[str, Any] = {
+            "projection_failures": projected_failures,
+            "projection_failures_listed_on_this_page": list_failures,
+            "projection_failure_count": len(indexed_failures),
+            "projection_failures_truncated": failures_truncated,
+            # HAMCP-738 D1a: partial also covers a stale failure set, and a
+            # plan that moved while the page yielded (a dropped row, or a
+            # candidate that joined or left the list).
+            "partial": bool(indexed_failures) or rebuilding or moved > 0,
+            "projection_index": projection_index,
+        }
+        if moved:
+            extra["moved_candidates"] = moved
         page = paging.fill_page(
             selected,
             codec=codec,
@@ -10461,13 +11204,7 @@ class ChangeGovernanceService:
             identity="plan_id",
             budget=page_budget_chars,
             legacy_truncated=False,
-            extra={
-                "projection_failures": projected_failures,
-                "projection_failures_listed_on_this_page": list_failures,
-                "projection_failure_count": len(indexed_failures),
-                "projection_failures_truncated": failures_truncated,
-                "partial": bool(indexed_failures),
-            },
+            extra=extra,
             positions=positions,
             scan_end=index,
         )
@@ -10475,6 +11212,8 @@ class ChangeGovernanceService:
             # fill_page saw a page that ended short of the limit and called it
             # "limit"; the walk stopped on time (a size stop keeps its reason).
             page["page_limit_reason"] = "time_limit"
+        # HAMCP-768 D1h (H1): every exit passes this one check last.
+        self._require_context(ctx)
         return page
 
     def approve(self, plan_id: str, expected_plan_hash: str, approval_note: str = "") -> dict[str, Any]:
@@ -10759,9 +11498,16 @@ class ChangeGovernanceService:
         plan.approval.bundle_state = "expired"
         plan.approval.csrf_digest = None
 
-    def _expire_challenge_if_needed(self, plan: ChangePlan) -> bool:
+    def _expire_challenge_if_needed(
+        self,
+        plan: ChangePlan,
+        *,
+        before_persist: Callable[[], None] | None = None,
+    ) -> bool:
         if not self._challenge_has_expired(plan):
             return False
+        if before_persist is not None:
+            before_persist()
         self._apply_challenge_expiration_state(plan)
         self._record(
             plan,
@@ -17911,30 +18657,65 @@ class ChangeGovernanceService:
         return outcome
 
     def stuck_governance_records(self) -> dict[str, Any]:
-        """Projection-failed plans and manual-review tasks with their state."""
+        """Projection-failed plans and manual-review tasks with their state.
 
-        return self._acknowledgement_health(storage_read_only=True)
+        HAMCP-738 D1a (J-D1a): on the event loop a stale projection index is
+        never replaced by a read of every stored plan, and this list never
+        starts the rebuild job: it stays write-free. The plans are then not
+        listed, and ``projection_failed_plans_status`` says why: "rebuilding"
+        while the background job runs, otherwise "stale" (the next plan list
+        rebuilds it). Without a running loop the stored plans are read, as
+        before.
+        """
+
+        # HAMCP-768 D1h (M6): stale by the one currency predicate, which
+        # ``_acknowledgement_health`` uses too, so the loop never reaches its
+        # read of every stored plan. One decision per call (761 R1-03): the
+        # index may go stale between two observations.
+        current = self._projection_index_current()
+        if not current and _on_running_loop():
+            status = (
+                "rebuilding" if self.projection_rebuild_job() is not None
+                else "stale"
+            )
+            records = self._acknowledgement_health(
+                storage_read_only=True, unlisted_plans=True
+            )
+            records["projection_failed_plans_status"] = status
+            return records
+        return self._acknowledgement_health(
+            storage_read_only=True, index_current=current
+        )
 
     def _acknowledgement_health(
-        self, *, storage_read_only: bool = False
+        self, *, storage_read_only: bool = False, unlisted_plans: bool = False,
+        index_current: bool | None = None,
     ) -> dict[str, Any]:
-        if not storage_read_only:
+        # HAMCP-768 D1h: the screen and the memo key use one context.
+        ctx = self._capture_validation_context()
+        if unlisted_plans:
+            # HAMCP-738 D1a: the stale-index stuck list on the loop.
+            # HAMCP-768 D1h (H4): no plan is read, so no lifecycle write.
+            plan_ids = []
+        elif not storage_read_only:
             # A navigation rebuild since the last projection pass leaves the
             # index stale; refresh it the same way the read paths do.
             self._ensure_projection_index_current(invalidate_health=False)
             plan_ids = sorted(self._projection_failure_index)
         elif (
-            self._observed_plan_index_rebuild_count
-            == self.repository.index_rebuild_count
+            self._projection_index_current() if index_current is None
+            else index_current
         ):
             plan_ids = sorted(self._projection_failure_index)
         else:
             # The Ingress list never rebuilds an index: a rebuild quarantines
             # corrupt records (R1-M1). Read the plans as stored instead.
+            # HAMCP-768 D1h (H4): validation only, never a lifecycle write.
             plan_ids = sorted(
                 plan.plan_id
                 for plan in self.repository.read_all_for_inspection()
-                if self._projection_failure_for_plan(plan) is not None
+                if self._projection_failure_for_plan(plan, ctx.values)
+                is not None
             )
         try:
             task_ids = sorted(self.task_repository.manual_review_task_ids())
@@ -17948,7 +18729,7 @@ class ChangeGovernanceService:
             token = "unavailable"
         key = (
             token, self.repository.generation, self.task_repository.generation,
-            tuple(plan_ids), tuple(task_ids),
+            tuple(plan_ids), tuple(task_ids), ctx.digest,
         )
         memo = self._acknowledgement_health_memo
         if memo is not None and memo[0] == key:
@@ -17968,7 +18749,7 @@ class ChangeGovernanceService:
             stale = unrecognized = 0
             for record_id in ids:
                 if record_inspection.screened_record_id(
-                    record_id, self.sensitive_values
+                    record_id, ctx.values
                 ) is None:
                     # A stored identifier that is not a record ID, or that
                     # holds a sensitive value, is counted and never listed.
@@ -18114,6 +18895,8 @@ class ChangeGovernanceService:
             )
             or self._health_cache_has_lifecycle_provider
             != (self.lifecycle_gateway is not None)
+            # HAMCP-768 D1h: an aggregate built under another context.
+            or not self._context_current(self._health_cache_context)
         )
 
     async def async_health_summary(
@@ -18366,6 +19149,9 @@ class ChangeGovernanceService:
             task_metrics = self.task_repository.navigation_metrics(validated=True)
             self._health_cache_key = None
             built_at = self.now()
+            # HAMCP-768 D1h: every verdict, key and publish of this scan uses
+            # this one context.
+            ctx = self._capture_validation_context()
             fence = None
             corruption_before = (self.repository.corruption_count, self.task_repository.corruption_count)
             # While this scan holds its fence, F3 recovery defers (boundedly)
@@ -18411,13 +19197,13 @@ class ChangeGovernanceService:
                 phases["snapshot_ms"] = (time.monotonic() - phase_started) * 1000.0
                 phase_started = time.monotonic()
                 pending, verdict_run = self._safety_verdict_lookup(
-                    plans, evidence, deep=deep
+                    plans, evidence, ctx, deep=deep
                 )
                 # The job is always submitted, even when every verdict hit, so
                 # the single-worker drain and cancellation contract is unchanged.
                 job = asyncio.create_task(asyncio.to_thread(
                     _validate_health_records,
-                    [plan for plan, _proof in pending], self.sensitive_values,
+                    [plan for plan, _proof in pending], ctx.values,
                 ))
                 self._health_validation_job = job
                 job.add_done_callback(lambda completed: (
@@ -18428,18 +19214,27 @@ class ChangeGovernanceService:
                 except Exception:
                     # A failed scan proves nothing about any cached verdict.
                     self._safety_verdict_invalidate()
+                    # HAMCP-768 D1h (C1): a failure under a moved context is
+                    # the superseded refusal, not a verdict on the plan; the
+                    # next call validates under the new context.
+                    self._require_context(ctx)
                     raise
                 finally:
                     if job.done():
                         self._health_validation_job = None
+                # D1h checkpoint (a): no verdict is stored under a moved context.
+                self._require_context(ctx)
                 self._safety_verdict_store(plans, pending, verdict_run)
                 phases["validation_wait_ms"] = (time.monotonic() - phase_started) * 1000.0
                 # Detect in-place movement before the owner can persist expiry.
                 await fence.verify_files()
+                # D1h checkpoint (b): with no plans, the last guard before
+                # assembly publishes.
+                self._require_context(ctx)
                 phase_started = time.monotonic()
                 resolved: list[ChangePlan] = []
                 failures: list[tuple[ChangePlan, ErrorCode]] = []
-                context = self._safety_verdict_context()
+                context = ctx.digest
                 task_proofs = {
                     task.task_id: _health_record_proof(task_evidence.get(task.task_id))
                     for task in tasks
@@ -18459,6 +19254,8 @@ class ChangeGovernanceService:
                 deferred = 0
                 for plan in plans:
                     await asyncio.sleep(0)
+                    # D1h checkpoint (c): before this plan's memo and lifecycle.
+                    self._require_context(ctx)
                     fence.check()
                     self._require_health_generations(plan_generation, task_generation)
                     proof = _health_record_proof(evidence.get(plan.plan_id))
@@ -18490,7 +19287,18 @@ class ChangeGovernanceService:
                             try:
                                 if plan.policy_decision is not None:
                                     self._require_projection_policy_snapshot(plan)
-                                self._resolve_lifecycle(plan)
+                                # HAMCP-768 D1h: a fresh scan, on a 171 hit
+                                # or miss alike, before any transition write.
+                                self._resolve_lifecycle(
+                                    plan,
+                                    before_persist=lambda plan=plan: (
+                                        self._before_lifecycle_write(
+                                            plan, ctx,
+                                            lambda plan=plan: self._health_record_unmoved(
+                                                fence, plan),
+                                        )
+                                    ),
+                                )
                             except GovernanceError as exc:
                                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                                     raise
@@ -18532,14 +19340,14 @@ class ChangeGovernanceService:
                     return self._historical_validation_finish(
                         fence, plans, tasks, evidence, task_proofs, resolved,
                         failures, deferred, incremental,
-                        plan_generation, task_generation, built_at,
+                        plan_generation, task_generation, built_at, ctx,
                     )
                 fingerprint = self._health_assembly_fingerprint(
                     plans, evidence, tasks, task_proofs, failures,
-                    plan_generation, task_generation,
+                    plan_generation, task_generation, ctx,
                 )
                 if not deep and self._health_assembly_reusable(fingerprint):
-                    self._health_assembly_restore()
+                    self._health_assembly_restore(ctx)
                     incremental["assembly"] = "reused"
                 else:
                     self._health_assembly_memo = None
@@ -18549,12 +19357,14 @@ class ChangeGovernanceService:
                         captured_plan_generation=plan_generation,
                         captured_built_at=built_at, collected_tasks=tasks,
                         actionable_keys=self._health_actionable_keys(
-                            plans, evidence, tasks, task_proofs),
+                            plans, evidence, tasks, task_proofs, ctx),
+                        ctx=ctx,
                     )
                     self._health_cache_rebuild_count += 1
                     self._health_assembly_remember(fingerprint)
                     incremental["actionable_hits"] = self._health_actionable_run["hits"]
                     incremental["actionable_misses"] = self._health_actionable_run["misses"]
+                assembled = self._health_cache
                 phases["assembly_ms"] = (time.monotonic() - phase_started) * 1000.0
                 self._health_incremental_record(incremental)
                 phase_started = time.monotonic()
@@ -18564,8 +19374,14 @@ class ChangeGovernanceService:
                         tasks=tasks, plans={plan.plan_id: plan for plan in plans}, fence=fence)
                 else:
                     await fence.verify_files()
+                # D1h checkpoint (e): after the last await before the overlay.
+                self._require_context(ctx)
                 fence.check()
                 self._require_health_generations(plan_generation, task_generation)
+                # 761 R1-04: a projection publish during the await withdrew
+                # the assembled aggregate; never overlay another one.
+                if self._health_cache is not assembled:
+                    HealthScanFence.superseded(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
                 phases["overlay_ms"] = (time.monotonic() - phase_started) * 1000.0
                 result = self._health_summary_overlay(
                     started=started, plan_metrics=plan_metrics, task_metrics=task_metrics,
@@ -18576,7 +19392,14 @@ class ChangeGovernanceService:
                 )
                 fence.check()
                 self._require_health_generations(plan_generation, task_generation)
+                # D1h checkpoint (f): nothing leaves under a moved context.
+                self._require_context(ctx)
                 return result
+            except ValidationContextSuperseded:
+                # Verdicts under the old digest can never hit again.
+                self._health_cache_key = None
+                self._safety_verdict_invalidate()
+                raise _validation_context_refusal() from None
             except (PlanHealthSnapshotSuperseded, TaskHealthSnapshotSuperseded) as exc:
                 self._health_cache_key = None
                 HealthScanFence.superseded(
@@ -18616,6 +19439,17 @@ class ChangeGovernanceService:
                 if fence_holder is not None:
                     fence_holder._exit_health_fence()
 
+    def _health_record_unmoved(
+        self, fence: HealthScanFence, plan: ChangePlan
+    ) -> None:
+        """HAMCP-768 D1h: the scan's fence and this record's own stamp are
+        unchanged, or the scan is superseded."""
+
+        fence.check()
+        path = self.repository._path_for_plan(plan)
+        if path not in fence.files or fence.stamp(path) != fence.files[path]:
+            HealthScanFence.superseded(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
+
     def _historical_validation_finish(
         self,
         fence: HealthScanFence,
@@ -18630,22 +19464,27 @@ class ChangeGovernanceService:
         plan_generation: int,
         task_generation: int,
         built_at: datetime,
+        ctx: ValidationContext,
     ) -> dict[str, Any]:
         """Prewarm assembly only when every plan was projected write-free."""
         prewarmed = False
         if deferred == 0:
             fingerprint = self._health_assembly_fingerprint(
                 plans, evidence, tasks, task_proofs, failures,
-                plan_generation, task_generation,
+                plan_generation, task_generation, ctx,
             )
             self._health_assembly_memo = None
+            # HAMCP-768 D1h: publish only under the current context; there
+            # is no await from here to the assignment.
+            self._require_context(ctx)
             self._health_cache = self._build_health_summary(
                 include_provider_health=False,
                 resolved_history=(resolved, failures),
                 captured_plan_generation=plan_generation,
                 captured_built_at=built_at, collected_tasks=tasks,
                 actionable_keys=self._health_actionable_keys(
-                    plans, evidence, tasks, task_proofs),
+                    plans, evidence, tasks, task_proofs, ctx),
+                ctx=ctx,
             )
             self._health_cache_rebuild_count += 1
             self._health_assembly_remember(fingerprint)
@@ -18672,6 +19511,7 @@ class ChangeGovernanceService:
         failures: list[tuple[ChangePlan, ErrorCode]],
         plan_generation: int,
         task_generation: int,
+        ctx: ValidationContext,
     ) -> tuple[Any, ...] | None:
         """Exact assembly input, or ``None`` when any record lacks byte proof.
 
@@ -18708,7 +19548,7 @@ class ChangeGovernanceService:
             self.lifecycle_gateway is not None,
             self.helper_state_gateway is not None,
             self.f3_runtime is not None,
-            self._safety_verdict_context(),
+            ctx.digest,
         )
 
     def _health_actionable_keys(
@@ -18717,13 +19557,14 @@ class ChangeGovernanceService:
         evidence: dict[str, PlanRecordEvidence],
         tasks: list[ExecutionTask],
         task_proofs: dict[str, tuple[str, tuple[int, int, int], str] | None],
+        ctx: ValidationContext,
     ) -> dict[str, tuple[Any, ...]]:
         """Exact per-plan actionability input for terminal plans with proof."""
         owned: dict[str, list[tuple[str, Any]]] = {}
         for task in tasks:
             owned.setdefault(task.plan_id, []).append(
                 (task.task_id, task_proofs.get(task.task_id)))
-        context = self._safety_verdict_context()
+        context = ctx.digest
         keys: dict[str, tuple[Any, ...]] = {}
         for plan in plans:
             proof = _health_record_proof(evidence.get(plan.plan_id))
@@ -18797,10 +19638,17 @@ class ChangeGovernanceService:
             "historical_index": dict(self._historical_policy_projection_index),
         }
 
-    def _health_assembly_restore(self) -> None:
-        """Republish the aggregate built from byte-identical input."""
+    def _health_assembly_restore(self, ctx: ValidationContext) -> None:
+        """Republish the aggregate built from byte-identical input.
+
+        HAMCP-768 D1h: the fingerprint holds ``ctx.digest``, so the memo was
+        built under the same detector inputs; it is republished under the
+        scan's ``ctx``.
+        """
         memo = self._health_assembly_memo
         assert memo is not None
+        self._health_cache_context = ctx
+        self._projection_index_context = ctx
         self._health_cache = memo["summary"]
         self._health_cache_built_at = memo["built_at"]
         self._health_cache_deadline = memo["deadline"]
@@ -18849,18 +19697,11 @@ class ChangeGovernanceService:
             "totals": dict(self._health_incremental_totals),
         }
 
-    def _safety_verdict_context(self) -> bytes:
-        """Bind verdicts to the detector and secret set without storing secrets."""
-        material = json.dumps(
-            [SAFETY_VERDICT_DETECTOR_VERSION, list(self.sensitive_values)],
-            separators=(",", ":"),
-        ).encode("utf-8")
-        return hmac.new(self._safety_verdict_key, material, hashlib.sha256).digest()
-
     def _safety_verdict_lookup(
         self,
         plans: list[ChangePlan],
         evidence: dict[str, PlanRecordEvidence],
+        ctx: ValidationContext,
         *,
         deep: bool,
     ) -> tuple[
@@ -18872,11 +19713,13 @@ class ChangeGovernanceService:
         A hit requires an exact match of canonical path, ``(st_ino, st_size,
         st_mtime_ns)``, SHA-256 of the bytes this call parsed and the detector
         context. Missing evidence or a failed stat is always a fresh validation.
+        HAMCP-768 D1h: the context is ``ctx.digest``, which also covers the
+        secret-path generation.
         """
         if deep:
             self._safety_verdict_cache.clear()
             self._safety_verdict_totals["deep_rescans"] += 1
-        context = self._safety_verdict_context()
+        context = ctx.digest
         pending: list[
             tuple[ChangePlan, tuple[str, tuple[int, int, int], str, bytes] | None]
         ] = []
@@ -19213,6 +20056,11 @@ class ChangeGovernanceService:
             ),
         }
         self._apply_acknowledgement_health(summary)
+        # HAMCP-768 D1h: an aggregate whose context moved, before or during
+        # the overlay, never leaves.
+        if not self._context_current(self._health_cache_context):
+            self._health_cache_key = None
+            raise _validation_context_refusal()
         return summary
 
     def _backup_provider_health_snapshot(self) -> dict[str, Any]:
@@ -19842,6 +20690,7 @@ class ChangeGovernanceService:
         captured_built_at: datetime | None = None,
         collected_tasks: list[ExecutionTask] | None = None,
         actionable_keys: dict[str, tuple[Any, ...]] | None = None,
+        ctx: ValidationContext | None = None,
     ) -> dict[str, Any]:
         # Invalidate before rebuilding: an exception must never leave an old
         # ready aggregate reusable. There is no await/provider read in this
@@ -19850,13 +20699,23 @@ class ChangeGovernanceService:
         built_at = captured_built_at or self.now()
         # Record-level governance projection failures remain visible and
         # non-actionable without hiding otherwise healthy plan accounting.
-        plans, projection_failures = (
-            self._resolved_plans_with_projection_failures()
-            if resolved_history is None else resolved_history
-        )
+        # HAMCP-768 D1h: a caller's resolved history comes with the context
+        # it was validated under; otherwise this build captures its own.
+        if resolved_history is None:
+            ctx = self._capture_validation_context()
+            try:
+                plans, projection_failures = (
+                    self._resolved_plans_with_projection_failures(ctx=ctx)
+                )
+            except ValidationContextSuperseded:
+                raise _validation_context_refusal() from None
+        elif ctx is None:
+            raise ValueError("a resolved history needs its validation context")
+        else:
+            plans, projection_failures = resolved_history
         failure_rows, failures_truncated = (
             projection_failure_identification(
-                projection_failures, sensitive_values=self.sensitive_values
+                projection_failures, sensitive_values=ctx.values
             )
         )
         plan_generation = (
@@ -19874,12 +20733,13 @@ class ChangeGovernanceService:
                 match := (
                     historical_policy_projection_match(plan)
                     or terminal_nonexecution_projection_match(
-                        plan, sensitive_values=self.sensitive_values
+                        plan, sensitive_values=ctx.values
                     )
                 )
             )
             is not None
         }
+        self._projection_index_context = ctx
         self._projection_index_rebuild_count += 1
         self._observed_plan_index_rebuild_count = (
             self.repository.index_rebuild_count
@@ -20702,6 +21562,7 @@ class ChangeGovernanceService:
         self._health_cache_has_lifecycle_provider = (
             self.lifecycle_gateway is not None
         )
+        self._health_cache_context = ctx
         if task_storage["status"] != "error":
             self._health_cache_key = (plan_generation, task_generation)
         return summary

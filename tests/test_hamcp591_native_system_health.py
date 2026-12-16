@@ -44,6 +44,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
+from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.providers import upstream_platform_reads as twin  # noqa: E402
@@ -180,7 +181,8 @@ class HealthBase(Base):
     async def read(self, budget=BUDGET, factory=None):
         request = contracts.validate_list_arguments({}, HEALTH)
         return await service.get_system_health(request, session_factory=factory or self.factory,
-                                               known_secrets=(SECRET, ID_SECRET), budget=budget)
+                                               known_secrets=(SECRET, ID_SECRET), budget=budget,
+                                               codec=CursorCodec(HEALTH.name))
 
     async def refused(self, reason, **kwargs):
         with self.assertRaises(GovernanceError) as error:
@@ -574,11 +576,19 @@ class ArgumentTests(unittest.TestCase):
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_the_contract_is_closed(self):
-        self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.filters, HEALTH.paged),
-                         (("system_health",), (core.BASIC_WEBSOCKET,), (), False))
+        # HAMCP-747: optional filters; the radios' reads are opened only
+        # with include_radios=true (tests/test_hamcp747_thread_health.py), and
+        # detail/cursor page Matter nodes (tests/test_hamcp747_matter_health.py).
+        # HAMCP-675 A3: entry_id picks a Z-Wave or Zigbee config entry.
+        self.assertEqual((HEALTH.reads, HEALTH.requirements, HEALTH.paged),
+                         (("system_health",), (core.BASIC_WEBSOCKET,), False))
+        self.assertEqual([(rule.name, rule.required, rule.boolean) for rule in HEALTH.filters],
+                         [("include_radios", False, True), ("radio", False, False), ("entry_id", False, False),
+                          ("detail", False, False), ("cursor", False, False)])
         self.assertEqual(HEALTH.partial_reasons, {
             "field_drift", "malformed_domains", "stream_unfinished", "values_pending", "domain_failed",
-            "other_domains_truncated", "redacted_by_policy", "truncated_text"})
+            "other_domains_truncated", "redacted_by_policy", "truncated_text",
+            "radios_partial", "radios_admin_required", "radios_truncated"})
 
 
 class ToolTests(HealthBase):
@@ -642,7 +652,20 @@ class RegistrationTests(unittest.TestCase):
     def test_schema_and_annotations(self):
         tool = tool_module.registered_system_health_tool()
         self.assertEqual(tool.name, HEALTH.name)
-        self.assertEqual(tool.parameters["properties"], {})
+        # HAMCP-747: four optional parameters, all strict; A2 adds matter,
+        # detail and the shared 2048-character list cursor; A3 adds zwave,
+        # zigbee and entry_id (a config entry id).
+        self.assertEqual(tool.parameters["properties"], {
+            "include_radios": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None,
+                               "title": "Include Radios"},
+            "radio": {"anyOf": [{"enum": ["thread", "matter", "zwave", "zigbee"], "type": "string"}, {"type": "null"}],
+                      "default": None, "title": "Radio"},
+            "detail": {"anyOf": [{"enum": ["summary", "nodes"], "type": "string"}, {"type": "null"}],
+                       "default": None, "title": "Detail"},
+            "cursor": {"default": "", "maxLength": 2048, "title": "Cursor", "type": "string"},
+            "entry_id": {"anyOf": [{"maxLength": 64, "pattern": "^[0-9A-Za-z]+$", "type": "string"},
+                                   {"type": "null"}], "default": None, "title": "Entry Id"},
+        })
         self.assertNotIn("required", tool.parameters)
         self.assertFalse(tool.parameters["additionalProperties"])
         annotations = tool.annotations
@@ -665,20 +688,23 @@ class RegistrationTests(unittest.TestCase):
         self.assertTrue(routing.native_list_policy_allows_read(name))
         policy = routing.ANALYTICAL_PROVIDER_POLICIES[name]
         self.assertEqual((policy["policy_id"], policy["access"], policy["writes_allowed"], policy["fallback_policy"]),
-                         ("system_health_read_v1", "read", "none", "none"))
+                         ("system_health_read_v2", "read", "none", "none"))
         entry = capabilities.capability_for_tool(name)
         self.assertEqual((entry["risk"], entry["operation_class"], entry["fallback"], entry["direct_write_allowed"],
                           entry["data_providers"], entry["policy"]),
-                         ("read", "read", "none", False, ["direct_ha_api"], "system_health_read_v1"))
+                         ("read", "read", "none", False, ["direct_ha_api"], "system_health_read_v2"))
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
         self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
                          ("none", HEALTH.profile, "engineering"))
         self.assertIn("open world, disclosed", matrix["security_justification"])
         self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], (core.BASIC_WEBSOCKET,))
 
-    def test_no_cursor_audit_entry(self):
-        self.assertNotIn(HEALTH.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
-        self.assertNotIn(HEALTH.name, tool_routing.CONTINUATION_CURSOR_MAX_CHARS)
+    def test_cursor_audit_entry(self):
+        # HAMCP-747 A2 adds the Matter node-page cursor (D60b J-A3): audit keeps
+        # only cursor_present, and the schema caps the cursor at 2048 characters.
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_ARGUMENTS[HEALTH.name], ("cursor",))
+        self.assertEqual(tool_routing.CONTINUATION_CURSOR_MAX_CHARS[HEALTH.name], 2048)
+        self.assertNotIn(HEALTH.name, tool_routing.NULLABLE_CONTINUATION_CURSOR_TOOLS)
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         allowed = routing.routing_for_tool(HEALTH.name)

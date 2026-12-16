@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any, Callable
 
+from ..cooperative import yield_to_due_work
 from ..errors import ErrorCode, GovernanceError
 
 
@@ -74,7 +74,7 @@ class HealthScanFence:
 
     async def verify_files(self) -> None:
         for path, stamp in self.files.items():
-            await asyncio.sleep(0)
+            await yield_to_due_work()
             self.check()
             if self.stamp(path) != stamp:
                 self.superseded(self.file_codes[path])

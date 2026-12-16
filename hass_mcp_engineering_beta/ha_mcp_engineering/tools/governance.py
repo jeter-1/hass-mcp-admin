@@ -592,14 +592,20 @@ async def list_change_plans(
     status, while has_more is true. total counts the plans the store's index
     holds for the filter; a page can hold fewer rows than limit when a plan
     no longer matches. A changed plan set or a server restart refuses the
-    cursor, so start again without one."""
+    cursor, so start again without one.
+    partial is true when the page may be incomplete: a plan failed its
+    projection check, projection_index.status is "rebuilding" (the page comes
+    from the last published index while it is rebuilt), or moved_candidates
+    counts plans that changed while the page was built (a row dropped, or a
+    plan that joined or left the list). Call again for a fresh page."""
     return await run_structured(
         "list_change_plans",
         "Returned bounded governed change-plan summaries.",
         _screened(
             "list_change_plans",
             locals(),
-            lambda: GOVERNANCE.require().list_plans(
+            # HAMCP-738 D1a: the page is built in slices on the loop.
+            lambda: GOVERNANCE.require().async_list_plans(
                 status=status,
                 limit=limit,
                 cursor=cursor,
