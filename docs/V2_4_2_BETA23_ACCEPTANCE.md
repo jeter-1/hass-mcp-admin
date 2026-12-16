@@ -179,9 +179,17 @@ CI run 49709990997 (21 of 21 jobs) and the dispatched full-tier run
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. [[FILL-PUB: Done. Publish run, jobs; tag
-`v2.4.2-beta.23` tag object on 45958a39; prerelease name; image digest and
-tags; other publish runs; watchdog runs.]]
+head-bound workflow. **Done.** Publish run 49725460019 attempt 1 succeeded
+(32 of 32 jobs). It published tag `v2.4.2-beta.23` (tag object
+8786a53c1095d5e83c3762d05ca24721e0282b84) on 45958a39, the prerelease "HA
+MCP Engineering Server 2.4.2-beta.23" and image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+`sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`
+(image tags `2.4.2-beta.23` and `sha-45958a3908d351b4dbba192bfdca3002a3c02483`).
+The second publish run, 49725476905 (`workflow_run`), succeeded with its
+publishing jobs skipped; a third, 49725452133, was skipped. The
+post-publication watchdog runs 49725460014 and [[FILL-PUB: 49729545560
+result]].
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 

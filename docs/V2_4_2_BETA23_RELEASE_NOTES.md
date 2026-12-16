@@ -6,7 +6,8 @@ Engineering 2.4.2-beta.23 is the 2.18.0 build. It builds on 2.4.2-beta.22
 requests into the `release/2.18.0` integration branch, created from `main`
 at 6e7f7acf. Release pull request #764 merged it to `main` as 45958a39 on
 2026-12-15. It is published as tag `v2.4.2-beta.23` (a prerelease) and
-image `[[FILL-PUB: image digest]]`. [[FILL-INSTALLED: installed
+image
+`sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`. [[FILL-INSTALLED: installed
 observation, attributed to the Home Assistant admin session, and Josh's
 acceptance.]]
 
@@ -354,8 +355,9 @@ pull request's merge commit and review record. On the final head
 - readiness sweep: 3 of 3 (support window, contract matrix and Core
   evidence ready).
 
-Publication: [[FILL-PUB: publish run, tag, watchdog runs]] (acceptance,
-section 3).
+Publication: publish run 49725460019 attempt 1 (32 of 32 jobs), tag
+`v2.4.2-beta.23` on 45958a39, watchdog runs 49725460014 and
+[[FILL-PUB: 49729545560 result]] (acceptance, section 3).
 
 Installed acceptance: [[FILL-INSTALLED: HA Admin results, attributed]]
 (acceptance, section 4).
