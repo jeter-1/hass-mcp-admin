@@ -18,13 +18,14 @@ outside this repository. The change to `config.yaml` and `version.py` is a
 protected-file edit, limited to the version line, and D45 names it.
 "2.18.0" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.22
-(#729), and CI validates every pull request against `origin/main`, whatever
-its base (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`):
-a pull request that changes Engineering runtime files must carry a version
-newer than `main`. So 2.4.2-beta.23 is materialized once on
-`release/2.18.0`, created from `main` at 6e7f7acf, and item pull requests
-carry no version change of their own.
+**Why the version was materialized on the release branch.** When the
+branch was cut, `main` carried 2.4.2-beta.22 (#729), and CI validates every
+pull request against `origin/main`, whatever its base
+(`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`): a pull
+request that changes Engineering runtime files must carry a version newer
+than `main`. So 2.4.2-beta.23 was materialized once on `release/2.18.0`,
+created from `main` at 6e7f7acf, and item pull requests carried no version
+change of their own.
 
 The version is materialized in all three version authorities
 (`config.yaml`, `version.py` and `scripts/validate_addon_metadata.py`), with
@@ -252,24 +253,31 @@ retirements through 05:51 CST.
   were read (6, from stored options). Script coverage was partial (88
   examined, 7 failed), and the reply carried two contradictory warnings:
   the stale HAMCP-264 text that `scripts.yaml` is not followed, and the
-  current text that it is (HAMCP-802). Dashboards: 6 of 7 read; the
-  seventh is the auto-generated default, which has no saved configuration
-  (HAMCP-803). No automation, script or scene on the house targets an
-  area, device or label, so HAMCP-619 could not be shown live; the 0
+  current text that it is (HAMCP-802). Dashboards: 6 of 7 read, as
+  expected; the seventh is the auto-generated default, which has no saved
+  configuration. Dashboard coverage was partial from 495 unsupported card
+  components and 2 dynamic values on the 6 dashboards read. No
+  automation, script or scene on the house targets an area, device or
+  label, so HAMCP-619 could not be shown live; the 0
   targeted service calls match the configuration. In the follow-up reads,
   `counts_only` at 06:10:58 CST used dependency index generation 1 (6 of
   7 dashboards read). An impact analysis 70 s later used a new generation
   2, built at 06:11:40 in 41.9 s, which read 0 of 7 dashboards, with 7
   `dashboard_read_timeout` reasons and one
-  `dashboard_scan_budget_exhausted`. What triggered the rebuild is not
-  known (HAMCP-801, root cause pending). The
-  closure re-baseline and its blocked audit finding stay blocked by
-  HAMCP-801, HAMCP-802 and HAMCP-803.
+  `dashboard_scan_budget_exhausted`. Later live reads (06:27 to 06:33)
+  showed that generation 2 was the background refresh after the 600 s
+  soft TTL, started 18 ms after the `counts_only` call, while other heavy
+  calls were in flight; generation 3, built on a quiet server, read 6 of 7
+  in 1.47 s (HAMCP-801, root cause not yet confirmed). The closure
+  re-baseline and its blocked audit finding stay blocked by
+  HAMCP-801, HAMCP-802 and HAMCP-803 (HAMCP-803 later closed: not a
+  defect).
 - Step 3, PASS: `get_logbook` with `name_only` took 1.6 s and returned a
   continuation; incident logs back to 2026-11-26 (18 days) took 3 calls.
 - Step 4, PASS for the part that could be tested: the filter dropped one
-  run that did not reach the branch, and `clear` worked. No matching run
-  was seen, and no retirement happened, so catch-up was not exercised.
+  run that did not reach the branch, nothing was stored, and `clear`
+  worked. Keeping a matching run was not shown, and no retirement
+  happened, so catch-up was not exercised.
 - Step 5, SAMPLED: 4 pages took 2.14, 2.01, 2.06 and 2.06 s, with 10 to 23
   rows each (pages are cut at the 2 s budget). Every page said
   `partial: true`, from 27 plans that fail projection; no
@@ -299,10 +307,11 @@ existing audit finding), and one Matter node shown unavailable in the
 network map but available in diagnostics.
 
 **Notes (D83b).** The radio and Thread audit blockers are unblocked. The
-closure re-baseline stays blocked by HAMCP-801, HAMCP-802 and HAMCP-803,
-found after release (see the release notes, Known limitations). HAMCP-619
-is not exercisable on this house. The release target for those rows is
-not yet decided.
+closure re-baseline stays blocked by HAMCP-801, HAMCP-802 and HAMCP-803
+(HAMCP-803 later closed: not a defect), found after release (see the
+release notes, Known limitations). HAMCP-619 is not exercisable on this
+house. HAMCP-801 and HAMCP-802 target 2.19.0 (D84b, "A"); the release
+notes give the workaround until then.
 
 ## Rollback
 

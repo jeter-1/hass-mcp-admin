@@ -9,7 +9,7 @@ at 6e7f7acf. Release pull request #764 merged it to `main` as 45958a39 on
 image
 `sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`.
 The Home Assistant admin session observed it installed on Core 2026.12.2,
-and Josh accepted it as installed with notes (D83b); three issues found
+and Josh accepted it as installed with notes (D83b); two issues found
 after release are listed under Known limitations.
 
 The owner approved the 2.18.0 plan (D48) after re-cutting it around the
@@ -254,23 +254,34 @@ rulings are not Josh's words.
   disclosure below.
 - D82b, "Yes": the H3 audit record moves to 2.19.0.
 - D83b, "Yes": 2.18.0 (Engineering 2.4.2-beta.23) is accepted as
-  installed, with notes (HAMCP-801, HAMCP-802 and HAMCP-803 below).
+  installed, with notes (HAMCP-801, HAMCP-802 and HAMCP-803 below;
+  HAMCP-803 later closed: not a defect).
+- D84b, "A": there is no 2.18.1. HAMCP-801 and HAMCP-802 target 2.19.0 as
+  an early 2.19 unit, with the workaround below until then.
 
 ## Known limitations
 
-Found after release (installed acceptance, D83b; target not yet decided):
+Found after release (installed acceptance, D83b; target 2.19.0, D84b):
 - **Dashboards on an index rebuild (HAMCP-801).** A dependency index
-  rebuild read 0 of 7 dashboards, with a read timeout on each and the scan
-  budget exhausted; a build 70 s earlier read 6 of 7. Integrity and impact
-  results that depend on dashboards can then miss dashboard consumers.
-  What triggered the rebuild, and the root cause, are not yet known.
+  rebuild (generation 2, built at 06:11:40 CST in 41.9 s) read 0 of 7
+  dashboards, with a read timeout on each and the scan budget exhausted;
+  generation 1, used by a read at 06:10:58, had read 6 of 7. Integrity
+  and impact results that depend on dashboards can then miss dashboard
+  consumers until the next refresh. The rebuild was the background
+  refresh after the index's 600 s soft TTL, and it ran while other heavy
+  calls were in flight; a later build on a quiet server read 6 of 7 in
+  1.47 s. The root cause is not yet confirmed.
+- Workaround until 2.19: if an integrity or impact result says
+  'Dashboards read: 0 of 7' (dashboard_read_timeout), wait about 10
+  minutes and run it again before trusting dashboard coverage.
 - **Stale script warning (HAMCP-802).** An integrity reply can carry both
   the old HAMCP-264 warning that `scripts.yaml` and other included files
   are not followed and the current warning that they are. The current one
   is correct.
-- **The auto-generated default dashboard (HAMCP-803).** It has no saved
-  configuration, so it is counted as not read, and dashboard coverage
-  stays partial on a house that uses it.
+- The 6-of-7 dashboard count is expected: the auto-generated default
+  dashboard has no saved configuration, so there is nothing to read.
+  Partial dashboard coverage comes from unsupported card components (495
+  on the house) and dynamic values (HAMCP-803, closed: not a defect).
 
 Known at release:
 - **Provider reasons and the shared sanitizer (HAMCP-779, High, target
@@ -386,7 +397,7 @@ installed on Core 2026.12.2, and Josh accepted it as installed with notes
 (D83b, 2026-12-16). Radio and Thread health, the logbook, trace watch,
 impact analysis (1.15 s, 16.9 s before), the audit log, plan creation
 and a governed backup (verified 47 s after Home Assistant finished, about
-4 min before) passed; the integrity read was partial (HAMCP-801 to 803);
+4 min before) passed; the integrity read was partial (HAMCP-801 and HAMCP-802);
 the plan and task lists were sampled (acceptance, section 4).
 
 ## Tool catalog

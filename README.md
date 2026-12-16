@@ -18,7 +18,7 @@ the owner, applied once and verified by read-back.
 
 The current release is **2.4.2-beta.23**, the 2.18.0 build: native radio
 and Thread health, a global integrity read, runtime evidence, load stalls
-on large stores and security fixes (HAMCP-799). Release pull request #764
+on large stores and security fixes. Release pull request #764
 merged it to `main` as 45958a39, and it was published on 2026-12-15 with
 tag `v2.4.2-beta.23`. Josh accepted it as installed with
 notes (D83b). Its
