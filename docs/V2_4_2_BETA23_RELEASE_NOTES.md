@@ -1,10 +1,14 @@
 # Engineering 2.4.2-beta.23 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.23 is the 2.18.0 build. It
-builds on 2.4.2-beta.22 (the 2.17.1 hotfix, HAMCP-744, #729). Its content
-lands through item pull requests into the `release/2.18.0` integration
-branch, created from `main` at 6e7f7acf. The final release pull request
-completes these notes with its Evidence, catalog, deploy and rollback.
+**Status: released and accepted ([[FILL-D: acceptance D-number, date]]).**
+Engineering 2.4.2-beta.23 is the 2.18.0 build. It builds on 2.4.2-beta.22
+(the 2.17.1 hotfix, HAMCP-744, #729). Its content landed through item pull
+requests into the `release/2.18.0` integration branch, created from `main`
+at 6e7f7acf. Release pull request #764 merged it to `main` as 45958a39 on
+2026-12-15. It is published as tag `v2.4.2-beta.23` (a prerelease) and
+image `[[FILL-PUB: image digest]]`. [[FILL-INSTALLED: installed
+observation, attributed to the Home Assistant admin session, and Josh's
+acceptance.]]
 
 The owner approved the 2.18.0 plan (D48) after re-cutting it around the
 house-audit blockers (D38, D39). It covers native radio and Thread health,
@@ -20,8 +24,10 @@ Per-release records: [release index](RELEASES.md).
 The version is materialized at the base of `release/2.18.0` (#732,
 HAMCP-758). Every planned item below has landed in `release/2.18.0`; the
 CI-machinery pull request #758 (HAMCP-755 and HAMCP-324) landed last and
-alone (D40, D75b). Nothing is published or deployed. The repository
-tracker for these notes is HAMCP-799.
+alone (D40, D75b). The repository tracker for these notes is HAMCP-799.
+Release pull request #764 merged `release/2.18.0` (head 61b8f13f) to `main`
+as 45958a3908d351b4dbba192bfdca3002a3c02483. The tag `v2.4.2-beta.23`
+points at that commit.
 
 As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
 `ha_mcp_tools` component stay held.
@@ -33,8 +39,7 @@ As in beta.22, ha-mcp 9.2.0 stays installed. ha-mcp 9.4.0 and the
   `include_radios`, `get_server_health` `detail="compact"`,
   `configuration_integrity_analysis` `counts_only` and `group_by`,
   `get_logbook` `name_only`, `set_automation_trace_watch` `path_filter` and
-  the `clear` action). The final release pull request states the
-  CI-observed catalog (see Tool catalog).
+  the `clear` action). The catalog stays at 118 tools (see Tool catalog).
 - **Default replies are unchanged** for `get_server_health` (full stays the
   default, D59b) and for `configuration_integrity_analysis` without the new
   options.
@@ -271,6 +276,13 @@ rulings are not Josh's words.
   rebuilds. If a page reports `moved_candidates` greater than 0, call that
   page again and replace it, or de-duplicate by `plan_id`. A walk-level
   completeness signal is HAMCP-791 (target 2.19.0).
+- **Creating a plan (HAMCP-767, target 2.19.0; pre-existing).** Creating
+  a plan holds the event loop for about 6 s on a 450-plan house with 70
+  active plans: plan creation loads and re-checks every active plan to
+  supersede it. Unchanged from beta.22. The safety-verdict cache that
+  removes this is HAMCP-767 (2.19). The house probe on the final head
+  (report 6b07d7aa) measured 5877 ms, 71 plan reads and 0 index rebuilds;
+  it is a pinned, report-only path (architect ruling, 2026-12-15).
 - **Records page after the first acknowledgement (D81b).** After the first
   acknowledgement on an install, the stuck-records page says "Index stale;
   the next plan list rebuilds it" until the next `list_change_plans`.
@@ -298,11 +310,13 @@ rulings are not Josh's words.
 - **`secret_paths` key collision (HAMCP-790, target 2.19.0;
   pre-existing since HAMCP-288).** `redact_tree` collapses two distinct
   mapping keys that redact to the same text.
-- **Startup.** Ready in about 25 s on a house-sized store (the release-tip
-  comparison measured 22.26 s, against 22.45 s for beta.22); health may
-  say initializing for about 30 s more under load. The startup recovery
-  sweep measured about 4.2 s against its 5.0 s budget on a 450-plan store
-  (HAMCP-793, target 2.19.0).
+- **Startup.** Ready in about 25 s on a house-sized store; health may say
+  initializing for about 30 s more under load. On the final head, on a
+  quiet host with a 450-plan store, two opens each measured 21.75 and
+  21.98 s, against 21.96 and 21.75 s for beta.22, all of it before the
+  listener starts. The startup recovery sweep measured 4.08 and 4.16 s
+  against its 5.0 s budget (beta.22: 4.10 and 3.99 s), with the budget not
+  hit (HAMCP-793, target 2.19.0).
 - **Impact analysis differences (#759, HAMCP-754).** Reference-marker
   numbers can differ when a non-target registry entry held a secret, and
   `items_examined` counts a well-formed id that holds a known secret.
@@ -317,21 +331,81 @@ rulings are not Josh's words.
 
 ## Evidence
 
-**Pending.** The release Evidence is a local full suite on the final
-release head, without reusing a CI run (`-Tier Evidence -Parallel 4`, no
-`-ReuseCiRun`; architect rule, 2026-12-14): the release CI machinery
-differs from `main` by design, and the loop-block probe gate runs only
-there. Release CI runs the full tier on the same head.
+The release Evidence is a local full suite on the final release head,
+without reusing a CI run (`-Tier Evidence -Parallel 4`, no `-ReuseCiRun`;
+architect rule, 2026-12-14): the release CI machinery differs from `main`
+by design, and the loop-block probe gate runs only there. Release CI runs
+the full tier on the same head. The acceptance, section 1, binds each item
+pull request's merge commit and review record. On the final head
+(61b8f13f):
+- integration review: Cursor READY_WITH_FOLLOW_UP, round 1, over
+  6e7f7acf..ae3a38d8, with no runtime defect. Its one Low finding (R764-01,
+  policy text) is HAMCP-800 (2.19.0), with a Known limitations line (#763,
+  documentation only, architect-checked: a self-family check);
+- Evidence tier: passed, 11 shards, 20,556 tests run and 22 skipped
+  (validation.json sha256 prefix 5db792eb). It includes the house probe
+  (loop-block report 6b07d7aa): every bounded path within its bound; pinned
+  paths are report-only (see Known limitations);
+- release pull request CI 49709990997: 21 of 21 jobs; Policy locks runs
+  49710583836, 49721593368 and 49724437639 succeeded;
+- full-tier `ci.yml` dispatch 49711516700: 22 of 22 jobs, including the
+  Real HA lanes on Core 2026.12.2 (current) and 2026.12.1 (rollback);
+- Core evidence 49709991096 succeeded;
+- readiness sweep: 3 of 3 (support window, contract matrix and Core
+  evidence ready).
+
+Publication: [[FILL-PUB: publish run, tag, watchdog runs]] (acceptance,
+section 3).
+
+Installed acceptance: [[FILL-INSTALLED: HA Admin results, attributed]]
+(acceptance, section 4).
 
 ## Tool catalog
 
-**Pending.** The final release pull request states the CI-observed catalog.
+118 tools: 115 registered by Engineering (90 native and 25 canonical) and 3
+delegated reads, with ha-mcp 9.2.0, the same as beta.22. The 118 comes from
+`scripts/codex-context.py` (`expected_connector_total`) at the merge commit
+45958a39. No tool is added, removed or renamed; new behavior is opt-in on
+existing tools (see Before you upgrade). [[FILL-INSTALLED: installed tool
+count from the verify, if reported.]]
 
 ## Deploy
 
-**Pending.** See the acceptance contract.
+Josh deployed it ([[FILL-INSTALLED: date, as reported]]). See the
+acceptance, section 4.
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe over the store files beta.23 writes.
+There is no in-place rollback. Recovery is restoring the pre-deploy full
+Home Assistant backup, or the VM snapshot, both taken before the deploy.
+That returns Engineering 2.4.2-beta.22 with ha-mcp 9.2.0.
+
+- **Target.** Tag `v2.4.2-beta.22`, commit
+  01da738d127561222e3d710e6950260cdf24181c, image
+  `ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+  `sha256:09be10ec08e7da90794bee97c281a0f6869f28b991760e500db9d8d853e8836c`
+  (2.4.2-beta.22 acceptance, section 3).
+- **Restoring removes** the stored plans and the audit log written under
+  `/data` since the backup. Export `get_audit_log` (with `export=true`)
+  before any restore.
+- **In-place downgrade** to 2.4.2-beta.22 is not supported. CI runs no
+  in-place rollback lane.
+- **Persisted formats** (from the integration review of #764, accepted by
+  the architect):
+  - the plan projection index, the plan navigation index and the task
+    index are process memory only, rebuilt from existing files.
+    `governance/models.py` and `task_models.py` are unchanged, and
+    `task_schema_version` stays 1;
+  - the acknowledgement ledger path and format are unchanged
+    (`{plan root}/hamcp253-record-acknowledgement-v1/acknowledgements.json`),
+    and beta.22's plan scan skips that directory;
+  - one new format, `trace-watch-sidecar-v3`, is written only for a watch
+    with a `path_filter`. beta.22 treats it as damage, resets the sidecar
+    and keeps the v1 index and snapshots. Without a filter the bytes match
+    beta.22 (`tests.test_hamcp750_beta22_downgrade`).
+
+  Not run: a beta.22 process booted over beta.23 data.
+- **Safety.** Restoring the backup or snapshot returns Engineering, its
+  storage and Home Assistant together to the backed-up state. It also
+  reverts every Home Assistant change made since it was taken. Whether to
+  restore, and which, is Josh's decision.
