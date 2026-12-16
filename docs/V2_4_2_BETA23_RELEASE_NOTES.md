@@ -270,7 +270,7 @@ rulings are not Josh's words.
   2.19). After a restart, the first walk takes about 55 s while the index
   rebuilds. If a page reports `moved_candidates` greater than 0, call that
   page again and replace it, or de-duplicate by `plan_id`. A walk-level
-  completeness signal is HAMCP-791 (not yet scheduled).
+  completeness signal is HAMCP-791 (target 2.19.0).
 - **Records page after the first acknowledgement (D81b).** After the first
   acknowledgement on an install, the stuck-records page says "Index stale;
   the next plan list rebuilds it" until the next `list_change_plans`.
@@ -284,7 +284,7 @@ rulings are not Josh's words.
 - **Long backups (HAMCP-789, target 2.19.0, D72b; pre-existing).** An F3
   child whose 128-event record fills (a backup past about 2.3 h, inside the
   24 h deadline) is never settled or sent to manual review.
-- **Readback in a restart window (HAMCP-797, not yet scheduled;
+- **Readback in a restart window (HAMCP-797, target 2.19.0;
   pre-existing at 4d3c6a79).** An apply stopped after its dispatch intent
   and recovered during a Core restart window settles as
   `manual_review_required` with no read. Both outcomes fail safe; nothing
@@ -295,7 +295,7 @@ rulings are not Josh's words.
 - **Task file edited on disk (HAMCP-792, target 2.19.0, D73b).** An
   in-place rewrite of a task file can hide a nonterminal task from the
   duplicate-apply conflict check while the index says terminal.
-- **`secret_paths` key collision (HAMCP-790, not yet scheduled;
+- **`secret_paths` key collision (HAMCP-790, target 2.19.0;
   pre-existing since HAMCP-288).** `redact_tree` collapses two distinct
   mapping keys that redact to the same text.
 - **Startup.** Ready in about 25 s on a house-sized store (the release-tip
