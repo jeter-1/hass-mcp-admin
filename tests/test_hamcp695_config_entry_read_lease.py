@@ -14,7 +14,8 @@ lease whose profile declares ``websocket_config_entries_get_single``.
 
 Only F3 acquires that lease, so an approved config-entry reload refuses
 outside F3 before any plan event, task, provider dispatch or Home Assistant
-request (L-E3 C).  A domain reload outside F3 is unchanged.
+request (L-E3 C).  A domain reload outside F3 is unchanged.  With F3, an
+unapproved reload of either kind still stops at F3's own approval check.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 )
 # Imported as a module so unittest does not collect its test classes here.
 import tests.test_2_1a_beta2_operational_lifecycle as lifecycle21a  # noqa: E402
+import tests.test_f3_runtime_integration as f3_integration  # noqa: E402
 
 
 PROFILE = "core.config_entry_read"
@@ -206,6 +208,33 @@ class NoF3RefusalTests(unittest.IsolatedAsyncioTestCase):
         await self.apply_as("hamcp695-domain", plan)
 
         self.assertEqual(self.lifecycle.dispatch_count, 1)
+
+
+class F3ApprovalPinTests(f3_integration._OperationalActivationBase):
+    """L-E3 P1 moves only the no-F3 refusal; F3 still checks approval first.
+
+    F3 ``_initialize`` refuses a plan without a valid external approval as
+    APPROVAL_HASH_MISMATCH, before any task, lock or dispatch.
+    """
+
+    asyncSetUp = f3_integration.F3OperationalActivationTests.asyncSetUp
+
+    async def test_an_unapproved_reload_with_f3_stops_at_the_approval_check(self):
+        cases = {
+            "config entry": lambda: self.service.create_config_entry_reload_plan(
+                entry_id=ENTRY_ID
+            ),
+            "domain": lambda: self.service.create_reload_plan(reload_target="automation"),
+        }
+        self.assertIsNotNone(self.service.f3_runtime)
+        for name, create in cases.items():
+            with self.subTest(reload=name):
+                plan = (await create())["plan"]
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.apply(plan["plan_id"], plan["plan_hash"])
+                self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
+                self.assertEqual(self.lifecycle.dispatch_count, 0)
+                self.assertIsNone(self.service.task_repository.get_for_plan(plan["plan_id"]))
 
 
 if __name__ == "__main__":
