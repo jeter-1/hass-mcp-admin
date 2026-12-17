@@ -500,7 +500,8 @@ class DependencyScanHopTests(unittest.IsolatedAsyncioTestCase):
     deduplication runs in slices with the same result.
 
     Mutants: the per-automation hop removed (run 120); the dedupe hop
-    removed; the scan calling the whole-list dedupe; each fails."""
+    removed; the scan calling the whole-list dedupe; the byte-slice clause
+    removed; the twin skipping the size bound; each fails."""
 
     async def test_each_automation_is_extracted_in_its_own_slice(self):
         from tests.hamcp209_fixtures import read_blueprint
@@ -615,6 +616,42 @@ class DependencyScanHopTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(expected["mixed"]), len(mixed))
         self.assertLess(len(expected["budget"]), len(budget))
         self.assertGreater(len(expected["budget"]), len(budget) // 2)
+
+
+    async def test_large_records_hop_on_bytes_before_the_row_count(self):
+        # 200 records near the 64 KiB record bound: fewer rows than one row
+        # slice, so only the byte clause can hop (about every 32 records).
+        from ha_mcp_engineering.dependency import provider as dependency_module
+
+        sliced = getattr(dependency_module, SLICED_DEDUPE)
+        whole = dependency_module._deduplicate_identical_entity_registry_records
+        wide = "x" * (dependency_module.MAX_ENTITY_REGISTRY_CANONICAL_RECORD_BYTES - 200)
+        registry = [{"entity_id": f"sensor.synthetic_wide_{i:05d}", "platform": "synthetic",
+                     "note": wide} for i in range(200)]
+        self.assertLess(len(registry), DEDUPE_SLICE_ROWS)
+        events = []
+        with patch.object(dependency_module, HOP, Recorder(events), create=True):
+            result = await sliced(deepcopy(registry))
+        self.assertEqual(result, whole(deepcopy(registry)))
+        per_slice = dependency_module.DEDUPE_SLICE_BYTES // len(wide) + 1
+        self.assertGreaterEqual(events.count("hop"), len(registry) // per_slice - 1)
+
+    async def test_an_oversized_registry_is_returned_unchanged_like_the_whole_list(self):
+        # Over the snapshot bound the whole-list helper keeps every record
+        # (the bound fails closed downstream); the twin must do the same.
+        from ha_mcp_engineering.dependency import provider as dependency_module
+
+        sliced = getattr(dependency_module, SLICED_DEDUPE)
+        whole = dependency_module._deduplicate_identical_entity_registry_records
+        row = {"entity_id": "sensor.synthetic_bound_00001", "platform": "synthetic"}
+        registry = [dict(row) for _ in range(6)]
+        with patch.object(dependency_module, "MAX_EXPAND_SNAPSHOT_ENTITIES", 5), \
+                patch.object(dependency_module, HOP, Recorder([]), create=True):
+            result = await sliced(registry)
+            expected = whole(list(registry))
+        self.assertIs(result, registry)
+        self.assertEqual(result, expected)
+        self.assertEqual(len(result), 6)
 
 
 class ProbeModelTests(unittest.TestCase):
