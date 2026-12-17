@@ -1299,6 +1299,11 @@ class FamilyEligibilityTests(_StrandedFamilyHarness):
                 "create_full_home_assistant_backup",
                 "reload_home_assistant_configuration_domain",
                 "restart_installed_home_assistant_addon",
+                # HAMCP-809 (2.19.0 A2): native add-on lifecycle operations.
+                "restart_engineering_addon_self",
+                "start_installed_home_assistant_addon",
+                "stop_installed_home_assistant_addon",
+                "update_installed_home_assistant_addon",
                 "restart_home_assistant_core",
             },
             excluded,
