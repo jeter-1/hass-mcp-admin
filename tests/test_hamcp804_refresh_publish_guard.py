@@ -1,0 +1,347 @@
+"""HAMCP-801/804 (E1, S3): a background refresh that read no dashboard does
+not replace a generation that read some.
+
+Under bulk load, a soft-TTL background refresh listed the dashboards, read
+none of them (timeouts, budget) and still replaced the generation that had
+read them all, so the next analyses saw no dashboard evidence. The guard
+(choice E1-C6, the brief's rule) withholds exactly one case: a background
+refresh that listed more than 0 dashboards, answered none (a read or the
+default dashboard's "no saved configuration"), while the current generation
+read at least one. A withheld refresh is a refresh failure with category
+``dashboards_unread``; the next background attempt waits at least
+``WITHHELD_REFRESH_RETRY_SECONDS`` (E1-C5) so the same load cannot start a
+rebuild storm. In-call builds (first build, explicit refresh, hard expiry,
+fenced refresh) always publish with their existing disclosure.
+
+Offline and synthetic. Time is a fake monotonic clock patched into the index
+module; nothing reads the wall clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+sys.path.insert(0, str(ROOT))
+
+from ha_mcp_engineering.dependency import index as index_module  # noqa: E402
+from ha_mcp_engineering.dependency.global_sources import GlobalSourceDiagnostics  # noqa: E402
+from ha_mcp_engineering.dependency.index import DependencyIndex  # noqa: E402
+from ha_mcp_engineering.dependency.models import (  # noqa: E402
+    OBLIGATION_LEDGER_MODEL,
+    DependencyScanResult,
+    SourceCoverageItem,
+)
+from ha_mcp_engineering.dependency.provider import (  # noqa: E402
+    DependencySourceProvider,
+    ProviderCapability,
+)
+
+SOFT_TTL = 100.0
+HARD_TTL = 1_000.0
+LISTED = 7
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 10_000.0
+
+    def monotonic(self):
+        return self.now
+
+    def perf_counter(self):
+        return self.now
+
+
+def dashboards(*, listed: int, read: int, no_saved: int = 0, inventory_read: bool = True,
+               reader: str = "admitted"):
+    """A synthetic dashboard row: ``read`` documents, ``no_saved`` defaults
+    with nothing saved, and the rest timed out. ``reader`` is the S4
+    sub-profile's reader state: admitted, none, or failed (the admitted
+    reader's collection raised)."""
+    timed_out = listed - read - no_saved
+    outcomes = {key: count for key, count in (
+        ("read", read), ("no_saved_configuration", no_saved), ("timed_out", timed_out)) if count}
+    completeness = ("unavailable" if not inventory_read or (listed and not read and not no_saved)
+                    else "partial" if timed_out else "complete")
+    coverage = SourceCoverageItem(
+        "dashboard", "direct_ha_api", "dashboard_configuration", completeness,
+        failed_item_count=timed_out + (0 if inventory_read else 1),
+        warnings=[f"Dashboards read: {read} of {listed} listed"] if inventory_read else [],
+    )
+    return GlobalSourceDiagnostics(
+        (), (coverage,), f"synthetic-{listed}-{read}-{no_saved}-{inventory_read}",
+        profile={"dashboard": {
+            "list_requests": 1, "read_attempts": listed, "successful_documents": read,
+            "outcome_counts": outcomes,
+            "listed": listed, "inventory_read": inventory_read, "reader": reader,
+        }},
+    )
+
+
+def list_failed():
+    return dashboards(listed=0, read=0, inventory_read=False)
+
+
+def collection_failed():
+    return dashboards(listed=0, read=0, inventory_read=False, reader="failed")
+
+
+def no_reader():
+    return dashboards(listed=0, read=0, inventory_read=False, reader="none")
+
+
+class ScriptedProvider(DependencySourceProvider):
+    provider_id = "direct_ha_api"
+    capabilities = frozenset({ProviderCapability.DEPENDENCY_ANALYSIS})
+
+    def __init__(self):
+        self.next_global = dashboards(listed=LISTED, read=LISTED)
+        self.scan_count = 0
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def scan(self):
+        self.scan_count += 1
+        return DependencyScanResult(
+            findings=[], dynamic_references=[], target_metadata={},
+            coverage=[SourceCoverageItem(
+                "automation", "direct_ha_api", "automation_config", "complete",
+                obligation_ledger_completeness="complete",
+            )],
+            obligations=[], obligation_ledger_model=OBLIGATION_LEDGER_MODEL,
+            global_sources=self.next_global,
+        )
+
+    async def fetch(self, request):
+        raise NotImplementedError
+
+
+class RefreshGuardCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.clock = FakeClock()
+        patcher = patch.object(index_module, "time", SimpleNamespace(
+            monotonic=self.clock.monotonic, perf_counter=self.clock.perf_counter))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.provider = ScriptedProvider()
+        self.index = DependencyIndex(self.provider, soft_ttl_seconds=SOFT_TTL, hard_ttl_seconds=HARD_TTL)
+
+    async def asyncTearDown(self):
+        await self.index.shutdown()
+
+    async def build_current(self, global_sources=None):
+        if global_sources is not None:
+            self.provider.next_global = global_sources
+        snapshot, refreshed, _ = await self.index.get(refresh=True)
+        self.assertTrue(refreshed)
+        return snapshot
+
+    async def background_refresh(self, global_sources, *, advance=SOFT_TTL + 1):
+        """Soft-expire the snapshot and let one stale read start, and finish,
+        the background refresh."""
+        self.provider.next_global = global_sources
+        self.clock.now += advance
+        before = self.provider.scan_count
+        served, refreshed, _ = await self.index.get()
+        self.assertFalse(refreshed)
+        task = self.index._build_task
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        return served, self.provider.scan_count - before
+
+    def dashboards_read(self, snapshot):
+        return snapshot.global_sources.profile["dashboard"]["successful_documents"]
+
+
+class WithheldRefreshTests(RefreshGuardCase):
+    """Mutant: guard removed; fails."""
+
+    async def assert_withheld(self, global_sources, *, listed, phase):
+        current = await self.build_current()
+        served, scans = await self.background_refresh(global_sources)
+        self.assertEqual(scans, 1)
+        self.assertIs(served, current)
+        self.assertIs(self.index.snapshot, current)
+        self.assertEqual(self.index.generation, 1)
+        health = self.index.health()
+        self.assertEqual(health["last_refresh_failure_category"], "dashboards_unread")
+        self.assertEqual(health["withheld_refresh_count"], 1)
+        withheld = health["last_withheld_refresh"]
+        self.assertEqual((withheld["dashboards_listed"], withheld["dashboards_read"],
+                          withheld["current_dashboards_read"], withheld["dashboard_phase"]),
+                         (listed, 0, LISTED, phase))
+
+    async def test_a_refresh_that_read_no_listed_dashboard_does_not_replace_the_richer_generation(self):
+        current = await self.build_current()
+        served, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIs(served, current)
+        self.assertIs(self.index.snapshot, current)
+        self.assertEqual(self.index.generation, 1)
+        self.assertEqual(self.dashboards_read(self.index.snapshot), LISTED)
+        health = self.index.health()
+        self.assertEqual(health["last_refresh_failure_category"], "dashboards_unread")
+        self.assertEqual(health["build_state"], "refresh_failed_stale_available")
+        self.assertTrue(health["serving_previous_generation"])
+        self.assertEqual(health["withheld_refresh_count"], 1)
+        self.assertEqual(health["last_withheld_refresh"], {
+            "reason": "dashboards_unread",
+            "dashboards_listed": LISTED,
+            "dashboards_read": 0,
+            "current_dashboards_read": LISTED,
+            "dashboard_phase": "read_nothing",
+            "withheld_at": health["last_withheld_refresh"]["withheld_at"],
+        })
+        self.assertIsInstance(health["last_withheld_refresh"]["withheld_at"], str)
+
+    async def test_a_failed_dashboard_list_does_not_replace_the_richer_generation(self):
+        # Architect Q-E1b (CAUTIOUS): a list failure is a dashboard phase that
+        # read nothing. Mutant: list-failure clause removed; fails.
+        await self.assert_withheld(list_failed(), listed=0, phase="list_failed")
+
+    async def test_a_raised_dashboard_collection_does_not_replace_the_richer_generation(self):
+        # Same class as a list failure (S4 reports the phase "failed").
+        # Mutant: collection-failed clause removed; fails.
+        await self.assert_withheld(collection_failed(), listed=0, phase="collection_failed")
+
+    async def test_the_withheld_generation_is_still_served_to_the_next_stale_read(self):
+        current = await self.build_current()
+        await self.background_refresh(dashboards(listed=LISTED, read=0))
+        snapshot, refreshed, _ = await self.index.get()
+        self.assertIs(snapshot, current)
+        self.assertFalse(refreshed)
+
+    async def test_health_before_any_withheld_refresh(self):
+        await self.build_current()
+        health = self.index.health()
+        self.assertEqual(health["withheld_refresh_count"], 0)
+        self.assertIsNone(health["last_withheld_refresh"])
+
+
+class PublishedRefreshTests(RefreshGuardCase):
+    """The companion cases: everything outside the one rule publishes."""
+
+    async def assert_published(self, global_sources, *, current=None):
+        old = await self.build_current(current)
+        _, scans = await self.background_refresh(global_sources)
+        self.assertEqual(scans, 1)
+        self.assertIsNot(self.index.snapshot, old)
+        self.assertIs(self.index.snapshot.global_sources, global_sources)
+        self.assertEqual(self.index.generation, 2)
+        health = self.index.health()
+        self.assertIsNone(health["last_refresh_failure_category"])
+        self.assertEqual(health["withheld_refresh_count"], 0)
+
+    async def test_zero_listed_publishes(self):
+        # Mutant: guard applied when 0 are listed.
+        await self.assert_published(dashboards(listed=0, read=0))
+
+    async def test_a_failed_list_publishes_when_the_current_generation_read_nothing(self):
+        # Mutant: list-failure clause ignores the current generation; fails.
+        await self.assert_published(list_failed(), current=dashboards(listed=LISTED, read=0))
+
+    async def test_no_admitted_reader_publishes(self):
+        # No reader is configuration, not a failed read. Mutant: "none" treated
+        # as a failed list; fails.
+        await self.assert_published(no_reader())
+
+    async def test_a_partial_read_publishes(self):
+        # The brief withholds "read nothing" only; 1 of 7 is a read.
+        await self.assert_published(dashboards(listed=LISTED, read=1))
+
+    async def test_nothing_saved_is_an_answer_not_an_unread_dashboard(self):
+        # The default dashboard with no saved configuration was answered.
+        await self.assert_published(dashboards(listed=1, read=0, no_saved=1))
+
+    async def test_read_nothing_publishes_when_the_current_generation_read_nothing(self):
+        # Mutant: ">" -> ">=" on the current generation's read count.
+        await self.assert_published(dashboards(listed=LISTED, read=0),
+                                    current=dashboards(listed=LISTED, read=0))
+
+    async def test_a_refresh_with_no_dashboard_row_publishes(self):
+        await self.assert_published(None)
+
+
+class InCallBuildTests(RefreshGuardCase):
+    """Mutant: guard applied to in-call builds; each case fails."""
+
+    async def test_an_explicit_refresh_that_read_nothing_publishes(self):
+        current = await self.build_current()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        snapshot, refreshed, _ = await self.index.get(refresh=True)
+        self.assertTrue(refreshed)
+        self.assertIsNot(snapshot, current)
+        self.assertEqual(self.dashboards_read(snapshot), 0)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
+    async def test_a_hard_expired_read_builds_and_publishes(self):
+        current = await self.build_current()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.clock.now += HARD_TTL + 1
+        snapshot, refreshed, _ = await self.index.get()
+        self.assertTrue(refreshed)
+        self.assertIsNot(snapshot, current)
+
+    async def test_the_first_build_publishes(self):
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        snapshot, refreshed, _ = await self.index.get()
+        self.assertTrue(refreshed)
+        self.assertEqual(self.dashboards_read(snapshot), 0)
+
+    async def test_an_explicit_refresh_after_a_withheld_one_builds_at_once(self):
+        await self.build_current()
+        await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.provider.next_global = dashboards(listed=LISTED, read=LISTED)
+        before = self.provider.scan_count
+        snapshot, refreshed, _ = await self.index.get(refresh=True)
+        self.assertTrue(refreshed)
+        self.assertEqual(self.provider.scan_count, before + 1)
+        self.assertEqual(self.index.generation, 2)
+        self.assertIsNone(self.index.health()["last_refresh_failure_category"])
+
+
+class RetryIntervalTests(RefreshGuardCase):
+    """E1-C5. Mutant: no minimum interval (or applied to other failures)."""
+
+    async def test_no_background_rebuild_starts_inside_the_retry_interval(self):
+        self.assertEqual(index_module.WITHHELD_REFRESH_RETRY_SECONDS, 60.0)
+        current = await self.build_current()
+        await self.background_refresh(dashboards(listed=LISTED, read=0))
+        _, scans = await self.background_refresh(
+            dashboards(listed=LISTED, read=LISTED), advance=index_module.WITHHELD_REFRESH_RETRY_SECONDS - 1)
+        self.assertEqual(scans, 0)
+        self.assertIs(self.index.snapshot, current)
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=LISTED), advance=2)
+        self.assertEqual(scans, 1)
+        self.assertEqual(self.index.generation, 2)
+
+    async def test_other_refresh_failures_keep_the_immediate_retry(self):
+        await self.build_current()
+        failing = self.provider.scan
+
+        async def broken():
+            self.provider.scan_count += 1
+            raise RuntimeError("synthetic scan failure")
+
+        self.provider.scan = broken
+        self.clock.now += SOFT_TTL + 1
+        await self.index.get()
+        await asyncio.gather(self.index._build_task, return_exceptions=True)
+        self.provider.scan = failing
+        before = self.provider.scan_count
+        await self.index.get()
+        await asyncio.gather(self.index._build_task, return_exceptions=True)
+        self.assertEqual(self.provider.scan_count, before + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
