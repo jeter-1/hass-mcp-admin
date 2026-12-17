@@ -7540,7 +7540,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "abab33cefd1d26b6785d4611c6717c9f293624edcad2de1e08d8c9083d888ffb",
+   "fingerprint": "ef39a2ac5cbed4d38ece6f129e56914a31bac1dacdb612eb437dd88e841a3a3b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7566,7 +7566,7 @@
     "analytical_policy:get_security_metadata": "77ed729169da7643",
     "analytical_policy:get_state_runs": "5fb63e606a16b355",
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
-    "analytical_policy:get_system_health": "8887568b39cb70ab",
+    "analytical_policy:get_system_health": "2cfbffc02d93e3ee",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_todo_items": "5ff27da7e0ce428e",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
