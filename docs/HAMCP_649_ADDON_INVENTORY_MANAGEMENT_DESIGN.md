@@ -53,10 +53,11 @@ read-back; rollback from a verified post-image; and Engineering's own options
 excluded. The architect accepted it on 2026-12-17 as the artifact for Codex
 design review (security-relevant, S11 precedent). Codex round 1 required
 changes, and the agy review followed; section 7 now carries the accepted
-correction batches for both (7.4). The Codex correction-delta review (the last
-design round) follows, then Josh signs it off, including two **[JOSH]** items
-(O1 disclosure scope, O4 residual race). No options code is written before
-that review and that sign-off.
+correction batches for both (7.4). The Codex correction-delta review (round 2,
+the last design round) required changes; the architect resolved its findings
+by adopting Codex's fixes, which section 7 now carries. Josh signs it off next,
+including two **[JOSH]** items (O1 disclosure scope, O4 residual race). No
+options code is written before that sign-off.
 
 ## 0. What Josh decides, and what this design does not decide
 
@@ -458,8 +459,10 @@ two Medium findings, A1-01 to A1-07, and the agy review (head `04a74608`)
 returned four High, seven Medium and two Low findings, AGY-770-01 to
 AGY-770-13. This revision carries the correction batches the architect
 accepted for both (section 7.4). The Codex correction-delta review (round 2,
-the last design round) follows; then Josh signs it off. No options code is
-written before both. Everything here is a design: nothing is built, no test has
+the last design round, head `81e11af5`) returned two High, one Medium and one
+Low findings, A1-R2-01 to A1-R2-04; the architect resolved them by adopting
+Codex's fixes, and this revision carries them (section 7.4). Josh signs it off
+next. No options code is written before that sign-off. Everything here is a design: nothing is built, no test has
 run, and A2 (HAMCP-809 part ii, release 2.19.0) builds it.
 
 App options commonly hold credentials. Under D50 (`manager`) Engineering can
@@ -471,7 +474,8 @@ looks harmless.
 
 Two items are marked **[JOSH]** for his sign-off: the disclosure scope of O1
 (A1-01), including whether `boolean` and published-choice values stay writable
-without a reviewed entry, and the residual external-write race of O4 (A1-04).
+without a reviewed entry, and the residual external-write race of O4 (A1-04),
+which is an open owner decision (7.3).
 
 ### 7.1 Facts at the Supervisor pin (2026.12.0, from source)
 
@@ -527,10 +531,15 @@ without a reviewed entry, and the residual external-write race of O4 (A1-04).
   setting is on, validate then checks each recorded hash in turn
   (`api/apps.py:424-445`). Each check sends the first five hex characters of
   the hash to `https://api.pwnedpasswords.com/range/`, with a 10-second
-  timeout (`utils/pwned.py:16-45`). Checking stops at the first hit or error.
-  When the service fails and `force` is off, the failure is swallowed
-  (`security/module.py:45-58`) and `pwned` stays `false`; so `pwned: null`
-  occurs only with `force` on, and `force` then also sets `valid: false`.
+  timeout (`utils/pwned.py:16-45`). Checking stops at the first hit, or at
+  the first failed check when `force` is on. When `force` is off a failed
+  check is swallowed (`security/module.py:51-58`), `pwned` stays `false`, and
+  the loop goes on to the next recorded hash (`api/apps.py:428-436`); so
+  `pwned: null` occurs only with `force` on, and `force` then also sets
+  `valid: false`. A hash already found pwned in this Supervisor process is
+  answered from an in-memory cache with no request (`utils/pwned.py:20-21`),
+  so the number of outbound requests is at most the number of password
+  values, not exactly it.
   A schema error stops validation at the first error, so fewer hashes may be
   recorded. `pwned: false` therefore means "no hit, not checked, or the check
   failed", never "known not pwned".
@@ -632,6 +641,21 @@ it passes every veto and has evidence.
   change. An entry whose recorded type, format or `multiple` no longer matches
   the live UI schema is ignored, and the value is withheld as
   `entry_type_changed`.
+- An entry also lists the **exact app versions** it was reviewed at
+  (`versions`, each an exact `info.version` string; no ranges). The Supervisor
+  keeps user options across an update (`apps/data.py:57-61`) and the UI
+  schema can keep the same shape while a field's meaning changes (F9), so a
+  matching shape is not evidence for a version nobody reviewed. When the
+  installed `info.version` is not in the list, the entry gives no evidence:
+  the value is withheld as `entry_version_unreviewed` and every write to the
+  path is refused. Reviewing a new version is a reviewed code change that
+  adds it (A1-R2-01, architect ruling C).
+
+*Value type.* Evidence also requires the actual stored value to have the
+scalar type the evidence is about: `type(v) is bool` for E1; `str` for E2 and
+for an E3 `string` or `select`; `int` and not `bool` for an E3 `integer`;
+`int` or `float`, not `bool`, finite, for an E3 `float`. Any other value is
+withheld as `value_type_mismatch`.
 
 `string` (any format, including `match`), `integer` and `float` values have
 **no** type evidence. Without an E3 entry they are withheld as
@@ -694,13 +718,16 @@ value, including `""`).
 reason, taken in this fixed precedence: `shape_mismatch`,
 `schema_unavailable`, `not_in_schema`, `unknown_type`, `name_too_long`,
 `password_type`, `credential_name`, `secret_reference`, `value_screened`,
-`entry_type_changed`, `needs_review`. Their value, length and hash are never
+`entry_type_changed`, `entry_version_unreviewed`, `value_type_mismatch`,
+`needs_review`. Their value, length and hash are never
 reported. When `schema` is `None`, every value is withheld and every write is
 refused. A path is **named** in any output only when it is in the published UI
 schema and every string segment is at most 128 characters. Paths withheld as
 `not_in_schema`, `schema_unavailable` or `name_too_long` are reported **by
 count only, never by name**: their names come from stored data, not from the
-published schema.
+published schema. `name_too_long` is defensive: O0b already refuses a key
+over 128 characters before classification, so it is reachable only if that
+bound changes.
 
 **O2 Read.** An opt-in `include_options` (strict `bool`, default absent) on
 the single-slug add-on inventory read (`get_app_inventory`, section 5.2; the
@@ -738,7 +765,8 @@ secret names exist, and no refused plan triggers a password check.
 - empty `changes`, more than 32, a duplicate path, two paths where one is a
   prefix of the other, a path that is not a leaf, or a list index that is not
   `type(i) is int` with `0 <= i < len`;
-- a path that O1 does not show; an E3 path whose entry says only `read`;
+- a path that O1 does not show (including `entry_version_unreviewed` and
+  `value_type_mismatch`); an E3 path whose entry says only `read`;
 - a proposed value that fails O1 on its own. For a `select` it must be a
   published option; it must not be a secret reference; it must pass the
   vetoes and screening;
@@ -841,7 +869,13 @@ S2 and the Supervisor storing the POST therefore stays open:
 
 The design narrows the window to one GET-to-POST interval and discloses it in
 the plan and the panel. It cannot close it. Josh decides whether to accept this
-disclosed race or to ship no options writes (options read only).
+disclosed race or to ship no options writes (options read only). Codex round 2
+notes that ADR-022 (`docs/architecture/ADR-022-OWNER-AUTHORITATIVE-PRODUCT-DIRECTION.md`,
+"Technical integrity and owner consequence authority") lists concurrency among
+execution uncertainty and makes material execution uncertainty a hard stop
+that owner preference cannot override. Whether this disclosed window is
+material, and so whether options writes ship, is part of the same decision;
+the design does not settle it.
 
 **O4b Transport (AGY-770-07).** A dedicated Supervisor options client, not
 `HomeAssistantRestClient` (which targets `/core/api`). It follows the
@@ -918,8 +952,9 @@ digest covers the whole options dict, for O4 and O6. Digests are compared with
 brute-forced. A restart between plan and apply makes the plan stale: it is
 refused and must be re-planned.
 
-**O8 Rollback (AGY-770-04).** Never automatic. When the outcome is `applied` or
-`readback_mismatch`, the task result may carry a **rollback descriptor**. It is
+**O8 Rollback (AGY-770-04, A1-R2-02).** Never automatic. When the POST was
+ok (O4 step 6) and the outcome is `applied` or `readback_mismatch`, the task
+result may carry a **rollback descriptor**. It is
 not a validated plan and is never dispatched as is. It follows the
 `rollback_change` pattern: a separately governed reverse plan, materialized on
 request (`tools/governance.py:811`; `f3_runtime/runtime.py:954-955`;
@@ -927,17 +962,26 @@ declarations `f3_runtime/registry.py:256`, `:379`, `:526`).
 
 A descriptor is prepared only when all of these hold on the post-image:
 
+- the options POST was ok. After a definitive refusal or an ambiguous POST
+  none is prepared: Engineering cannot attribute a change it then sees, and
+  a rollback could reverse another writer's change;
 - the read-back was readable and within bounds; the version and schema digest
   equal the plan's; the schema is not `None`; there is no `shape_mismatch`;
 - the preservation walk passes;
 - the withheld digest and the withheld-state map are unchanged;
-- every shown path the plan did not change is unchanged;
+- every planned path holds exactly its pre-image value or its approved
+  post-image value, and at least one holds its approved post-image value. A
+  third value at any planned path prepares none;
+- outside the planned paths the read-back is structurally equal to S2's
+  options: with each planned path set back to its pre-image, the read-back's
+  canonical JSON (O7) equals S2's, so every key at every level, every value,
+  every empty container and every list length is the same;
 - every rollback path is still shown and still writable (O1), and every
   pre-image value still passes O1 as a proposed value (a narrowed `select`
   fails this).
 
-Its changes are only the planned paths whose post-image value differs from
-their pre-image; if there are none, no descriptor is prepared. It is bound to
+Its changes are only the planned paths that hold their approved post-image
+value. It is bound to
 the post-image's full and withheld digests, version, schema digest and
 withheld-state map. Materializing it runs the whole O3 path (including the one
 validate call) after the dispatch has released the lock, and needs its own
@@ -1030,6 +1074,16 @@ Features-first (FF) against cautious (C):
 | e7 | Options and restart: one two-step non-atomic plan (FF) or separate plans (C) | C |
 | e8 | Setting, removing or nulling an unset optional key: allowed (FF) or refused (C) | C |
 | e9 | Options of an app whose logs Engineering withholds (`ha-mcp`): through the classifier (FF) or refused (C) | C (architect ruling, AGY-770-12): refused for read and write with a closed reason; the list is `is_withheld_addon_slug` (`secret_paths.py:642`), see O9 |
+| e10 | E3 entry scope: a declared compatible version range (FF) or exact reviewed versions (C) | C (architect ruling, A1-R2-01): any other installed version withholds as `entry_version_unreviewed` and refuses writes |
+
+**Open owner decisions, [JOSH].** Not ruled by the architect; asked in the A1
+sign-off question:
+
+- O1 disclosure scope (A1-01), including whether `boolean` and
+  published-choice values stay writable without a reviewed entry.
+- The O4 residual external-write race (A1-04): accept the disclosed window,
+  or ship no options writes. Codex round 2 ties this to ADR-022's
+  execution-integrity stop (O4).
 
 **Capability (AGY-770-10).** The options paths are Supervisor REST, not Core,
 so there is no Core command, Core lease row or new Core profile. They are
@@ -1085,9 +1139,22 @@ architect accepted one docs-only batch for all thirteen findings:
 | AGY-770-12 consequence disclosure and dependency apps | Low | O13 posture and Core-critical disclosure; O9 and e9 for `ha-mcp`; the O1 **[JOSH]** item names writability without an entry |
 | AGY-770-13 citations and wording | Low | `risk.py:213`; 5.2 `include_options`; tool name; header and section 11; e5 tag; timeouts; POST body shapes; `select` item shape (F9) |
 
-The next review is the Codex correction-delta review (round 2, the last
-design round) of the head that carries both batches. There is no agy second
-round on this design; agy reviews A2's code pull request.
+Codex round 2 (2026-12-17, the correction-delta review of head `81e11af5`,
+copy `~/handoffs/architect/reviews/codex-hass-mcp-admin-770-r2.md`) found
+that the batches address the earlier findings except for two gaps, and raised
+two smaller items. The architect resolved them by adopting Codex's fixes, as
+a stop-rule disposition, verified by the architect with no further review
+round:
+
+| Finding | Severity | Correction |
+| --- | --- | --- |
+| A1-R2-01 E3 entries outlive their review | High | E3 `versions`, exact reviewed versions only (e10); `entry_version_unreviewed`; value-type check `value_type_mismatch`; T1 upgrade case with positive control and mutant; T16 |
+| A1-R2-02 rollback after a definitive refusal | High | O8: ok POST required; each planned path at its exact pre-image or approved post-image, at least one post-image; structural equality elsewhere, including empty containers and list lengths; T11 three negatives and a partial-apply control |
+| A1-R2-03 tests contradict the design | Medium | T3 positive control outside the zero-POST cases; T12 splits pre-dispatch bounds from a post-dispatch over-bound read-back (`unknown_state`); T13 keeps `pwned: null` valid; exact request counts |
+| A1-R2-04 F8 stopping and egress | Low | F8: swallowed failure continues the loop; cache of pwned hashes; T13 two-password case |
+
+This was the last design round. There is no agy second round on this design;
+agy reviews A2's code pull request. Josh's sign-off follows.
 
 ### 7.5 Tests and mutants (written first, in A2)
 
@@ -1115,6 +1182,15 @@ Each test has a mutant that disables its guard, counted after a baseline pass:
     `unset` (absent and `null`), `reference` and `set` (`""`).
   - E3 matching: an entry whose `multiple` no longer matches; a literal `"*"`
     dict key not matched by the index wildcard.
+  - Upgrade (A1-R2-01): an app updated to a version not in its entry's
+    `versions`, with an identical UI field (same type, format and
+    `multiple`) and the same stored value: withheld as
+    `entry_version_unreviewed`, and a plan for the path refused with zero
+    POSTs. Positive control: the same fixture at a listed version is shown
+    and writable. Mutant: ignore `versions`.
+  - Value type: an E1 `boolean` node holding `"true"`, an E3 `integer` holding
+    `true` or `"1"`, an E3 `string` holding `5`: `value_type_mismatch`.
+    Mutant: skip the value-type check.
   - Controls that must stay shown: a `boolean`, a published `select` choice,
     and an E3 `string` and `integer`.
   - Mutants: drop the password-format check; drop the case split; drop the
@@ -1139,8 +1215,10 @@ Each test has a mutant that disables its guard, counted after a baseline pass:
   - each O5 local code, including `value_out_of_range`;
   - slug `self`, `SELF`, a slug outside the pattern, self identity
     unavailable (no `info` request), `info.slug` different from the request,
-    `info.slug` equal to the self slug, an `ha-mcp`-withheld slug;
-  - a third-party app succeeding with no `ha-mcp` configured.
+    `info.slug` equal to the self slug, an `ha-mcp`-withheld slug.
+  - Positive control, outside the zero-POST cases: a third-party app plan
+    succeeds with no `ha-mcp` configured, with exactly one validate POST and
+    no options POST.
 - **T4** Plan and store JSON hold no withheld value; a withheld key named
   `password` passes plan screening because names are never JSON keys.
 - **T5** Preservation: fixtures with an unknown unchanged key at the root,
@@ -1182,16 +1260,30 @@ Each test has a mutant that disables its guard, counted after a baseline pass:
   unreadable post-image or a changed withheld digest prepares none; it holds
   no withheld value; materializing it after post-image drift refuses; the
   dispatch makes zero validate calls and the lock is released before the
-  materialization's validate. Mutant: always prepare.
+  materialization's validate.
+  - No descriptor (A1-R2-02): a definitive refusal (400) after which a
+    fixture writer changes the planned path from its pre-image A to C before
+    read-back; an ok POST whose read-back holds a third value C at a planned
+    path; an ok POST with an unrelated empty dict or empty list added, or a
+    list length changed, outside the planned paths.
+  - Control: an ok POST where one of two planned paths holds its post-image
+    and the other its pre-image prepares a descriptor for the first path
+    only.
+  - Mutants: always prepare; prepare after a definitive refusal; compare only
+    shown paths outside the planned ones.
 - **T12** Typed paths and bounds:
   - repeated names at two depths;
   - list reordering, which is stale;
   - a shape mismatch, which is withheld, and every write refused;
-  - 201 leaves with the unknown key at leaf 201, depth 9, options over 64
-    KiB, a 129-character key, an oversized schema, an oversized HTTP body and
-    a 1,025-character string: all `options_bounds_exceeded` with zero POSTs;
+  - pre-dispatch, in a read and in a plan: 201 leaves with the unknown key
+    at leaf 201, depth 9, options over 64 KiB, a 129-character key, an
+    oversized schema, an oversized HTTP body and a 1,025-character string:
+    all `options_bounds_exceeded`, zero POSTs;
+  - post-dispatch: an ok POST whose read-back has a 129-character key or
+    exceeds another O0b bound is `unknown_state` (O6 1), one options POST,
+    the key never printed, no rollback;
   - 101 withheld paths: 100 named, the rest counted;
-  - unknown-key names and 129-character names in a read and in a
+  - unknown-key names (within bounds) in a read and in a
     `readback_mismatch` (an external write between POST and read-back):
     counted, never printed, and no rollback prepared;
   - a schema-less app: read withheld, write refused.
@@ -1200,17 +1292,24 @@ Each test has a mutant that disables its guard, counted after a baseline pass:
   (`no_match_or_not_checked`); service unavailable with `force` on
   (`failed_enforced`, plan refused); a positive match with `valid: true`
   (plan made, disclosed) and with `valid: false` (refused, both results); a
-  schema error with `pwned: false` (not `failed_enforced`); a missing or
-  non-bool `pwned` (`supervisor_response_invalid`); a validate exceeding its
-  bound (`validate_timeout`). Mutant: report `pwned: false` as not pwned.
+  schema error with `pwned: false` (not `failed_enforced`); a missing `pwned`,
+  or one that is neither a bool nor `null` (a string, a number):
+  `supervisor_response_invalid`. `pwned: null` is valid input and maps to
+  `failed_enforced`, never to `supervisor_response_invalid`. A validate
+  exceeding its bound (`validate_timeout`). Each case makes exactly one
+  validate POST and no options POST. Two password values where the first
+  check fails with `force` off and the second matches: `match_found`
+  (A1-R2-04). Mutant: report `pwned: false` as not pwned.
 - **T14** A restart between plan and apply gives `stale_state`.
 - **T15** Through the F3 runtime, not only the legacy conflict check, the
   add-on lock is shared with restart for the same slug, with no `ha-mcp`
   configured. Mutant: register `set_addon_options` outside the lock
   calculator.
 - **T16** Registry: every E3 entry names a slug, typed path, UI type, format,
-  `multiple`, mode and reason; no entry exists for a vetoed path (including
-  `SSLKey`-style names). Mutant: add a vetoed entry.
+  `multiple`, a non-empty list of exact `versions`, mode and reason; no entry
+  exists for a vetoed path (including `SSLKey`-style names); an entry with no
+  `versions` or a version range is refused. Mutants: add a vetoed entry;
+  accept an entry without `versions`.
 - **T17** Approval: an unapproved `set_addon_options` plan is not dispatched;
   a tampered plan hash is refused. Mutant: skip approval.
 - **T18** O9 read: `self`, `SELF`, an unavailable self identity (no `info`
@@ -1249,8 +1348,9 @@ Supervisor.
 
 ### 7.6 Not checked
 
-- The `core_vlc` options schema and its E3 entries. A2 derives them from the
-  app's published source and reviews them in its pull request. HA Admin
+- The `core_vlc` options schema and its E3 entries, including the exact
+  versions they name. A2 derives them from the app's published source and
+  reviews them in its pull request. HA Admin
   confirms the live schema before A2's live acceptance.
 - Supervisor versions other than 2026.12.0, and the production Supervisor
   version.
@@ -1403,8 +1503,8 @@ well-known public add-on names, no tokens.
 
 All seven items were answered by Josh on 2026-12-09 (D50 to D55, quoted in
 Decisions (Josh) above). Item 4's options section is written in section 7,
-corrected after Codex round 1 and the agy review, and awaits the Codex
-correction-delta review and Josh's sign-off.
+corrected after Codex round 1, the agy review and Codex round 2, and awaits
+Josh's sign-off.
 
 1. Privilege: **decided, (a) `manager`** (D50). The `config.yaml` change needs
    Josh's named OK at the 2.17 build.
@@ -1414,12 +1514,12 @@ correction-delta review and Josh's sign-off.
 4. Options: **decided, read and write are in the 2.17 build** (D55). The
    options section is written (section 7, HAMCP-809 part i) and accepted by
    the architect for Codex design review. Codex round 1 and the agy review
-   required changes, and both correction batches are in section 7. Josh's
-   sign-off follows the Codex correction-delta review and covers two
-   **[JOSH]** items: the disclosure scope of O1, including writability of
+   required changes, and both correction batches are in section 7. Codex
+   round 2 required changes, which the architect resolved by adopting Codex's
+   fixes. Josh's sign-off is next and covers two **[JOSH]** items: the disclosure scope of O1, including writability of
    `boolean` and published-choice values without a reviewed entry (A1-01),
    and accepting the residual race of O4 or shipping no options writes
-   (A1-04).
+   (A1-04, with ADR-022's execution-integrity stop).
 5. Engineering updating, starting or stopping itself: **decided, never**
    (D53).
 6. Engineering's self-restart: **decided, keep** (D54).
