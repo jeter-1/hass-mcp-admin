@@ -324,6 +324,21 @@ class RetryIntervalTests(RefreshGuardCase):
         self.assertEqual(scans, 1)
         self.assertEqual(self.index.generation, 2)
 
+    async def test_a_published_build_clears_the_retry_interval(self):
+        # The wait follows a withheld refresh only. Once a build publishes, the
+        # next stale read refreshes as usual, even inside 60 s of the withheld
+        # one. A 10 s soft TTL puts that read inside the interval. Mutant: a
+        # publish does not clear the interval; fails.
+        await self.index.shutdown()
+        self.index = DependencyIndex(self.provider, soft_ttl_seconds=10.0, hard_ttl_seconds=HARD_TTL)
+        await self.build_current()
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=0), advance=11)
+        self.assertEqual((scans, self.index.generation), (1, 1))
+        await self.build_current(dashboards(listed=LISTED, read=LISTED))
+        self.assertEqual(self.index.generation, 2)
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=LISTED), advance=11)
+        self.assertEqual((scans, self.index.generation), (1, 3))
+
     async def test_other_refresh_failures_keep_the_immediate_retry(self):
         await self.build_current()
         failing = self.provider.scan
