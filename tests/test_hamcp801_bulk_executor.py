@@ -562,5 +562,16 @@ class AbandonedOptionsReadTests(BulkExecutorCase):
         self.assertEqual(abandoned["options_reads_abandoned"], 0)
 
 
+def tearDownModule():
+    # HAMCP-288 / HAMCP-726: the _serve tests build the application, which
+    # installs the process-wide secret-path redaction and known-secret set;
+    # reset both so they do not leak into another module in the same process.
+    from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths
+    from ha_mcp_engineering import secret_set as _hamcp726_secret_set
+
+    _hamcp288_secret_paths.reset()
+    _hamcp726_secret_set.reset()
+
+
 if __name__ == "__main__":
     unittest.main()
