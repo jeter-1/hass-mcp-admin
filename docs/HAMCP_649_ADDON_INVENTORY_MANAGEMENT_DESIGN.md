@@ -965,8 +965,13 @@ invalid value refuses startup and locks the connector out.
   refused, as the restart guard does with its name, version and repository
   check (`governance/operational_lifecycle.py:1341-1369`).
 - An app whose logs Engineering withholds (`is_withheld_addon_slug`,
-  `secret_paths.py:642`, today `ha-mcp`) is refused for options read and write
-  alike (e9).
+  `secret_paths.py:642`) is refused for options read and write alike, with a
+  closed reason, as Engineering's own options are (e9). Today that function
+  matches a slug with an `ha_mcp` token (`_HA_MCP_SLUG`, `secret_paths.py:115`,
+  any repository prefix or variant suffix) and the slug named by the
+  configured upstream URL's Supervisor host (`_endpoint_slug`,
+  `secret_paths.py:419-425`, matched at `:656`). Lifecycle actions on those
+  slugs follow A2's existing rules.
 
 **O10 Fields.** Only `options`. `boot`, `auto_update`, `watchdog`, `network`,
 `audio` and `ingress_panel` are out of scope and refused if supplied;
@@ -1024,7 +1029,7 @@ Features-first (FF) against cautious (C):
 | e6 | Fields: also `boot`, `auto_update`, `watchdog` (FF) or options only (C) | C |
 | e7 | Options and restart: one two-step non-atomic plan (FF) or separate plans (C) | C |
 | e8 | Setting, removing or nulling an unset optional key: allowed (FF) or refused (C) | C |
-| e9 | Options of an app whose logs Engineering withholds (`ha-mcp`): through the classifier (FF) or refused (C) | proposed C (AGY-770-12); for the architect's ruling |
+| e9 | Options of an app whose logs Engineering withholds (`ha-mcp`): through the classifier (FF) or refused (C) | C (architect ruling, AGY-770-12): refused for read and write with a closed reason; the list is `is_withheld_addon_slug` (`secret_paths.py:642`), see O9 |
 
 **Capability (AGY-770-10).** The options paths are Supervisor REST, not Core,
 so there is no Core command, Core lease row or new Core profile. They are
@@ -1377,7 +1382,7 @@ well-known public add-on names, no tokens.
   are not shown. An external change made at the same moment as an options
   write can be overwritten; the plan says so. An options change takes effect at the
   add-on's next start; the plan does not restart it. Engineering's own options,
-  and those of `ha-mcp` (proposed e9), are not readable or writable through
+  and those of `ha-mcp` (e9), are not readable or writable through
   these tools.
 - After an options write, every effective value of that add-on, including
   values it inherits from its defaults, is stored as an override, so a later
