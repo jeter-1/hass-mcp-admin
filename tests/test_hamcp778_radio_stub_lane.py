@@ -23,9 +23,11 @@ from dataclasses import replace
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -987,6 +989,11 @@ class ConfigureFlowTests(unittest.IsolatedAsyncioTestCase):
                     flow_step("choose_setup_strategy", "menu"), flow_step("choose_formation_strategy", "menu"),
                     {"type": "create_entry"})
 
+    async def test_a_zha_step_unknown_and_without_a_type_refuses_before_any_answer(self):
+        with self.assertRaisesRegex(Refusal, "zha_flow_unexpected_step"):
+            await self.admin(({"flow_id": "f1", "step_id": "not_a_zha_step"},)).configure_zha()
+        self.assertEqual(len(self.sent), 1)
+
     async def test_zha_reuses_the_stubs_network(self):
         result = await self.admin(self.ZHA_DETECTED).configure_zha()
         self.assertEqual(result["steps"], ["choose_serial_port", "verify_radio", "choose_setup_strategy",
@@ -1238,6 +1245,155 @@ class ExerciseTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         self.containers = original
                     self.assertNotIn(("run", "local"), self.calls)
+
+
+class Admitted(Exception):
+    """Raised in place of the run id: everything before it is the local admission."""
+
+
+class LocalAdmissionTests(unittest.TestCase):
+    """R772-01, the lane's own local admission in _main: a dirty checkout, a disposable name already in
+    use, a run directory that is not new under .artifacts/, and a checkout that moved during the resource
+    wait each refuse before any container, network or run directory. Every host command is a mock."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / ".artifacts").mkdir()
+        (self.root / "outside").mkdir()
+
+    def admit(self, run_dir=None, dirty=False, existing=(), moved=False):
+        self.commands, self.verified, self.waited = [], [], []
+        heads = iter(("a" * 40, ("b" if moved else "a") * 40))
+
+        def command(*args, check=True, **_kwargs):
+            self.commands.append(args)
+            if args[:2] == ("git", "status"):
+                return SimpleNamespace(returncode=0, stdout=b" M scripts/x.py\n" if dirty else b"")
+            if args[:2] == ("git", "rev-parse"):
+                return SimpleNamespace(returncode=0, stdout=(next(heads) + "\n").encode())
+            if args[0] == "docker" and args[2] == "inspect":
+                return SimpleNamespace(returncode=0 if args[3] in existing else 1, stdout=b"")
+            raise AssertionError(f"not an admission command: {args}")
+
+        def wait(path):
+            self.waited.append(path)
+            return {"admitted": True}
+        self.run_dir = run_dir or self.root / ".artifacts" / "run"
+        argv = ["--mode", "local", "--pull", "never", "--journal", "j", "--source-archive", "a",
+                "--run-dir", str(self.run_dir)]
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "CORE_EVIDENCE_CONTEXT")}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(lane, "ROOT", self.root), \
+                patch.object(lane, "command", side_effect=command), \
+                patch.object(lane, "verify_stub", side_effect=lambda d, _s: self.verified.append(d) or {}), \
+                patch.object(lane.a1, "inputs", return_value=({}, {"contract_fingerprint": "f"}, {})), \
+                patch.object(lane.a1, "images", return_value=("core", "fixture")), \
+                patch.object(lane.a1, "cached_image"), \
+                patch.object(lane.resources, "wait_for_admission", side_effect=wait), \
+                patch.object(lane, "uuid4", side_effect=Admitted):
+            lane._main(argv)
+
+    def refused(self, refusal, **kwargs):
+        with self.assertRaises(Refusal) as caught:
+            self.admit(**kwargs)
+        self.assertEqual(str(caught.exception), refusal)
+        self.assertFalse([c for c in self.commands if c[0] == "docker" and c[2] != "inspect"])
+
+    def test_a_clean_checkout_with_free_names_and_a_new_directory_is_admitted(self):
+        with self.assertRaises(Admitted):
+            self.admit()
+        names = [(c[1], c[3]) for c in self.commands if c[0] == "docker"]
+        self.assertEqual(names, [("container", lane.CORE), ("container", lane.ZWAVE_STUB),
+                                 ("container", lane.ZIGATE_STUB), ("container", lane.SEED),
+                                 ("network", lane.NETWORK)])
+        self.assertEqual([c[:2] for c in self.commands if c[0] == "git"],
+                         [("git", "status"), ("git", "rev-parse"), ("git", "rev-parse")])
+        self.assertEqual(self.waited, [self.run_dir / "resource-admission.json"])
+        self.assertEqual(stat.S_IMODE(self.run_dir.stat().st_mode), 0o700)
+
+    def test_a_dirty_checkout_refuses_before_the_stubs_or_any_name(self):
+        self.refused("clean_committed_checkout_required", dirty=True)
+        self.assertEqual(self.commands, [("git", "status", "--porcelain", "--untracked-files=normal")])
+        self.assertEqual((self.verified, self.waited, self.run_dir.exists()), ([], [], False))
+
+    def test_each_disposable_name_already_in_use_refuses(self):
+        for name in (lane.CORE, lane.ZWAVE_STUB, lane.ZIGATE_STUB, lane.SEED, lane.NETWORK):
+            with self.subTest(name=name):
+                self.refused("disposable_name_already_exists", existing=(name,))
+                self.assertEqual((self.waited, self.run_dir.exists()), ([], False))
+
+    def test_a_run_directory_that_is_not_new_under_artifacts_refuses(self):
+        artifacts = self.root / ".artifacts"
+        (artifacts / "link").symlink_to(self.root / "outside")
+        for run_dir in (self.root / "outside" / "run", artifacts, artifacts / "link" / "run",
+                        self.root / ".artifacts-other" / "run"):
+            with self.subTest(run_dir=run_dir):
+                self.refused("new_task_artifact_directory_required", run_dir=run_dir)
+                self.assertEqual(self.waited, [])
+        self.assertEqual(list((self.root / "outside").iterdir()), [])
+        (artifacts / "used").mkdir()
+        with self.assertRaises(FileExistsError):
+            self.admit(run_dir=artifacts / "used")
+        self.assertEqual(self.waited, [])
+
+    def test_a_checkout_that_moves_during_the_wait_refuses_before_any_container(self):
+        self.refused("checkout_changed_during_admission", moved=True)
+        self.assertEqual(self.waited, [self.run_dir / "resource-admission.json"])
+        self.assertEqual([c[:2] for c in self.commands if c[0] == "git"][-1], ("git", "rev-parse"))
+
+class CoreSendTests(unittest.IsolatedAsyncioTestCase):
+    """The lane's own Core client: a rooted path that no harness route allows is refused before any
+    request, and an error status is never returned as a reply. The session is a scripted fake."""
+
+    URL = "http://127.0.0.1:8123"
+
+    async def send(self, path, status=200):
+        import lane_session
+        import real_ha_contract_tests as harness
+        self.requests = []
+        requests = self.requests
+
+        class Reply:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_exc):
+                return False
+
+            async def json(self):
+                return {"reply": True}
+        reply = Reply()
+        reply.status = status
+
+        class Session(Reply):
+            def request(self, method, url, **_kwargs):
+                requests.append((method, str(url)))
+                return reply
+        admin = object.__new__(lane.CoreAdmin)
+        admin.ha_url, admin.token = self.URL, "synthetic-token"
+        with patch.object(harness, "accepted_lane_core", return_value=self.URL), \
+                patch.object(lane_session, "lane_session", lambda **_kwargs: Session()):
+            return await admin.core("GET", path)
+
+    async def test_an_allowed_route_answered_with_success_returns_the_reply(self):
+        self.assertEqual(await self.send("/api/config/config_entries/entry"), {"reply": True})
+        self.assertEqual(self.requests, [("GET", self.URL + "/api/config/config_entries/entry")])
+
+    async def test_a_path_no_harness_route_allows_is_refused_before_any_request(self):
+        from harness_send import HarnessRouteError
+        for path in ("/api/services/homeassistant/restart", "/api/config/core/restart", "/api/config?x=1"):
+            with self.subTest(path=path):
+                with self.assertRaises(HarnessRouteError):
+                    await self.send(path)
+                self.assertEqual(self.requests, [])
+
+    async def test_an_error_status_is_never_returned_as_a_reply(self):
+        for status in (400, 401, 404, 500):
+            with self.subTest(status=status):
+                with self.assertRaises(AssertionError):
+                    await self.send("/api/config", status=status)
+                self.assertEqual(self.requests, [("GET", self.URL + "/api/config")])
 
 
 class AssertionsRequiredTests(unittest.TestCase):

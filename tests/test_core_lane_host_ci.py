@@ -797,7 +797,7 @@ class RadioLaneInCi(unittest.TestCase):
     NETWORK = {"Driver": "bridge", "Internal": True}
 
     def radio_run(self, probe=b"blocked: timeout", network=None, outcome=None, proof=None, verify=None,
-                  seed=True, fail_on=None):
+                  seed=True, fail_on=None, stuck=(), owned_stays=False):
         seen, self.commands, self.order, present = {}, [], [], set()
 
         async def exercise(*args, **kwargs):
@@ -821,10 +821,9 @@ class RadioLaneInCi(unittest.TestCase):
                     raise Reached(name)
                 if "--rm" in args:
                     present.discard(name)
-            elif args[:3] == ("docker", "rm", "-f"):
-                present.discard(args[3])
-            elif args[:3] == ("docker", "network", "rm"):
-                present.discard(args[3])
+            elif args[:3] in (("docker", "rm", "-f"), ("docker", "network", "rm")):
+                if args[3] not in stuck:
+                    present.discard(args[3])
             elif args[:3] == ("docker", "exec", radio.CORE):
                 return mock.Mock(returncode=0, stdout=probe)
             return mock.Mock(returncode=0, stdout=b"0" * 64)
@@ -860,7 +859,7 @@ class RadioLaneInCi(unittest.TestCase):
                 mock.patch.object(radio, "hand_over_core", return_value=("http://172.30.0.2:8123",
                                                                          {"subnet": "172.30.0.0/24"})), \
                 mock.patch.object(radio.host, "local_remove",
-                                  side_effect=lambda namespace, *_: shutil.rmtree(namespace.directory)), \
+                                  side_effect=lambda namespace, *_: owned_stays or shutil.rmtree(namespace.directory)), \
                 mock.patch.object(a1.LANE_HOST, "d6a_proof", side_effect=proof) as d6a, \
                 mock.patch.object(radio, "exercise", side_effect=exercise):
             self.run_dir = Path(tmp)
@@ -962,6 +961,18 @@ class RadioLaneInCi(unittest.TestCase):
         self.assertEqual([c for c in self.commands if c[:3] == ("docker", "rm", "-f")],
                          [("docker", "rm", "-f", radio.SEED)])
         self.assertEqual((seen["present"], receipt["cleanup"]["clean"]), (set(), True))
+
+    def test_anything_owned_that_outlives_its_removal_withholds_the_receipt(self):
+        # The cleanup's own absence check, per kind: a container, the network, the configuration.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        for stuck, owned_stays in (((radio.CORE,), False), ((radio.ZIGATE_STUB,), False),
+                                   ((radio.NETWORK,), False), ((), True)):
+            with self.subTest(stuck=stuck, owned_stays=owned_stays):
+                code, receipt, seen = self.radio_run(outcome=outcome, stuck=stuck, owned_stays=owned_stays)
+                self.assertEqual((code, receipt["result"]), (1, "WITHHELD"))
+                self.assertEqual((receipt["cleanup"]["clean"], receipt["cleanup"]["failure_type"]),
+                                 (False, "AssertionError"))
+                self.assertEqual((seen["present"], seen["owned_left"]), (set(stuck), owned_stays))
 
 
 class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
