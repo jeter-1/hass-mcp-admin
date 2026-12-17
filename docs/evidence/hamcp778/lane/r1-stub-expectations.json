@@ -64,7 +64,7 @@
     "zigbee": {
       "committed_dir": "tests/fixtures/hamcp778_zigate_radio_stub",
       "files": {
-        "stub.py": "d2a062672f724c22509427d48309de91063bc1821cd2d34a241c0de07a51567d"
+        "stub.py": "859f6aa0eccf7934f429fab98b9609522f99b26e2bf000b1a579d3702eb532da"
       }
     },
     "zwave": {

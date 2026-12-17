@@ -10,7 +10,11 @@ path. Stdlib only, so it runs under ``python3 -I`` in the Core image.
 Every command gets a Success status for it (api.py STATUS 0x8000: status,
 sequence, packet type), then its reply where the client waits for one. A
 command the stub has no reply for gets the status only, and is recorded like
-every other. Bytes that are not a valid host frame (another radio's probe,
+every other. A raw APS request (0x0530) carrying a ZDO Node_Desc, Active_EP
+or Simple_Desc request to the coordinator itself is answered with the
+coordinator's own reply as a data indication (0x8002), as zigpy's startup
+interview of the coordinator expects; every other raw APS request gets the
+status only. Bytes that are not a valid host frame (another radio's probe,
 as ZHA's detection sends them) are dropped, recorded, and never close the
 connection.
 
@@ -145,6 +149,46 @@ REPLIES = {
 }
 
 
+SEND_RAW_APS_DATA_PACKET = 0x0530
+DATA_INDICATION = 0x8002
+NWK_MODES = (0x02, 0x07)  # AddressMode NWK, NWK_NO_ACK
+_COORDINATOR = struct.pack("!BH", 0x02, COORDINATOR_NWK)  # zigpy-zigate Address: mode, NWK
+
+
+def _descriptor_rsp(tsn, descriptor):
+    return bytes([tsn, 0]) + struct.pack("<H", COORDINATOR_NWK) + descriptor
+
+
+# The coordinator's own ZDO replies (zigpy zdo/types.py; little-endian, TSN
+# first): logical type coordinator on 2.4 GHz with a synthetic manufacturer
+# code; one endpoint, 1, with no clusters, so no Basic cluster to read.
+ZDO_REPLIES = {
+    0x0002: lambda tsn: _descriptor_rsp(tsn, struct.pack("<BBBHBHHHB", 0x00, 0x40, 0x8F, 0x0778, 0x50,
+                                                          0x00A0, 0x0000, 0x00A0, 0x00)),  # Node_Desc
+    0x0005: lambda tsn: _descriptor_rsp(tsn, b"\x01\x01"),                                     # Active_EP
+    0x0004: lambda tsn: _descriptor_rsp(tsn, bytes([8]) + struct.pack("<BHHBBB", 1, 0x0104, 0x0005,
+                                                                           0, 0, 0)),          # Simple_Desc
+}
+
+
+def _coordinator_zdo(data):
+    """The DATA_INDICATION answering a ZDO request to the coordinator, else None.
+
+    The body is api.py COMMANDS[SEND_RAW_APS_DATA_PACKET]: mode, NWK, source
+    and destination endpoints, cluster, profile, security, radius, then the
+    length-prefixed ZDO frame."""
+    if len(data) < 12:
+        return None
+    mode, nwk, _src_ep, dst_ep, cluster, profile, _security, _radius, length = struct.unpack("!BHBBHHBBB",
+                                                                                           data[:12])
+    zdo = data[12:12 + length]
+    if (mode not in NWK_MODES or nwk != COORDINATOR_NWK or dst_ep != 0 or profile != 0
+            or cluster not in ZDO_REPLIES or len(zdo) != length or not zdo):
+        return None
+    return DATA_INDICATION, (struct.pack("!BHHBB", 0, 0x0000, cluster ^ 0x8000, 0, 0)
+                             + _COORDINATOR + _COORDINATOR + ZDO_REPLIES[cluster](zdo[0]))
+
+
 class ZigateStub:
     def __init__(self, record):
         self.record = record
@@ -156,6 +200,8 @@ class ZigateStub:
         self.seq = (self.seq + 1) % 256
         if cmd in REPLIES:
             replies.append(REPLIES[cmd](data))
+        elif cmd == SEND_RAW_APS_DATA_PACKET and (indication := _coordinator_zdo(data)):
+            replies.append(indication)
         return replies
 
 

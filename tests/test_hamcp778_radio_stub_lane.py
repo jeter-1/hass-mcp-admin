@@ -239,6 +239,57 @@ class ZigateStubTests(unittest.TestCase):
         self.assertEqual(self.record, [{"kind": "command", "command": "0x0010", "args": ""},
                                        {"kind": "command", "command": "0x7777", "args": "0041"}])
 
+    # zigpy interviews the coordinator at startup (zigate application.py:77-80,
+    # Device.schedule_initialize) over raw APS 0x0530, then reads its
+    # endpoint 1 (zigpy application.py, Core 2026.11.0 :1947-1948, 2026.12.0
+    # :2191-2192; KeyError without it).
+    @staticmethod
+    def aps(cluster, zdo, *, addr_mode=0x02, nwk=0x0000, dst_ep=0, profile=0x0000):
+        """A SEND_RAW_APS_DATA_PACKET body as zigpy-zigate api.py:516-529 serializes it."""
+        return struct.pack("!BHBBHHBBB", addr_mode, nwk, 0, dst_ep, cluster, profile, 0x02, 0, len(zdo)) + zdo
+
+    def indication(self, replies):
+        (status, (cmd, data)) = replies
+        self.assertEqual(self.status_of(status)[::2], (0, 0x0530))
+        self.assertEqual(cmd, 0x8002)  # DATA_INDICATION, api.py RESPONSES
+        state, profile, cluster, src_ep, dst_ep = struct.unpack("!BHHBB", data[:7])
+        self.assertEqual((state, profile, src_ep, dst_ep), (0, 0x0000, 0, 0))
+        self.assertEqual(data[7:13], b"\x02\x00\x00\x02\x00\x00")  # src and dst: NWK 0x0000
+        return cluster, data[13:]
+
+    def test_coordinator_node_descriptor(self):
+        cluster, zdo = self.indication(self.replies(0x0530, self.aps(0x0002, b"\x41\x00\x00")))
+        self.assertEqual(cluster, 0x8002)
+        self.assertEqual(zdo[:4], b"\x41\x00\x00\x00")  # TSN, Success, NWKAddrOfInterest LE
+        self.assertEqual(len(zdo[4:]), 13)  # zdo/types.py NodeDescriptor
+        self.assertEqual(zdo[4] & 0x07, 0)  # logical type: coordinator
+
+    def test_coordinator_active_endpoints_are_endpoint_1(self):
+        cluster, zdo = self.indication(self.replies(0x0530, self.aps(0x0005, b"\x42\x00\x00")))
+        self.assertEqual((cluster, zdo), (0x8005, b"\x42\x00\x00\x00\x01\x01"))
+
+    def test_coordinator_simple_descriptor_has_no_basic_cluster(self):
+        # Without Basic (0x0000) zigpy reads no model strings over ZCL.
+        cluster, zdo = self.indication(self.replies(0x0530, self.aps(0x0004, b"\x43\x00\x00\x01")))
+        self.assertEqual(cluster, 0x8004)
+        self.assertEqual(zdo[:4], b"\x43\x00\x00\x00")
+        descriptor = zdo[5:]
+        self.assertEqual(zdo[4], len(descriptor))  # SizePrefixedSimpleDescriptor
+        endpoint, profile, _device, _version, inputs = struct.unpack("<BHHBB", descriptor[:7])
+        self.assertEqual((endpoint, profile, inputs, descriptor[7:]), (1, 0x0104, 0, b"\x00"))
+
+    def test_other_aps_requests_get_the_status_only(self):
+        cases = {"broadcast": self.aps(0x0036, b"\x44\x00\x00", addr_mode=0x04, nwk=0xFFFC),
+                 "another device": self.aps(0x0002, b"\x45\xa1\x77", nwk=0x77a1),
+                 "a ZCL frame": self.aps(0x0000, b"\x00\x46\x00", dst_ep=1, profile=0x0104),
+                 "an unasked ZDO cluster": self.aps(0x0031, b"\x47\x00"),
+                 "a truncated body": b"\x02\x00"}
+        for name, body in cases.items():
+            with self.subTest(name):
+                replies = self.replies(0x0530, body)
+                self.assertEqual(len(replies), 1)
+                self.assertEqual(self.status_of(replies[0])[::2], (0, 0x0530))
+
 
 class ZigateLoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
