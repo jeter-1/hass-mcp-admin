@@ -243,6 +243,8 @@ from ..providers.native_operational import (
     native_provider_evidence,
 )
 from .operational_lifecycle import (
+    MANUAL_RESTORE_TEXT,
+    UNBOUND_TARGET_WINDOW_TEXT,
     LifecycleGatewayError,
     OperationalLifecycleGateway,
     RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS,
@@ -492,6 +494,7 @@ LIFECYCLE_OPERATIONS = frozenset(
         ChangeOperation.RESTART_SELF_ADDON,
         ChangeOperation.START_ADDON,
         ChangeOperation.STOP_ADDON,
+        ChangeOperation.UPDATE_ADDON,
         ChangeOperation.RESTART_HOME_ASSISTANT,
     }
 )
@@ -501,7 +504,15 @@ ADDON_PLAN_ACTIONS = {
     "restart": None,
     "start": ChangeOperation.START_ADDON,
     "stop": ChangeOperation.STOP_ADDON,
+    "update": ChangeOperation.UPDATE_ADDON,
 }
+# HAMCP-809 (A2 d, e1): an update plan echoes exactly the versions and
+# relation it read, so the caller states what it is updating from and to.
+ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS = (
+    "installed_version",
+    "latest_version",
+    "version_relation",
+)
 ADDON_STATE_OPERATIONS = frozenset(
     {ChangeOperation.START_ADDON, ChangeOperation.STOP_ADDON}
 )
@@ -519,6 +530,7 @@ OPERATIONAL_PLAN_CREATION_EVENTS = {
     ChangeOperation.RESTART_SELF_ADDON: "restart_self_addon_plan_created",
     ChangeOperation.START_ADDON: "start_addon_plan_created",
     ChangeOperation.STOP_ADDON: "stop_addon_plan_created",
+    ChangeOperation.UPDATE_ADDON: "update_addon_plan_created",
     ChangeOperation.RESTART_HOME_ASSISTANT: "restart_home_assistant_plan_created",
     ChangeOperation.SET_INPUT_BOOLEAN_STATE: "set_input_boolean_state_plan_created",
     ChangeOperation.SET_INPUT_SELECT_OPTION: "set_input_select_option_plan_created",
@@ -6111,6 +6123,7 @@ class ChangeGovernanceService:
         *,
         addon_slug: str,
         action: str = "restart",
+        acknowledge_version_relation: dict[str, Any] | None = None,
         expiration_minutes: int = 120,
         caller_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -6124,9 +6137,25 @@ class ChangeGovernanceService:
         ``action`` ``start`` or ``stop`` plans that native operation instead
         (HAMCP-809). The Engineering add-on itself is never started or
         stopped (D53), and any other action is refused before any request.
+
+        ``action`` ``update`` plans one native update of another add-on. It
+        requires ``acknowledge_version_relation``: exactly the installed
+        version, latest version and version relation the caller read, which
+        must still be what Supervisor reports. No other action takes it.
         """
 
-        if not isinstance(action, str) or action not in ADDON_PLAN_ACTIONS:
+        if (
+            not isinstance(action, str)
+            or action not in ADDON_PLAN_ACTIONS
+            or (action == "update")
+            != (acknowledge_version_relation is not None)
+            or (
+                action == "update"
+                and not _valid_version_acknowledgement(
+                    acknowledge_version_relation
+                )
+            )
+        ):
             raise GovernanceError(
                 ErrorCode.OPERATIONAL_VALIDATION_FAILED,
                 details={
@@ -6150,6 +6179,7 @@ class ChangeGovernanceService:
                 ),
                 expiration_minutes=expiration_minutes,
                 caller_context=caller_context,
+                version_acknowledgement=acknowledge_version_relation,
             )
         self_target = getattr(
             self.lifecycle_gateway, "self_addon_restart_target", None
@@ -6226,6 +6256,7 @@ class ChangeGovernanceService:
         description: str,
         expiration_minutes: int,
         caller_context: dict[str, Any] | None,
+        version_acknowledgement: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create a fail-closed plan from complete load-bearing evidence.
 
@@ -6274,6 +6305,22 @@ class ChangeGovernanceService:
             baseline, dict
         ):
             raise GovernanceError(ErrorCode.INTERNAL_INVARIANT_VIOLATION)
+        if operation == ChangeOperation.UPDATE_ADDON and (
+            not isinstance(version_acknowledgement, dict)
+            or any(
+                version_acknowledgement.get(field) != baseline.get(field)
+                for field in ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS
+            )
+        ):
+            raise GovernanceError(
+                ErrorCode.STALE_TARGET_STATE,
+                details={
+                    **_operational_failure_details(
+                        "version_acknowledgement_mismatch", dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
+            )
         validation = baseline.get("configuration_validation")
         if operation in {
             ChangeOperation.CONTROLLED_RELOAD,
@@ -6295,6 +6342,7 @@ class ChangeGovernanceService:
             ChangeOperation.RESTART_SELF_ADDON,
             ChangeOperation.START_ADDON,
             ChangeOperation.STOP_ADDON,
+            ChangeOperation.UPDATE_ADDON,
             ChangeOperation.RESTART_HOME_ASSISTANT,
         }
         risk = ChangeRiskAssessment(
@@ -6313,6 +6361,9 @@ class ChangeGovernanceService:
                     else "Stopping the exact add-on is a disruptive "
                     "high-risk infrastructure action."
                     if operation == ChangeOperation.STOP_ADDON
+                    else "Updating the exact add-on changes its installed "
+                    "version and is a high-risk infrastructure action."
+                    if operation == ChangeOperation.UPDATE_ADDON
                     else "The Home Assistant restart is a disruptive high-risk infrastructure action."
                     if operation == ChangeOperation.RESTART_HOME_ASSISTANT
                     else "The controlled reload is an infrastructure write."
@@ -6329,6 +6380,11 @@ class ChangeGovernanceService:
             warnings=[
                 "Temporary provider or Home Assistant unavailability may be expected.",
                 "A dispatched operation is never blindly repeated.",
+                *(
+                    [UNBOUND_TARGET_WINDOW_TEXT, MANUAL_RESTORE_TEXT]
+                    if operation == ChangeOperation.UPDATE_ADDON
+                    else []
+                ),
             ],
         )
         validation_required = operation in {
@@ -6353,6 +6409,14 @@ class ChangeGovernanceService:
                     else "The exact reviewed upstream contract remains admitted."
                 ),
                 "One unexpired external administrator approval is bound to this plan hash.",
+                *(
+                    [
+                        "The add-on's installed and latest versions are still the planned ones.",
+                        "Home Assistant Core can make an add-on backup and no other backup is running.",
+                    ]
+                    if operation == ChangeOperation.UPDATE_ADDON
+                    else []
+                ),
                 *(
                     [
                         "Full Home Assistant configuration validation remains valid immediately before dispatch."
@@ -11941,6 +12005,11 @@ class ChangeGovernanceService:
                     }
                     if plan.operation in ADDON_STATE_OPERATIONS
                     else {
+                        "slug": plan.target_id,
+                        "action": "update",
+                    }
+                    if plan.operation == ChangeOperation.UPDATE_ADDON
+                    else {
                         "entity_id": plan.target_id,
                         "desired_state": operational.requested_name,
                         "service": (
@@ -13383,6 +13452,15 @@ class ChangeGovernanceService:
                             == ChangeOperation.RESTART_HOME_ASSISTANT
                             and dispatch.provider_response_received
                         ),
+                        **(
+                            {
+                                "update_sent": dispatch.update_sent,
+                                "update_outcome": dispatch.outcome,
+                                "pre_update_backup": dict(dispatch.backup),
+                            }
+                            if plan.operation == ChangeOperation.UPDATE_ADDON
+                            else {}
+                        ),
                     }
                 )
                 self._record(
@@ -13463,6 +13541,13 @@ class ChangeGovernanceService:
                 before_dispatch=before_dispatch,
                 **_lifecycle_provider_hint(plan),
             )
+        if plan.operation == ChangeOperation.UPDATE_ADDON:
+            return await self.lifecycle_gateway.dispatch_addon_update(
+                plan.target_id,
+                baseline=plan.operational.baseline,
+                before_dispatch=before_dispatch,
+                **_lifecycle_provider_hint(plan),
+            )
         if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
             return await self.lifecycle_gateway.dispatch_home_assistant_restart(
                 before_dispatch=before_dispatch
@@ -13535,6 +13620,29 @@ class ChangeGovernanceService:
                     provider_evidence=(
                         operational.provider_capability_evidence
                     ),
+                )
+            elif plan.operation == ChangeOperation.UPDATE_ADDON:
+                backup = operational.dispatch.get("pre_update_backup")
+                backup_id = (
+                    backup.get("backup_id")
+                    if isinstance(backup, dict)
+                    else None
+                )
+                result = await self.lifecycle_gateway.verify_addon_update(
+                    plan.target_id,
+                    baseline=operational.baseline,
+                    provider_response_received=bool(
+                        operational.dispatch.get(
+                            "provider_response_received"
+                        )
+                    ),
+                    backup_id=(
+                        backup_id if isinstance(backup_id, str) else None
+                    ),
+                    # An apply interrupted before its outcome was recorded
+                    # may have sent the update: read it back, never assume.
+                    update_sent=operational.dispatch.get("update_sent")
+                    is not False,
                 )
             elif (
                 plan.operation
@@ -15123,6 +15231,7 @@ class ChangeGovernanceService:
             ChangeOperation.RESTART_SELF_ADDON,
             ChangeOperation.START_ADDON,
             ChangeOperation.STOP_ADDON,
+            ChangeOperation.UPDATE_ADDON,
         ):
             planned_addon = operational.baseline.get("addon")
             fresh_addon = fresh_baseline.get("addon")
@@ -15143,6 +15252,15 @@ class ChangeGovernanceService:
                 or operational.baseline.get("expected_state")
                 != fresh_baseline.get("expected_state")
                 or operational.baseline.get("expected_state") is None
+            ):
+                return False
+            # HAMCP-809 (A2 d): an update binds the planned installed and
+            # latest versions and their relation; any change is stale.
+            if plan.operation == ChangeOperation.UPDATE_ADDON and any(
+                operational.baseline.get(field) is None
+                or operational.baseline.get(field)
+                != fresh_baseline.get(field)
+                for field in ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS
             ):
                 return False
             planned_class = operational.baseline.get("target_class")
@@ -15663,8 +15781,16 @@ class ChangeGovernanceService:
             "service_unavailable",
             "self_target_refused",
             "target_state_invalid",
+            "backup_unavailable",
+            "backup_busy",
         }:
             return ErrorCode.OPERATIONAL_VALIDATION_FAILED
+        if category in {
+            "stale_baseline",
+            "target_drift",
+            "version_acknowledgement_mismatch",
+        }:
+            return ErrorCode.STALE_TARGET_STATE
         if category == "resource_not_found":
             return ErrorCode.RESOURCE_NOT_FOUND
         if category == "addon_not_found":
@@ -17686,6 +17812,7 @@ class ChangeGovernanceService:
                 ChangeOperation.RESTART_SELF_ADDON: "self_restart",
                 ChangeOperation.START_ADDON: "start",
                 ChangeOperation.STOP_ADDON: "stop",
+                ChangeOperation.UPDATE_ADDON: "update",
             }.get(plan.operation)
             invalid = invalid or (
                 is_supervisor_addon
@@ -17697,7 +17824,11 @@ class ChangeGovernanceService:
             )
             invalid = invalid or (
                 plan.operation
-                in {ChangeOperation.RESTART_SELF_ADDON, *ADDON_STATE_OPERATIONS}
+                in {
+                    ChangeOperation.RESTART_SELF_ADDON,
+                    ChangeOperation.UPDATE_ADDON,
+                    *ADDON_STATE_OPERATIONS,
+                }
                 and not is_supervisor_addon
             )
             if plan.operation == ChangeOperation.CREATE_FULL_BACKUP:
@@ -17759,6 +17890,7 @@ class ChangeGovernanceService:
                     ChangeOperation.RESTART_SELF_ADDON: "addon",
                     ChangeOperation.START_ADDON: "addon",
                     ChangeOperation.STOP_ADDON: "addon",
+                    ChangeOperation.UPDATE_ADDON: "addon",
                     ChangeOperation.RESTART_HOME_ASSISTANT: (
                         "home_assistant"
                     ),
@@ -20154,6 +20286,7 @@ class ChangeGovernanceService:
                     ChangeOperation.RESTART_SELF_ADDON.value,
                     ChangeOperation.START_ADDON.value,
                     ChangeOperation.STOP_ADDON.value,
+                    ChangeOperation.UPDATE_ADDON.value,
                     ChangeOperation.RESTART_HOME_ASSISTANT.value,
                 }
                 else 0
@@ -21348,6 +21481,7 @@ class ChangeGovernanceService:
                 ChangeOperation.RESTART_SELF_ADDON,
                 ChangeOperation.START_ADDON,
                 ChangeOperation.STOP_ADDON,
+                ChangeOperation.UPDATE_ADDON,
                 ChangeOperation.RESTART_HOME_ASSISTANT,
                 ChangeOperation.SET_INPUT_BOOLEAN_STATE,
             )
@@ -21612,6 +21746,7 @@ class ChangeGovernanceService:
                         ChangeOperation.RESTART_SELF_ADDON.value,
                         ChangeOperation.START_ADDON.value,
                         ChangeOperation.STOP_ADDON.value,
+                        ChangeOperation.UPDATE_ADDON.value,
                         ChangeOperation.RESTART_HOME_ASSISTANT.value,
                     }
                     else 0
@@ -21822,6 +21957,11 @@ def _lifecycle_expected_effects(
             f"Start exactly the installed add-on {target_id}.",
             "Leave its installed version and configuration unchanged.",
         ]
+    if operation == ChangeOperation.UPDATE_ADDON:
+        return [
+            f"Back up exactly the installed add-on {target_id}, then update it once to the planned latest version.",
+            "Interrupt that add-on while it updates; its configuration is kept.",
+        ]
     if operation == ChangeOperation.STOP_ADDON:
         return [
             f"Stop exactly the installed add-on {target_id}.",
@@ -21869,6 +22009,14 @@ def _lifecycle_verification_requirements(
             "engineering_process_identity_changed",
             "engineering_process_recovery",
         ]
+    if operation == ChangeOperation.UPDATE_ADDON:
+        return [
+            "exact_slug",
+            "exact_name",
+            "pre_update_backup_verified",
+            "installed_version_is_planned_latest",
+            "four_version_readback",
+        ]
     if operation in (ChangeOperation.START_ADDON, ChangeOperation.STOP_ADDON):
         return [
             "exact_slug",
@@ -21901,9 +22049,13 @@ def _lifecycle_verification_requirements(
     ]
 
 
-# HAMCP-809: restart, start and stop of one add-on run one at a time.
+# HAMCP-809: restart, start, stop and update of one add-on run one at a time.
 ADDON_LOCK_OPERATIONS = frozenset(
-    {ChangeOperation.RESTART_ADDON, *ADDON_STATE_OPERATIONS}
+    {
+        ChangeOperation.RESTART_ADDON,
+        ChangeOperation.UPDATE_ADDON,
+        *ADDON_STATE_OPERATIONS,
+    }
 )
 
 
@@ -21923,12 +22075,26 @@ def _lifecycle_provider_hint(plan: ChangePlan) -> dict[str, Any]:
         ChangeOperation.RESTART_SELF_ADDON,
         ChangeOperation.START_ADDON,
         ChangeOperation.STOP_ADDON,
+        ChangeOperation.UPDATE_ADDON,
     ):
         return {}
     # A plan always names its provider; an empty name matches no provider
     # and is refused, never planned anew.
     provider = getattr(plan.operational, "provider", None)
     return {"provider": provider if isinstance(provider, str) else ""}
+
+
+def _valid_version_acknowledgement(value: Any) -> bool:
+    """An update's echo names exactly its versions and relation."""
+
+    return (
+        isinstance(value, dict)
+        and set(value) == set(ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS)
+        and all(
+            isinstance(value[field], str) and 0 < len(value[field]) <= 64
+            for field in ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS
+        )
+    )
 
 
 def _operational_failure_details(

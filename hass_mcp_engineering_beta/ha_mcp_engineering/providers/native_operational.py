@@ -33,6 +33,7 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..request_context import mark_provider_send
+from .supervisor_addons import SupervisorAddonError, validate_slug
 
 NATIVE_PROVIDER = "direct_home_assistant_operational"
 NATIVE_PROVIDER_CONTRACT = "direct-ha-operational-v1"
@@ -114,6 +115,14 @@ class NativeBackupResult:
     date: str | None
     size_bytes: int | None
     provider_evidence: NativeProviderEvidence
+
+
+@dataclass(frozen=True)
+class NativeAddonBackupResult:
+    """Core accepted one add-on-only backup job; completion is read back."""
+
+    operation_id: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -240,6 +249,36 @@ def backup_payload(
     }
 
 
+def addon_backup_payload(
+    name: str, slug: str, *, agent_id: str, password: str
+) -> dict[str, Any]:
+    """The one closed add-on-only ``backup/generate`` payload (HAMCP-809 e3).
+
+    Taken before an add-on update: exactly that add-on, no Home Assistant
+    configuration and no database, encrypted with Core's default key, on the
+    Supervisor agent only (add-ons exist only behind the Supervisor). Core's
+    own pre-update backup path also prunes old backups; this one never does.
+    """
+
+    try:
+        slug = validate_slug(slug)
+    except SupervisorAddonError:
+        raise NativeOperationalError("invalid_request") from None
+    payload = backup_payload(name, agent_id=agent_id, password=password)
+    if agent_id != BACKUP_AGENT_SUPERVISED:
+        raise NativeOperationalError("invalid_request")
+    return {
+        "type": "backup/generate",
+        "name": payload["name"],
+        "agent_ids": [BACKUP_AGENT_SUPERVISED],
+        "include_addons": [slug],
+        "include_all_addons": False,
+        "include_homeassistant": False,
+        "include_database": False,
+        "password": payload["password"],
+    }
+
+
 class NativeOperationalProvider:
     """Reload, Home Assistant restart and backup create over Core's WebSocket."""
 
@@ -328,6 +367,27 @@ class NativeOperationalProvider:
             provider_evidence=NativeProviderEvidence(BACKUP),
         )
 
+    async def create_addon_backup(
+        self,
+        name: str,
+        slug: str,
+        *,
+        before_dispatch: BeforeDispatch,
+        inputs: NativeBackupInputs,
+    ) -> NativeAddonBackupResult:
+        """Send one add-on-only backup with inputs read before the intent."""
+
+        payload = addon_backup_payload(
+            name, slug, agent_id=inputs.agent_id, password=inputs.password
+        )
+        result = await self._send(payload, before_dispatch)
+        job_id = (
+            result.get("backup_job_id") if isinstance(result, dict) else None
+        )
+        if not isinstance(job_id, str) or not _SAFE_IDENTIFIER.fullmatch(job_id):
+            raise NativeOperationalError("invalid_response", dispatched=True)
+        return NativeAddonBackupResult(operation_id=job_id, name=name)
+
     async def _backup_agent(self) -> str:
         info = await self._read({"type": "backup/agents/info"})
         agents = info.get("agents") if isinstance(info, dict) else None
@@ -411,6 +471,7 @@ __all__ = [
     "NATIVE_PROVIDER_SLUG",
     "NATIVE_RELOAD_DOMAINS",
     "CONFIG_ENTRY_RELOAD_SERVICE",
+    "NativeAddonBackupResult",
     "NativeBackupInputs",
     "NativeBackupResult",
     "NativeDispatchResult",
@@ -419,6 +480,7 @@ __all__ = [
     "NativeProviderEvidence",
     "RELOAD",
     "RESTART",
+    "addon_backup_payload",
     "backup_payload",
     "is_config_entry_id",
     "native_provider_evidence",

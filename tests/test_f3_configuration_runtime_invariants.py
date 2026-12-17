@@ -105,6 +105,7 @@ class RuntimeInertInvariantTests(unittest.TestCase):
                 "restart_self_addon",
                 "start_addon",
                 "stop_addon",
+                "update_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 # HAMCP-145: runtime-only, pending signed admission.

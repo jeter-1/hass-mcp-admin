@@ -31,6 +31,7 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     START_ADDON,
     STOP_ADDON,
     SUPPORTED_OPERATIONS,
+    UPDATE_ADDON,
     canonical_json,
     operational_prepared_authority_payload,
     recompute_operational_prepared_hash,
@@ -139,6 +140,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
                 "restart_self_addon",
                 "start_addon",
                 "stop_addon",
+                "update_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 "set_input_select_option",
@@ -209,7 +211,12 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                         )
                         self.assertEqual(evidence["fallback"], "none")
                         continue
-                    if operation in {RESTART_SELF_ADDON, START_ADDON, STOP_ADDON}:
+                    if operation in {
+                        RESTART_SELF_ADDON,
+                        START_ADDON,
+                        STOP_ADDON,
+                        UPDATE_ADDON,
+                    }:
                         # HAMCP-809 (D54, A2 c): the Supervisor add-on client
                         # only; no ha-mcp version binds it.
                         self.assertEqual(
@@ -219,6 +226,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                                     RESTART_SELF_ADDON: "self_restart",
                                     START_ADDON: "start",
                                     STOP_ADDON: "stop",
+                                    UPDATE_ADDON: "update",
                                 }[operation]
                             ),
                         )
@@ -322,6 +330,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 RESTART_SELF_ADDON: "supervisor_rest_addon_self_restart",
                 START_ADDON: "supervisor_rest_addon_start",
                 STOP_ADDON: "supervisor_rest_addon_stop",
+                UPDATE_ADDON: "supervisor_rest_addon_update",
                 RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",
@@ -453,8 +462,9 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
 
     def test_capability_and_operation_sets_are_bijective(self):
         self.assertEqual(set(CAPABILITY_IDENTITIES), set(SUPPORTED_OPERATIONS))
-        # +1 HAMCP-809 restart_engineering_addon_self; +2 add-on start, stop.
-        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 9)
+        # +1 HAMCP-809 restart_engineering_addon_self; +2 add-on start, stop;
+        # +1 add-on update.
+        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 10)
 
 
 class OperationalObservabilityTests(unittest.TestCase):

@@ -37,6 +37,7 @@ from .operational_models import (
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
     ADDON_STATE_OPERATIONS,
+    UPDATE_ADDON,
     HELPER_VALUE_OPERATIONS,
     PreparedOperationalOperation,
     reload_lock_key,
@@ -313,6 +314,19 @@ class OperationalLockSetCalculator:
                         f"installed_addon_"
                         f"{ADDON_STATE_OPERATIONS[operation.operation]}",
                     ),
+                )
+            )
+        elif operation.operation == UPDATE_ADDON:
+            # HAMCP-809 (A2 d): the same exclusive add-on key, so no restart,
+            # start or stop runs during the backup and update. Full-backup
+            # exclusion is the gateway's idle-inventory check plus Core's own
+            # one-backup-at-a-time refusal, not a lock key.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("installed_addon_update",),
                 )
             )
         elif operation.operation in HELPER_VALUE_OPERATIONS:

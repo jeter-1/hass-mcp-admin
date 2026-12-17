@@ -63,6 +63,7 @@ SINGLE_DISPATCH_OPERATIONS = frozenset(
         ChangeOperation.RESTART_SELF_ADDON.value,
         ChangeOperation.START_ADDON.value,
         ChangeOperation.STOP_ADDON.value,
+        ChangeOperation.UPDATE_ADDON.value,
         ChangeOperation.RESTART_HOME_ASSISTANT.value,
         ChangeOperation.SET_INPUT_BOOLEAN_STATE.value,
         ChangeOperation.SET_INPUT_SELECT_OPTION.value,

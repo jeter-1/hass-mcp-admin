@@ -33,6 +33,7 @@ from ha_mcp_engineering.f3.operational_models import (
     SET_INPUT_BOOLEAN_STATE,
     START_ADDON,
     STOP_ADDON,
+    UPDATE_ADDON,
     SUPERVISOR_ADDON_PROVIDER_SLUG,
     SET_INPUT_SELECT_OPTION,
     OperationalAuthoritySnapshot,
@@ -83,7 +84,11 @@ from ha_mcp_engineering.governance.models import (
 )
 from ha_mcp_engineering.governance.operational import OperationalGatewayError
 from ha_mcp_engineering.governance.policy import POLICY_VERSION
-from ha_mcp_engineering.governance.operational_lifecycle import LifecycleGatewayError
+from ha_mcp_engineering.governance.operational_lifecycle import (
+    UNBOUND_TARGET_WINDOW_TEXT,
+    LifecycleGatewayError,
+    _pre_update_backup_contract,
+)
 from ha_mcp_engineering.governance.helper_state import (
     HELPER_STATE_PROVIDER_SLUG,
     HelperStateGatewayError,
@@ -108,7 +113,9 @@ INPUT_SELECT_REQUESTED = "Away"
 HELPER_OPERATIONS = frozenset({SET_INPUT_BOOLEAN_STATE, SET_INPUT_SELECT_OPTION})
 # HAMCP-809 (A2 c): native Supervisor start and stop of another add-on.
 ADDON_STATE_FIXTURE_ACTIONS = {START_ADDON: "start", STOP_ADDON: "stop"}
-SUPERVISOR_OPERATIONS = frozenset({RESTART_SELF_ADDON, START_ADDON, STOP_ADDON})
+SUPERVISOR_OPERATIONS = frozenset(
+    {RESTART_SELF_ADDON, START_ADDON, STOP_ADDON, UPDATE_ADDON}
+)
 ELEVATED_OPERATIONS = frozenset(
     {RESTART_ADDON, RESTART_HOME_ASSISTANT, *SUPERVISOR_OPERATIONS}
 )
@@ -130,6 +137,8 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
         return supervisor_addons.provider_evidence(
             ADDON_STATE_FIXTURE_ACTIONS[operation]
         )
+    if operation == UPDATE_ADDON:
+        return supervisor_addons.provider_evidence("update")
     entry = (
         "ha-mcp-v8.0.0-d65630f6"
         if version == "8.0.0"
@@ -472,6 +481,36 @@ def baseline_for(
             },
             "process_instance_id": "process-before",
         }
+    if operation == UPDATE_ADDON:
+        # HAMCP-809 (A2 d): the shape _addon_update_planning binds.
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic add-on",
+                "version": "1.2.3",
+                "state": "started",
+            },
+            "installed_version": "1.2.3",
+            "latest_version": "1.3.0",
+            "version_relation": "newer_available",
+            "latest_version_source": "supervisor_last_store_refresh",
+            "store_freshness": "unknown",
+            "unbound_target_window": UNBOUND_TARGET_WINDOW_TEXT,
+            "pre_update_backup": _pre_update_backup_contract(target_id),
+            "target_class": "other_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic add-on",
+                "resolved_version": "1.2.3",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "supervisor_addon_info",
+                "authoritative_self_match": False,
+                "authoritative_upstream_match": False,
+                "target_class": "other_addon",
+            },
+            "process_instance_id": "process-before",
+        }
     return {
         "configuration_validation": {
             "status": "valid",
@@ -514,6 +553,8 @@ def _policy(operation: str) -> ChangePolicyDecision:
             if operation in {RESTART_ADDON, RESTART_SELF_ADDON}
             else "addon_state_elevated_policy"
             if operation in ADDON_STATE_FIXTURE_ACTIONS
+            else "addon_update_elevated_policy"
+            if operation == UPDATE_ADDON
             else "home_assistant_restart_elevated_policy"
             if operation == RESTART_HOME_ASSISTANT
             else "full_backup_standard_policy"
@@ -555,6 +596,7 @@ def make_plan(
         RESTART_SELF_ADDON: SELF_ADDON_SLUG,
         START_ADDON: "local_example",
         STOP_ADDON: "local_example",
+        UPDATE_ADDON: "local_example",
         RESTART_HOME_ASSISTANT: "core",
         SET_INPUT_BOOLEAN_STATE: "input_boolean.synthetic_exact",
         SET_INPUT_SELECT_OPTION: INPUT_SELECT_ENTITY,
@@ -566,6 +608,7 @@ def make_plan(
         RESTART_SELF_ADDON: "addon",
         START_ADDON: "addon",
         STOP_ADDON: "addon",
+        UPDATE_ADDON: "addon",
         RESTART_HOME_ASSISTANT: "home_assistant",
         SET_INPUT_BOOLEAN_STATE: "input_boolean",
         SET_INPUT_SELECT_OPTION: "input_select",
@@ -629,6 +672,13 @@ def make_plan(
             "installed_version_unchanged",
             "expected_state_reached",
         ],
+        UPDATE_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "pre_update_backup_verified",
+            "installed_version_is_planned_latest",
+            "four_version_readback",
+        ],
         RESTART_HOME_ASSISTANT: ["outage", "reconnect", "runtime_restored"],
         SET_INPUT_BOOLEAN_STATE: ["exact_entity_id", "exact_desired_state"],
         SET_INPUT_SELECT_OPTION: ["exact_entity_id", "exact_selected_option"],
@@ -643,6 +693,9 @@ def make_plan(
         RESTART_SELF_ADDON: [f"Restart the Engineering add-on {target_id}."],
         START_ADDON: [f"Start exactly the installed add-on {target_id}."],
         STOP_ADDON: [f"Stop exactly the installed add-on {target_id}."],
+        UPDATE_ADDON: [
+            f"Back up the installed add-on {target_id}, then update it once."
+        ],
         RESTART_HOME_ASSISTANT: ["Restart Home Assistant Core once."],
         SET_INPUT_BOOLEAN_STATE: ["Set the exact input_boolean state to on."],
         SET_INPUT_SELECT_OPTION: ["Select the exact input_select option Away."],

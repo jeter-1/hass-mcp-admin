@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import inspect
 import re
+import time
 from typing import Any, Awaitable, Callable
 
 from ..clients.logbook import decode_records
@@ -21,6 +23,7 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..providers.native_operational import (
+    BACKUP_AGENT_SUPERVISED,
     CONFIG_ENTRY_RELOAD_SERVICE,
     NativeOperationalError,
     NativeOperationalProvider,
@@ -43,6 +46,7 @@ from ..providers.supervisor_self import (
 )
 from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from .config_validation import normalize_configuration_validation
+from .operational import BackupAdministrationGateway, OperationalGatewayError
 
 
 # This is the repository source slug, not an installed Supervisor identity.
@@ -103,6 +107,24 @@ _ADDON_STATE_EXPECTED = {
     "start": ("started", frozenset({"started", "running"})),
     "stop": ("stopped", frozenset({"stopped"})),
 }
+# HAMCP-809 (A2 d): an update installs the version Supervisor knows from its
+# last store refresh. Engineering never reloads the store, so that version is
+# disclosed as of that refresh and checked again before each send.
+_ADDON_UPDATE_RELATIONS = frozenset({"newer_available", "not_comparable"})
+_ADDON_UPDATE_BACKUP_NAME_PREFIX = "Engineering pre-update"
+ADDON_UPDATE_BACKUP_WAIT_SECONDS = 600.0
+ADDON_UPDATE_BACKUP_POLL_SECONDS = 5.0
+UNBOUND_TARGET_WINDOW_TEXT = (
+    "Supervisor installs the latest version it knows when the update is "
+    "sent. Engineering checks that this is still the planned version before "
+    "the backup and again just before the update, but Supervisor's store "
+    "can refresh between that last check and the install, so the installed "
+    "version is known only from the read-back."
+)
+MANUAL_RESTORE_TEXT = (
+    "Rollback is manual: restore this add-on from its pre-update backup in "
+    "Home Assistant's backup settings. Engineering never restores a backup."
+)
 _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
     {
         "addon_response_contract_mismatch",
@@ -165,6 +187,23 @@ class NativeAddonDispatchResult:
     response: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class NativeAddonUpdateResult:
+    """One add-on update apply: its backup and at most one update POST.
+
+    ``outcome`` is ``update_accepted`` only when Supervisor accepted the
+    POST. Otherwise it names where the apply stopped; ``update_sent`` says
+    whether the update POST may have reached Supervisor.
+    """
+
+    provider_evidence: dict[str, Any]
+    outcome: str
+    update_sent: bool
+    provider_response_received: bool
+    backup: dict[str, Any]
+    response: dict[str, Any]
+
+
 class OperationalLifecycleGateway:
     """Combine exact upstream actions with independent Home Assistant reads."""
 
@@ -184,6 +223,12 @@ class OperationalLifecycleGateway:
         native: NativeOperationalProvider | None = None,
         addons: SupervisorAddonClient | None = None,
         upstream_addon_host: str | None = None,
+        addon_backups: BackupAdministrationGateway | None = None,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        backup_wait_seconds: float = ADDON_UPDATE_BACKUP_WAIT_SECONDS,
+        backup_poll_seconds: float = ADDON_UPDATE_BACKUP_POLL_SECONDS,
     ) -> None:
         # HAMCP-644: reload and Home Assistant restart use ``native`` when it
         # is configured. HAMCP-809: a new add-on restart uses ``addons`` (the
@@ -204,6 +249,14 @@ class OperationalLifecycleGateway:
             self_addon_identity_resolver
         )
         self.sensitive_values = sensitive_values
+        # HAMCP-809 (A2 d): the add-on update's own backup is read back
+        # through Core's backup inventory, waiting on an injected clock.
+        self.addon_backups = addon_backups
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self.utcnow = utcnow
+        self.backup_wait_seconds = backup_wait_seconds
+        self.backup_poll_seconds = backup_poll_seconds
 
     async def planning_evidence(
         self, operation: str, target: str, *, provider: str | None = None
@@ -220,6 +273,8 @@ class OperationalLifecycleGateway:
             return await self._addon_state_planning(
                 _ADDON_STATE_ACTIONS[operation], target, provider
             )
+        if operation == "update_addon":
+            return await self._addon_update_planning(target, provider)
         if operation == "restart_addon" and self._addon_restart_is_native(
             target, provider
         ):
@@ -457,7 +512,9 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError("invalid_request")
         return self_identity
 
-    async def _native_addon_record(self, target: str) -> dict[str, Any]:
+    async def _native_addon_record(
+        self, target: str, *, versions: bool = False
+    ) -> dict[str, Any]:
         if self.addons is None:
             raise LifecycleGatewayError("provider_unavailable")
         try:
@@ -466,6 +523,8 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 exc.code, dispatched=exc.dispatched
             ) from None
+        if versions:
+            return _native_update_record(info)
         return _native_record(info)
 
     async def _self_addon_restart_planning(
@@ -560,6 +619,60 @@ class OperationalLifecycleGateway:
             "baseline": {
                 "addon": _addon_identity(addon),
                 "expected_state": expected_state,
+                "target_class": "other_addon",
+                "target_identity": {
+                    "requested_slug": target,
+                    "resolved_slug": addon["slug"],
+                    "resolved_name": addon["name"],
+                    "resolved_version": addon["version"],
+                    "resolved_repository": addon["repository"],
+                    "identity_source": "supervisor_addon_info",
+                    "authoritative_self_match": False,
+                    "authoritative_upstream_match": False,
+                    "target_class": "other_addon",
+                },
+                "process_instance_id": self.process_instance_id,
+            },
+        }
+
+    async def _addon_update_planning(
+        self, target: str, provider: str | None
+    ) -> dict[str, Any]:
+        """Plan one native update of another add-on (A2 d).
+
+        The plan binds the installed and latest versions Supervisor reported
+        as of its last store refresh; Engineering never reloads the store.
+        Only an update Supervisor offers, to a newer or not comparable
+        version, is planned; Engineering itself and the upstream ha-mcp
+        add-on are refused before any request.
+        """
+
+        if provider is not None and provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        self_identity = await self._native_addon_target(target)
+        addon = await self._native_addon_record(target, versions=True)
+        if addon["slug"] != target:
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
+        if _self_lookalike(addon, self_identity):
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
+        if (
+            addon["update_available"] is not True
+            or addon["version_relation"] not in _ADDON_UPDATE_RELATIONS
+        ):
+            raise LifecycleGatewayError("target_state_invalid")
+        return {
+            "provider": supervisor_addons.provider_evidence("update"),
+            "baseline": {
+                "addon": _addon_identity(addon),
+                "installed_version": addon["version"],
+                "latest_version": addon["latest_version"],
+                "version_relation": addon["version_relation"],
+                "latest_version_source": "supervisor_last_store_refresh",
+                "store_freshness": "unknown",
+                "unbound_target_window": UNBOUND_TARGET_WINDOW_TEXT,
+                "pre_update_backup": _pre_update_backup_contract(target),
                 "target_class": "other_addon",
                 "target_identity": {
                     "requested_slug": target,
@@ -748,6 +861,178 @@ class OperationalLifecycleGateway:
                 "response_evidence_hash": accepted.response_evidence_hash,
             },
         )
+
+    async def dispatch_addon_update(
+        self,
+        slug: str,
+        *,
+        baseline: dict[str, Any],
+        before_dispatch: Callable[[], None | Awaitable[None]],
+        provider: str | None = None,
+    ) -> NativeAddonUpdateResult:
+        """Back up exactly this add-on, then send its one update (A2 d).
+
+        Everything that can refuse runs before ``before_dispatch``: the
+        target, the planned versions, Core's backup inputs and an idle
+        backup manager. Then one add-on-only backup is sent and read back,
+        bounded by ``backup_wait_seconds``. Only a verified backup of an
+        add-on still at the planned versions leads to the one update POST.
+        Nothing is ever retried or restored.
+        """
+
+        if provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        self_identity = await self._native_addon_target(slug)
+        drift = _addon_update_drift(
+            baseline, await self._native_addon_record(slug, versions=True)
+        )
+        if drift is not None:
+            raise LifecycleGatewayError(drift)
+        if self.native is None or self.addon_backups is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        try:
+            inputs = await self.native.read_backup_inputs()
+        except NativeOperationalError as exc:
+            raise LifecycleGatewayError(exc.category) from None
+        if inputs.agent_id != BACKUP_AGENT_SUPERVISED:
+            # Add-ons exist only behind the Supervisor agent; Engineering
+            # never falls back to an unencrypted Supervisor backup.
+            raise LifecycleGatewayError("backup_unavailable")
+        try:
+            inventory = await self.addon_backups.read_inventory()
+        except OperationalGatewayError as exc:
+            raise LifecycleGatewayError(exc.category) from None
+        if inventory.get("operation_state") != "idle":
+            raise LifecycleGatewayError("backup_busy")
+        baseline_ids = [item["backup_id"] for item in inventory["backups"]]
+        name = _pre_update_backup_name(slug)
+        backup: dict[str, Any] = {
+            "backup_id": None,
+            "operation_id": None,
+            "name": name,
+        }
+        intent_recorded = False
+
+        async def record_intent() -> None:
+            nonlocal intent_recorded
+            prepared = before_dispatch()
+            if inspect.isawaitable(prepared):
+                await prepared
+            intent_recorded = True
+
+        apply_started_at = self.utcnow().isoformat()
+        try:
+            accepted = await self.native.create_addon_backup(
+                name, slug, before_dispatch=record_intent, inputs=inputs
+            )
+        except NativeOperationalError as exc:
+            if not intent_recorded:
+                raise LifecycleGatewayError(exc.category) from None
+            backup["operation_id"] = exc.operation_id
+            # Core may have started a backup it never answered for; only a
+            # rejection proves there is none.
+            return self._update_stopped(
+                "pre_update_backup_failed"
+                if exc.category == "operation_rejected"
+                else "pre_update_backup_unconfirmed",
+                backup,
+            )
+        backup["operation_id"] = accepted.operation_id
+        status, backup_id = await self._await_pre_update_backup(
+            name, baseline_ids, apply_started_at, accepted.operation_id
+        )
+        backup["backup_id"] = backup_id
+        if status != "verified":
+            return self._update_stopped(
+                "pre_update_backup_failed"
+                if status == "failed"
+                else "pre_update_backup_unconfirmed",
+                backup,
+            )
+        try:
+            drift = _addon_update_drift(
+                baseline, await self._native_addon_record(slug, versions=True)
+            )
+        except LifecycleGatewayError as exc:
+            drift = exc.category
+        if drift is not None:
+            return self._update_stopped(drift, backup)
+        evidence = supervisor_addons.provider_evidence("update")
+        try:
+            sent = await self.addons.dispatch(
+                "update", slug, self_slug=self_identity.slug
+            )
+        except SupervisorAddonError as exc:
+            return NativeAddonUpdateResult(
+                provider_evidence=evidence,
+                outcome=exc.code,
+                update_sent=exc.dispatched,
+                provider_response_received=exc.response_received,
+                backup=backup,
+                response={"status": exc.status},
+            )
+        return NativeAddonUpdateResult(
+            provider_evidence=evidence,
+            outcome="update_accepted",
+            update_sent=True,
+            provider_response_received=True,
+            backup=backup,
+            response={
+                "provider": evidence["provider"],
+                "provider_operation": evidence["provider_operation"],
+                "status": sent.status,
+                "response_evidence_hash": sent.response_evidence_hash,
+            },
+        )
+
+    def _update_stopped(
+        self, outcome: str, backup: dict[str, Any]
+    ) -> NativeAddonUpdateResult:
+        return NativeAddonUpdateResult(
+            provider_evidence=supervisor_addons.provider_evidence("update"),
+            outcome=outcome,
+            update_sent=False,
+            provider_response_received=False,
+            backup=backup,
+            response={},
+        )
+
+    async def _await_pre_update_backup(
+        self,
+        name: str,
+        baseline_ids: list[str],
+        apply_started_at: str,
+        operation_id: str,
+    ) -> tuple[str, str | None]:
+        """Wait for the named new backup: verified, failed or pending."""
+
+        assert self.addon_backups is not None
+        deadline = self.monotonic() + self.backup_wait_seconds
+        while True:
+            if self.monotonic() + self.backup_poll_seconds > deadline:
+                return "pending", None
+            await self.sleep(self.backup_poll_seconds)
+            try:
+                result = await self.addon_backups.verify_full_backup(
+                    requested_name=name,
+                    baseline_ids=baseline_ids,
+                    apply_started_at=apply_started_at,
+                    backup_id=None,
+                    operation_id=operation_id,
+                )
+            except OperationalGatewayError:
+                # An unreadable inventory is not an answer; keep waiting.
+                continue
+            status = result.get("status")
+            if status == "verified":
+                backup_id = result.get("evidence", {}).get("backup_id")
+                if isinstance(backup_id, str) and backup_id:
+                    return "verified", backup_id
+                return "failed", None
+            if status == "failed":
+                return "failed", None
 
     async def dispatch_self_addon_restart(
         self,
@@ -1043,6 +1328,106 @@ class OperationalLifecycleGateway:
                 "redispatch_performed": False,
             },
         }
+
+    async def verify_addon_update(
+        self,
+        slug: str,
+        *,
+        baseline: dict[str, Any],
+        provider_response_received: bool,
+        backup_id: str | None,
+        update_sent: bool = True,
+    ) -> dict[str, Any]:
+        """Read back one update from four versions, never sending again.
+
+        Planned installed and latest against current installed and latest:
+        each mismatch class has its own outcome. An apply that stopped
+        before the update POST fails as ``update_not_sent`` whatever the
+        versions read. Rollback is manual.
+        """
+
+        try:
+            addon = await self._native_addon_record(slug, versions=True)
+        except LifecycleGatewayError as exc:
+            if exc.category in _NATIVE_ADDON_PENDING_READS:
+                return {
+                    "status": "pending",
+                    "mismatch_fields": ["addon_unavailable"],
+                    "evidence": {
+                        "failure_category": exc.category,
+                        "pre_update_backup_id": backup_id,
+                        "rollback": MANUAL_RESTORE_TEXT,
+                        "redispatch_performed": False,
+                    },
+                }
+            raise LifecycleGatewayError(
+                exc.category, dispatched=True
+            ) from None
+        planned_installed = baseline.get("installed_version")
+        planned_latest = baseline.get("latest_version")
+        installed = addon["version"]
+        latest = addon["latest_version"]
+        planned = baseline.get("addon")
+        if not update_sent:
+            outcome, status, mismatch = "update_not_sent", "failed", [
+                "update_not_sent"
+            ]
+        elif (
+            baseline.get("target_class") != "other_addon"
+            or not isinstance(planned, dict)
+            or not isinstance(planned_installed, str)
+            or not isinstance(planned_latest, str)
+            or any(
+                addon.get(field) != planned.get(field)
+                for field in ("slug", "name")
+            )
+        ):
+            outcome, status, mismatch = "addon_changed", "failed", [
+                "addon_identity"
+            ]
+        elif installed == planned_latest:
+            outcome = (
+                "updated" if latest == planned_latest else "updated_store_moved"
+            )
+            status, mismatch = "verified", []
+        elif installed == planned_installed:
+            outcome = (
+                "unchanged_store_moved"
+                if latest != planned_latest
+                else "unchanged"
+                if provider_response_received
+                else "unchanged_unconfirmed"
+            )
+            # Without Supervisor's answer the update may still be running.
+            status = "failed" if provider_response_received else "pending"
+            mismatch = ["installed_version_unchanged"]
+            if latest != planned_latest:
+                mismatch.append("latest_version_changed")
+        else:
+            outcome, status, mismatch = "other_version", "failed", [
+                "installed_version_unexpected"
+            ]
+        evidence: dict[str, Any] = {
+            "outcome_class": outcome,
+            "addon": _addon_identity(addon),
+            "target_class": "other_addon",
+            "read_back": {
+                "plan_installed": planned_installed,
+                "plan_latest": planned_latest,
+                "post_installed": installed,
+                "post_latest": latest,
+            },
+            "store_latest_moved": latest != planned_latest,
+            "latest_version_source": "supervisor_last_store_refresh",
+            "pre_update_backup_id": backup_id,
+            "unbound_target_window": UNBOUND_TARGET_WINDOW_TEXT,
+            "provider_response_received": provider_response_received,
+            "update_sent": update_sent,
+            "redispatch_performed": False,
+        }
+        if status != "verified":
+            evidence["rollback"] = MANUAL_RESTORE_TEXT
+        return {"status": status, "mismatch_fields": mismatch, "evidence": evidence}
 
     async def verify_self_addon_restart(
         self,
@@ -1908,6 +2293,58 @@ def _native_record(info: Any) -> dict[str, Any]:
         "state": record.state,
         "repository": record.repository,
     }
+
+
+def _native_update_record(info: Any) -> dict[str, Any]:
+    record = info.record
+    return _native_record(info) | {
+        "latest_version": record.latest_version,
+        "version_relation": record.version_relation,
+        "update_available": record.update_available,
+    }
+
+
+def _pre_update_backup_contract(slug: str) -> dict[str, Any]:
+    return {
+        "command": "backup/generate",
+        "agent_id": BACKUP_AGENT_SUPERVISED,
+        "include_addons": [slug],
+        "include_homeassistant": False,
+        "include_database": False,
+        "restore": "manual_only",
+    }
+
+
+def _pre_update_backup_name(slug: str) -> str:
+    name = f"{_ADDON_UPDATE_BACKUP_NAME_PREFIX} {slug}"
+    # Core's backup name allowlist is 96 characters; a long slug keeps the
+    # name generic. The read-back matches on name and newness together.
+    return name if len(name) <= 96 else f"{_ADDON_UPDATE_BACKUP_NAME_PREFIX} add-on"
+
+
+def _addon_update_drift(
+    baseline: dict[str, Any], addon: dict[str, Any]
+) -> str | None:
+    """Why the add-on no longer matches its update plan, or ``None``."""
+
+    planned = baseline.get("addon")
+    if (
+        baseline.get("target_class") != "other_addon"
+        or not isinstance(planned, dict)
+        or any(
+            addon.get(field) != planned.get(field)
+            for field in ("slug", "name", "version")
+        )
+        or addon.get("version") != baseline.get("installed_version")
+    ):
+        return "stale_baseline"
+    if (
+        not isinstance(baseline.get("latest_version"), str)
+        or addon.get("latest_version") != baseline.get("latest_version")
+        or addon.get("update_available") is not True
+    ):
+        return "target_drift"
+    return None
 
 
 def _is_bound_self_record(

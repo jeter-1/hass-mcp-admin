@@ -189,6 +189,9 @@ class GovernanceRuntime:
                         )
                     ),
                     upstream_addon_host=_upstream_addon_host(settings),
+                    # HAMCP-809 (A2 d): the add-on update's own backup is
+                    # read back through the same backup inventory.
+                    addon_backups=operational_gateway,
                 )
             )
             dashboard_gateway = (
@@ -381,6 +384,7 @@ class GovernanceRuntime:
                 "restart_self_addon",
                 "start_addon",
                 "stop_addon",
+                "update_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
             )

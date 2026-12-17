@@ -2033,6 +2033,15 @@ def _single_plan_policy(
                 ("addon_state_elevated_policy",),
             ),
         )
+    if plan.operation == ChangeOperation.UPDATE_ADDON:
+        return (
+            OperationPolicyClassification(
+                ApprovalPolicyClass.ELEVATED_ADMIN,
+                RiskDelta.HIGH,
+                PhysicalConsequence.INDIRECT,
+                ("addon_update_elevated_policy",),
+            ),
+        )
     if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
         return (
             OperationPolicyClassification(

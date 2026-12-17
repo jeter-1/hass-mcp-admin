@@ -73,6 +73,9 @@ OPERATION_COUNTERS = {
     ),
     "start_addon": frozenset({"identity_bindings", "state_reads"}),
     "stop_addon": frozenset({"identity_bindings", "state_reads"}),
+    "update_addon": frozenset(
+        {"identity_bindings", "version_reads", "pre_update_backups"}
+    ),
     "set_input_boolean_state": frozenset({"state_reads"}),
     "set_input_select_option": frozenset({"state_reads"}),
 }
