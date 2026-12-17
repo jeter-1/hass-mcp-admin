@@ -92,6 +92,17 @@ _ADDON_HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}\Z")
 _NATIVE_ADDON_PENDING_READS = frozenset(
     {"supervisor_unavailable", "addon_not_found"}
 )
+# HAMCP-809 (A2): each native state action, the state it asks for, and the
+# read-back states that prove it. A plan for a state already reached is
+# refused: there is nothing to change.
+_ADDON_STATE_ACTIONS = {
+    "start_addon": "start",
+    "stop_addon": "stop",
+}
+_ADDON_STATE_EXPECTED = {
+    "start": ("started", frozenset({"started", "running"})),
+    "stop": ("stopped", frozenset({"stopped"})),
+}
 _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
     {
         "addon_response_contract_mismatch",
@@ -205,6 +216,10 @@ class OperationalLifecycleGateway:
 
         if operation == "restart_self_addon":
             return await self._self_addon_restart_planning(target, provider)
+        if operation in _ADDON_STATE_ACTIONS:
+            return await self._addon_state_planning(
+                _ADDON_STATE_ACTIONS[operation], target, provider
+            )
         if operation == "restart_addon" and self._addon_restart_is_native(
             target, provider
         ):
@@ -518,6 +533,49 @@ class OperationalLifecycleGateway:
             },
         }
 
+    async def _addon_state_planning(
+        self, action: str, target: str, provider: str | None
+    ) -> dict[str, Any]:
+        """Plan one native start or stop of another add-on (D53).
+
+        Only the Supervisor client starts or stops an add-on; Engineering
+        itself and the upstream ha-mcp add-on are refused before any request.
+        """
+
+        if provider is not None and provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        self_identity = await self._native_addon_target(target)
+        addon = await self._native_addon_record(target)
+        if addon["slug"] != target:
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
+        if _self_lookalike(addon, self_identity):
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
+        expected_state, reached = _ADDON_STATE_EXPECTED[action]
+        if addon["state"] in reached:
+            raise LifecycleGatewayError("target_state_invalid")
+        return {
+            "provider": supervisor_addons.provider_evidence(action),
+            "baseline": {
+                "addon": _addon_identity(addon),
+                "expected_state": expected_state,
+                "target_class": "other_addon",
+                "target_identity": {
+                    "requested_slug": target,
+                    "resolved_slug": addon["slug"],
+                    "resolved_name": addon["name"],
+                    "resolved_version": addon["version"],
+                    "resolved_repository": addon["repository"],
+                    "identity_source": "supervisor_addon_info",
+                    "authoritative_self_match": False,
+                    "authoritative_upstream_match": False,
+                    "target_class": "other_addon",
+                },
+                "process_instance_id": self.process_instance_id,
+            },
+        }
+
     def _provider_for(self, operation: str) -> Any:
         if self.native is not None and operation in {
             "controlled_reload",
@@ -636,12 +694,41 @@ class OperationalLifecycleGateway:
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> NativeAddonDispatchResult:
+        return await self._native_addon_dispatch(
+            "restart", slug, before_dispatch=before_dispatch
+        )
+
+    async def dispatch_addon_state(
+        self,
+        slug: str,
+        *,
+        action: str,
+        before_dispatch: Callable[[], None | Awaitable[None]],
+        provider: str | None = None,
+    ) -> NativeAddonDispatchResult:
+        """Send the plan's one native start or stop of another add-on."""
+
+        if action not in _ADDON_STATE_EXPECTED:
+            raise LifecycleGatewayError("invalid_request")
+        if provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        return await self._native_addon_dispatch(
+            action, slug, before_dispatch=before_dispatch
+        )
+
+    async def _native_addon_dispatch(
+        self,
+        action: str,
+        slug: str,
+        *,
+        before_dispatch: Callable[[], None | Awaitable[None]],
+    ) -> NativeAddonDispatchResult:
         if self.addons is None:
             raise LifecycleGatewayError("provider_unavailable")
         self_identity = await self._native_addon_target(slug)
         try:
             accepted = await self.addons.dispatch(
-                "restart",
+                action,
                 slug,
                 self_slug=self_identity.slug,
                 before_dispatch=before_dispatch,
@@ -650,7 +737,7 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 exc.code, dispatched=exc.dispatched
             ) from None
-        evidence = supervisor_addons.provider_evidence("restart")
+        evidence = supervisor_addons.provider_evidence(action)
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
             provider_response_received=True,
@@ -880,6 +967,82 @@ class OperationalLifecycleGateway:
             provider_response_received=provider_response_received,
             provider_evidence=provider_evidence,
         )
+
+    async def verify_addon_state(
+        self,
+        slug: str,
+        *,
+        action: str,
+        baseline: dict[str, Any],
+        provider_response_received: bool,
+        provider_evidence: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Read back one native start or stop, never sending again.
+
+        The state the plan asked for is verified; a state not yet reached is
+        pending; a changed add-on, or a baseline for another class or state,
+        is failed.
+        """
+
+        if action not in _ADDON_STATE_EXPECTED:
+            raise LifecycleGatewayError("invalid_request", dispatched=True)
+        try:
+            addon = await self._native_addon_record(slug)
+        except LifecycleGatewayError as exc:
+            if exc.category in _NATIVE_ADDON_PENDING_READS:
+                return {
+                    "status": "pending",
+                    "mismatch_fields": ["addon_unavailable"],
+                    "evidence": {
+                        "failure_category": exc.category,
+                        "redispatch_performed": False,
+                    },
+                }
+            raise LifecycleGatewayError(
+                exc.category, dispatched=True
+            ) from None
+        current = _addon_identity(addon)
+        expected_state, reached = _ADDON_STATE_EXPECTED[action]
+        planned = baseline.get("addon")
+        if (
+            baseline.get("target_class") != "other_addon"
+            or baseline.get("expected_state") != expected_state
+            or not isinstance(planned, dict)
+            or any(
+                current.get(field) != planned.get(field)
+                for field in ("slug", "name", "version")
+            )
+        ):
+            return {
+                "status": "failed",
+                "mismatch_fields": ["addon_identity"],
+                "evidence": {
+                    "addon": current,
+                    "redispatch_performed": False,
+                },
+            }
+        if current.get("state") not in reached:
+            return {
+                "status": "pending",
+                "mismatch_fields": ["addon_state"],
+                "evidence": {
+                    "addon": current,
+                    "expected_state": expected_state,
+                    "redispatch_performed": False,
+                },
+            }
+        return {
+            "status": "verified",
+            "mismatch_fields": [],
+            "evidence": {
+                "addon": current,
+                "target_class": "other_addon",
+                "expected_state": expected_state,
+                "provider_response_received": provider_response_received,
+                "version_unchanged": True,
+                "redispatch_performed": False,
+            },
+        }
 
     async def verify_self_addon_restart(
         self,

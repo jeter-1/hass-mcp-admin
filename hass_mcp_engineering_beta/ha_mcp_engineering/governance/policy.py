@@ -2021,6 +2021,18 @@ def _single_plan_policy(
                 ("addon_restart_elevated_policy",),
             ),
         )
+    if plan.operation in (
+        ChangeOperation.START_ADDON,
+        ChangeOperation.STOP_ADDON,
+    ):
+        return (
+            OperationPolicyClassification(
+                ApprovalPolicyClass.ELEVATED_ADMIN,
+                RiskDelta.HIGH,
+                PhysicalConsequence.INDIRECT,
+                ("addon_state_elevated_policy",),
+            ),
+        )
     if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
         return (
             OperationPolicyClassification(

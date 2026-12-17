@@ -379,6 +379,8 @@ class GovernanceRuntime:
                 "controlled_reload",
                 "restart_addon",
                 "restart_self_addon",
+                "start_addon",
+                "stop_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
             )

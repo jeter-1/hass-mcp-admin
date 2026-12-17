@@ -318,6 +318,8 @@ class F3ContractDeclarationTests(unittest.TestCase):
                 "controlled_reload",
                 "restart_addon",
                 "restart_self_addon",
+                "start_addon",
+                "stop_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 # HAMCP-145: runtime-only, pending signed admission.

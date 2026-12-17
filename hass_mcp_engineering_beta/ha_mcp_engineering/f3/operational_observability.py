@@ -71,6 +71,8 @@ OPERATION_COUNTERS = {
             "terminal_reconciliations",
         }
     ),
+    "start_addon": frozenset({"identity_bindings", "state_reads"}),
+    "stop_addon": frozenset({"identity_bindings", "state_reads"}),
     "set_input_boolean_state": frozenset({"state_reads"}),
     "set_input_select_option": frozenset({"state_reads"}),
 }

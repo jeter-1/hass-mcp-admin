@@ -46,6 +46,9 @@ from .operational_models import (
     RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
+    START_ADDON,
+    STOP_ADDON,
+    ADDON_STATE_OPERATIONS,
     SUPERVISOR_ADDON_PROVIDER,
     TARGET_CLASSES,
     VERIFICATION_MODELS,
@@ -713,6 +716,165 @@ class SelfAddonRestartOperationStrategy(AddonRestartOperationStrategy):
         return self.gateway.verify_self_addon_restart
 
 
+class AddonStateOperationStrategy(OperationalStrategy):
+    """Start or stop another add-on over the Supervisor client (HAMCP-809).
+
+    Preflight binds the exact identity, the planned state and the state the
+    plan expects; any change is stale. Dispatch sends one start or stop;
+    read-back settles from the reached state, never by sending again.
+    """
+
+    def __init__(self, gateway: OperationalLifecycleGateway, *, metrics):
+        super().__init__(metrics=metrics)
+        self.gateway = gateway
+
+    @property
+    def action(self) -> str:
+        return ADDON_STATE_OPERATIONS[self.operation]
+
+    async def preflight_evidence(self, prepared):
+        if prepared.provider_id != SUPERVISOR_ADDON_PROVIDER:
+            return False, "exact_contract_mismatch", ("provider_contract",), None
+        try:
+            fresh = await self.gateway.planning_evidence(
+                self.operation,
+                prepared.target.target_id,
+                provider=prepared.provider_id,
+            )
+        except LifecycleGatewayError as exc:
+            return False, exc.category, ("addon_identity",), None
+        provider = fresh.get("provider")
+        baseline = fresh.get("baseline")
+        if not isinstance(provider, dict) or not _provider_matches(
+            prepared.provider_evidence,
+            provider,
+            SUPERVISOR_ADDON_PROVIDER_FIELDS,
+        ):
+            return False, "exact_contract_mismatch", ("provider_contract",), fresh
+        if not isinstance(baseline, dict):
+            return False, "invalid_provider_response", ("addon_baseline",), fresh
+        addon = baseline.get("addon")
+        target = baseline.get("target_identity")
+        planned = prepared.baseline
+        planned_addon = planned.get("addon")
+        planned_target = planned.get("target_identity")
+        if not isinstance(addon, dict) or not isinstance(target, dict):
+            return False, "invalid_provider_response", ("addon_identity",), fresh
+        if not isinstance(planned_addon, dict) or not isinstance(
+            planned_target, dict
+        ):
+            return False, "stale_baseline", ("addon_identity",), fresh
+        if any(
+            addon.get(field) != planned_addon.get(field)
+            for field in ("slug", "name", "version")
+        ) or any(
+            target.get(field) != planned_target.get(field)
+            for field in (
+                "requested_slug",
+                "resolved_slug",
+                "resolved_name",
+                "resolved_version",
+                "resolved_repository",
+                "identity_source",
+                "authoritative_self_match",
+                "authoritative_upstream_match",
+                "target_class",
+            )
+        ) or baseline.get("target_class") != "other_addon":
+            return False, "stale_baseline", ("addon_identity",), fresh
+        self.metrics.increment(self.operation, "identity_bindings")
+        self.metrics.increment(self.operation, "state_reads")
+        if (
+            planned.get("expected_state") is None
+            or baseline.get("expected_state") != planned.get("expected_state")
+            or addon.get("state") != planned_addon.get("state")
+        ):
+            return False, "stale_baseline", ("addon_state",), fresh
+        return True, "eligible", (), fresh
+
+    async def dispatch(self, prepared, *, before_dispatch):
+        try:
+            result = await self.gateway.dispatch_addon_state(
+                prepared.target.target_id,
+                action=self.action,
+                before_dispatch=before_dispatch,
+                provider=prepared.provider_id,
+            )
+        except LifecycleGatewayError as exc:
+            if not exc.dispatched:
+                raise
+            confirmed = exc.category in SUPERVISOR_ADDON_CONFIRMED_REFUSALS
+            return StrategyDispatch(
+                response_received=confirmed,
+                response_evidence_hash=stable_hash({"category": exc.category}),
+                confirmed_failure=confirmed,
+                diagnostic_code=(
+                    "provider_rejection_confirmed"
+                    if confirmed
+                    else "provider_response_lost"
+                ),
+            )
+        return StrategyDispatch(
+            response_received=result.provider_response_received,
+            response_evidence_hash=stable_hash(result.response),
+        )
+
+    async def observe(
+        self,
+        prepared,
+        *,
+        provider_response_received,
+        recovering,
+        evidence,
+    ):
+        del recovering, evidence
+        try:
+            result = await self.gateway.verify_addon_state(
+                prepared.target.target_id,
+                action=self.action,
+                baseline=prepared.baseline,
+                provider_response_received=provider_response_received,
+                provider_evidence=prepared.provider_evidence,
+            )
+        except LifecycleGatewayError as exc:
+            return StrategyObservation(
+                status="pending",
+                mismatch_fields=("addon_readback",),
+                evidence_hash=stable_hash({"category": exc.category}),
+                diagnostic_codes=("addon_observation_unavailable",),
+                provider_reachable=False,
+                target_reachable=None,
+            )
+        self.metrics.increment(self.operation, "state_reads")
+        status, mismatch, evidence_hash = _bounded_result(result)
+        return StrategyObservation(
+            status=status,
+            mismatch_fields=mismatch,
+            evidence_hash=evidence_hash,
+            diagnostic_codes=(f"addon_{self.action}_{status}",),
+            provider_reachable=True,
+            target_reachable=True,
+        )
+
+
+class AddonStartOperationStrategy(AddonStateOperationStrategy):
+    operation = START_ADDON
+    capability = _capability(
+        START_ADDON,
+        argument_surface=("slug=exact_planned", "action=start"),
+        limitations=("started_state_is_the_only_effect_evidence",),
+    )
+
+
+class AddonStopOperationStrategy(AddonStateOperationStrategy):
+    operation = STOP_ADDON
+    capability = _capability(
+        STOP_ADDON,
+        argument_surface=("slug=exact_planned", "action=stop"),
+        limitations=("stopped_state_is_the_only_effect_evidence",),
+    )
+
+
 class HomeAssistantRestartOperationStrategy(OperationalStrategy):
     operation = RESTART_HOME_ASSISTANT
     capability = _capability(
@@ -1323,6 +1485,8 @@ def default_strategies(
         SelfAddonRestartOperationStrategy(
             lifecycle_gateway, metrics=metrics
         ),
+        AddonStartOperationStrategy(lifecycle_gateway, metrics=metrics),
+        AddonStopOperationStrategy(lifecycle_gateway, metrics=metrics),
         HomeAssistantRestartOperationStrategy(
             lifecycle_gateway, metrics=metrics
         ),

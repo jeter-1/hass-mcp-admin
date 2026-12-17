@@ -35,6 +35,8 @@ class ChangeOperation(str, Enum):
     CONTROLLED_RELOAD = "controlled_reload"
     RESTART_ADDON = "restart_addon"
     RESTART_SELF_ADDON = "restart_self_addon"
+    START_ADDON = "start_addon"
+    STOP_ADDON = "stop_addon"
     RESTART_HOME_ASSISTANT = "restart_home_assistant"
     SET_INPUT_BOOLEAN_STATE = "set_input_boolean_state"
     SET_INPUT_SELECT_OPTION = "set_input_select_option"

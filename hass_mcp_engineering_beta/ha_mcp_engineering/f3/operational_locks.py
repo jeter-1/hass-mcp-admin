@@ -36,6 +36,7 @@ from .operational_models import (
     RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
+    ADDON_STATE_OPERATIONS,
     HELPER_VALUE_OPERATIONS,
     PreparedOperationalOperation,
     reload_lock_key,
@@ -298,6 +299,20 @@ class OperationalLockSetCalculator:
                     scopes=(LockScope.RESOURCE,),
                     mode=LockMode.EXCLUSIVE,
                     reason_codes=("engineering_addon_self_restart",),
+                )
+            )
+        elif operation.operation in ADDON_STATE_OPERATIONS:
+            # HAMCP-809: the same exclusive add-on key as its restart, so no
+            # two of restart, start and stop run on one add-on at once.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=(
+                        f"installed_addon_"
+                        f"{ADDON_STATE_OPERATIONS[operation.operation]}",
+                    ),
                 )
             )
         elif operation.operation in HELPER_VALUE_OPERATIONS:

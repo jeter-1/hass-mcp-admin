@@ -490,9 +490,25 @@ LIFECYCLE_OPERATIONS = frozenset(
         ChangeOperation.CONTROLLED_RELOAD,
         ChangeOperation.RESTART_ADDON,
         ChangeOperation.RESTART_SELF_ADDON,
+        ChangeOperation.START_ADDON,
+        ChangeOperation.STOP_ADDON,
         ChangeOperation.RESTART_HOME_ASSISTANT,
     }
 )
+# HAMCP-809 (D53): add-on start and stop, native only. ``restart`` keeps
+# ``create_addon_restart_plan``'s historical default.
+ADDON_PLAN_ACTIONS = {
+    "restart": None,
+    "start": ChangeOperation.START_ADDON,
+    "stop": ChangeOperation.STOP_ADDON,
+}
+ADDON_STATE_OPERATIONS = frozenset(
+    {ChangeOperation.START_ADDON, ChangeOperation.STOP_ADDON}
+)
+ADDON_STATE_ACTIONS = {
+    ChangeOperation.START_ADDON: "start",
+    ChangeOperation.STOP_ADDON: "stop",
+}
 # HAMCP-304: an operational plan records its own creation event, never
 # ``change_plan_created``. A never-approvable prohibited operational plan is
 # recognized only with exactly the event its own create path records.
@@ -501,6 +517,8 @@ OPERATIONAL_PLAN_CREATION_EVENTS = {
     ChangeOperation.CONTROLLED_RELOAD: "controlled_reload_plan_created",
     ChangeOperation.RESTART_ADDON: "restart_addon_plan_created",
     ChangeOperation.RESTART_SELF_ADDON: "restart_self_addon_plan_created",
+    ChangeOperation.START_ADDON: "start_addon_plan_created",
+    ChangeOperation.STOP_ADDON: "stop_addon_plan_created",
     ChangeOperation.RESTART_HOME_ASSISTANT: "restart_home_assistant_plan_created",
     ChangeOperation.SET_INPUT_BOOLEAN_STATE: "set_input_boolean_state_plan_created",
     ChangeOperation.SET_INPUT_SELECT_OPTION: "set_input_select_option_plan_created",
@@ -6092,6 +6110,7 @@ class ChangeGovernanceService:
         self,
         *,
         addon_slug: str,
+        action: str = "restart",
         expiration_minutes: int = 120,
         caller_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -6101,8 +6120,37 @@ class ChangeGovernanceService:
         bound own slug name the Engineering add-on, whose restart is its own
         operation over ``/addons/self/restart`` (D54); no other add-on route
         is ever planned for it.
+
+        ``action`` ``start`` or ``stop`` plans that native operation instead
+        (HAMCP-809). The Engineering add-on itself is never started or
+        stopped (D53), and any other action is refused before any request.
         """
 
+        if not isinstance(action, str) or action not in ADDON_PLAN_ACTIONS:
+            raise GovernanceError(
+                ErrorCode.OPERATIONAL_VALIDATION_FAILED,
+                details={
+                    **_operational_failure_details(
+                        "invalid_request", dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
+            )
+        state_operation = ADDON_PLAN_ACTIONS[action]
+        if state_operation is not None:
+            verb = action.capitalize()
+            return await self._create_lifecycle_plan(
+                operation=state_operation,
+                target_type="addon",
+                target_id=addon_slug,
+                title=f"{verb} installed add-on {addon_slug}"[:160],
+                description=(
+                    f"{verb} one exact installed add-on through the "
+                    "Supervisor add-on client."
+                ),
+                expiration_minutes=expiration_minutes,
+                caller_context=caller_context,
+            )
         self_target = getattr(
             self.lifecycle_gateway, "self_addon_restart_target", None
         )
@@ -6245,6 +6293,8 @@ class ChangeGovernanceService:
         is_high_risk = operation in {
             ChangeOperation.RESTART_ADDON,
             ChangeOperation.RESTART_SELF_ADDON,
+            ChangeOperation.START_ADDON,
+            ChangeOperation.STOP_ADDON,
             ChangeOperation.RESTART_HOME_ASSISTANT,
         }
         risk = ChangeRiskAssessment(
@@ -6257,6 +6307,12 @@ class ChangeGovernanceService:
                     else "Restarting the Engineering add-on itself is a "
                     "disruptive high-risk infrastructure action."
                     if operation == ChangeOperation.RESTART_SELF_ADDON
+                    else "Starting the exact add-on is a high-risk "
+                    "infrastructure action."
+                    if operation == ChangeOperation.START_ADDON
+                    else "Stopping the exact add-on is a disruptive "
+                    "high-risk infrastructure action."
+                    if operation == ChangeOperation.STOP_ADDON
                     else "The Home Assistant restart is a disruptive high-risk infrastructure action."
                     if operation == ChangeOperation.RESTART_HOME_ASSISTANT
                     else "The controlled reload is an infrastructure write."
@@ -11880,6 +11936,11 @@ class ChangeGovernanceService:
                     }
                     if plan.operation == ChangeOperation.RESTART_SELF_ADDON
                     else {
+                        "slug": plan.target_id,
+                        "action": ADDON_STATE_ACTIONS[plan.operation],
+                    }
+                    if plan.operation in ADDON_STATE_OPERATIONS
+                    else {
                         "entity_id": plan.target_id,
                         "desired_state": operational.requested_name,
                         "service": (
@@ -13168,11 +13229,7 @@ class ChangeGovernanceService:
         )
 
         target_lock = self._target_locks.setdefault(
-            (
-                f"operational_{plan.operation.value}",
-                plan.target_id,
-            ),
-            asyncio.Lock(),
+            _lifecycle_lock_key(plan), asyncio.Lock()
         )
         if target_lock.locked():
             self._reject_apply(plan, ErrorCode.CHANGE_IN_PROGRESS)
@@ -13399,6 +13456,13 @@ class ChangeGovernanceService:
                 before_dispatch=before_dispatch,
                 **_lifecycle_provider_hint(plan),
             )
+        if plan.operation in ADDON_STATE_OPERATIONS:
+            return await self.lifecycle_gateway.dispatch_addon_state(
+                plan.target_id,
+                action=ADDON_STATE_ACTIONS[plan.operation],
+                before_dispatch=before_dispatch,
+                **_lifecycle_provider_hint(plan),
+            )
         if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
             return await self.lifecycle_gateway.dispatch_home_assistant_restart(
                 before_dispatch=before_dispatch
@@ -13457,6 +13521,20 @@ class ChangeGovernanceService:
                             operational.provider_capability_evidence
                         ),
                     )
+                )
+            elif plan.operation in ADDON_STATE_OPERATIONS:
+                result = await self.lifecycle_gateway.verify_addon_state(
+                    plan.target_id,
+                    action=ADDON_STATE_ACTIONS[plan.operation],
+                    baseline=operational.baseline,
+                    provider_response_received=bool(
+                        operational.dispatch.get(
+                            "provider_response_received"
+                        )
+                    ),
+                    provider_evidence=(
+                        operational.provider_capability_evidence
+                    ),
                 )
             elif (
                 plan.operation
@@ -14703,11 +14781,7 @@ class ChangeGovernanceService:
                         plan.plan_id
                     ] = task.task_id
                 target_lock = self._target_locks.setdefault(
-                    (
-                        f"operational_{plan.operation.value}",
-                        plan.target_id,
-                    ),
-                    asyncio.Lock(),
+                    _lifecycle_lock_key(plan), asyncio.Lock()
                 )
                 if target_lock.locked():
                     self._active_task_ids_by_plan.pop(
@@ -15047,6 +15121,8 @@ class ChangeGovernanceService:
         if plan.operation in (
             ChangeOperation.RESTART_ADDON,
             ChangeOperation.RESTART_SELF_ADDON,
+            ChangeOperation.START_ADDON,
+            ChangeOperation.STOP_ADDON,
         ):
             planned_addon = operational.baseline.get("addon")
             fresh_addon = fresh_baseline.get("addon")
@@ -15059,6 +15135,15 @@ class ChangeGovernanceService:
                 for field in ("slug", "name", "version")
             )
             if not identity_matches:
+                return False
+            # HAMCP-809: a start or stop binds the add-on's planned state and
+            # the state it expects to reach; any state change is stale.
+            if plan.operation in ADDON_STATE_OPERATIONS and (
+                planned_addon.get("state") != fresh_addon.get("state")
+                or operational.baseline.get("expected_state")
+                != fresh_baseline.get("expected_state")
+                or operational.baseline.get("expected_state") is None
+            ):
                 return False
             planned_class = operational.baseline.get("target_class")
             if planned_class != fresh_baseline.get("target_class"):
@@ -15576,6 +15661,8 @@ class ChangeGovernanceService:
             "configuration_invalid",
             "invalid_request",
             "service_unavailable",
+            "self_target_refused",
+            "target_state_invalid",
         }:
             return ErrorCode.OPERATIONAL_VALIDATION_FAILED
         if category == "resource_not_found":
@@ -17586,9 +17673,10 @@ class ChangeGovernanceService:
                     != native_provider_evidence(plan.operation.value)
                 )
             )
-            # HAMCP-809: an add-on restart bound to the Supervisor provider
-            # must carry exactly that provider's code-owned evidence, and the
-            # Engineering self-restart exists only on that provider (D54).
+            # HAMCP-809: an add-on operation bound to the Supervisor provider
+            # must carry exactly that provider's code-owned evidence (its one
+            # action, no other actions), and the Engineering self-restart,
+            # start and stop exist only on that provider (D53, D54).
             is_supervisor_addon = (
                 operational is not None
                 and operational.provider == supervisor_addons.PROVIDER_ID
@@ -17596,6 +17684,8 @@ class ChangeGovernanceService:
             supervisor_action = {
                 ChangeOperation.RESTART_ADDON: "restart",
                 ChangeOperation.RESTART_SELF_ADDON: "self_restart",
+                ChangeOperation.START_ADDON: "start",
+                ChangeOperation.STOP_ADDON: "stop",
             }.get(plan.operation)
             invalid = invalid or (
                 is_supervisor_addon
@@ -17606,7 +17696,8 @@ class ChangeGovernanceService:
                 )
             )
             invalid = invalid or (
-                plan.operation == ChangeOperation.RESTART_SELF_ADDON
+                plan.operation
+                in {ChangeOperation.RESTART_SELF_ADDON, *ADDON_STATE_OPERATIONS}
                 and not is_supervisor_addon
             )
             if plan.operation == ChangeOperation.CREATE_FULL_BACKUP:
@@ -17666,6 +17757,8 @@ class ChangeGovernanceService:
                     ChangeOperation.CONTROLLED_RELOAD: "reload_domain",
                     ChangeOperation.RESTART_ADDON: "addon",
                     ChangeOperation.RESTART_SELF_ADDON: "addon",
+                    ChangeOperation.START_ADDON: "addon",
+                    ChangeOperation.STOP_ADDON: "addon",
                     ChangeOperation.RESTART_HOME_ASSISTANT: (
                         "home_assistant"
                     ),
@@ -17721,17 +17814,6 @@ class ChangeGovernanceService:
                             == ChangeOperation.RESTART_ADDON
                             and (
                                 constraints.get("action") != "restart"
-                                or constraints.get(
-                                    "other_actions_allowed"
-                                )
-                                is not False
-                            )
-                        ),
-                        (
-                            plan.operation
-                            == ChangeOperation.RESTART_SELF_ADDON
-                            and (
-                                constraints.get("action") != "self_restart"
                                 or constraints.get(
                                     "other_actions_allowed"
                                 )
@@ -20070,6 +20152,8 @@ class ChangeGovernanceService:
                     ChangeOperation.CONTROLLED_RELOAD.value,
                     ChangeOperation.RESTART_ADDON.value,
                     ChangeOperation.RESTART_SELF_ADDON.value,
+                    ChangeOperation.START_ADDON.value,
+                    ChangeOperation.STOP_ADDON.value,
                     ChangeOperation.RESTART_HOME_ASSISTANT.value,
                 }
                 else 0
@@ -21262,6 +21346,8 @@ class ChangeGovernanceService:
                 ChangeOperation.CONTROLLED_RELOAD,
                 ChangeOperation.RESTART_ADDON,
                 ChangeOperation.RESTART_SELF_ADDON,
+                ChangeOperation.START_ADDON,
+                ChangeOperation.STOP_ADDON,
                 ChangeOperation.RESTART_HOME_ASSISTANT,
                 ChangeOperation.SET_INPUT_BOOLEAN_STATE,
             )
@@ -21524,6 +21610,8 @@ class ChangeGovernanceService:
                         ChangeOperation.CONTROLLED_RELOAD.value,
                         ChangeOperation.RESTART_ADDON.value,
                         ChangeOperation.RESTART_SELF_ADDON.value,
+                        ChangeOperation.START_ADDON.value,
+                        ChangeOperation.STOP_ADDON.value,
                         ChangeOperation.RESTART_HOME_ASSISTANT.value,
                     }
                     else 0
@@ -21729,6 +21817,16 @@ def _lifecycle_expected_effects(
             f"Restart exactly the Engineering add-on {target_id} itself.",
             "Temporarily interrupt this MCP server while preserving its installed version and configuration.",
         ]
+    if operation == ChangeOperation.START_ADDON:
+        return [
+            f"Start exactly the installed add-on {target_id}.",
+            "Leave its installed version and configuration unchanged.",
+        ]
+    if operation == ChangeOperation.STOP_ADDON:
+        return [
+            f"Stop exactly the installed add-on {target_id}.",
+            "Interrupt that add-on until it is started again; its installed version and configuration are unchanged.",
+        ]
     if operation == ChangeOperation.RESTART_ADDON:
         return [
             f"Restart exactly the installed add-on {target_id}.",
@@ -21771,6 +21869,13 @@ def _lifecycle_verification_requirements(
             "engineering_process_identity_changed",
             "engineering_process_recovery",
         ]
+    if operation in (ChangeOperation.START_ADDON, ChangeOperation.STOP_ADDON):
+        return [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "expected_state_reached",
+        ]
     if operation == ChangeOperation.RESTART_ADDON:
         return [
             "exact_slug",
@@ -21796,12 +21901,28 @@ def _lifecycle_verification_requirements(
     ]
 
 
+# HAMCP-809: restart, start and stop of one add-on run one at a time.
+ADDON_LOCK_OPERATIONS = frozenset(
+    {ChangeOperation.RESTART_ADDON, *ADDON_STATE_OPERATIONS}
+)
+
+
+def _lifecycle_lock_key(plan: ChangePlan) -> tuple[str, str]:
+    """The in-process execution lock for one lifecycle plan's target."""
+
+    if plan.operation in ADDON_LOCK_OPERATIONS:
+        return ("operational_addon", plan.target_id)
+    return (f"operational_{plan.operation.value}", plan.target_id)
+
+
 def _lifecycle_provider_hint(plan: ChangePlan) -> dict[str, Any]:
     """The add-on restart applies through the provider its plan names."""
 
     if plan.operation not in (
         ChangeOperation.RESTART_ADDON,
         ChangeOperation.RESTART_SELF_ADDON,
+        ChangeOperation.START_ADDON,
+        ChangeOperation.STOP_ADDON,
     ):
         return {}
     # A plan always names its provider; an empty name matches no provider
