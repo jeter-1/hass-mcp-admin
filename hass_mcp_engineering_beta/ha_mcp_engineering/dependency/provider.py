@@ -19,6 +19,7 @@ from typing import Any, Iterable
 from ..clients.paths import rest_path
 from ..clients.rest import ExpectedHttpStatus
 from ..clients.websocket import batch_command_allowed
+from ..cooperative import yield_to_due_work
 from ..facilitation import EvidenceReference
 from ..observability import METRICS
 from ..logging_config import redact_data
@@ -1241,7 +1242,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             registry_warning.append("Entity registry could not be read; target metadata is partial.")
             METRICS.record_provider_result(self.provider_id, "failed", dispatched=True)
 
-        semantic_registry = _deduplicate_identical_entity_registry_records(
+        semantic_registry = await _deduplicate_identical_entity_registry_records_sliced(
             registry
         )
 
@@ -1593,6 +1594,8 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         blueprint_failures = 0
         parse_started = time.perf_counter()
         for state, config, failure in results:
+            # HAMCP-805 (E3): each automation is extracted in its own slice.
+            await yield_to_due_work()
             attrs = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
             internal_id = _bounded_provider_identity(
                 attrs.get("id") or state.get("entity_id"),
@@ -2948,6 +2951,73 @@ def _deduplicate_identical_entity_registry_records(
                 item,
                 retained_bytes=canonical_retained_bytes,
             )
+        )
+        groups[entity_id].append((index, canonical))
+
+    duplicate_indexes: set[int] = set()
+    for records in groups.values():
+        if len(records) < 2:
+            continue
+        canonical_values = {canonical for _, canonical in records}
+        if None not in canonical_values and len(canonical_values) == 1:
+            duplicate_indexes.update(index for index, _ in records[1:])
+
+    if not duplicate_indexes:
+        return entity_registry
+    return [
+        item
+        for index, item in enumerate(entity_registry)
+        if index not in duplicate_indexes
+    ]
+
+
+# HAMCP-805 (E3): the sliced deduplication hops every this many rows, and
+# every this many canonical bytes, since 250 rows near the 64 KiB record bound
+# took seconds in one slice.
+DEDUPE_SLICE_ROWS = 250
+DEDUPE_SLICE_BYTES = 2 * 1024 * 1024
+
+
+async def _deduplicate_identical_entity_registry_records_sliced(
+    entity_registry: list[Any],
+) -> list[Any]:
+    """``_deduplicate_identical_entity_registry_records`` in cooperative slices.
+
+    HAMCP-805 (E3). The scan awaits this twin; the whole-list helper stays as
+    the reference it must equal. The retained-byte budget carries across
+    slices, never resets per slice, and the first record of an identical
+    group is kept, so the result is the whole-list result. Kept as its own
+    code, not shared with the helper, so a change to either side's
+    tie-break or budget fails the equality test.
+    """
+
+    if len(entity_registry) > MAX_EXPAND_SNAPSHOT_ENTITIES:
+        return entity_registry
+
+    groups: dict[str, list[tuple[int, bytes | None]]] = defaultdict(list)
+    canonical_retained_bytes = 0
+    slice_bytes = 0
+    for index, item in enumerate(entity_registry):
+        if index and (index % DEDUPE_SLICE_ROWS == 0 or slice_bytes >= DEDUPE_SLICE_BYTES):
+            await yield_to_due_work()
+            slice_bytes = 0
+        if not isinstance(item, dict):
+            continue
+        entity_id = item.get("entity_id")
+        if not isinstance(entity_id, str) or not valid_entity_id(entity_id):
+            continue
+        canonical, canonical_retained_bytes, _bound_exceeded = (
+            _bounded_registry_canonical_bytes(
+                item,
+                retained_bytes=canonical_retained_bytes,
+            )
+        )
+        # A record that was not retained may still have been encoded up to
+        # the record bound; count it at that bound.
+        slice_bytes += (
+            len(canonical)
+            if canonical is not None
+            else MAX_ENTITY_REGISTRY_CANONICAL_RECORD_BYTES
         )
         groups[entity_id].append((index, canonical))
 

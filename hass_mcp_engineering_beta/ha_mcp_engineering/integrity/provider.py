@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from ..clients.paths import rest_path
+from ..cooperative import yield_to_due_work
 from ..dependency.bounded_sources import bounded_source_entries
 from ..dependency.global_sources import GlobalBoundedTerminal
 from ..dependency.index import (
@@ -87,6 +88,11 @@ REFERENCE_TEXT_KEYS = ("source_name", "excerpt", "evidence_summary", "warning")
 # HAMCP-226 review 1 (H1): the screened fields of each state and registry row.
 STATE_TEXT_KEYS = ("state", "last_changed")
 REGISTRY_TEXT_KEYS = ("platform", "disabled_by")
+# HAMCP-805 (E3): the inventories are screened and sanitized this many rows at
+# a time, and the admit loop hops after this many records, so a house-size
+# read never holds the event loop in one block.
+INVENTORY_SLICE_ROWS = 250
+ADMIT_SLICE_RECORDS = 64
 
 
 class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
@@ -226,11 +232,19 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         )
         known_secrets = (self.secret, self.ha_token)
         screened_text_count = states_text + registry_text
+        admitted_since_hop = 0
 
-        def admit(record, source_type, output):
-            """Screen and sanitize one record into ``output`` (HAMCP-226)."""
+        async def admit(record, source_type, output):
+            """Screen and sanitize one record into ``output`` (HAMCP-226).
 
-            nonlocal screened_text_count
+            HAMCP-805 (E3): a slice ends with the cooperative hop after
+            ``ADMIT_SLICE_RECORDS`` records."""
+
+            nonlocal screened_text_count, admitted_since_hop
+            if admitted_since_hop >= ADMIT_SLICE_RECORDS:
+                await yield_to_due_work()
+                admitted_since_hop = 0
+            admitted_since_hop += 1
             screened, withheld_ids, withheld_text = screen_fields(
                 record,
                 identifier_keys=REFERENCE_IDENTIFIER_KEYS,
@@ -282,7 +296,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 replaced[_finding_key(finding)] = finding
                 continue
             if source_type in requested:
-                admit(asdict(finding), source_type, exact_references)
+                await admit(asdict(finding), source_type, exact_references)
         # HAMCP-482: an automation's call to a script is an automation
         # reference to a script entity; it never uses the script budget. It
         # carries its caller's source name and state, so an enabled
@@ -307,13 +321,13 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 record["source_state"] = (
                     current_states.get(finding.source_entity_id or "") or {}
                 ).get("state")
-            admit(record, source_type, exact_references)
+            await admit(record, source_type, exact_references)
 
         for item in snapshot.dynamic_references[:MAX_DYNAMIC_REFERENCES]:
             if item.source_type not in requested:
                 outside_dynamic_count += 1
                 continue
-            admit(asdict(item), item.source_type, dynamic_references)
+            await admit(asdict(item), item.source_type, dynamic_references)
 
         script_dropped: Counter = Counter()
         script_terminals = []
@@ -358,7 +372,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     # A script entity's on/off is not consumer enablement, so
                     # it must not raise a finding's severity.
                     record["source_state"] = None
-                    admit(record, "script", exact_references)
+                    await admit(record, "script", exact_references)
         script_dynamics = (
             visible_scripts.dynamic_references if visible_scripts is not None else ()
         )
@@ -371,7 +385,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             for item in script_dynamics[:MAX_SCRIPT_DYNAMIC_REFERENCES]:
                 record = asdict(item)
                 record["source_state"] = None
-                admit(record, "script", dynamic_references)
+                await admit(record, "script", dynamic_references)
 
         partition_dropped: Counter = Counter()
         if visible_globals is not None:
@@ -393,7 +407,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 # A group's "on" or a scene's timestamp is not consumer
                 # enablement, so it must not raise a finding's severity.
                 record["source_state"] = None
-                admit(record, finding.source_type, exact_references)
+                await admit(record, finding.source_type, exact_references)
 
         script_row = _script_coverage(
             visible_scripts, visible_globals, yaml_scripts, script_dropped
@@ -598,7 +612,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             list_status = "not_needed"
         if names is not None:
             for reference in literal:
-                admit(
+                await admit(
                     {
                         "service": reference.service,
                         "source_type": reference.source_type,
@@ -673,18 +687,11 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         value = await self.rest_client.request("GET", rest_path("/states"))
         if not isinstance(value, list):
             raise TypeError("current-state inventory is invalid")
-        value, withheld_rows, withheld_text = self._screen_inventory(
-            value, STATE_TEXT_KEYS
+        rows, withheld_rows, withheld_text = await self._sanitized_inventory(
+            value, STATE_TEXT_KEYS, "current-state"
         )
-        safe = sanitize_untrusted_data(
-            value,
-            known_secrets=(self.secret, self.ha_token),
-            max_string=500,
-        )
-        if safe.failed_closed or not isinstance(safe.value, list):
-            raise TypeError("current-state inventory sanitation failed")
         output = {}
-        for item in safe.value:
+        for item in rows:
             if not isinstance(item, dict):
                 continue
             entity_id = str(item.get("entity_id") or "").strip().lower()
@@ -707,18 +714,11 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         )
         if not isinstance(value, list):
             raise TypeError("entity-registry inventory is invalid")
-        value, withheld_rows, withheld_text = self._screen_inventory(
-            value, REGISTRY_TEXT_KEYS
+        rows, withheld_rows, withheld_text = await self._sanitized_inventory(
+            value, REGISTRY_TEXT_KEYS, "entity-registry"
         )
-        safe = sanitize_untrusted_data(
-            value,
-            known_secrets=(self.secret, self.ha_token),
-            max_string=500,
-        )
-        if safe.failed_closed or not isinstance(safe.value, list):
-            raise TypeError("entity-registry inventory sanitation failed")
         output = {}
-        for item in safe.value:
+        for item in rows:
             if not isinstance(item, dict):
                 continue
             entity_id = str(item.get("entity_id") or "").strip().lower()
@@ -729,6 +729,49 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 "platform": str(item.get("platform") or "")[:128] or None,
                 "disabled_by": str(item.get("disabled_by") or "")[:64] or None,
             }
+        return output, withheld_rows, withheld_text
+
+    async def _sanitized_inventory(
+        self, rows: list[Any], text_keys: tuple[str, ...], label: str
+    ) -> tuple[list[Any], int, int]:
+        """Project, screen and sanitize an inventory in slices (HAMCP-805, E3).
+
+        Each row is cut to ``entity_id`` and ``text_keys``, the only keys read
+        afterwards, before it is screened and sanitized, so attributes the
+        read never uses are not walked. A value the read outputs is screened
+        and sanitized exactly as before, and its fail-closed result still
+        fails the whole inventory; a fail-closed result on a value that is
+        never read no longer does. Rows that are not mappings pass through
+        unchanged. The sanitizer has no list-length bound, so each output
+        value equals the whole-list result; each slice of
+        ``INVENTORY_SLICE_ROWS`` rows ends with the cooperative hop.
+        """
+
+        keep = ("entity_id", *text_keys)
+        output: list[Any] = []
+        withheld_rows = withheld_text = 0
+        for start in range(0, len(rows), INVENTORY_SLICE_ROWS):
+            if start:
+                await yield_to_due_work()
+            projected = [
+                {key: item[key] for key in keep if key in item}
+                if isinstance(item, dict)
+                else item
+                for item in rows[start:start + INVENTORY_SLICE_ROWS]
+            ]
+            screened, slice_rows, slice_text = self._screen_inventory(
+                projected, text_keys
+            )
+            withheld_rows += slice_rows
+            withheld_text += slice_text
+            safe = sanitize_untrusted_data(
+                screened,
+                known_secrets=(self.secret, self.ha_token),
+                max_string=500,
+            )
+            if safe.failed_closed or not isinstance(safe.value, list):
+                raise TypeError(f"{label} inventory sanitation failed")
+            output.extend(safe.value)
         return output, withheld_rows, withheld_text
 
     def _screen_inventory(
