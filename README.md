@@ -16,23 +16,22 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.23**, the 2.18.0 build: native radio
-and Thread health, a global integrity read, runtime evidence, load stalls
-on large stores and security fixes. Release pull request #764
-merged it to `main` as 45958a39, and it was published on 2026-12-15 with
-tag `v2.4.2-beta.23`. Josh accepted it as installed with
-notes (D83b). Its
-catalog is 118 tools (115 registered by Engineering and 3 delegated reads).
-Read the
-[2.4.2-beta.23 release notes](docs/V2_4_2_BETA23_RELEASE_NOTES.md) and the
-[2.4.2-beta.23 acceptance contract](docs/V2_4_2_BETA23_ACCEPTANCE.md).
-
-The previous release is 2.4.2-beta.22, the 2.17.1 hotfix. Release pull
-request #729 merged it to `main` as 01da738d, and it was published on
-2026-12-13 with tag `v2.4.2-beta.22`; read its
-[release notes](docs/V2_4_2_BETA22_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA22_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.23 returns to this release.
+The current source version is **2.4.2-beta.24**, the 2.19.0 build. It is
+in progress: its items land through reviewed pull requests into the
+`release/2.19.0` integration branch (native add-on management, load
+starvation under heavy reads, integrity coverage for scripts, dashboards
+and scenes, radio proof on real Core, and fixes found by review). Read the
+[2.4.2-beta.24 release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and the
+[2.4.2-beta.24 acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md).
+The most recent merged release is 2.4.2-beta.23, the 2.18.0 build.
+Release pull request #764 merged it to `main` as 45958a39, and it was
+published on 2026-12-15 with tag `v2.4.2-beta.23`. Josh accepted it as
+installed with notes (D83b). Its catalog is 118 tools (115 registered by
+Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA23_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA23_ACCEPTANCE.md). The final
+2.4.2-beta.24 release pull request states this version's catalog and
+rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
