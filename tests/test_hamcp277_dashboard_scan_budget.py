@@ -35,7 +35,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-import time
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +51,7 @@ from ha_mcp_engineering.impact.service import ChangeImpactAnalysisService  # noq
 
 from tests import test_hamcp227_global_sources as t227  # noqa: E402
 from tests import test_hamcp270_global_reference_disclosure as t270  # noqa: E402
+from tests.support.work_count import run_virtual  # noqa: E402
 
 
 SECRET = t227.SECRET
@@ -75,26 +75,43 @@ OVERSIZED_SECONDS = 1.5
 
 
 class LatencyReader(t227.FakeReader):
-    """Wall-clock list and read latencies; a hanging read never returns."""
+    """List and read latencies; a hanging read never returns.
+
+    Latencies are loop sleeps, so under ``run_virtual`` they cost no real time
+    and are exact. With ``clock`` (a ``t227.FakeClock``) each latency instead
+    advances that clock and yields once: the latencies then add up in order,
+    whatever the concurrency.
+    """
 
     def __init__(self, documents=DOCUMENTS, *, read_seconds=None, hang=(), core=None,
-                 core_seconds=0.0, **kwargs):
+                 core_seconds=0.0, clock=None, **kwargs):
         kwargs.setdefault("listed", sorted(documents))
         super().__init__(documents, **kwargs)
         self.read_seconds = dict(read_seconds or {})
         self.hang = set(hang)
         self.core, self.core_seconds = core, core_seconds
+        self.clock = clock
         self.opened_at: float | None = None
         self.started: list[str] = []
         self.cancelled: list[str] = []
 
+    def now(self):
+        return self.clock() if self.clock is not None else asyncio.get_running_loop().time()
+
+    async def pause(self, seconds):
+        if self.clock is None:
+            await asyncio.sleep(seconds)
+        else:
+            self.clock.now += seconds
+            await asyncio.sleep(0)
+
     @asynccontextmanager
     async def session(self):
-        self.opened_at = time.monotonic()
+        self.opened_at = self.now()
         yield self
 
     async def list(self, limit):
-        await asyncio.sleep(LIST_SECONDS)
+        await self.pause(LIST_SECONDS)
         return await super().list(limit)
 
     async def read(self, path):
@@ -102,19 +119,33 @@ class LatencyReader(t227.FakeReader):
         try:
             if path in self.hang:
                 await asyncio.Event().wait()
-            await asyncio.sleep(self.read_seconds.get(path, READ_SECONDS))
+            await self.pause(self.read_seconds.get(path, READ_SECONDS))
             if self.core is not None:
                 # The Home Assistant side of the read waits for the shared core.
                 async with self.core:
-                    await asyncio.sleep(self.core_seconds)
+                    await self.pause(self.core_seconds)
         except asyncio.CancelledError:
             self.cancelled.append(path)
             raise
         return await super().read(path)
 
 
+def collect_until(reader):
+    """``(result, loop time at return)``: the collection on a virtual-time loop.
+
+    HAMCP-784c: the collector reads the loop's clock, so every duration it
+    reports, and the time it returns, are exact sums of the fixture latencies
+    and timers, on any host.
+    """
+    async def main():
+        loop = asyncio.get_running_loop()
+        result = await g.collect_dashboard_sources(reader, secret=SECRET, clock=loop.time)
+        return result, loop.time()
+    return run_virtual(main)
+
+
 def collect(reader):
-    return asyncio.run(g.collect_dashboard_sources(reader, secret=SECRET))
+    return collect_until(reader)[0]
 
 
 def outcomes(result, outcome):
@@ -141,7 +172,10 @@ class CollectorOutcomeTests(unittest.TestCase):
         self.assertEqual({item.target_entity_id for item in result["findings"]},
                          {only(path) for path in PATHS})
         self.assertEqual(result["profile"]["outcome_counts"], {"read": 6})
-        self.assertLess(result["coverage"].duration_ms, g.DASHBOARD_SCAN_SECONDS * 1000)
+        # The list, then four reads at once and the last two: 2.0 s of the 6 s budget.
+        self.assertEqual(g.DASHBOARD_READ_CONCURRENCY, 4)
+        self.assertAlmostEqual(result["coverage"].duration_ms,
+                               (LIST_SECONDS + 2 * READ_SECONDS) * 1000, places=6)
         self.assertEqual(reader.cancelled, [])
 
     def test_every_dashboard_read_with_lovelace_listed_is_complete(self):
@@ -180,8 +214,11 @@ class CollectorOutcomeTests(unittest.TestCase):
         self.assertEqual(t227.errors(result), {"dashboard_default_not_listed": 1,
                                                "dashboard_read_timeout": len(hanging)})
         self.assertEqual(result["terminals"], [])
-        self.assertLess(result["coverage"].duration_ms, g.DASHBOARD_SCAN_SECONDS * 1000)
-        self.assertGreaterEqual(result["coverage"].duration_ms, g.DASHBOARD_READ_SECONDS * 1000)
+        # Exactly: the list, the four hanging reads cut at their own
+        # DASHBOARD_READ_SECONDS, then the last two reads (4.2 s of 6 s).
+        self.assertAlmostEqual(result["coverage"].duration_ms,
+                               (LIST_SECONDS + g.DASHBOARD_READ_SECONDS + READ_SECONDS) * 1000,
+                               places=6)
 
     def test_a_transport_timeout_and_a_failure_are_named_exactly(self):
         reader = LatencyReader(failures={"synthetic-map": "timeout", "synthetic-main": "upstream_unavailable",
@@ -214,11 +251,14 @@ class CollectorOutcomeTests(unittest.TestCase):
     def test_a_read_cut_by_the_phase_deadline_is_timed_out_and_exhausts_the_budget(self):
         # Two hanging reads start with under DASHBOARD_READ_SECONDS left.
         reader = LatencyReader(hang=["synthetic-acceptance", "synthetic-admin"])
-        started = time.monotonic()
-        with patch.object(g, "DASHBOARD_SCAN_SECONDS", LIST_SECONDS + 1.0), \
+        budget = LIST_SECONDS + 1.0
+        with patch.object(g, "DASHBOARD_SCAN_SECONDS", budget), \
                 patch.object(g, "DASHBOARD_READ_CONCURRENCY", 2):
-            result = collect(reader)
-        self.assertLess(time.monotonic() - started, g.DASHBOARD_SCAN_SECONDS)
+            result, returned_at = collect_until(reader)
+        # The reads were cut at the phase deadline (1.0 s allowance, not
+        # DASHBOARD_READ_SECONDS), and the collection returned right there.
+        self.assertAlmostEqual(returned_at, budget, places=9)
+        self.assertAlmostEqual(result["coverage"].duration_ms, budget * 1000, places=6)
         self.assert_named(result, "timed_out", ["synthetic-acceptance", "synthetic-admin"])
         self.assert_named(result, "not_attempted_budget", sorted(PATHS)[2:])
         self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 0 of 6 listed")
@@ -614,7 +654,7 @@ class InventoryAccountingTests(unittest.TestCase):
 class Contention:
     """A shared core: the build's automation batch holds it; dashboard reads need it."""
 
-    def __init__(self, busy_seconds):
+    def __init__(self, busy_seconds, clock):
         self.core = asyncio.Lock()
         self.busy_seconds = busy_seconds
         self.released_at: float | None = None
@@ -623,8 +663,9 @@ class Contention:
 
         async def command_batch(self, payloads):
             async with contention.core:
-                await asyncio.sleep(contention.busy_seconds)
-                contention.released_at = time.monotonic()
+                clock.now += contention.busy_seconds
+                await asyncio.sleep(0)
+                contention.released_at = clock()
             return await original(self, payloads)
 
         self.patch = patch.object(t227.CountingWebSocket, "command_batch", command_batch)
@@ -637,23 +678,37 @@ class DashboardPhaseClockTests(unittest.IsolatedAsyncioTestCase):
         # The earlier phase holds the core for longer than the whole dashboard
         # budget. Started at build start (beta.55) the reads queued behind it
         # and 0 of 6 were read; started at the phase, all six are read.
+        #
+        # HAMCP-784c: the build runs on a real loop (it waits on a worker
+        # thread under the build timeout, which a virtual-time loop would
+        # fire early), so the fixture latencies advance a simulated clock
+        # that the dashboard phase reads instead. Every time below is exact.
         budget = 2.0
-        contention = Contention(busy_seconds=budget + 0.5)
+        clock = t227.FakeClock()
+        contention = Contention(busy_seconds=budget + 0.5, clock=clock)
         reader = LatencyReader(read_seconds={path: 0.1 for path in PATHS},
-                               core=contention.core, core_seconds=0.05)
+                               core=contention.core, core_seconds=0.05, clock=clock)
         home = t227.Home()
         home.automations.update({item["entity_id"]: item for item in t227.representative_automations()})
-        started = time.monotonic()
-        with patch.object(g, "DASHBOARD_SCAN_SECONDS", budget), contention.patch:
+        original = g.collect_dashboard_sources
+
+        async def collect_on_the_clock(dashboard_reader, **kwargs):
+            return await original(dashboard_reader, clock=clock, **kwargs)
+
+        with patch.object(g, "DASHBOARD_SCAN_SECONDS", budget), contention.patch, \
+                patch.object(g, "collect_dashboard_sources", collect_on_the_clock):
             _, snapshot, _, _ = await t227.build(home, reader)
         self.assertIsNotNone(contention.released_at, "the automation batch did not run")
-        self.assertGreaterEqual(contention.released_at - started, budget)
+        # The earlier phase held the core for longer than the whole budget.
+        self.assertEqual(contention.released_at, budget + 0.5)
         # The phase opened its session only after the earlier phase finished.
         self.assertGreaterEqual(reader.opened_at, contention.released_at)
         row = snapshot.global_sources.coverage_for("dashboard")
         self.assertEqual(row.warnings[0], "Dashboards read: 6 of 6 listed")
         self.assertNotIn("dashboard_scan_budget_exhausted: 1", row.warnings)
-        self.assertLess(row.duration_ms, budget * 1000)
+        # The phase's own time only: the list and six reads (1.3 s of 2 s).
+        self.assertAlmostEqual(row.duration_ms, (LIST_SECONDS + len(PATHS) * (0.1 + 0.05)) * 1000,
+                               places=6)
         dashboard_findings = {item.target_entity_id for item in snapshot.global_sources.findings
                               if item.source_type == "dashboard"}
         self.assertEqual(dashboard_findings, {only(path) for path in PATHS})

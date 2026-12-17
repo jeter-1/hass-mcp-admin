@@ -8,7 +8,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -182,10 +181,17 @@ class DependencyFreshnessTests(unittest.IsolatedAsyncioTestCase):
         self.index.snapshot.built_at_monotonic -= 11
         gate = asyncio.Event()
         self.provider.gate = gate
-        started = time.perf_counter()
-        values = await asyncio.gather(*(self.build() for _ in range(5)))
-        foreground_ms = (time.perf_counter() - started) * 1000
-        self.assertLess(foreground_ms, 1000)
+        # HAMCP-784c: the gate holds the refresh until the test sets it, so
+        # five callers returning while the refresh is still running is the
+        # proof that none waited for it. Counted in loop turns, not time.
+        callers = asyncio.gather(*(self.build() for _ in range(5)))
+        turns = 0
+        while not callers.done() and turns < 100:
+            await asyncio.sleep(0)
+            turns += 1
+        self.assertTrue(callers.done(), "a caller waited for the gated refresh")
+        self.assertFalse(self.index._build_task.done())
+        values = callers.result()
         self.assertEqual(self.provider.scan_count, 2)
         self.assertTrue(all(item.data["index"]["evidence_stale"] for item in values))
         self.assertEqual(self.index.generation, generation)
