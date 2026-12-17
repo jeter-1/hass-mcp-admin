@@ -18,6 +18,11 @@ statement or ``await asyncio.sleep(0)``. ``check`` applies one rule per kind:
 - split: the yield sits between two straight-line statements. Those two never
   run in the same turn and frame.
 
+Two helpers cover what a turn count cannot see. ``SleepGuard`` records a
+``time.sleep`` on the loop thread, a blocking wait that runs no line.
+``OffLoop`` records the thread of every function an async worker runs, for
+code that keeps its heavy work off the loop with ``asyncio.to_thread``.
+
 A generator's yield only returns to its driver; the driver's
 ``await asyncio.sleep(0)`` (a step site) gives the turn to the loop. Counting
 per turn therefore holds the generator and its driver to the bounds together.
@@ -31,6 +36,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 import sys
+import threading
+import time
 import types
 
 
@@ -285,3 +292,75 @@ def absolute(path, entries):
         out.append(Site(kind, function, base + line, None if measured is None else base + measured,
                         None if before is None else base + before, bound))
     return out
+
+
+class SleepGuard:
+    """Record ``time.sleep`` calls made on the loop thread; always restored."""
+
+    def __init__(self):
+        self.calls = []
+        self._thread = None
+        self._original = None
+
+    def __enter__(self):
+        self._thread = threading.get_ident()
+        self._original = original = time.sleep
+        guard = self
+
+        def sleep(seconds):
+            if threading.get_ident() == guard._thread:
+                guard.calls.append(seconds)
+            return original(seconds)
+
+        time.sleep = sleep
+        return self
+
+    def __exit__(self, *exc):
+        time.sleep = self._original
+        return False
+
+
+def _name(function):
+    target = getattr(function, "func", function)
+    return getattr(target, "__qualname__", None) or type(target).__qualname__
+
+
+class OffLoop:
+    """Record the thread every function passed to ``owner.<attribute>`` runs on.
+
+    The worker keeps its own body; each function it is given is wrapped to
+    note its qualified name and thread before it runs. ``calls`` counts the
+    functions, and ``on_loop`` names the ones that ran on the loop thread.
+    """
+
+    def __init__(self, owner, attribute="worker"):
+        self.owner, self.attribute = owner, attribute
+        self.calls = Counter()
+        self.threads = defaultdict(set)
+        self.loop_thread = None
+        self._original = None
+
+    def __enter__(self):
+        self.loop_thread = threading.get_ident()
+        self._original = original = getattr(self.owner, self.attribute)
+        record = self
+
+        async def worker(function, *args, **kwargs):
+            name = _name(function)
+
+            def run(*inner_args, **inner_kwargs):
+                record.calls[name] += 1
+                record.threads[name].add(threading.get_ident())
+                return function(*inner_args, **inner_kwargs)
+
+            return await original(run, *args, **kwargs)
+
+        setattr(self.owner, self.attribute, worker)
+        return self
+
+    def __exit__(self, *exc):
+        setattr(self.owner, self.attribute, self._original)
+        return False
+
+    def on_loop(self):
+        return sorted(name for name, threads in self.threads.items() if self.loop_thread in threads)

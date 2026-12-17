@@ -4,11 +4,8 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from copy import deepcopy
-import gc
 import json
 from pathlib import Path
-import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +19,7 @@ from ha_mcp_engineering.governance.task_storage import (
     ExecutionTaskStorageError,
     _TASK_NAVIGATION_FIELDS,
 )
-from support.real_time import real_time_measurement
+from support import loop_turns
 
 
 class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
@@ -40,42 +37,23 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         return HealthScanFence(((ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
                                 lambda: HealthScanFence.stamp(self.children.root)),))
 
-    @real_time_measurement("asserts event-loop wall and CPU gap bounds")
     async def test_reads_each_parent_envelope_and_manifest_once_and_yields_throughout(self):
+        # HAMCP-784: loop-turn numbers replace the former heartbeat ticks and
+        # its wall, thread-CPU and GC measurement. Every asyncio callback is a
+        # new turn, so each record read landing in a strictly later turn than
+        # the one before proves the scan gives up the loop between reads, on
+        # any host. SleepGuard records any time.sleep on the loop thread.
         self.fixture._populate_terminal_history(task_count=200, declarations_per_task=3)
         parents = self.fixture.service.task_repository
         before_parents = parents.records_deserialized
         counts = Counter()
-        boundary_ticks = []
-        ticks = []
-        wall_gaps, cpu_gaps, gc_events = [], [], []
-        owner = threading.get_ident()
-        gc_started = {}
-        async def pulse():
-            wall, cpu = time.perf_counter(), time.thread_time()
-            while True:
-                await asyncio.sleep(0)
-                now, current_cpu = time.perf_counter(), time.thread_time()
-                ticks.append(now)
-                wall_gaps.append(now - wall)
-                cpu_gaps.append(current_cpu - cpu)
-                wall, cpu = now, current_cpu
-        def observe_gc(phase, info):
-            thread = threading.get_ident()
-            if phase == 'start':
-                gc_started[thread] = (time.perf_counter(), time.thread_time())
-            elif thread in gc_started:
-                wall, cpu = gc_started.pop(thread)
-                if len(gc_events) < 64:
-                    gc_events.append({'generation': info['generation'],
-                                      'event_loop_thread': thread == owner,
-                                      'wall_seconds': time.perf_counter() - wall,
-                                      'thread_cpu_seconds': time.thread_time() - cpu})
+        boundary_turns = []
+        turns = loop_turns.LoopTurns()
         original = Path.read_text
         def read(path, *args, **kwargs):
             if path.parent in {self.children.root, parents.root} and path.suffix == '.json':
                 counts[path.name] += 1
-                boundary_ticks.append(len(ticks))
+                boundary_turns.append(turns.turns)
             return original(path, *args, **kwargs)
         # HAMCP-097: parent envelopes are read through the fstat-bound reader
         # so their bytes carry a proof; count those reads at the same boundary.
@@ -83,38 +61,20 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         def read_bound(path):
             if path.parent == parents.root and path.suffix == '.json':
                 counts[path.name] += 1
-                boundary_ticks.append(len(ticks))
+                boundary_turns.append(turns.turns)
             return original_bound(path)
-        heartbeat = asyncio.create_task(pulse())
-        await asyncio.sleep(0)
-        gc.callbacks.append(observe_gc)
-        started, cpu = time.perf_counter(), time.thread_time()
-        try:
-            with patch.object(Path, 'read_text', read), \
-                    patch.object(task_storage_module, '_read_record_text', read_bound):
-                summary = await self.fixture.service.async_health_summary()
-                data = summary["f3"]
-        finally:
-            gc.callbacks.remove(observe_gc)
-            heartbeat.cancel()
-            await asyncio.gather(heartbeat, return_exceptions=True)
+        with loop_turns.SleepGuard() as guard, turns, \
+                patch.object(Path, 'read_text', read), \
+                patch.object(task_storage_module, '_read_record_text', read_bound):
+            summary = await self.fixture.service.async_health_summary()
+            data = summary["f3"]
         self.assertEqual(data['nonterminal_execution_count'], 0)
         self.assertEqual(parents.records_deserialized - before_parents, 200)
         self.assertEqual(set(counts.values()), {1})
         self.assertEqual(sum(counts.values()), 1000)
-        self.assertTrue(all(right > left for left, right in zip(boundary_ticks, boundary_ticks[1:])))
+        self.assertTrue(all(right > left for left, right in zip(boundary_turns, boundary_turns[1:])))
+        self.assertEqual(guard.calls, [])
         self.assertFalse(any(call[0] == 'write' for call in self.fixture.gateway.calls))
-        print('HEALTH_MEASUREMENT ' + json.dumps({
-            'fixture_tasks': 200, 'children_per_parent': 3,
-            'parent_reads': parents.records_deserialized - before_parents,
-            'total_record_reads': sum(counts.values()), 'heartbeat_ticks': len(ticks),
-            'wall_seconds': time.perf_counter() - started,
-            'thread_cpu_seconds': time.thread_time() - cpu,
-            'maximum_loop_gap_seconds': max(wall_gaps),
-            'maximum_thread_cpu_gap_seconds': max(cpu_gaps),
-            'gc_state': {'enabled': gc.isenabled(), 'thresholds': gc.get_threshold()},
-            'gc_events': gc_events,
-        }, sort_keys=True))
 
     async def test_complete_f3_projection_matches_sync_and_reads_parents_once(self):
         self.fixture._populate_terminal_history(task_count=12, declarations_per_task=4)

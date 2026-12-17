@@ -11,7 +11,7 @@ modules, with lines relative to the enclosing ``def``. The census test fails
 when a yield is added, removed or rebatched; the behaviour tests resolve the
 committed entries against the current source, so a yield removed without a
 census update still fails on its own count. A loop-turn count cannot see a
-blocking wait, so ``SleepGuard`` fails a body that calls ``time.sleep`` on
+blocking wait, so ``loop_turns.SleepGuard`` fails a body that calls ``time.sleep`` on
 the loop thread, and the static census below keeps every other blocking
 primitive out of the integration_inspection package.
 """
@@ -72,32 +72,6 @@ BLOCKING_MODULES = frozenset({"socket", "select", "selectors", "subprocess", "th
 BLOCKING_ATTRIBUTES = frozenset({("time", "sleep"), ("os", "read"), ("os", "write")})
 
 
-class SleepGuard:
-    """Record ``time.sleep`` calls made on the loop thread; always restored."""
-
-    def __init__(self):
-        self.calls = []
-        self._thread = None
-        self._original = None
-
-    def __enter__(self):
-        self._thread = threading.get_ident()
-        self._original = original = time.sleep
-        guard = self
-
-        def sleep(seconds):
-            if threading.get_ident() == guard._thread:
-                guard.calls.append(seconds)
-            return original(seconds)
-
-        time.sleep = sleep
-        return self
-
-    def __exit__(self, *exc):
-        time.sleep = self._original
-        return False
-
-
 def maximum_inventory():
     data = fixture()
     prototype = data["sensors"]["binary_sensor.synthetic_door"]
@@ -153,7 +127,7 @@ async def measure(data):
     """Run one inspection under loop-turn accounting and the sleep guard."""
     inspection, client, _, _, token = setup_service(data)
     try:
-        with SleepGuard() as guard, loop_turns.LoopTurns(*MODULES.values(), lines=site_lines()) as turns:
+        with loop_turns.SleepGuard() as guard, loop_turns.LoopTurns(*MODULES.values(), lines=site_lines()) as turns:
             report = await inspection.inspect(alarm_entity_id=TARGET, limit=50)
     finally:
         end_request(token)
@@ -301,7 +275,7 @@ class LoopTurnTests(unittest.IsolatedAsyncioTestCase):
 
     def test_sleep_guard_ignores_worker_threads_and_restores(self):
         original = time.sleep
-        with SleepGuard() as guard:
+        with loop_turns.SleepGuard() as guard:
             worker = threading.Thread(target=time.sleep, args=(0,))
             worker.start()
             worker.join()
@@ -310,7 +284,7 @@ class LoopTurnTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(guard.calls, [0])
         self.assertIs(time.sleep, original)
         with self.assertRaises(RuntimeError):
-            with SleepGuard():
+            with loop_turns.SleepGuard():
                 raise RuntimeError("synthetic")
         self.assertIs(time.sleep, original)
 
