@@ -34,7 +34,7 @@ from typing import Any
 
 import aiohttp
 
-from ..clients.paths import request_url, rest_path
+from ..clients.paths import UnsafeRequestPathError, request_url, rest_path
 from ..observability import METRICS
 from ..request_context import current_telemetry, mark_provider_send
 from .supervisor_self import strict_json_loads
@@ -661,9 +661,14 @@ class SupervisorRestTransport:
         spec = ROUTES.get(request.route_key)
         if spec is None or (spec.method, spec.template) != (request.method, request.template):
             raise SupervisorAddonError("invalid_request")
-        url = request_url(
-            self._base_url, rest_path(request.template, *request.values), request.method
-        )
+        try:
+            url = request_url(
+                self._base_url, rest_path(request.template, *request.values), request.method
+            )
+        except UnsafeRequestPathError:
+            # The path registry does not admit this route (or method): the
+            # route is unavailable to Engineering, and nothing was sent.
+            raise SupervisorAddonError("capability_unavailable") from None
         token = self.token_source()
         if not token:
             raise SupervisorAddonError("permission_failure")

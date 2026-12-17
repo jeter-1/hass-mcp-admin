@@ -528,6 +528,24 @@ class RealTransportTests(unittest.TestCase):
             run(transport(unknown))
         self.assertEqual(reads, [])
 
+    def test_route_the_path_registry_refuses_is_capability_unavailable_and_unsent(self):
+        from unittest import mock
+        from ha_mcp_engineering.clients.paths import UnsafeRequestPathError
+
+        reads = []
+        transport = sa.SupervisorRestTransport(token_source=lambda: reads.append(1) or "synthetic")
+        request = sa.AddonRequest("list", "GET", "/addons", (), None, 1.0, sa.ROUTES["list"].max_bytes)
+
+        def refuse(*_args, **_kwargs):
+            raise UnsafeRequestPathError("unregistered_route")
+
+        with mock.patch.object(sa, "rest_path", refuse):
+            with self.assertRaises(sa.SupervisorAddonError) as caught:
+                run(transport(request))
+        self.assertEqual(caught.exception.code, "capability_unavailable")
+        self.assertFalse(caught.exception.dispatched)
+        self.assertEqual(reads, [])
+
     def test_missing_token_is_refused_before_a_session(self):
         transport = sa.SupervisorRestTransport(token_source=lambda: "")
         request = sa.AddonRequest(

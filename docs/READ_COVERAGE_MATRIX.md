@@ -1031,7 +1031,7 @@ Completeness: **partial**. Inventory readable; only restart is writable and only
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `ha_get_app` | upstream_read_gateway | adapter token ha-mcp-8.6.0-platform-apps-v1 | upstream:ha_get_app 8.6.0 adapter platform-apps-v1 | partial | Installed-app inventory (slug, name, version, state, installed, update_available, repository, description), cap 100. Renamed from ha_get_addon at 8.4.1. | `upstream_platform_reads.py` `APP = "ha_get_app"`<br>`routes.py` `ha_get_app` |
+| `ha_get_app` | engineering (native Supervisor add-on client, GET /addons) | installed-app-inventory-read-v1; closed arguments slug, include_stats, offset, limit (1-100); slug filtered inside Engineering and never sent | native; Core-independent (supervisor_api_only, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy installed_app_inventory_read_v1; the delegated read is retired (HAMCP-809) | partial | One GET /addons per call, no per-add-on info call: slug, name, description, repository, state, installed, version (= installed_version), installed_version, latest_version, version_relation, and update_available only next to both versions. Options and every field outside the allowlist are withheld and named in fields_withheld (<=32 names plus an overflow count). offset/limit paging with next_offset; a page that exceeds the response bound is shortened and disclosed. include_stats reads GET /addons/<slug>/stats for at most 32 started add-ons on the page, at most 4 in flight (stats_withheld, stats_unavailable warnings). No store reload, so store_freshness is unknown. | `addons.py` `NAME = "ha_get_app"`<br>`supervisor_addons.py` `async def list_addons`<br>`routes.py` `"ha_get_app": CoreIndependence(` |
 | `internal:supervisor_self` | supervisor /addons/self/info | SupervisorSelfAddonIdentityResolver | native | partial | Own add-on identity only; used to refuse self-restart. | `supervisor_self.py` `class SupervisorSelfAddonIdentityResolver` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
@@ -1118,7 +1118,7 @@ Completeness: **partial**. No update-integration reader: ha_manage_updates unrea
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `ha_get_app` | upstream_read_gateway | platform-apps-v1 | upstream:ha_get_app 8.6.0 platform-apps-v1 | partial | update_available per add-on only. | `upstream_platform_reads.py` `_APP =` |
+| `ha_get_app` | engineering (native Supervisor add-on client, GET /addons) | installed-app-inventory-read-v1 | native; supervisor_api_only; policy installed_app_inventory_read_v1 (HAMCP-809) | partial | Add-ons only: installed_version, latest_version, version_relation and update_available per add-on; latest_version is what Supervisor last saw (store_freshness unknown). | `addons.py` `STORE_FRESHNESS =` |
 
 Write paths: none.
 
@@ -1238,9 +1238,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 218 | `71f2766887f65c7f` |
+| tool_catalog | 219 | `e49ec24425042e91` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 41 | `ebf8da97c4ac2054` |
-| provider_registry | 303 | `abab33cefd1d26b6` |
+| provider_registry | 305 | `2a42f8bbaed7974f` |
 
 <!-- END GENERATED -->

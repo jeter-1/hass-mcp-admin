@@ -5558,19 +5558,23 @@
    "read_paths": [
     {
      "tool": "ha_get_app",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-platform-apps-v1",
-     "admission": "upstream:ha_get_app 8.6.0 adapter platform-apps-v1",
+     "provider": "engineering (native Supervisor add-on client, GET /addons)",
+     "purpose_binding": "installed-app-inventory-read-v1; closed arguments slug, include_stats, offset, limit (1-100); slug filtered inside Engineering and never sent",
+     "admission": "native; Core-independent (supervisor_api_only, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy installed_app_inventory_read_v1; the delegated read is retired (HAMCP-809)",
      "completeness": "partial",
-     "detail": "Installed-app inventory (slug, name, version, state, installed, update_available, repository, description), cap 100. Renamed from ha_get_addon at 8.4.1.",
+     "detail": "One GET /addons per call, no per-add-on info call: slug, name, description, repository, state, installed, version (= installed_version), installed_version, latest_version, version_relation, and update_available only next to both versions. Options and every field outside the allowlist are withheld and named in fields_withheld (<=32 names plus an overflow count). offset/limit paging with next_offset; a page that exceeds the response bound is shortened and disclosed. include_stats reads GET /addons/<slug>/stats for at most 32 started add-ons on the page, at most 4 in flight (stats_withheld, stats_unavailable warnings). No store reload, so store_freshness is unknown.",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "APP = \"ha_get_app\""
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/addons.py",
+       "anchor": "NAME = \"ha_get_app\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/supervisor_addons.py",
+       "anchor": "async def list_addons"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "ha_get_app"
+       "anchor": "\"ha_get_app\": CoreIndependence("
       }
      ]
     },
@@ -5977,15 +5981,15 @@
    "read_paths": [
     {
      "tool": "ha_get_app",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "platform-apps-v1",
-     "admission": "upstream:ha_get_app 8.6.0 platform-apps-v1",
+     "provider": "engineering (native Supervisor add-on client, GET /addons)",
+     "purpose_binding": "installed-app-inventory-read-v1",
+     "admission": "native; supervisor_api_only; policy installed_app_inventory_read_v1 (HAMCP-809)",
      "completeness": "partial",
-     "detail": "update_available per add-on only.",
+     "detail": "Add-ons only: installed_version, latest_version, version_relation and update_available per add-on; latest_version is what Supervisor last saw (store_freshness unknown).",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "_APP ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/addons.py",
+       "anchor": "STORE_FRESHNESS ="
       }
      ]
     }
@@ -7260,7 +7264,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "71f2766887f65c7f1234db1a3e2667f520f89d41928ffb6afb602fe55de7adcc",
+   "fingerprint": "e49ec24425042e91168c8c16812b24e71e14d70832986f83a264e901d9b1dde2",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7438,6 +7442,7 @@
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
     "native:ha_config_get_yaml": "594ebb1d9ca70f61",
+    "native:ha_get_app": "d18420ecb72d6097",
     "native:ha_get_skill_guide": "1a18249c2100e15f",
     "native:ha_search": "52061db6706c973d",
     "native:handoff_generation": "01d8285c81515dd3",
@@ -7540,7 +7545,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "abab33cefd1d26b6785d4611c6717c9f293624edcad2de1e08d8c9083d888ffb",
+   "fingerprint": "2a42f8bbaed7974fe92fc7915648c94509db5b816d9d3af49263b7558a0a8db7",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7571,6 +7576,7 @@
     "analytical_policy:get_todo_items": "5ff27da7e0ce428e",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
     "analytical_policy:ha_config_get_yaml": "ee28cca15a85efe8",
+    "analytical_policy:ha_get_app": "643602323aff4a97",
     "analytical_policy:ha_get_skill_guide": "cf03be794ae0ba83",
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
@@ -7643,7 +7649,7 @@
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "0e27a5c438fb7608",
-    "provider_matrix:ha_get_app": "f0459fbff997adf2",
+    "provider_matrix:ha_get_app": "fc0b177e7bfb90f3",
     "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "103d13dc3595ba24",
@@ -7803,6 +7809,7 @@
     "tool_capability:get_trace_snapshot": "4d89a17bb1fec68b",
     "tool_capability:get_unregistered_entities": "de7bb70e9907028d",
     "tool_capability:ha_config_get_yaml": "f51fc2e30ae1c558",
+    "tool_capability:ha_get_app": "f51fc2e30ae1c558",
     "tool_capability:ha_get_skill_guide": "f51fc2e30ae1c558",
     "tool_capability:ha_search": "2257134eeb586355",
     "tool_capability:handoff_generation": "bae446938ecf8e89",

@@ -51,6 +51,10 @@ def setUpModule():
     # lists it).
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module({"ha_get_integration"})
+    # HAMCP-809: ha_get_app is retired in 2.19 (native Supervisor read); its
+    # platform-apps projection is still in source and stays pinned here.
+    from support.retired_2_19 import lift_2_19_retirements_for_module
+    lift_2_19_retirements_for_module({"ha_get_app"})
 
 
 HEALTH, APP, INTEGRATION = platform.HEALTH, platform.APP, platform.INTEGRATION
@@ -1464,9 +1468,10 @@ class CatalogMetadataTests(unittest.TestCase):
         rows = {row["tool"]: row for row in build_capability_catalog()["provider_matrix"]}
         # HAMCP-735 (R724-01): the retired ha_get_integration has no matrix row.
         self.assertNotIn(INTEGRATION, rows)
-        for tool in TOOLS:
-            if tool in RETIRED_DELEGATED_READS:
-                continue
+        # HAMCP-809: the ha_get_app row is the native read's.
+        self.assertEqual(rows[APP]["selected_provider"], "engineering")
+        self.assertEqual(rows[APP]["trust_mode"], "reviewed_native_read")
+        for tool in (HEALTH,):
             with self.subTest(tool=tool):
                 row = rows[tool]
                 self.assertEqual(row["selected_provider"], "upstream_platform_reads")
@@ -1476,13 +1481,14 @@ class CatalogMetadataTests(unittest.TestCase):
                 tokens = {
                     token for token, (bound, *_rest) in platform.ADAPTER_BINDINGS.items() if bound == tool}
                 self.assertEqual(set(row["trust_profile"].split(", ")), tokens)
-        self.assertIn("supervisor_unattested", rows[APP]["core_applicability"])
-        self.assertNotIn("rest", rows[APP]["core_applicability"])
         self.assertIn("unattested", rows[HEALTH]["core_applicability"])
 
     def test_core_routes_cover_every_new_read(self):
         self.assertEqual(delegated_requirements(HEALTH), ("core.basic_websocket_read", "core.basic_rest_read"))
-        self.assertEqual(delegated_requirements(APP), ("core.basic_websocket_read",))
+        # HAMCP-809: ha_get_app is retired in 2.19 and has no row; its former
+        # row is a fixture on CoreRouteTests.
+        self.assertEqual(delegated_requirements(APP), ())
+        self.assertIn(APP, RETIRED_DELEGATED_READS)
         # HAMCP-730: ha_get_integration is retired in 2.17 and has no row; its
         # former row is a fixture on CoreRouteTests.
         self.assertEqual(delegated_requirements(INTEGRATION), ())
@@ -1513,12 +1519,15 @@ class CatalogMetadataTests(unittest.TestCase):
 
 import tests.test_core_update_continuity as core_continuity  # noqa: E402
 from core_registry_fixtures import core_entry  # noqa: E402
+from support.retired_2_19 import FORMER_CORE_REQUIREMENTS as FORMER_2_19_CORE_REQUIREMENTS  # noqa: E402
 
 
 @signed_reference_required
 # HAMCP-730: the retired ha_get_integration's former Core row, as a fixture
 # for the module's lifted route.
 @patch.dict(DELEGATED_CORE_REQUIREMENTS, {INTEGRATION: ("core.basic_websocket_read", "core.basic_rest_read")})
+# HAMCP-809: the retired ha_get_app's former Core row, likewise.
+@patch.dict(DELEGATED_CORE_REQUIREMENTS, FORMER_2_19_CORE_REQUIREMENTS)
 class CoreRouteTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime

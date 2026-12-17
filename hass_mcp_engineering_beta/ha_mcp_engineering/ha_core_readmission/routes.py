@@ -308,6 +308,10 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-730 (D10, after train 2): native list_config_entries filters by
     # domain or title and returns stored options opt-in (HAMCP-685/669, #718).
     "ha_get_integration",
+    # HAMCP-809 (2.19.0 A2): native ha_get_app reads Supervisor's add-on list
+    # directly (supervisor_api_only).  The legacy restart provider keeps its
+    # own upstream read-back for plans persisted before 2.19.0 (e8).
+    "ha_get_app",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -330,7 +334,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_get_app": ("core.basic_websocket_read",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 
@@ -624,6 +627,13 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "Returns text from the digest-pinned skill library shipped inside "
             "Engineering; it makes no Core API call, reads no other path and "
             "makes no upstream dispatch (HAMCP-640, D28).",
+        ),
+        "ha_get_app": CoreIndependence(
+            CORE_INDEPENDENT_SUPERVISOR_ONLY,
+            "Lists installed add-ons through GET /addons (and, on request, "
+            "bounded GET /addons/<slug>/stats) with the add-on's Supervisor "
+            "token and must stay available while Core is down; it makes no "
+            "Core API call and no upstream dispatch (HAMCP-809).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,
