@@ -236,6 +236,11 @@ class _LiveShapedCatalog(unittest.TestCase):
         self.assertEqual(entry["included"], "omitted_size_limit")
         self.assertIn(_request_of(entry), data["size_limit"]["retrieval"])
         fetched = self.assert_usable(_call(**entry["request"]), entry["request"])
+        return self.section_rows(fetched, name)
+
+    def section_rows(self, fetched, name):
+        """The section a section view returned, its next pages followed."""
+
         included = fetched["sections"][name]["included"]
         if name == "upstream_read_gateway" or included == "full":
             self.assertEqual(included, "full")
@@ -297,6 +302,20 @@ class SizeTests(_LiveShapedCatalog):
                         data["size_limit"]["omitted_sections"], ["provider_matrix"]
                     )
                     self.assertTrue(self.section(data, "provider_matrix"))
+                    continue
+                section = arguments.get("detail_section")
+                if (
+                    section in PAGED_AT_GROWTH
+                    and data["sections"][section]["included"] == "paged"
+                ):
+                    # HAMCP-668: the first page names the request for the rest.
+                    self.assertEqual(
+                        data["size_limit"]["omitted_sections"], [section]
+                    )
+                    self.assertEqual(
+                        self.section_rows(data, section),
+                        build_capability_catalog()[section],
+                    )
                     continue
                 self.assertEqual(data["size_limit"]["omitted_sections"], [])
 
@@ -536,12 +555,17 @@ class SectionSelectorTests(_LiveShapedCatalog):
                     _call(detail_section=section), {"detail_section": section}
                 )
                 self.assertEqual(data["view"], "section")
-                self.assertEqual(data[section], catalog[section])
+                self.assertEqual(self.section_rows(data, section), catalog[section])
                 self.assertEqual(data["filters"]["detail_section"], section)
                 for other in set(CATALOG_SECTIONS) - {section}:
                     self.assertNotIn(other, data)
                     self.assertEqual(data["sections"][other]["included"], "omitted")
-                self.assertEqual(data["sections"][section]["included"], "full")
+                # HAMCP-668: a section that may page at live size is whole
+                # once its pages are followed.
+                self.assertIn(
+                    data["sections"][section]["included"],
+                    {"full", "paged"} if section in PAGED_AT_GROWTH else {"full"},
+                )
 
     def test_filters_still_apply_to_the_section(self):
         for section in CATALOG_SECTIONS:
@@ -553,7 +577,8 @@ class SectionSelectorTests(_LiveShapedCatalog):
                         {"detail_section": section, **arguments},
                     )
                     self.assertEqual(
-                        data[section], build_capability_catalog(**arguments)[section]
+                        self.section_rows(data, section),
+                        build_capability_catalog(**arguments)[section],
                     )
                     self.assertEqual(
                         data["sections"][section]["request"],
@@ -588,7 +613,10 @@ class SectionSelectorTests(_LiveShapedCatalog):
             for section, entry in data["sections"].items():
                 with self.subTest(section=section, **arguments):
                     view = build_capability_view(**entry["request"])
-                    self.assertEqual(view["sections"][section]["included"], "full")
+                    self.assertIn(
+                        view["sections"][section]["included"],
+                        {"full", "paged"} if section in PAGED_AT_GROWTH else {"full"},
+                    )
                     self.assertIn(section, view)
 
 
