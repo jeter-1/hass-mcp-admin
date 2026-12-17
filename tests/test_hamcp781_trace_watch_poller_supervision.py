@@ -111,12 +111,38 @@ class WaitPathTests(RetirementCase):
         self.assertEqual(await self.pause(2), "interval")
         self.assertEqual((self.poller.ticks, self.poller.catch_up_failures), (2, 1))
 
+    async def test_a_raise_from_the_interval_wait_does_not_end_polling(self):
+        # The outer guard: any non-cancel failure after the tick waits a full interval.
+        await self.watched()
+        self.start()
+        real_sleep = self.clock.sleep
+        raised = []
+
+        async def sleep(seconds):
+            if not raised:
+                raised.append(seconds)
+                self.clock.record("interval")
+                raise WaitPathFault("sleep")
+            await real_sleep(seconds)
+
+        poller_module.asyncio.sleep = sleep  # the start() stand-in module; restored on cleanup
+        with self.assertLogs("ha_mcp_engineering.trace_watch", "WARNING") as logs:
+            self.assertEqual(await self.pause(2), "interval")
+        self.assertFalse(self.task.done())
+        self.assertEqual([(r.event, r.safe_context) for r in logs.records],
+                         [("trace_watch_wait_failed", {"reason": "WaitPathFault"})])
+        self.assertEqual(self.poller.ticks, 1)
+        self.clock.release()
+        self.clock.release()
+        self.assertEqual(await self.pause(3), "interval")
+        self.assertEqual(self.poller.ticks, 2)
+
     async def test_cancel_still_ends_the_poller(self):
         await self.watched()
         self.start()
         self.assertEqual(await self.pause(1), "interval")
         self.task.cancel()
-        results = await asyncio.gather(self.task, return_exceptions=True)
+        results = await asyncio.wait_for(asyncio.gather(self.task, return_exceptions=True), 120)
         self.assertIsInstance(results[0], asyncio.CancelledError)
 
     async def test_cancel_during_the_wait_path_is_not_swallowed(self):
