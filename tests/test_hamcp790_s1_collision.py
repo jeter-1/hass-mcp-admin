@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
@@ -192,6 +193,84 @@ class MappingCollisionTests(unittest.TestCase):
                 result = run([{"plain": 1}, {LEFT: 1, RIGHT: 2}])
                 self.assertEqual(result.value, [{"plain": 1}, WITHHELD])
 
+    def test_a_later_marker_look_alike_is_still_counted_as_a_collision(self):
+        # PR776-R1-02: the entries after an early collision are still scanned.
+        for name, run in PASSES:
+            with self.subTest(sanitizer=name):
+                result = run({LEFT: 1, RIGHT: 2, "note": "[REDACTED:token]"})
+                self.assertEqual(result.value, WITHHELD)
+                if name == "strict":
+                    self.assertEqual(result.marker_collision_count, 1)
+                    self.assertEqual(result.redacted_field_count, 4)
+
+
+class CollidingBranchTests(unittest.TestCase):
+    """PR776-R1-01: every branch of the mapping loop joins the collision check.
+
+    Each test puts the second colliding entry on one branch other than the
+    plain value scan: a preserved reference marker, a sensitive key, and a
+    scan that fails.
+    """
+
+    def test_a_preserved_reference_marker_entry_collides(self):
+        preserve = S.ReferenceMarkerRegistry()
+        minted = preserve.mint(kind="secret", name="synthetic_790_ref")
+        for value in ({LEFT: "needle790left", RIGHT: minted},
+                      {RIGHT: minted, LEFT: "needle790left"}):
+            with self.subTest(order=list(value)):
+                result = S.sanitize_untrusted_data(
+                    value, known_secrets=KNOWN, preserve_reference_markers=preserve)
+                self.assertEqual(result.value, WITHHELD)
+                self.assertNotIn("needle790left", json.dumps(result.value))
+                # Two keys redacted, then the mapping once.
+                self.assertEqual(result.redacted_field_count, 3)
+                self.assertEqual(result.redaction_categories, ("token",))
+
+    def test_a_sensitive_key_entry_collides(self):
+        # max_string=5 cuts both keys to "passw...", and the second one is a
+        # sensitive key, so its value is never scanned.
+        for value in ({"passwx": "needle790", "password": "needle790pw"},
+                      {"password": "needle790pw", "passwx": "needle790"}):
+            for name, sanitize in (("strict", S.sanitize_untrusted_data),
+                                   ("stored", S.rescan_stored_plan)):
+                with self.subTest(sanitizer=name, order=list(value)):
+                    result = sanitize(value, known_secrets=KNOWN, max_string=5)
+                    self.assertEqual(result.value, WITHHELD)
+                    self.assertEqual(result.redacted_field_count, 2)
+                    self.assertEqual(result.redaction_categories, ("password", "token"))
+
+    def test_an_entry_whose_value_scan_fails_collides(self):
+        original = S._Sanitizer.sanitize
+
+        def failing(self, value, path=()):
+            if value == "BOOM790":
+                raise RuntimeError("synthetic scan failure")
+            return original(self, value, path)
+
+        for value in ({LEFT: "needle790left", RIGHT: "BOOM790"},
+                      {RIGHT: "BOOM790", LEFT: "needle790left"}):
+            with self.subTest(order=list(value)), \
+                    mock.patch.object(S._Sanitizer, "sanitize", failing):
+                result = strict(value)
+                self.assertEqual(result.value, WITHHELD)
+                self.assertTrue(result.failed_closed)
+                # Two keys, the failure, then the mapping once.
+                self.assertEqual(result.redacted_field_count, 4)
+                self.assertEqual(
+                    result.redaction_categories, ("sanitization_failure", "token"))
+
+    def test_two_keys_whose_scan_fails_collide(self):
+        # Both keys are withheld as the failure marker, which reads alike.
+        def failing(self, text):
+            raise RuntimeError("synthetic scan failure")
+
+        with mock.patch.object(S._Sanitizer, "_sanitize_string", failing):
+            result = strict({"a": 1, "b": 2})
+        self.assertEqual(result.value, WITHHELD)
+        self.assertTrue(result.failed_closed)
+        self.assertEqual(result.redacted_field_count, 3)
+        self.assertEqual(result.redaction_categories, ("sanitization_failure", "token"))
+
 
 class IdentityTests(unittest.TestCase):
     """G7 (794): Engineering's markers are kept by identity, never recounted."""
@@ -224,6 +303,18 @@ class IdentityTests(unittest.TestCase):
         self.assertIs(second.value["outer"], first.value["outer"])
         self.assertEqual(second.redacted_field_count, 0)
         self.assertEqual(second.marker_collision_count, 0)
+
+    def test_equal_text_that_is_not_the_registered_object_is_scanned(self):
+        # PR776-R1-02: the record keeps Engineering's own object, not its text.
+        registry = S.ReferenceMarkerRegistry()
+        first = strict({"outer": {LEFT: 1, RIGHT: 2}}, registry)
+        look_alike = "".join(["[REDACTED:", "token]"])
+        self.assertEqual(look_alike, first.value["outer"])
+        self.assertIsNot(look_alike, first.value["outer"])
+        self.assertFalse(registry.output(look_alike, KNOWN))
+        second = strict({"outer": look_alike}, registry)
+        self.assertEqual(second.value, {"outer": S.MARKER_COLLISION})
+        self.assertEqual(second.marker_collision_count, 1)
 
 
 class TruncatedKeyTests(unittest.TestCase):
@@ -279,6 +370,19 @@ class TruncatedKeyTests(unittest.TestCase):
                     screen({self.FIRST: f"x {ALPHA}", self.SECOND: "two"}),
                     {"a" * 64: "two"},
                 )
+                # PR776-R1-02: in either order.
+                self.assertEqual(
+                    screen({self.SECOND: "two", self.FIRST: f"x {ALPHA}"}),
+                    {"a" * 64: "two"},
+                )
+
+    def test_a_non_scalar_entry_does_not_join_a_group(self):
+        # PR776-R1-02: a non-scalar entry is never written, as in base.
+        for name, screen in self.screens():
+            for value in ({self.FIRST: "one", self.SECOND: {"nested": 1}},
+                          {self.SECOND: ["nested"], self.FIRST: "one"}):
+                with self.subTest(screen=name, order=list(value)):
+                    self.assertEqual(screen(value), {"a" * 64: "one"})
 
 
 if __name__ == "__main__":
