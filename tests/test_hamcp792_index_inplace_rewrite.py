@@ -289,6 +289,25 @@ class RecordStampTests(LegacyTaskHarness):
 
         self.assertEqual(self.nonterminal_ids(), [task.task_id])
 
+    async def test_a_published_health_collection_stamps_before_it_reads(self):
+        """The stamp is not compared, so force the collection to publish."""
+
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+        entry = self.tasks._entries[task.task_id]
+        self.tasks._entries[task.task_id] = dataclasses.replace(
+            entry, event_count=entry.event_count + 1
+        )
+        rebuilds = self.tasks.index_rebuild_count
+
+        with self.rewrite_after_read(path, preflight):
+            await self.tasks.collect_health(
+                checkpoint=lambda: None, watch=lambda _path: None
+            )
+
+        self.assertEqual(self.tasks.index_rebuild_count, rebuilds + 1)
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
     async def test_a_revived_row_updates_the_whole_index(self):
         """R774-04: not only the row; the active sets and counters too."""
 
