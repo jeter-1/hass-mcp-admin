@@ -70,7 +70,7 @@
     "zwave": {
       "committed_dir": "tests/fixtures/hamcp778_zwave_js_server_stub",
       "files": {
-        "stub.py": "b462481a65c419bd498e7a77c1053bf38e0ddc1b11885c6ecca8131344e8955a"
+        "stub.py": "6c957f93b2472f1e9be9baf0dfb7fc5cd3ab6d556bc289a94baef9459a51bed0"
       }
     }
   }

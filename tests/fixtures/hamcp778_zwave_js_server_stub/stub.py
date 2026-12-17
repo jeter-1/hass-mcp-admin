@@ -8,7 +8,8 @@ message, then initialize, driver.get_log_config and start_listening. The
 state carries the keys the client reads with ``[]`` (model/controller and
 model/node). The other commands answered are the ones Core's zwave_js setup
 sends (components/zwave_js/__init__.py: driver.disable_statistics,
-controller.get_provisioning_entries, node.has_device_config_changed) and the
+controller.get_provisioning_entries, controller.get_provisioning_entry per
+ready node, node.has_device_config_changed) and the
 read ``zwave_js/network_status`` sends (api.py:527: controller.get_state).
 Test-only; never a product path. aiohttp is imported only to serve.
 
@@ -70,6 +71,7 @@ REPLIES = {
     "start_listening": lambda msg: {"state": state()},
     "controller.get_state": lambda msg: {"state": _controller()},
     "controller.get_provisioning_entries": lambda msg: {"entries": []},
+    "controller.get_provisioning_entry": lambda msg: {},  # no "entry": not pre-provisioned
     "node.has_device_config_changed": lambda msg: {"changed": False},
     "driver.disable_statistics": lambda msg: {},
     "driver.is_statistics_enabled": lambda msg: {"statisticsEnabled": False},

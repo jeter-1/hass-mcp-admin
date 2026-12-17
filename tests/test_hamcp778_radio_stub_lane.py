@@ -321,12 +321,17 @@ class ZwaveStubTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_reads_answer_and_unknown_commands_fail(self):
         ws, _ = await self.connect()
         self.assertEqual((await self.call(ws, "controller.get_provisioning_entries"))["result"], {"entries": []})
+        # Setup asks once per ready node (zwave_js/__init__.py async_check_pre_provisioned_device,
+        # 2026.11.0 :669, 2026.12.2 :671); no "entry" key is the client's None.
+        entry = await self.call(ws, "controller.get_provisioning_entry", dskOrNodeId=7)
+        self.assertEqual((entry["success"], entry["result"]), (True, {}))
         self.assertEqual((await self.call(ws, "node.has_device_config_changed", nodeId=7))["result"],
                          {"changed": False})
         unknown = await self.call(ws, "controller.begin_inclusion", options={})
         self.assertEqual((unknown["success"], unknown["errorCode"]), (False, "unknown_command"))
         self.assertEqual([(r["command"], r["args"]) for r in self.record if r["kind"] == "command"],
                          [("controller.get_provisioning_entries", {}),
+                          ("controller.get_provisioning_entry", {"dskOrNodeId": 7}),
                           ("node.has_device_config_changed", {"nodeId": 7}),
                           ("controller.begin_inclusion", {"options": {}})])
 
