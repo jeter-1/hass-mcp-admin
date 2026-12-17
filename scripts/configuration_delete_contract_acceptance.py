@@ -80,7 +80,9 @@ DORMANT = frozenset({CAPABILITY, "core.entity_registry_availability_operation",
                      "core.thread_matter_topology_read",
                      # HAMCP-346 dormant storage-helper settings updates (no signing batch yet).
                      "core.storage_collection_helper_configuration_operation",
-                     "core.template_condition"})
+                     "core.template_condition",
+                     # HAMCP-695: runtime-only, admitted on capability checks.
+                     "core.config_entry_read"})
 SHIPPED_SIGNED_COUNT = 22
 AUTHORITY_TRANSITION = [SHIPPED_SIGNED_COUNT, SHIPPED_SIGNED_COUNT + 1]
 REGISTRY_LIST = "config/entity_registry/list"

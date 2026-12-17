@@ -62,6 +62,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     SECURITY_METADATA_PROFILE,
     STORAGE_HELPER_CONFIGURATION_PROFILE,  # HAMCP-346
     TEMPLATE_CONDITION_PROFILE,  # HAMCP-710
+    CONFIG_ENTRY_READ_PROFILE,  # HAMCP-695
     f3_entry_admission_profiles,
 )
 
@@ -299,7 +300,10 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
              # HAMCP-346: dormant storage-helper settings updates.
              STORAGE_HELPER_CONFIGURATION_PROFILE,
              # HAMCP-710: direct read-only condition test, never an F3 identity.
-             TEMPLATE_CONDITION_PROFILE},
+             TEMPLATE_CONDITION_PROFILE,
+             # HAMCP-695: the entry check carries no target, so it never
+             # requires the config entry read; the F3 lease does.
+             CONFIG_ENTRY_READ_PROFILE},
         )
         expected = {
             "delete_automation_configuration": (CONFIGURATION_DELETE_PROFILE,),

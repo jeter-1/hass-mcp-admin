@@ -419,7 +419,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_signed_reference_admits_the_exact_profile(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         requirements = static_tool_requirements("create_entity_metadata_plan", ARGUMENTS)
         # The mutation-capable profile never issues a target-less lease.
         self.assertIsNone(self.core.acquire(requirements))
@@ -503,7 +503,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
             if item["capability_id"] != ENTITY_METADATA
         ]
         health = await self.publish(entry)
-        self.assertEqual(health["compatible_count"], 22)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         self.assertIsNotNone(self.core.acquire((PLANNING,)))
         self.assertIsNone(
             self.core.acquire(static_tool_requirements("create_entity_metadata_plan", {}))

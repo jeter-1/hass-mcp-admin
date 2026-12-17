@@ -488,7 +488,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_references_admit_both_profiles(self):
         health = await self.publish(self.with_references(AVAILABILITY, EXPOSURE))
-        self.assertEqual(health["compatible_count"], 25)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 26)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         for arguments, resource_type, profile in (
             (DISABLE, "entity_registry_availability", AVAILABILITY),
@@ -524,7 +524,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_reference_admits_only_its_own_resource_type(self):
         health = await self.publish(self.with_references(AVAILABILITY))
-        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 25)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         admitted = await call(gateway, TOOL, DISABLE)
         self.assertNotIn(b"CoreCapabilityUnavailable", admitted)
@@ -543,7 +543,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             if item["capability_id"] == EXPOSURE:
                 item["contract_fingerprint"] = "sha256:" + "0" * 64
         health = await self.publish(entry)
-        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 25)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         refused = await call(gateway, TOOL, EXPOSE)
         self.assertIn(b"CoreCapabilityUnavailable", refused)
@@ -551,7 +551,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_shipped_entry_without_references_withholds_both(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         for arguments in (DISABLE, EXPOSE):
             body = await call(gateway, TOOL, arguments)

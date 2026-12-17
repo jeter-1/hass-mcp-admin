@@ -50,7 +50,9 @@ from ha_mcp_engineering.ha_core_readmission.registry import (  # noqa: E402
 )
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_LEASE_REQUIREMENTS_UNAVAILABLE,
+    F3_ENTRY_ADMISSION_PROFILES,
     STATIC_TOOL_CORE_REQUIREMENTS,
+    f3_entry_admission_profiles,
     f3_requirements,
     static_tool_requirements,
 )
@@ -145,6 +147,12 @@ class F3LeaseTests(unittest.TestCase):
         # identity with no target; it never names the entry read.
         bare = SimpleNamespace(capability_id=RELOAD[0], operation=RELOAD[1])
         self.assertEqual(set(f3_requirements(bare)), self.BASE)
+
+    def test_the_entry_admission_set_lists_the_read_but_never_requires_it(self):
+        # The set stays "compiled minus shipped"; its identity check carries
+        # no target, so the reload's entry read is left to the F3 lease.
+        self.assertIn(PROFILE, F3_ENTRY_ADMISSION_PROFILES)
+        self.assertNotIn(PROFILE, f3_entry_admission_profiles([RELOAD[0]]))
 
     def test_another_operation_with_an_entry_shaped_target_is_unchanged(self):
         other = SimpleNamespace(

@@ -417,7 +417,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_reference_admits_the_profile(self):
         health = await self.publish(self.with_references())
-        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 25)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         self.assertIs(self.core.route_status((LABEL_PROFILE,))["available"], True)
         value = arguments({**CREATE_HOLIDAY, "entity_ids": ["sensor.a"]})
         requirements = static_tool_requirements(LABEL_TOOL, value)
@@ -442,7 +442,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tampered_reference_keeps_the_profile_withheld(self):
         health = await self.publish(self.with_references("sha256:" + "0" * 64))
-        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         body = await call(gateway, LABEL_TOOL, arguments(CREATE_HOLIDAY))
         self.assertEqual(pending_details(body), PENDING_DETAILS)
@@ -450,7 +450,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_shipped_entry_withholds_the_profile(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         gateway, app = gateway_for(self.core)
         body = await call(gateway, LABEL_TOOL, arguments(CREATE_HOLIDAY))
         self.assertEqual(pending_details(body), PENDING_DETAILS)

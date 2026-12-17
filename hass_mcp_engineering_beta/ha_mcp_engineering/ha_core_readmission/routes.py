@@ -1506,6 +1506,10 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         DEVICE_CONFIGURATION_PROFILE,
         # HAMCP-710: read-only condition test, never an F3 identity; same reason.
         TEMPLATE_CONDITION_PROFILE,
+        # HAMCP-695: the entry check sees no target, so it never matches here;
+        # an exact-entry reload's own F3 lease (f3_requirements) holds it.
+        # Listed so the entry set stays exactly "compiled minus shipped".
+        CONFIG_ENTRY_READ_PROFILE,
     }
 )
 

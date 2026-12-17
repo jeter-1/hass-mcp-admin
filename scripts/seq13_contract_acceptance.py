@@ -61,6 +61,7 @@ NOVEMBER_DORMANT = frozenset({"core.config_entry_helper_options_operation",
 # HAMCP-346 storage-helper settings updates (no signing batch yet).
 # HAMCP-641 native dashboard configuration save (capability-admitted at
 # runtime, ADR-025; no signing batch).
+# HAMCP-695 config entry read (capability-admitted at runtime; no signing batch).
 SIGNED_ONLY_DORMANT = frozenset({"core.typed_helper_value_operation", "core.marketplace_read",
                                  "core.security_metadata_read",
                                  "core.device_configuration_entity_operation",
@@ -69,7 +70,8 @@ SIGNED_ONLY_DORMANT = frozenset({"core.typed_helper_value_operation", "core.mark
                                  "core.thread_matter_topology_read",
                                  "core.storage_collection_helper_configuration_operation",
                                  "core.dashboard_configuration_operation",
-                                 "core.template_condition"})
+                                 "core.template_condition",
+                                 "core.config_entry_read"})
 ENTITY_GET, ENTITY_UPDATE = "config/entity_registry/get", "config/entity_registry/update"
 LABEL_LIST = "config/label_registry/list"
 LABEL_CREATE, LABEL_UPDATE = "config/label_registry/create", "config/label_registry/update"
