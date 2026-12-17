@@ -33,6 +33,7 @@ from .operational_models import (
     CREATE_FULL_BACKUP,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
     HELPER_VALUE_OPERATIONS,
@@ -290,6 +291,15 @@ class OperationalLockSetCalculator:
                         reason_codes=("selected_upstream_provider_restart",),
                     )
                 )
+        elif operation.operation == RESTART_SELF_ADDON:
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("engineering_addon_self_restart",),
+                )
+            )
         elif operation.operation in HELPER_VALUE_OPERATIONS:
             if operation.operation == SET_INPUT_SELECT_OPTION:
                 # HAMCP-145: only the input_select reader's models have lock

@@ -43,6 +43,7 @@ from .operational_models import (
     PROVIDER_OPERATIONS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
     SUPERVISOR_ADDON_PROVIDER,
@@ -613,9 +614,15 @@ class AddonRestartOperationStrategy(OperationalStrategy):
             )
         return True, "eligible", (), fresh
 
+    def _dispatch_call(self):
+        return self.gateway.dispatch_addon_restart
+
+    def _verify_call(self):
+        return self.gateway.verify_addon_restart
+
     async def dispatch(self, prepared, *, before_dispatch):
         try:
-            result = await self.gateway.dispatch_addon_restart(
+            result = await self._dispatch_call()(
                 prepared.target.target_id,
                 before_dispatch=before_dispatch,
                 provider=prepared.provider_id,
@@ -652,7 +659,7 @@ class AddonRestartOperationStrategy(OperationalStrategy):
     ):
         del recovering, evidence
         try:
-            result = await self.gateway.verify_addon_restart(
+            result = await self._verify_call()(
                 prepared.target.target_id,
                 baseline=prepared.baseline,
                 provider_response_received=provider_response_received,
@@ -682,6 +689,28 @@ class AddonRestartOperationStrategy(OperationalStrategy):
             provider_reachable=True,
             target_reachable=True,
         )
+
+
+class SelfAddonRestartOperationStrategy(AddonRestartOperationStrategy):
+    """The Engineering add-on restarting itself (HAMCP-809, D54).
+
+    Preflight is the add-on restart's exact identity check; dispatch sends
+    only ``POST /addons/self/restart``; read-back settles the plan from a
+    changed process with its runtime restored, never by sending again.
+    """
+
+    operation = RESTART_SELF_ADDON
+    capability = _capability(
+        RESTART_SELF_ADDON,
+        argument_surface=("slug=bound_self", "action=self_restart"),
+        limitations=("restart_proven_by_new_process_identity",),
+    )
+
+    def _dispatch_call(self):
+        return self.gateway.dispatch_self_addon_restart
+
+    def _verify_call(self):
+        return self.gateway.verify_self_addon_restart
 
 
 class HomeAssistantRestartOperationStrategy(OperationalStrategy):
@@ -1289,6 +1318,9 @@ def default_strategies(
             lifecycle_gateway, metrics=metrics
         ),
         AddonRestartOperationStrategy(
+            lifecycle_gateway, metrics=metrics
+        ),
+        SelfAddonRestartOperationStrategy(
             lifecycle_gateway, metrics=metrics
         ),
         HomeAssistantRestartOperationStrategy(

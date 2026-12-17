@@ -8,6 +8,7 @@ fake; nothing reaches a network or a live system.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 import sys
 import tempfile
@@ -44,11 +45,14 @@ from tests.test_f3_runtime_integration import (  # noqa: E402
 )
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
+    RUNTIME,
+    SELF,
     UPSTREAM_SLUG,
     FakeSupervisor,
     LegacyProvider,
     gateway,
     info,
+    self_record,
 )
 
 
@@ -64,6 +68,19 @@ class RecordingLegacyProvider(LegacyProvider):
         raise OperationalLifecycleProviderError(
             "operation_rejected", dispatched=True
         )
+
+
+def _with_f3(case, service, lifecycle) -> ChangeGovernanceService:
+    service.f3_runtime = F3RuntimeIntegration(
+        service=service,
+        storage_root=str(Path(case.temp.name) / "plans"),
+        configuration_gateway=_UnusedExactConfigurationGateway(),
+        backup_gateway=None,
+        lifecycle_gateway=lifecycle,
+        provider_identity_reader=_provider_identity,
+        retention_days=90,
+    )
+    return service
 
 
 class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
@@ -195,17 +212,7 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
     """The same plans applied through the F3 runtime, as in production."""
 
     def service(self, lifecycle) -> ChangeGovernanceService:
-        service = super().service(lifecycle)
-        service.f3_runtime = F3RuntimeIntegration(
-            service=service,
-            storage_root=str(Path(self.temp.name) / "plans"),
-            configuration_gateway=_UnusedExactConfigurationGateway(),
-            backup_gateway=None,
-            lifecycle_gateway=lifecycle,
-            provider_identity_reader=_provider_identity,
-            retention_days=90,
-        )
-        return service
+        return _with_f3(self, super().service(lifecycle), lifecycle)
 
     async def test_native_plan_applies_with_one_supervisor_post(self):
         service = await self.started(gateway(self.supervisor, legacy=self.legacy))
@@ -350,6 +357,294 @@ class SupervisorEvidenceNormalizationTests(_ServiceHarness):
             await service.apply(plan.plan_id, self.plan_hash)
         self.assertEqual(self.supervisor.posts, [])
         self.assertEqual(self.legacy.calls, [])
+
+
+SELF_POST = ("/addons/self/restart", ())
+
+
+class GovernedSelfAddonRestartTests(_ServiceHarness):
+    """D54: Engineering restarts itself only over ``/addons/self/restart``.
+
+    The restart ends the process that sent it, so the apply leaves the plan
+    pending; a later process settles it from the persisted baseline.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.supervisor.self_record = self_record()
+
+    def lifecycle(self, process: str = "synthetic-process-one"):
+        return gateway(
+            self.supervisor,
+            legacy=self.legacy,
+            process_instance_id=process,
+            runtime=RUNTIME,
+        )
+
+    async def settle_on_new_process(self, plan):
+        """Reconcile once on a fresh process, as startup does."""
+
+        service = await self.started(self.lifecycle("synthetic-process-two"))
+        await service.reconcile_operational_plans(trigger="startup")
+        return service
+
+    def assert_settled(self, plan_id):
+        persisted = self.repository.get(plan_id)
+        self.assertEqual(persisted.status.value, "applied")
+        self.assertEqual(persisted.operational.verification.status, "verified")
+        self.assertEqual(
+            persisted.operational.verification.evidence.get("restart_proof"),
+            "process_identity",
+        )
+
+    async def test_self_names_plan_the_self_restart_operation(self):
+        service = await self.started(self.lifecycle())
+        for requested in ("self", "SELF", "Self", SELF.slug):
+            with self.subTest(requested=requested):
+                created = await service.create_addon_restart_plan(
+                    addon_slug=requested
+                )
+                persisted = self.repository.get(created["plan"]["plan_id"])
+                self.assertEqual(
+                    persisted.operation.value, "restart_self_addon"
+                )
+                self.assertEqual(persisted.target_id, SELF.slug)
+                self.assertEqual(persisted.operational.provider, sa.PROVIDER_ID)
+                self.assertEqual(
+                    persisted.operational.provider_capability_evidence,
+                    sa.provider_evidence("self_restart"),
+                )
+                self.assertEqual(
+                    persisted.operational.baseline["target_class"],
+                    "engineering_addon",
+                )
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(self.legacy.calls, [])
+
+    async def test_unknown_self_identity_refuses_every_restart_plan(self):
+        lifecycle = gateway(self.supervisor, legacy=self.legacy, self_identity=None)
+        service = await self.started(lifecycle)
+        for requested in ("self", "SELF", "core_vlc"):
+            with self.subTest(requested=requested):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(addon_slug=requested)
+                self.assertEqual(
+                    raised.exception.code,
+                    ErrorCode.SELF_ADDON_IDENTITY_UNAVAILABLE,
+                )
+        self.assertEqual(self.supervisor.requests, [])
+        self.assertEqual(self.legacy.calls, [])
+
+    async def test_apply_sends_once_and_settles_on_the_new_process(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        # The restart has not happened yet in this process: pending, never
+        # failed, and exactly the caller-relative route was sent.
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.operational.dispatch["attempt_count"], 1)
+        self.assertNotEqual(persisted.status.value, "failed")
+        self.assertNotEqual(
+            persisted.operational.verification.status, "failed"
+        )
+
+        await self.settle_on_new_process(plan)
+
+        self.assert_settled(plan["plan_id"])
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        self.assertEqual(self.legacy.calls, [])
+
+    async def test_the_same_process_never_settles_or_resends(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        await service.reconcile_operational_plans(trigger="periodic")
+
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertNotEqual(
+            persisted.operational.verification.status, "verified"
+        )
+        self.assertNotIn(
+            "restart_proof", persisted.operational.verification.evidence
+        )
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+
+    async def test_changed_own_addon_is_refused_with_zero_posts(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        self.supervisor.self_record = self_record(version="2.19.1")
+
+        with self.assertRaises(GovernanceError):
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(self.supervisor.posts, [])
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
+
+    async def test_self_restart_plan_without_the_native_client_is_refused(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        other = await self.started(gateway(None, legacy=self.legacy))
+        with self.assertRaises(GovernanceError):
+            await other.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(
+            [call for call in self.legacy.calls if call[0] == "restart_addon"],
+            [],
+        )
+
+    async def self_plan(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        return service, self.repository.get(created["plan"]["plan_id"])
+
+    def with_operational(self, plan, **changes):
+        return replace(plan, operational=replace(plan.operational, **changes))
+
+    def assert_contract_mismatch(self, service, plan):
+        with self.assertRaises(GovernanceError) as raised:
+            service._require_current_normalization(plan)
+        self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
+        self.assertEqual(
+            raised.exception.details["reason"],
+            "operational_plan_contract_mismatch",
+        )
+
+    async def test_self_plan_normalization_holds_the_self_evidence(self):
+        service, plan = await self.self_plan()
+        self.assertEqual(
+            plan.operational.provider_capability_evidence,
+            sa.provider_evidence("self_restart"),
+        )
+        service._require_current_normalization(plan)
+
+        # The slug-path restart evidence on a self plan, or the self
+        # evidence on any other provider, is not the self-restart contract.
+        self.assert_contract_mismatch(
+            service,
+            self.with_operational(
+                plan,
+                provider_capability_evidence=sa.provider_evidence("restart"),
+            ),
+        )
+        self.assert_contract_mismatch(
+            service, self.with_operational(plan, provider=LEGACY_PROVIDER)
+        )
+
+
+class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
+    """The same self-restart plans through the F3 runtime, as in production."""
+
+    def service(self, lifecycle) -> ChangeGovernanceService:
+        return _with_f3(self, super().service(lifecycle), lifecycle)
+
+    async def settle_on_new_process(self, plan):
+        # Startup recovery on the new process is the only settle path. The
+        # old process's lock lease outlives it; inside the prompt window the
+        # child is read once that lease lapses (HAMCP-752).
+        service = self.service(self.lifecycle("synthetic-process-two"))
+        expiry = max(
+            datetime.fromisoformat(item.lease_expires_at)
+            for item in service.f3_runtime.locks.records()
+        )
+        self.clock.advance(seconds=(expiry - self.clock()).total_seconds() + 1)
+        await service.f3_runtime.recover_once("startup")
+        return service
+
+    def dispatch_count(self, service, result):
+        declaration = service.f3_runtime.children.declarations_for_task(
+            result["task_id"]
+        )[0]
+        return service.f3_runtime.children.get(
+            declaration["child_id"]
+        ).dispatch_count
+
+    async def test_apply_sends_once_and_settles_on_the_new_process(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "observing", result)
+        self.assertIs(result["provider_dispatch_occurred"], True)
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        self.assertEqual(self.dispatch_count(service, result), 1)
+
+        # The new process before the old lease lapses: it waits, never fails.
+        early = await self.started(self.lifecycle("synthetic-process-two"))
+        waiting = early.get_execution_task(result["task_id"])
+        self.assertEqual(waiting["state"], "observing", waiting)
+        self.assertNotEqual(self.repository.get(plan["plan_id"]).status.value, "failed")
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+
+        settled = await self.settle_on_new_process(plan)
+
+        task = settled.get_execution_task(result["task_id"])
+        self.assertEqual(task["state"], "succeeded_verified", task)
+        self.assertEqual(task["verification_summary"]["status"], "verified")
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        self.assertEqual(self.dispatch_count(settled, result), 1)
+        self.assertEqual(self.legacy.calls, [])
+
+    async def test_the_same_process_never_settles_or_resends(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        expiry = max(
+            datetime.fromisoformat(item.lease_expires_at)
+            for item in service.f3_runtime.locks.records()
+        )
+        self.clock.advance(seconds=(expiry - self.clock()).total_seconds() + 1)
+        reads = len(self.supervisor.events)
+
+        await service.f3_runtime.recover_once("periodic")
+
+        # The child was read again and the old process is still the one
+        # running: still observing, one send.
+        self.assertGreater(len(self.supervisor.events), reads)
+        task = service.get_execution_task(result["task_id"])
+        self.assertEqual(task["state"], "observing", task)
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        self.assertEqual(self.dispatch_count(service, result), 1)
+
+    async def test_changed_own_addon_is_refused_with_zero_posts(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        self.supervisor.self_record = self_record(version="2.19.1")
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "failed_pre_dispatch")
+        self.assertIs(result["provider_dispatch_occurred"], False)
+        self.assertEqual(self.supervisor.posts, [])
+
+    async def test_self_restart_plan_without_the_native_client_is_refused(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        other = await self.started(gateway(None, legacy=self.legacy))
+        result = await other.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "failed_pre_dispatch")
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(
+            [call for call in self.legacy.calls if call[0] == "restart_addon"],
+            [],
+        )
 
 
 if __name__ == "__main__":

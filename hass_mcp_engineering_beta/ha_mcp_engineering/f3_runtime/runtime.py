@@ -1108,8 +1108,12 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
     """
 
     operational = getattr(plan, "operational", None)
+    supervisor_action = {
+        ChangeOperation.RESTART_ADDON: "restart",
+        ChangeOperation.RESTART_SELF_ADDON: "self_restart",
+    }.get(plan.operation)
     if (
-        plan.operation is ChangeOperation.RESTART_ADDON
+        supervisor_action is not None
         and getattr(operational, "provider", None) == SUPERVISOR_ADDON_PROVIDER
     ):
         # HAMCP-809: Supervisor is addressed directly; a beta.23 add-on
@@ -1117,7 +1121,7 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
         return {
             "slug": SUPERVISOR_ADDON_PROVIDER_SLUG,
             "evidence_hash": stable_hash(
-                supervisor_addons.provider_evidence("restart")
+                supervisor_addons.provider_evidence(supervisor_action)
             ),
         }
     if plan.operation not in _NATIVE_OPERATIONAL_OPERATIONS:
@@ -2101,6 +2105,14 @@ class _EvidenceCapturingLifecycleGateway:
             before_dispatch=before_dispatch,
         )
 
+    async def dispatch_self_addon_restart(self, slug, *, before_dispatch, **kwargs):
+        return await self._dispatch(
+            lambda boundary: self.delegate.dispatch_self_addon_restart(
+                slug, before_dispatch=boundary, **kwargs
+            ),
+            before_dispatch=before_dispatch,
+        )
+
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
         return await self._dispatch(
             lambda boundary: self.delegate.dispatch_home_assistant_restart(
@@ -2122,6 +2134,15 @@ class _EvidenceCapturingLifecycleGateway:
                     evidence.get("restart_proof") == "upstream_readmission"
                 )
             )
+        return result
+
+    async def verify_self_addon_restart(self, slug, **kwargs):
+        # HAMCP-809 (D54): a new Engineering process proves the restart; the
+        # Supervisor path has no upstream readmission to record.
+        result = await self.delegate.verify_self_addon_restart(slug, **kwargs)
+        evidence = result.get("evidence") if isinstance(result, dict) else None
+        if isinstance(evidence, dict):
+            self.recorder(provider_readmission_observed=False)
         return result
 
     async def verify_home_assistant_restart(self, **kwargs):
@@ -2969,6 +2990,7 @@ class F3RuntimeIntegration:
                 ChangeOperation.CREATE_FULL_BACKUP,
                 ChangeOperation.CONTROLLED_RELOAD,
                 ChangeOperation.RESTART_ADDON,
+                ChangeOperation.RESTART_SELF_ADDON,
                 ChangeOperation.RESTART_HOME_ASSISTANT,
                 ChangeOperation.SET_INPUT_BOOLEAN_STATE,
                 ChangeOperation.SET_INPUT_SELECT_OPTION,
@@ -3727,7 +3749,10 @@ class F3RuntimeIntegration:
             self._merge_lock_mode(
                 values, reload_lock_key(plan.target_id), LockMode.EXCLUSIVE
             )
-        elif plan.operation == ChangeOperation.RESTART_ADDON:
+        elif plan.operation in (
+            ChangeOperation.RESTART_ADDON,
+            ChangeOperation.RESTART_SELF_ADDON,
+        ):
             self._merge_lock_mode(
                 values, f"addon:{plan.target_id}", LockMode.EXCLUSIVE
             )

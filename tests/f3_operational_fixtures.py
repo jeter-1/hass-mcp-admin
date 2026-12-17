@@ -29,7 +29,9 @@ from ha_mcp_engineering.f3.operational_models import (
     CREATE_FULL_BACKUP,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
+    SUPERVISOR_ADDON_PROVIDER_SLUG,
     SET_INPUT_SELECT_OPTION,
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
@@ -45,6 +47,7 @@ from ha_mcp_engineering.providers.native_operational import (
     NativeBackupInputs,
     native_provider_evidence,
 )
+from ha_mcp_engineering.providers import supervisor_addons
 from ha_mcp_engineering.governance.helper_dependency import (
     INPUT_BOOLEAN_DEPENDENCY_MODEL,
 )
@@ -88,6 +91,7 @@ from ha_mcp_engineering.governance.helper_state import (
 
 NOW = datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc)
 PROVIDER_SLUG = "local_ha_mcp"
+SELF_ADDON_SLUG = "abcd1234_engineering_synthetic"
 TASK_ID = "task-operational-1"
 PUBLIC_TASK_ID = "public-task-operational-1"
 PLAN_ID = "plan-operational-1"
@@ -110,6 +114,10 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
     if operation in NATIVE_OPERATIONS:
         # HAMCP-644: reload, Home Assistant restart and backup are direct.
         return native_provider_evidence(operation)
+    if operation == RESTART_SELF_ADDON:
+        # HAMCP-809 (D54): the Engineering add-on restarts itself only over
+        # Supervisor's caller-relative route.
+        return supervisor_addons.provider_evidence("self_restart")
     entry = (
         "ha-mcp-v8.0.0-d65630f6"
         if version == "8.0.0"
@@ -404,6 +412,29 @@ def baseline_for(
             "process_instance_id": "process-before",
             "runtime": runtime_baseline(version),
         }
+    if operation == RESTART_SELF_ADDON:
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic Engineering",
+                "version": "2.19.0",
+                "state": "started",
+            },
+            "target_class": "engineering_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic Engineering",
+                "resolved_version": "2.19.0",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "synthetic_supervisor_self_info",
+                "authoritative_self_match": True,
+                "authoritative_upstream_match": False,
+                "target_class": "engineering_addon",
+            },
+            "process_instance_id": "process-before",
+            "runtime": runtime_baseline(version),
+        }
     return {
         "configuration_validation": {
             "status": "valid",
@@ -421,7 +452,9 @@ def baseline_for(
 
 
 def _policy(operation: str) -> ChangePolicyDecision:
-    elevated = operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
+    elevated = operation in {
+        RESTART_ADDON, RESTART_SELF_ADDON, RESTART_HOME_ASSISTANT
+    }
     return ChangePolicyDecision(
         policy_version=POLICY_VERSION,
         policy_class=(
@@ -443,7 +476,7 @@ def _policy(operation: str) -> ChangePolicyDecision:
         ),
         reason_codes=(
             "addon_restart_elevated_policy"
-            if operation == RESTART_ADDON
+            if operation in {RESTART_ADDON, RESTART_SELF_ADDON}
             else "home_assistant_restart_elevated_policy"
             if operation == RESTART_HOME_ASSISTANT
             else "full_backup_standard_policy"
@@ -482,6 +515,7 @@ def make_plan(
         CREATE_FULL_BACKUP: "local_full_backup",
         CONTROLLED_RELOAD: "automation",
         RESTART_ADDON: "local_example",
+        RESTART_SELF_ADDON: SELF_ADDON_SLUG,
         RESTART_HOME_ASSISTANT: "core",
         SET_INPUT_BOOLEAN_STATE: "input_boolean.synthetic_exact",
         SET_INPUT_SELECT_OPTION: INPUT_SELECT_ENTITY,
@@ -490,6 +524,7 @@ def make_plan(
         CREATE_FULL_BACKUP: "backup",
         CONTROLLED_RELOAD: "reload_domain",
         RESTART_ADDON: "addon",
+        RESTART_SELF_ADDON: "addon",
         RESTART_HOME_ASSISTANT: "home_assistant",
         SET_INPUT_BOOLEAN_STATE: "input_boolean",
         SET_INPUT_SELECT_OPTION: "input_select",
@@ -505,7 +540,9 @@ def make_plan(
         conservative_helper_dependency=conservative_helper_dependency,
     )
     provider = provider_evidence(operation, version=version)
-    elevated = operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
+    elevated = operation in {
+        RESTART_ADDON, RESTART_SELF_ADDON, RESTART_HOME_ASSISTANT
+    }
     elevated_record = (
         ApprovalActionRecord(
             kind=ApprovalActionKind.ELEVATED_RISK_ACKNOWLEDGEMENT,
@@ -533,6 +570,14 @@ def make_plan(
         CREATE_FULL_BACKUP: ["new_backup_identifier", "exact_name"],
         CONTROLLED_RELOAD: ["post_reload_configuration_valid"],
         RESTART_ADDON: ["restart_evidence", "running_state"],
+        RESTART_SELF_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "running_state",
+            "engineering_process_identity_changed",
+            "engineering_process_recovery",
+        ],
         RESTART_HOME_ASSISTANT: ["outage", "reconnect", "runtime_restored"],
         SET_INPUT_BOOLEAN_STATE: ["exact_entity_id", "exact_desired_state"],
         SET_INPUT_SELECT_OPTION: ["exact_entity_id", "exact_selected_option"],
@@ -544,6 +589,7 @@ def make_plan(
         ],
         CONTROLLED_RELOAD: [f"Reload the exact {target_id} configuration domain."],
         RESTART_ADDON: [f"Restart the exact installed add-on {target_id}."],
+        RESTART_SELF_ADDON: [f"Restart the Engineering add-on {target_id}."],
         RESTART_HOME_ASSISTANT: ["Restart Home Assistant Core once."],
         SET_INPUT_BOOLEAN_STATE: ["Set the exact input_boolean state to on."],
         SET_INPUT_SELECT_OPTION: ["Select the exact input_select option Away."],
@@ -1285,7 +1331,8 @@ def make_context(
         approval_bundle_hash=approval_hash,
         authorization_evidence_status="valid",
         elevated_acknowledgement_bound=(
-            operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
+            operation
+            in {RESTART_ADDON, RESTART_SELF_ADDON, RESTART_HOME_ASSISTANT}
         ),
         governance_storage_status="healthy",
         audit_storage_status="healthy",
@@ -1334,6 +1381,8 @@ async def prepare_context(context: FixtureContext):
                 if direct_helper
                 else NATIVE_PROVIDER_SLUG
                 if native
+                else SUPERVISOR_ADDON_PROVIDER_SLUG
+                if operation == RESTART_SELF_ADDON
                 else PROVIDER_SLUG
             ),
             provider_identity_evidence_hash=(
@@ -1343,6 +1392,8 @@ async def prepare_context(context: FixtureContext):
                 if direct_helper
                 else stable_hash(native_provider_evidence(operation))
                 if native
+                else stable_hash(provider_evidence(operation))
+                if operation == RESTART_SELF_ADDON
                 else PROVIDER_IDENTITY_HASH
             ),
         )

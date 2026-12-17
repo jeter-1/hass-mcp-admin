@@ -378,6 +378,7 @@ class GovernanceRuntime:
                 "create_full_backup",
                 "controlled_reload",
                 "restart_addon",
+                "restart_self_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
             )

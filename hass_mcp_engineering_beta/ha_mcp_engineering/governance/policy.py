@@ -2009,7 +2009,10 @@ def _single_plan_policy(
                 ("controlled_reload_standard_policy",),
             ),
         )
-    if plan.operation == ChangeOperation.RESTART_ADDON:
+    if plan.operation in (
+        ChangeOperation.RESTART_ADDON,
+        ChangeOperation.RESTART_SELF_ADDON,
+    ):
         return (
             OperationPolicyClassification(
                 ApprovalPolicyClass.ELEVATED_ADMIN,

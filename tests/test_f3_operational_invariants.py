@@ -25,6 +25,7 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     PROVIDER_CONTRACT_MODELS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
     SUPPORTED_OPERATIONS,
@@ -41,6 +42,7 @@ from ha_mcp_engineering.f3.operational_observability import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.models import ChangeOperation  # noqa: E402
 from ha_mcp_engineering.providers.native_operational import NATIVE_OPERATIONS  # noqa: E402
+from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
 from ha_mcp_engineering.governance.task_models import TASK_SCHEMA_VERSION  # noqa: E402
 from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
@@ -132,6 +134,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
                 "create_full_backup",
                 "controlled_reload",
                 "restart_addon",
+                "restart_self_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 "set_input_select_option",
@@ -201,6 +204,15 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                             "direct-ha-exact-input-select-option-v1",
                         )
                         self.assertEqual(evidence["fallback"], "none")
+                        continue
+                    if operation == RESTART_SELF_ADDON:
+                        # HAMCP-809 (D54): the Supervisor self route only; no
+                        # ha-mcp version binds it.
+                        self.assertEqual(
+                            evidence,
+                            supervisor_addons.provider_evidence("self_restart"),
+                        )
+                        self.assertNotIn("server_version", evidence)
                         continue
                     if operation in NATIVE_OPERATIONS:
                         # HAMCP-644: code-owned, no ha-mcp version binds it.
@@ -297,6 +309,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 CREATE_FULL_BACKUP: "ha_ws_backup_generate",
                 CONTROLLED_RELOAD: "ha_ws_call_service_reload",
                 RESTART_ADDON: "ha_manage_addon",
+                RESTART_SELF_ADDON: "supervisor_rest_addon_self_restart",
                 RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",
@@ -428,7 +441,8 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
 
     def test_capability_and_operation_sets_are_bijective(self):
         self.assertEqual(set(CAPABILITY_IDENTITIES), set(SUPPORTED_OPERATIONS))
-        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 6)
+        # +1 HAMCP-809 restart_engineering_addon_self.
+        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 7)
 
 
 class OperationalObservabilityTests(unittest.TestCase):

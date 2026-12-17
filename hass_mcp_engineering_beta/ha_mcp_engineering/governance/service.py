@@ -489,6 +489,7 @@ LIFECYCLE_OPERATIONS = frozenset(
     {
         ChangeOperation.CONTROLLED_RELOAD,
         ChangeOperation.RESTART_ADDON,
+        ChangeOperation.RESTART_SELF_ADDON,
         ChangeOperation.RESTART_HOME_ASSISTANT,
     }
 )
@@ -499,6 +500,7 @@ OPERATIONAL_PLAN_CREATION_EVENTS = {
     ChangeOperation.CREATE_FULL_BACKUP: "operational_backup_plan_created",
     ChangeOperation.CONTROLLED_RELOAD: "controlled_reload_plan_created",
     ChangeOperation.RESTART_ADDON: "restart_addon_plan_created",
+    ChangeOperation.RESTART_SELF_ADDON: "restart_self_addon_plan_created",
     ChangeOperation.RESTART_HOME_ASSISTANT: "restart_home_assistant_plan_created",
     ChangeOperation.SET_INPUT_BOOLEAN_STATE: "set_input_boolean_state_plan_created",
     ChangeOperation.SET_INPUT_SELECT_OPTION: "set_input_select_option_plan_created",
@@ -836,6 +838,7 @@ RESTART_RECONCILIATION_STATE_INVALID = (
 RESTART_RECONCILIATION_OPERATIONS = frozenset(
     {
         ChangeOperation.RESTART_ADDON,
+        ChangeOperation.RESTART_SELF_ADDON,
         ChangeOperation.RESTART_HOME_ASSISTANT,
     }
 )
@@ -6092,8 +6095,45 @@ class ChangeGovernanceService:
         expiration_minutes: int = 120,
         caller_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Propose one exact installed add-on restart without dispatching it."""
+        """Propose one exact installed add-on restart without dispatching it.
 
+        With the native Supervisor client, ``self`` in any case and the
+        bound own slug name the Engineering add-on, whose restart is its own
+        operation over ``/addons/self/restart`` (D54); no other add-on route
+        is ever planned for it.
+        """
+
+        self_target = getattr(
+            self.lifecycle_gateway, "self_addon_restart_target", None
+        )
+        if callable(self_target):
+            try:
+                own_slug = await self_target(addon_slug)
+            except LifecycleGatewayError as exc:
+                raise GovernanceError(
+                    self._lifecycle_error_code(
+                        exc.category, dispatched=False
+                    ),
+                    details={
+                        **_operational_failure_details(
+                            str(exc.category), dispatched=False
+                        ),
+                        "failure_stage": "planning",
+                    },
+                ) from None
+            if own_slug is not None:
+                return await self._create_lifecycle_plan(
+                    operation=ChangeOperation.RESTART_SELF_ADDON,
+                    target_type="addon",
+                    target_id=own_slug,
+                    title=f"Restart the Engineering add-on {own_slug}"[:160],
+                    description=(
+                        "Restart the Engineering add-on itself through "
+                        "Supervisor's caller-relative self-restart route."
+                    ),
+                    expiration_minutes=expiration_minutes,
+                    caller_context=caller_context,
+                )
         return await self._create_lifecycle_plan(
             operation=ChangeOperation.RESTART_ADDON,
             target_type="addon",
@@ -6204,6 +6244,7 @@ class ChangeGovernanceService:
         now = self.now()
         is_high_risk = operation in {
             ChangeOperation.RESTART_ADDON,
+            ChangeOperation.RESTART_SELF_ADDON,
             ChangeOperation.RESTART_HOME_ASSISTANT,
         }
         risk = ChangeRiskAssessment(
@@ -6213,6 +6254,9 @@ class ChangeGovernanceService:
                     "The exact add-on restart is a disruptive high-risk "
                     "infrastructure action."
                     if operation == ChangeOperation.RESTART_ADDON
+                    else "Restarting the Engineering add-on itself is a "
+                    "disruptive high-risk infrastructure action."
+                    if operation == ChangeOperation.RESTART_SELF_ADDON
                     else "The Home Assistant restart is a disruptive high-risk infrastructure action."
                     if operation == ChangeOperation.RESTART_HOME_ASSISTANT
                     else "The controlled reload is an infrastructure write."
@@ -11831,6 +11875,11 @@ class ChangeGovernanceService:
                     }
                     if plan.operation == ChangeOperation.RESTART_ADDON
                     else {
+                        "slug": plan.target_id,
+                        "action": "self_restart",
+                    }
+                    if plan.operation == ChangeOperation.RESTART_SELF_ADDON
+                    else {
                         "entity_id": plan.target_id,
                         "desired_state": operational.requested_name,
                         "service": (
@@ -13344,6 +13393,12 @@ class ChangeGovernanceService:
                 before_dispatch=before_dispatch,
                 **_lifecycle_provider_hint(plan),
             )
+        if plan.operation == ChangeOperation.RESTART_SELF_ADDON:
+            return await self.lifecycle_gateway.dispatch_self_addon_restart(
+                plan.target_id,
+                before_dispatch=before_dispatch,
+                **_lifecycle_provider_hint(plan),
+            )
         if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
             return await self.lifecycle_gateway.dispatch_home_assistant_restart(
                 before_dispatch=before_dispatch
@@ -13376,6 +13431,21 @@ class ChangeGovernanceService:
             elif plan.operation == ChangeOperation.RESTART_ADDON:
                 result = (
                     await self.lifecycle_gateway.verify_addon_restart(
+                        plan.target_id,
+                        baseline=operational.baseline,
+                        provider_response_received=bool(
+                            operational.dispatch.get(
+                                "provider_response_received"
+                            )
+                        ),
+                        provider_evidence=(
+                            operational.provider_capability_evidence
+                        ),
+                    )
+                )
+            elif plan.operation == ChangeOperation.RESTART_SELF_ADDON:
+                result = (
+                    await self.lifecycle_gateway.verify_self_addon_restart(
                         plan.target_id,
                         baseline=operational.baseline,
                         provider_response_received=bool(
@@ -14974,7 +15044,10 @@ class ChangeGovernanceService:
         )
         if not provider_match:
             return False
-        if plan.operation == ChangeOperation.RESTART_ADDON:
+        if plan.operation in (
+            ChangeOperation.RESTART_ADDON,
+            ChangeOperation.RESTART_SELF_ADDON,
+        ):
             planned_addon = operational.baseline.get("addon")
             fresh_addon = fresh_baseline.get("addon")
             identity_matches = isinstance(
@@ -17514,18 +17587,27 @@ class ChangeGovernanceService:
                 )
             )
             # HAMCP-809: an add-on restart bound to the Supervisor provider
-            # must carry exactly that provider's code-owned evidence.
+            # must carry exactly that provider's code-owned evidence, and the
+            # Engineering self-restart exists only on that provider (D54).
             is_supervisor_addon = (
                 operational is not None
                 and operational.provider == supervisor_addons.PROVIDER_ID
             )
+            supervisor_action = {
+                ChangeOperation.RESTART_ADDON: "restart",
+                ChangeOperation.RESTART_SELF_ADDON: "self_restart",
+            }.get(plan.operation)
             invalid = invalid or (
                 is_supervisor_addon
                 and (
-                    plan.operation != ChangeOperation.RESTART_ADDON
+                    supervisor_action is None
                     or operational.provider_capability_evidence
-                    != supervisor_addons.provider_evidence("restart")
+                    != supervisor_addons.provider_evidence(supervisor_action)
                 )
+            )
+            invalid = invalid or (
+                plan.operation == ChangeOperation.RESTART_SELF_ADDON
+                and not is_supervisor_addon
             )
             if plan.operation == ChangeOperation.CREATE_FULL_BACKUP:
                 try:
@@ -17583,6 +17665,7 @@ class ChangeGovernanceService:
                 expected_target_type = {
                     ChangeOperation.CONTROLLED_RELOAD: "reload_domain",
                     ChangeOperation.RESTART_ADDON: "addon",
+                    ChangeOperation.RESTART_SELF_ADDON: "addon",
                     ChangeOperation.RESTART_HOME_ASSISTANT: (
                         "home_assistant"
                     ),
@@ -17638,6 +17721,17 @@ class ChangeGovernanceService:
                             == ChangeOperation.RESTART_ADDON
                             and (
                                 constraints.get("action") != "restart"
+                                or constraints.get(
+                                    "other_actions_allowed"
+                                )
+                                is not False
+                            )
+                        ),
+                        (
+                            plan.operation
+                            == ChangeOperation.RESTART_SELF_ADDON
+                            and (
+                                constraints.get("action") != "self_restart"
                                 or constraints.get(
                                     "other_actions_allowed"
                                 )
@@ -19975,6 +20069,7 @@ class ChangeGovernanceService:
                 if operation in {
                     ChangeOperation.CONTROLLED_RELOAD.value,
                     ChangeOperation.RESTART_ADDON.value,
+                    ChangeOperation.RESTART_SELF_ADDON.value,
                     ChangeOperation.RESTART_HOME_ASSISTANT.value,
                 }
                 else 0
@@ -21166,6 +21261,7 @@ class ChangeGovernanceService:
                 ChangeOperation.CREATE_FULL_BACKUP,
                 ChangeOperation.CONTROLLED_RELOAD,
                 ChangeOperation.RESTART_ADDON,
+                ChangeOperation.RESTART_SELF_ADDON,
                 ChangeOperation.RESTART_HOME_ASSISTANT,
                 ChangeOperation.SET_INPUT_BOOLEAN_STATE,
             )
@@ -21427,6 +21523,7 @@ class ChangeGovernanceService:
                     in {
                         ChangeOperation.CONTROLLED_RELOAD.value,
                         ChangeOperation.RESTART_ADDON.value,
+                        ChangeOperation.RESTART_SELF_ADDON.value,
                         ChangeOperation.RESTART_HOME_ASSISTANT.value,
                     }
                     else 0
@@ -21627,6 +21724,11 @@ def _lifecycle_expected_effects(
             f"Invoke exactly {target_id}.reload with no service data.",
             "Keep Home Assistant available while the selected configuration domain reloads.",
         ]
+    if operation == ChangeOperation.RESTART_SELF_ADDON:
+        return [
+            f"Restart exactly the Engineering add-on {target_id} itself.",
+            "Temporarily interrupt this MCP server while preserving its installed version and configuration.",
+        ]
     if operation == ChangeOperation.RESTART_ADDON:
         return [
             f"Restart exactly the installed add-on {target_id}.",
@@ -21660,6 +21762,15 @@ def _lifecycle_verification_requirements(
             "reload_service_available",
             "domain_state_inventory_readable",
         ]
+    if operation == ChangeOperation.RESTART_SELF_ADDON:
+        return [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "running_state",
+            "engineering_process_identity_changed",
+            "engineering_process_recovery",
+        ]
     if operation == ChangeOperation.RESTART_ADDON:
         return [
             "exact_slug",
@@ -21688,7 +21799,10 @@ def _lifecycle_verification_requirements(
 def _lifecycle_provider_hint(plan: ChangePlan) -> dict[str, Any]:
     """The add-on restart applies through the provider its plan names."""
 
-    if plan.operation != ChangeOperation.RESTART_ADDON:
+    if plan.operation not in (
+        ChangeOperation.RESTART_ADDON,
+        ChangeOperation.RESTART_SELF_ADDON,
+    ):
         return {}
     # A plan always names its provider; an empty name matches no provider
     # and is refused, never planned anew.

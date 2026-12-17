@@ -54,6 +54,13 @@ OPERATION_COUNTERS = {
             "readmission_observations",
         }
     ),
+    "restart_self_addon": frozenset(
+        {
+            "identity_bindings",
+            "reconnect_observations",
+            "readmission_observations",
+        }
+    ),
     "restart_home_assistant": frozenset(
         {
             "cheap_eligibility_checks",

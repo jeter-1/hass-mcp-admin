@@ -683,6 +683,7 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
                     ("reload_home_assistant_configuration_domain", "controlled_reload"),
                     ("restart_home_assistant_core", "restart_home_assistant"),
                     ("restart_installed_home_assistant_addon", "restart_addon"),
+                    ("restart_engineering_addon_self", "restart_self_addon"),
                     ("update_automation_configuration", "update_automation_configuration"),
                     ("update_input_boolean_configuration", "update_input_boolean_configuration"),
                     ("update_input_number_configuration", "update_input_number_configuration"),
@@ -697,7 +698,8 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
             | routes._F3_ENTITY_METADATA_OPERATIONS
         )
         self.assertEqual(set(reviewed), set(identities))
-        self.assertEqual(len(identities), 15)
+        # HAMCP-809 (A2 e2): + the Engineering add-on self-restart.
+        self.assertEqual(len(identities), 16)
         profiled = {profile.capability_id for profile in CORE_RUNTIME_CAPABILITY_PROFILES}
         for (capability_id, operation), requirement in identities.items():
             with self.subTest(identity=capability_id):

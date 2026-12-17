@@ -317,6 +317,7 @@ class F3ContractDeclarationTests(unittest.TestCase):
                 "create_full_backup",
                 "controlled_reload",
                 "restart_addon",
+                "restart_self_addon",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 # HAMCP-145: runtime-only, pending signed admission.

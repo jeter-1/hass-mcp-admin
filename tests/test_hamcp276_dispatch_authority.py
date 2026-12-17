@@ -681,7 +681,8 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
         health = self.runtime.registry.health()
         self.assertEqual(health["activated_capability_count"], len(self.entries))
         # HAMCP-346: + the six storage-collection helper settings updates.
-        self.assertEqual(len(self.entries), 35)
+        # HAMCP-809: + the Engineering add-on self-restart (shared adapter).
+        self.assertEqual(len(self.entries), 36)
         # 22 configuration adapters (HAMCP-329/298 adds scene create and the
         # three created-object deletes), one shared operational adapter, one
         # dashboard adapter.  HAMCP-346: + six update-only helper adapters.
