@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
+import json
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -29,7 +30,9 @@ from ..providers.native_operational import (
     NativeOperationalProvider,
     is_config_entry_id,
 )
-from ..providers import supervisor_addons
+from .. import secret_paths
+from ..providers import addon_options, supervisor_addons
+from ..providers.addon_options import OptionsRefusal
 from ..providers.operational_lifecycle import (
     PROVIDER_ID as LEGACY_LIFECYCLE_PROVIDER_ID,
     OperationalDispatchResult,
@@ -170,12 +173,23 @@ def _start_evidence(
 
 
 class LifecycleGatewayError(RuntimeError):
-    """Bounded operation failure carrying authoritative dispatch evidence."""
+    """Bounded operation failure carrying authoritative dispatch evidence.
 
-    def __init__(self, category: str, *, dispatched: bool = False) -> None:
+    ``detail`` is a closed options refusal (code, a path O1 allows naming,
+    a count, the password-check result); it never holds an option value.
+    """
+
+    def __init__(
+        self,
+        category: str,
+        *,
+        dispatched: bool = False,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__("The governed operational lifecycle request failed.")
         self.category = category
         self.dispatched = dispatched
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -185,6 +199,23 @@ class NativeAddonDispatchResult:
     provider_evidence: dict[str, Any]
     provider_response_received: bool
     response: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class NativeAddonOptionsResult:
+    """The one options POST of a set-options apply (O4 step 6).
+
+    ``outcome`` is ``ok``, ``definitive`` (Supervisor's own 4xx refusal) or
+    ``ambiguous`` (anything else after the send). ``binding`` holds only
+    digests under this process's key and the process identity, never an
+    option value.
+    """
+
+    provider_evidence: dict[str, Any]
+    outcome: str
+    provider_response_received: bool
+    response: dict[str, Any]
+    binding: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -259,14 +290,27 @@ class OperationalLifecycleGateway:
         self.backup_poll_seconds = backup_poll_seconds
 
     async def planning_evidence(
-        self, operation: str, target: str, *, provider: str | None = None
+        self,
+        operation: str,
+        target: str,
+        *,
+        provider: str | None = None,
+        changes: Any = None,
     ) -> dict[str, Any]:
         """Baseline evidence for a new plan, or fresh evidence for a plan.
 
         ``provider`` is the provider a plan was made with; ``None`` plans
         anew. Only ``restart_addon`` has more than one provider.
+        ``changes`` is the caller's options change list; only
+        ``set_addon_options`` takes it, and only when planning anew.
         """
 
+        if operation == "set_addon_options":
+            return await self._addon_options_planning(
+                target, provider, changes
+            )
+        if changes is not None:
+            raise LifecycleGatewayError("invalid_request")
         if operation == "restart_self_addon":
             return await self._self_addon_restart_planning(target, provider)
         if operation in _ADDON_STATE_ACTIONS:
@@ -689,6 +733,142 @@ class OperationalLifecycleGateway:
             },
         }
 
+    async def _options_snapshot(
+        self,
+        target: str,
+        self_identity: SupervisorSelfAddonIdentity,
+    ) -> tuple[Any, dict[str, Any], addon_options.Classification]:
+        """One raw options read, checked and classified (O4 S1/S2, O6).
+
+        The raw options stay in this process; only the classification,
+        digests and the record leave it.
+        """
+
+        assert self.addons is not None
+        try:
+            snapshot = await self.addons.options_snapshot(target)
+        except SupervisorAddonError as exc:
+            raise LifecycleGatewayError(
+                _options_supervisor_code(exc.code)
+            ) from None
+        addon = _native_record(snapshot)
+        if addon["slug"] != target or _self_lookalike(addon, self_identity):
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
+        try:
+            addon_options.check_bounds(snapshot.options, snapshot.schema)
+            classification = addon_options.classify(
+                target, snapshot.version, snapshot.options, snapshot.schema
+            )
+        except OptionsRefusal as exc:
+            raise LifecycleGatewayError(
+                exc.code, detail=exc.as_dict()
+            ) from None
+        return snapshot, addon, classification
+
+    async def _options_target(
+        self, target: str, provider: str | None
+    ) -> SupervisorSelfAddonIdentity:
+        """Refuse every options target before any options read (O7, O9)."""
+
+        if provider is not None and provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        self_identity = await self._native_addon_target(target)
+        if secret_paths.is_withheld_addon_slug(target):
+            raise LifecycleGatewayError("options_target_withheld")
+        return self_identity
+
+    async def _addon_options_planning(
+        self, target: str, provider: str | None, changes: Any
+    ) -> dict[str, Any]:
+        """Plan, or re-read for preflight, one options write (A2 g, h).
+
+        Planning anew (``provider`` is ``None``) runs every O3 check in
+        memory and then one ``options/validate`` of the bare candidate.
+        Preflight passes the plan's provider and no changes: it re-reads the
+        state the plan bound, nothing else, and sends no validate.
+        """
+
+        self_identity = await self._options_target(target, provider)
+        assert self.addons is not None
+        if provider is None:
+            if changes is None:
+                raise LifecycleGatewayError("invalid_request")
+            try:
+                allowed = await self.addons.options_role_allowed()
+            except SupervisorAddonError as exc:
+                raise LifecycleGatewayError(
+                    _options_supervisor_code(exc.code)
+                ) from None
+            if not allowed:
+                raise LifecycleGatewayError("capability_unavailable")
+        elif changes is not None:
+            raise LifecycleGatewayError("invalid_request")
+        snapshot, addon, classification = await self._options_snapshot(
+            target, self_identity
+        )
+        baseline: dict[str, Any] = {
+            "addon": _addon_identity(addon),
+            "options": _options_state(snapshot, classification),
+            "target_class": "other_addon",
+            "target_identity": {
+                "requested_slug": target,
+                "resolved_slug": addon["slug"],
+                "resolved_name": addon["name"],
+                "resolved_version": addon["version"],
+                "resolved_repository": addon["repository"],
+                "identity_source": "supervisor_addon_info",
+                "authoritative_self_match": False,
+                "authoritative_upstream_match": False,
+                "target_class": "other_addon",
+            },
+            "process_instance_id": self.process_instance_id,
+        }
+        evidence = supervisor_addons.provider_evidence("set_options")
+        if provider is not None:
+            return {"provider": evidence, "baseline": baseline}
+        try:
+            planned = addon_options.plan_changes(
+                target,
+                snapshot.version,
+                snapshot.options,
+                snapshot.schema,
+                classification,
+                changes,
+            )
+        except OptionsRefusal as exc:
+            raise LifecycleGatewayError(
+                exc.code, detail=exc.as_dict()
+            ) from None
+        try:
+            validation = await self.addons.validate_options(
+                target, planned.candidate, self_slug=self_identity.slug
+            )
+        except SupervisorAddonError as exc:
+            raise LifecycleGatewayError(
+                _options_supervisor_code(exc.code)
+            ) from None
+        password_check = addon_options.password_check_result(
+            validation.pwned
+        )
+        planned_changes = [change.as_dict() for change in planned.changes]
+        if not validation.valid:
+            raise LifecycleGatewayError(
+                "supervisor_validation_failed",
+                detail={
+                    "code": "supervisor_validation_failed",
+                    "changed_paths": [
+                        change["path"] for change in planned_changes
+                    ],
+                    "password_check": password_check,
+                },
+            )
+        baseline["options_changes"] = planned_changes
+        baseline["password_check"] = password_check
+        baseline["disclosures"] = list(addon_options.DISCLOSURES)
+        return {"provider": evidence, "baseline": baseline}
+
     def _provider_for(self, operation: str) -> Any:
         if self.native is not None and operation in {
             "controlled_reload",
@@ -985,6 +1165,102 @@ class OperationalLifecycleGateway:
                 "status": sent.status,
                 "response_evidence_hash": sent.response_evidence_hash,
             },
+        )
+
+    async def dispatch_addon_options(
+        self,
+        slug: str,
+        *,
+        baseline: dict[str, Any],
+        before_dispatch: Callable[[], None | Awaitable[None]],
+        provider: str | None = None,
+    ) -> NativeAddonOptionsResult:
+        """Send the plan's one options POST, built from a fresh read (O4).
+
+        S1 must still be exactly the planned state; the body is S1 with only
+        the planned values substituted; S2, read just before the send, must
+        equal S1. Every refusal comes before ``before_dispatch``. Nothing is
+        resent, and no role read runs here.
+        """
+
+        if provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        changes = _planned_option_changes(baseline)
+        self_identity = await self._options_target(slug, provider)
+        assert self.addons is not None
+        first, addon, classification = await self._options_snapshot(
+            slug, self_identity
+        )
+        if not _options_addon_matches(baseline, addon) or not (
+            options_state_matches(
+                baseline.get("options"),
+                _options_state(first, classification),
+            )
+        ):
+            raise LifecycleGatewayError("stale_state")
+        body = addon_options.apply_changes(first.options, changes)
+        try:
+            dropped = addon_options.drops_keys(body, first.schema)
+            if dropped:
+                raise OptionsRefusal("would_drop_keys", count=dropped)
+            addon_options.check_options_bounds(body)
+        except OptionsRefusal as exc:
+            raise LifecycleGatewayError(
+                exc.code, detail=exc.as_dict()
+            ) from None
+        second, _addon, _classification = await self._options_snapshot(
+            slug, self_identity
+        )
+        before_digest = addon_options.full_digest(first.options)
+        if (
+            second.version != first.version
+            or addon_options.schema_digest(second.schema)
+            != addon_options.schema_digest(first.schema)
+            or not addon_options.digests_equal(
+                addon_options.full_digest(second.options), before_digest
+            )
+        ):
+            raise LifecycleGatewayError("stale_state")
+        binding = {
+            "s2_full_digest": before_digest,
+            "expected_full_digest": addon_options.full_digest(body),
+            "process_instance_id": self.process_instance_id,
+        }
+        evidence = supervisor_addons.provider_evidence("set_options")
+        try:
+            sent = await self.addons.set_options(
+                slug,
+                body,
+                self_slug=self_identity.slug,
+                before_dispatch=before_dispatch,
+            )
+        except SupervisorAddonError as exc:
+            if not exc.dispatched:
+                raise LifecycleGatewayError(
+                    _options_supervisor_code(exc.code)
+                ) from None
+            return NativeAddonOptionsResult(
+                provider_evidence=evidence,
+                outcome=(
+                    "ambiguous"
+                    if exc.code == "indeterminate_dispatch"
+                    else "definitive"
+                ),
+                provider_response_received=exc.response_received,
+                response={"status": exc.status, "code": exc.code},
+                binding=binding,
+            )
+        return NativeAddonOptionsResult(
+            provider_evidence=evidence,
+            outcome="ok",
+            provider_response_received=True,
+            response={
+                "provider": evidence["provider"],
+                "provider_operation": evidence["provider_operation"],
+                "status": sent.status,
+                "response_evidence_hash": sent.response_evidence_hash,
+            },
+            binding=binding,
         )
 
     def _update_stopped(
@@ -1427,6 +1703,121 @@ class OperationalLifecycleGateway:
         }
         if status != "verified":
             evidence["rollback"] = MANUAL_RESTORE_TEXT
+        return {"status": status, "mismatch_fields": mismatch, "evidence": evidence}
+
+    async def verify_addon_options(
+        self,
+        slug: str,
+        *,
+        baseline: dict[str, Any],
+        outcome: str,
+        binding: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Read one options write back (O6), never sending again.
+
+        Digests are keyed per process: after a restart nothing can be
+        compared, so the outcome is unknown. Only Supervisor's ok answer and
+        an S3 equal to the sent body verify; a rollback descriptor (O8) is
+        offered only when the changed paths can be put back exactly.
+        """
+
+        evidence: dict[str, Any] = {
+            "options_outcome": outcome,
+            "target_class": "other_addon",
+            "redispatch_performed": False,
+            "rollback_note": addon_options.ROLLBACK_SPLIT_TEXT,
+        }
+        if (
+            not isinstance(binding, dict)
+            or binding.get("process_instance_id") != self.process_instance_id
+        ):
+            evidence["outcome_class"] = "unknown_state"
+            return {
+                "status": "failed",
+                "mismatch_fields": ["process_restarted"],
+                "evidence": evidence,
+            }
+        try:
+            self_identity = await self._bound_self_identity()
+            third, addon, classification = await self._options_snapshot(
+                slug, self_identity
+            )
+        except LifecycleGatewayError as exc:
+            evidence["failure_category"] = exc.category
+            if exc.category in _NATIVE_ADDON_PENDING_READS:
+                return {
+                    "status": "pending",
+                    "mismatch_fields": ["addon_unavailable"],
+                    "evidence": evidence,
+                }
+            evidence["outcome_class"] = "unknown_state"
+            return {
+                "status": "failed",
+                "mismatch_fields": ["read_back_unavailable"],
+                "evidence": evidence,
+            }
+        planned = baseline.get("options")
+        planned = planned if isinstance(planned, dict) else {}
+        evidence["addon"] = _addon_identity(addon)
+        current = addon_options.full_digest(third.options)
+        same_frame = (
+            _options_addon_matches(baseline, addon)
+            and third.version == planned.get("installed_version")
+            and addon_options.schema_digest(third.schema)
+            == planned.get("schema_digest")
+        )
+        matches_sent = same_frame and addon_options.digests_equal(
+            current, binding.get("expected_full_digest")
+        )
+        matches_before = same_frame and addon_options.digests_equal(
+            current, binding.get("s2_full_digest")
+        )
+        if outcome == "ambiguous":
+            evidence["outcome_class"] = "unknown_state"
+            evidence["advisory"] = {
+                "read_back_matches_sent_body": matches_sent,
+                "read_back_matches_prior_options": matches_before,
+            }
+            return {
+                "status": "failed",
+                "mismatch_fields": ["dispatch_outcome_unknown"],
+                "evidence": evidence,
+            }
+        if outcome == "definitive":
+            if matches_before:
+                evidence["outcome_class"] = "not_applied"
+                mismatch = ["supervisor_refused"]
+            else:
+                evidence["outcome_class"] = "unknown_state"
+                mismatch = ["options_changed_after_refusal"]
+            return {
+                "status": "failed",
+                "mismatch_fields": mismatch,
+                "evidence": evidence,
+            }
+        if outcome != "ok":
+            raise LifecycleGatewayError("invalid_request", dispatched=True)
+        changes = _planned_option_changes(baseline)
+        if matches_sent:
+            evidence["outcome_class"] = "applied"
+            status, mismatch = "verified", []
+        else:
+            evidence["outcome_class"] = "readback_mismatch"
+            evidence["mismatch"] = _options_mismatch(
+                planned, changes, classification
+            )
+            status, mismatch = "failed", ["options_readback_mismatch"]
+        descriptor = _options_rollback_descriptor(
+            slug,
+            planned,
+            changes,
+            binding,
+            third,
+            classification,
+            same_frame=same_frame,
+            process_instance_id=self.process_instance_id,
+        )
+        evidence["rollback_descriptor"] = descriptor
         return {"status": status, "mismatch_fields": mismatch, "evidence": evidence}
 
     async def verify_self_addon_restart(
@@ -2292,6 +2683,268 @@ def _native_record(info: Any) -> dict[str, Any]:
         "version": record.installed_version,
         "state": record.state,
         "repository": record.repository,
+    }
+
+
+_OPTIONS_SUPERVISOR_CODES = {
+    # The role read was checked at planning; a 403 now is a role change.
+    "permission_failure": "capability_unavailable",
+    "invalid_response": "supervisor_response_invalid",
+    "bounded_output_exceeded": "supervisor_response_invalid",
+}
+
+
+def _options_supervisor_code(code: str) -> str:
+    return _OPTIONS_SUPERVISOR_CODES.get(code, code)
+
+
+def _options_state(
+    snapshot: Any, classification: addon_options.Classification
+) -> dict[str, Any]:
+    """What an options plan binds: digests and the O1 view, never a value.
+
+    ``full_digest`` and ``withheld_digest`` are keyed per process, so a plan
+    made before a restart is stale after it.
+    """
+
+    return {
+        "installed_version": snapshot.version,
+        "schema_digest": addon_options.schema_digest(snapshot.schema),
+        "full_digest": addon_options.full_digest(snapshot.options),
+        "withheld_digest": classification.withheld_digest(),
+        "shown_entries": classification.shown_entries(),
+        "withheld_state_map": classification.withheld_state_map(),
+        "classifier_version": addon_options.CLASSIFIER_VERSION,
+    }
+
+
+def options_state_matches(planned: Any, fresh: Any) -> bool:
+    """True only when an options plan's bound state is exactly current (O4)."""
+
+    if not isinstance(planned, dict) or not isinstance(fresh, dict):
+        return False
+    if not all(
+        addon_options.digests_equal(planned.get(field), fresh.get(field))
+        for field in ("full_digest", "withheld_digest")
+    ):
+        return False
+    if planned.get("installed_version") is None:
+        return False
+    return planned.get("classifier_version") == (
+        addon_options.CLASSIFIER_VERSION
+    ) and all(
+        planned.get(field) == fresh.get(field)
+        for field in (
+            "installed_version",
+            "schema_digest",
+            "shown_entries",
+            "withheld_state_map",
+            "classifier_version",
+        )
+    )
+
+
+def _planned_option_changes(baseline: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's ``options_changes``, structurally checked, or refuse."""
+
+    changes = baseline.get("options_changes")
+    if (
+        not isinstance(changes, list)
+        or not changes
+        or len(changes) > addon_options.MAX_CHANGES
+        or not all(
+            isinstance(change, dict)
+            and set(change) == {"path", "before", "after"}
+            and isinstance(change["path"], list)
+            and change["path"]
+            and all(type(segment) in (str, int) for segment in change["path"])
+            for change in changes
+        )
+    ):
+        raise LifecycleGatewayError("invalid_request")
+    return changes
+
+
+def _options_addon_matches(
+    baseline: dict[str, Any], addon: dict[str, Any]
+) -> bool:
+    planned = baseline.get("addon")
+    return isinstance(planned, dict) and all(
+        planned.get(field) == addon.get(field)
+        for field in ("slug", "name", "version")
+    )
+
+
+def _options_mismatch(
+    planned: dict[str, Any],
+    changes: list[dict[str, Any]],
+    classification: addon_options.Classification,
+) -> dict[str, Any]:
+    """Named differences from the O1 views only; never a withheld value.
+
+    Shown paths carry their expected and observed values (both shown);
+    withheld paths carry only their states; everything else is counted.
+    """
+
+    expected: dict[str, tuple[list[Any], Any]] = {}
+    for entry in planned.get("shown_entries") or []:
+        expected[json.dumps(entry["path"])] = (entry["path"], entry["value"])
+    for change in changes:
+        key = json.dumps(change["path"])
+        if key in expected:
+            expected[key] = (change["path"], change["after"])
+    observed = {
+        json.dumps(entry["path"]): (entry["path"], entry["value"])
+        for entry in classification.shown_entries()
+    }
+    named: list[dict[str, Any]] = []
+    for key in sorted(
+        set(expected) | set(observed),
+        key=lambda item: addon_options.path_sort_key(json.loads(item)),
+    ):
+        left = expected.get(key)
+        right = observed.get(key)
+        if (
+            left is not None
+            and right is not None
+            and type(left[1]) is type(right[1])
+            and left[1] == right[1]
+        ):
+            continue
+        named.append(
+            {
+                "path": json.loads(key),
+                "expected": None if left is None else left[1],
+                "observed": None if right is None else right[1],
+                "kind": "shown",
+            }
+        )
+    planned_map = planned.get("withheld_state_map") or {}
+    current_map = classification.withheld_state_map()
+    planned_named = {
+        json.dumps(entry["path"]): entry
+        for entry in planned_map.get("named") or []
+    }
+    current_named = {
+        json.dumps(entry["path"]): entry for entry in current_map["named"]
+    }
+    for key in sorted(
+        set(planned_named) | set(current_named),
+        key=lambda item: addon_options.path_sort_key(json.loads(item)),
+    ):
+        left = planned_named.get(key)
+        right = current_named.get(key)
+        if left == right:
+            continue
+        named.append(
+            {
+                "path": json.loads(key),
+                "planned_state": None if left is None else left.get("state"),
+                "observed_state": None if right is None else right.get("state"),
+                "kind": "withheld",
+            }
+        )
+    unnamed_planned = planned_map.get("unnamed") or {}
+    unnamed_current = current_map["unnamed"]
+    unnamed_delta = {
+        reason: unnamed_current.get(reason, 0) - unnamed_planned.get(reason, 0)
+        for reason in sorted(set(unnamed_planned) | set(unnamed_current))
+        if unnamed_current.get(reason, 0) != unnamed_planned.get(reason, 0)
+    }
+    return {
+        "named": named[: addon_options.MAX_NAMED_MISMATCH],
+        "named_overflow": max(0, len(named) - addon_options.MAX_NAMED_MISMATCH),
+        "unnamed_count_delta": unnamed_delta,
+        "withheld_digest_changed": not addon_options.digests_equal(
+            classification.withheld_digest(), planned.get("withheld_digest")
+        ),
+    }
+
+
+def _options_rollback_descriptor(
+    slug: str,
+    planned: dict[str, Any],
+    changes: list[dict[str, Any]],
+    binding: dict[str, Any],
+    snapshot: Any,
+    classification: addon_options.Classification,
+    *,
+    same_frame: bool,
+    process_instance_id: str,
+) -> dict[str, Any] | None:
+    """The O8 rollback descriptor, or ``None`` when it cannot be exact.
+
+    Offered only when the frame, schema and withheld state are unchanged,
+    every planned path holds its planned before or after value (at least
+    one after), and putting the befores back reproduces S2 exactly. The
+    descriptor is not validated: materializing it is a new plan.
+    """
+
+    if not same_frame or snapshot.schema is None:
+        return None
+    if classification.shape_mismatch or classification.unknown_type:
+        return None
+    try:
+        if addon_options.drops_keys(snapshot.options, snapshot.schema):
+            return None
+    except OptionsRefusal:
+        return None
+    if not addon_options.digests_equal(
+        classification.withheld_digest(), planned.get("withheld_digest")
+    ) or classification.withheld_state_map() != planned.get(
+        "withheld_state_map"
+    ):
+        return None
+    holding_after = []
+    for change in changes:
+        found, value = addon_options.value_at(snapshot.options, change["path"])
+        if not found:
+            return None
+        if type(value) is type(change["after"]) and value == change["after"]:
+            holding_after.append(change)
+        elif not (
+            type(value) is type(change["before"]) and value == change["before"]
+        ):
+            return None
+    if not holding_after:
+        return None
+    restored = addon_options.apply_changes(
+        snapshot.options,
+        [{"path": change["path"], "after": change["before"]} for change in changes],
+    )
+    if not addon_options.digests_equal(
+        addon_options.full_digest(restored), binding.get("s2_full_digest")
+    ):
+        return None
+    rollback = [
+        {"path": list(change["path"]), "value": change["before"]}
+        for change in holding_after
+    ]
+    try:
+        addon_options.plan_changes(
+            slug,
+            snapshot.version,
+            snapshot.options,
+            snapshot.schema,
+            classification,
+            rollback,
+        )
+    except OptionsRefusal:
+        return None
+    return {
+        "kind": "addon_options_rollback",
+        "validated": False,
+        "slug": slug,
+        "changes": rollback,
+        "bound": {
+            "full_digest": addon_options.full_digest(snapshot.options),
+            "withheld_digest": classification.withheld_digest(),
+            "installed_version": snapshot.version,
+            "schema_digest": addon_options.schema_digest(snapshot.schema),
+            "withheld_state_map": classification.withheld_state_map(),
+        },
+        "process_instance_id": process_instance_id,
+        "note": addon_options.ROLLBACK_SPLIT_TEXT,
     }
 
 
