@@ -96,6 +96,13 @@ class TraceWatchPoller:
         self.ticks = 0
         self.failed_ticks = 0
         self.catch_ups = 0
+        self.catch_up_failures = 0
+
+    @property
+    def running(self):
+        """HAMCP-781: the poller task exists and has not ended."""
+
+        return self.task is not None and not self.task.done()
 
     async def tick(self):
         started = time.monotonic()
@@ -138,6 +145,20 @@ class TraceWatchPoller:
             await asyncio.sleep(self.catch_up_check_seconds)
         return True
 
+    async def _catch_up_due(self, next_tick):
+        """HAMCP-781: a failed catch-up check waits for the regular tick, like a failed tick."""
+
+        try:
+            return await self._authority_returns(next_tick)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.catch_up_failures += 1
+            log_event(LOGGER, logging.WARNING, "trace_watch_catch_up_failed",
+                      "Trace watch catch-up check failed; waiting for the next interval.",
+                      context={"reason": type(exc).__name__})
+            return False
+
     async def run(self):
         caught_up = False
         while True:
@@ -155,13 +176,23 @@ class TraceWatchPoller:
                 log_event(LOGGER, logging.WARNING, "trace_watch_tick_failed",
                           "Trace watch tick failed; retrying at the next interval.",
                           context={"reason": reason if type(reason) is str else type(exc).__name__})
-            # A catch-up tick is never followed by another (one per interval).
-            if not caught_up and await self._authority_returns(started + self.interval):
-                caught_up = True
-                self.catch_ups += 1
-                continue
-            caught_up = False
-            await asyncio.sleep(max(1.0, self.interval - (time.monotonic() - started)))
+            try:
+                # A catch-up tick is never followed by another (one per interval).
+                if not caught_up and await self._catch_up_due(started + self.interval):
+                    caught_up = True
+                    self.catch_ups += 1
+                    continue
+                caught_up = False
+                await asyncio.sleep(max(1.0, self.interval - (time.monotonic() - started)))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # HAMCP-781: only cancellation ends polling; the next tick waits a full interval.
+                caught_up = False
+                log_event(LOGGER, logging.WARNING, "trace_watch_wait_failed",
+                          "Trace watch wait failed; retrying at the next interval.",
+                          context={"reason": type(exc).__name__})
+                await asyncio.sleep(self.interval)
 
     def start(self):
         if self.task is None or self.task.done():
