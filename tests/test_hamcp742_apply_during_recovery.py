@@ -436,6 +436,142 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         self.assertIs(refused.exception.retryable, False)
         self.assertIsNone(self.service.task_repository.get_for_plan(created["plan_id"]))
 
+    # HAMCP-812: the retained-task guard in ``_apply`` refuses a pre-intent
+    # re-apply in the order of a first apply, and leaves terminal and
+    # post-intent re-applies to their recorded result or recovery path.
+
+    async def test_a_retained_pre_intent_reapply_keeps_pending_precedence(self):
+        # A retained pre-intent task of a dormant-profile plan, re-applied in
+        # the window, gets the pending-admission refusal (not retryable), not
+        # the window's retryable refusal: the same order as a first apply.
+        authority = await self.use_signed_core()
+        self.add_template_sensor()
+        created = await self.approved_options(KILOWATT)
+        plan = self.service._load(created["plan_id"])
+        await self.runtime._initialize(plan, self.service.plan_hash(plan))
+        retained = self.service.task_repository.get_for_plan(created["plan_id"])
+        self.assertIsNotNone(retained)
+        self.assertNotIn(retained.state, TERMINAL_TASK_STATES)
+        self.assertTrue(self.runtime._pre_intent_task(retained))
+        self.open_window(authority)
+        before, calls = self.stores(), self.ha_calls()
+        with self.assertRaises(GovernanceError) as refused:
+            await self.apply(created)
+        self.assertEqual(refused.exception.code, ErrorCode.PROVIDER_UNAVAILABLE)
+        self.assertEqual(refused.exception.details["reason_code"], PENDING)
+        self.assertIs(refused.exception.retryable, False)
+        self.assertEqual(self.stores(), before)
+        self.assertEqual(self.ha_calls(), calls)
+        self.assertEqual(self.ws.writes(), [])
+        self.assertIsNone(self.repository.get(created["plan_id"]).approval.consumed_at)
+
+    async def assert_recorded_answer(self, created: dict, task_id: str, state: str) -> dict:
+        # A terminal re-apply in the window is answered from the record (a
+        # result for a success, the existing duplicate-apply refusal for a
+        # failure): never the window's refusal, no send, no read, and no
+        # store change beyond the task's own duplicate_apply_prevented event.
+        before, calls, writes = self.stores(), self.ha_calls(), len(self.ws.writes())
+        executed = []
+
+        async def no_execute(*args, **kwargs):
+            executed.append(True)
+            raise AssertionError("a terminal re-apply reached the executor")
+
+        with patch.object(self.runtime, "_execute_child", no_execute):
+            try:
+                answer = await self.apply(created)
+            except GovernanceError as refused:
+                self.assertNotEqual(state, "succeeded_verified", refused.details)
+                self.assertEqual(refused.code, ErrorCode.DUPLICATE_APPLY_ATTEMPT)
+                self.assertNotEqual(refused.details.get("reason_code"), RECOVERING)
+                self.assertEqual(refused.details.get("task_state"), state, refused.details)
+                answer = refused.details
+            else:
+                self.assertEqual(answer["task_id"], task_id)
+                self.assertEqual(answer["task_state"], state)
+                self.assertEqual(answer["status"], "already_applied")
+                self.assertIs(answer["redispatch_performed"], False)
+        self.assertEqual(executed, [])
+        self.assertEqual(self.ha_calls(), calls)
+        self.assertEqual(len(self.ws.writes()), writes)
+        after = self.stores()
+        changed = sorted(key for key in set(before) | set(after) if before.get(key) != after.get(key))
+        task = self.service.task_repository.get(task_id)
+        self.assertEqual(task.state, state)
+        self.assertLessEqual(len(changed), 1, changed)
+        if changed:
+            self.assertIn(task_id, changed[0])
+            self.assertEqual(task.events[-1].event_type, "duplicate_apply_prevented")
+        return answer
+
+    async def test_a_succeeded_reapply_in_the_window_returns_its_recorded_result(self):
+        authority = await self.use_signed_core()
+        created = await self.approved_metadata()
+        first = await self.apply(created)
+        self.assert_renamed_once(first, created)
+        self.open_window(authority)
+        await self.assert_recorded_answer(created, first["task_id"], "succeeded_verified")
+
+    async def test_a_pre_intent_terminal_reapply_in_the_window_is_answered_from_its_record(self):
+        # A retained pre-intent task that ended before any dispatch intent
+        # (O9 expiry) is terminal AND pre-intent: its re-apply in the window
+        # still gets its recorded duplicate-apply refusal, never the window's.
+        authority = await self.use_signed_core()
+        created, retained = await self.retained_pre_intent()
+        plan = self.service._load(created["plan_id"])
+        self.clock[0] = f3_runtime_module._dispatch_authority_expiry(plan) + timedelta(
+            seconds=f3_runtime_module.EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS + 1
+        )
+        await self.runtime.recover_once("periodic")
+        ended = self.service.task_repository.get(retained.task_id)
+        self.assertEqual(ended.state, "failed_pre_dispatch")
+        self.assertTrue(self.runtime._pre_intent_task(ended))
+        self.open_window(authority)
+        await self.assert_recorded_answer(created, retained.task_id, "failed_pre_dispatch")
+        self.assertEqual(self.ws.writes(), [])
+
+    async def test_a_post_intent_reapply_in_the_window_takes_its_recovery_path(self):
+        # A task whose child holds a durable dispatch intent is re-applied
+        # into its recovery path inside the window: the child is executed
+        # again, the executor finds the intent and settles it without a second
+        # send. It is never refused as recovering.
+        authority = await self.use_signed_core()
+        created = await self.approved_metadata()
+        children = self.runtime.children
+        commit = children.commit_dispatch_intent
+
+        def commit_then_stop(*args, **kwargs):
+            commit(*args, **kwargs)
+            raise asyncio.CancelledError("synthetic stop after the intent")
+
+        with patch.object(children, "commit_dispatch_intent", commit_then_stop):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.apply(created)
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        (declaration,) = children.declarations_for_task(task.task_id)
+        self.assertIsNotNone(children.get(declaration["child_id"]).dispatch_intent)
+        self.assertFalse(self.runtime._pre_intent_task(task))
+        self.assertNotIn(task.state, TERMINAL_TASK_STATES)
+        self.clock[0] += timedelta(minutes=5)
+        self.open_window(authority)
+        executed = []
+        execute = self.runtime._execute_child
+
+        async def spy(*args, **kwargs):
+            executed.append(args[2]["child_id"])
+            return await execute(*args, **kwargs)
+
+        with patch.object(self.runtime, "_execute_child", spy):
+            result = await self.apply(created)
+        self.assertEqual(executed, [declaration["child_id"]])
+        self.assertEqual(result["task_id"], task.task_id)
+        self.assertEqual(result["task_state"], "manual_review_required")
+        record = children.get(declaration["child_id"])
+        self.assertTrue(record.terminal)
+        self.assertEqual(record.normalized_outcome, "manual_review_required")
+        self.assertEqual(record.dispatch_count, 1)
+        self.assertEqual(self.ws.writes(), [])
+
     async def test_an_unreadable_projection_adds_no_refusal(self):
         # Doubt about the window never newly blocks an apply: the existing
         # gates (entry admission, the preflight lease) still decide.
