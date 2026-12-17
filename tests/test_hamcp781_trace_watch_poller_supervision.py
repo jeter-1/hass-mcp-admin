@@ -30,6 +30,14 @@ class WaitPathFault(RuntimeError):
     """A synthetic failure on the catch-up wait path."""
 
 
+class Halt(BaseException):
+    """A synthetic BaseException that is neither an Exception nor a cancel."""
+
+
+# A secret-looking synthetic value carried in a raised message; it must never be logged.
+SENTINEL = "hamcp781-synthetic-token-not-a-secret-7f3a9c"
+
+
 class _BehindFaultService:
     """The real service, except that ``behind`` raises while ``fault`` is set."""
 
@@ -40,7 +48,7 @@ class _BehindFaultService:
     @property
     def behind(self):
         if self.fault:
-            raise WaitPathFault("behind")
+            raise WaitPathFault(SENTINEL)
         return self._service.behind
 
     def __getattr__(self, name):
@@ -69,22 +77,32 @@ class SettledMixin:
             self.fail(f"hang guard: the poller neither ended nor paused after {self.clock.pauses}")
 
     async def asyncTearDown(self):
-        """The harness's teardown cancel, with the hang guard on its wait.
+        """The harness's teardown cancel, without its unbounded wait.
 
         ``RetirementCase`` awaits the cancelled poller without a bound, so a
         poller that swallows the cancel would hang the run instead of failing
-        it. The guard only fails; the harness teardown then runs with no task."""
+        it. A poller started on the test clock is checked as ``settled``
+        (PR773-R1-05): one that pauses again fails at once. Any other task
+        waits under the hang guard, which only fails. The harness teardown
+        then runs with no task."""
 
-        task, self.task = self.task, None
+        task = self.task
         try:
             if task is not None and not task.done():
                 task.cancel()
-                try:
-                    async with asyncio.timeout(HANG_GUARD_SECONDS):
-                        await asyncio.gather(task, return_exceptions=True)
-                except TimeoutError:
-                    self.fail("hang guard: the poller did not end after the teardown cancel")
+                if getattr(self, "clock", None) is not None:
+                    await self.settled()
+                else:
+                    try:
+                        async with asyncio.timeout(HANG_GUARD_SECONDS):
+                            await asyncio.gather(task, return_exceptions=True)
+                    except TimeoutError:
+                        self.fail("hang guard: the poller did not end after the teardown cancel")
         finally:
+            self.task = None
+            if task is not None and not task.done():
+                # A cancel during its recovery wait ends even a poller that swallowed the first.
+                task.cancel()
             await super().asyncTearDown()
 
 
@@ -98,7 +116,7 @@ class WaitPathTests(SettledMixin, RetirementCase):
 
         def route_status(requirements):
             if self.route_fault:
-                raise self.fault_with("route_status")
+                raise self.fault_with(SENTINEL)
             return real(requirements)
 
         self.runtime.route_status = route_status
@@ -129,7 +147,7 @@ class WaitPathTests(SettledMixin, RetirementCase):
         events = [(r.event, r.safe_context) for r in logs.records]
         self.assertEqual(events, [("trace_watch_catch_up_failed", {"reason": "WaitPathFault"})])
         # The type name only: never the exception's text.
-        self.assertNotIn("route_status", "\n".join(logs.output))
+        self.assert_type_name_only(logs)
         # Polling continues: the next regular tick runs once the fault clears.
         self.route_fault = False
         self.runtime.available = True
@@ -145,7 +163,11 @@ class WaitPathTests(SettledMixin, RetirementCase):
         proxy = _BehindFaultService(self.service)
         proxy.fault = True
         self.poller.service = proxy
-        self.assertEqual(await self.pause(1), "interval")
+        with self.assertLogs("ha_mcp_engineering.trace_watch", "WARNING") as logs:
+            self.assertEqual(await self.pause(1), "interval")
+        self.assertEqual([(r.event, r.safe_context) for r in logs.records],
+                         [("trace_watch_catch_up_failed", {"reason": "WaitPathFault"})])
+        self.assert_type_name_only(logs)
         self.assertFalse(self.task.done())
         self.assertEqual(self.poller.catch_up_failures, 1)
         proxy.fault = False
@@ -158,13 +180,13 @@ class WaitPathTests(SettledMixin, RetirementCase):
         await self.watched()
         self.start()
         real_sleep = self.clock.sleep
-        raised = []
+        slept = []
 
         async def sleep(seconds):
-            if not raised:
-                raised.append(seconds)
+            slept.append(seconds)
+            if len(slept) == 1:
                 self.clock.record("interval")
-                raise WaitPathFault("sleep")
+                raise WaitPathFault(SENTINEL)
             await real_sleep(seconds)
 
         poller_module.asyncio.sleep = sleep  # the start() stand-in module; restored on cleanup
@@ -173,11 +195,68 @@ class WaitPathTests(SettledMixin, RetirementCase):
         self.assertFalse(self.task.done())
         self.assertEqual([(r.event, r.safe_context) for r in logs.records],
                          [("trace_watch_wait_failed", {"reason": "WaitPathFault"})])
-        self.assertEqual(self.poller.ticks, 1)
+        self.assert_type_name_only(logs)
+        # PR773-R1-01: the recovery wait is the full interval, not a shorter retry.
+        self.assertEqual(slept[1], self.poller.interval)
+        # PR773-R1-03: the regular wait that raised was the bounded interval remainder.
+        self.assertTrue(1.0 <= slept[0] <= self.poller.interval, slept)
+        # A wait failure is not a catch-up failure.
+        self.assertEqual((self.poller.ticks, self.poller.catch_up_failures), (1, 0))
         self.clock.release()
         self.clock.release()
         self.assertEqual(await self.pause(3), "interval")
         self.assertEqual(self.poller.ticks, 2)
+        self.assertTrue(1.0 <= slept[2] <= self.poller.interval, slept)
+        self.assertEqual(len(slept), 3)
+
+    def assert_type_name_only(self, logs):
+        """PR773-R1-02: the log names the exception type only: no text, no traceback."""
+
+        self.assertNotIn(SENTINEL, "\n".join(logs.output))
+        for record in logs.records:
+            self.assertNotIn(SENTINEL, record.getMessage())
+            self.assertNotIn(SENTINEL, repr(record.__dict__))
+            # log_event passes exc_info=False when no traceback is asked for.
+            self.assertFalse(record.exc_info)
+            self.assertIsNone(record.exc_text)
+
+    async def ended_by_halt(self):
+        """The task ends with ``Halt`` and never pauses: event-driven, as ``settled``."""
+
+        try:
+            async with asyncio.timeout(HANG_GUARD_SECONDS):
+                paused = asyncio.ensure_future(self.clock.paused.wait())
+                await asyncio.wait({paused, self.task}, return_when=asyncio.FIRST_COMPLETED)
+                paused.cancel()
+        except TimeoutError:
+            self.fail("hang guard: the poller neither ended nor paused")
+        self.assertEqual(self.clock.pauses, [])
+        self.assertTrue(self.task.done())
+        self.assertIsInstance(self.task.exception(), Halt)
+
+    async def test_a_halt_from_the_catch_up_check_is_not_caught(self):
+        # Only Exception is caught: any other BaseException still ends the task
+        # and is not counted as a catch-up failure.
+        await self.watched()
+        self.runtime.available = False
+        self.faulting_route_status()
+        self.fault_with = Halt
+        with self.assertNoLogs("ha_mcp_engineering.trace_watch", "WARNING"):
+            self.start()
+            await self.ended_by_halt()
+        self.assertEqual((self.poller.ticks, self.poller.catch_up_failures), (1, 0))
+
+    async def test_a_halt_from_the_interval_wait_is_not_caught(self):
+        await self.watched()
+        self.start()
+
+        async def sleep(seconds):
+            raise Halt("wait")
+
+        poller_module.asyncio.sleep = sleep  # the start() stand-in module; restored on cleanup
+        with self.assertNoLogs("ha_mcp_engineering.trace_watch", "WARNING"):
+            await self.ended_by_halt()
+        self.assertEqual((self.poller.ticks, self.poller.catch_up_failures), (1, 0))
 
     async def test_cancel_still_ends_the_poller(self):
         await self.watched()
@@ -255,6 +334,11 @@ class HealthTests(SettledMixin, RetirementCase):
         health = runtime.health()
         self.assertIs(health["poller_running"], False)
         self.assertEqual(health["catch_up_failures"], 0)
+        # Running means the poller says exactly True, not any truthy value.
+        for running in (1, "yes", [True]):
+            with self.subTest(running=running):
+                stand_in = SimpleNamespace(ticks=1, failed_ticks=0, running=running)
+                self.assertIs(self.runtime_for(stand_in).health()["poller_running"], False)
 
 
 if __name__ == "__main__":
