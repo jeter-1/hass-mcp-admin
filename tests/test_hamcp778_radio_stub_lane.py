@@ -283,12 +283,25 @@ class ZigateStubTests(unittest.TestCase):
                  "another device": self.aps(0x0002, b"\x45\xa1\x77", nwk=0x77a1),
                  "a ZCL frame": self.aps(0x0000, b"\x00\x46\x00", dst_ep=1, profile=0x0104),
                  "an unasked ZDO cluster": self.aps(0x0031, b"\x47\x00"),
-                 "a truncated body": b"\x02\x00"}
+                 "a truncated body": b"\x02\x00",
+                 # Each below is a coordinator Node_Desc request but for one field.
+                 "an IEEE address mode": self.aps(0x0002, b"\x48\x00\x00", addr_mode=0x03),
+                 "an application endpoint": self.aps(0x0002, b"\x49\x00\x00", dst_ep=1),
+                 "the HA profile": self.aps(0x0002, b"\x4a\x00\x00", profile=0x0104),
+                 "a ZDO frame shorter than its length": self.aps(0x0002, b"\x4b\x00\x00")[:-1],
+                 "an empty ZDO frame": self.aps(0x0002, b"")}
         for name, body in cases.items():
             with self.subTest(name):
                 replies = self.replies(0x0530, body)
                 self.assertEqual(len(replies), 1)
                 self.assertEqual(self.status_of(replies[0])[::2], (0, 0x0530))
+
+    def test_only_a_raw_aps_command_is_answered_with_an_indication(self):
+        for cmd in (0x0002, 0x0531, 0x7777):
+            with self.subTest(cmd=hex(cmd)):
+                replies = self.replies(cmd, self.aps(0x0002, b"\x4c\x00\x00"))
+                self.assertEqual(len(replies), 1)
+                self.assertEqual(self.status_of(replies[0])[::2], (0, cmd))
 
 
 class ZigateLoopbackTests(unittest.IsolatedAsyncioTestCase):
@@ -511,6 +524,18 @@ class VerifyStubTests(unittest.TestCase):
     def test_a_missing_directory_refuses(self):
         self.refused(self.work / "absent", "radio_stub_missing")
 
+    def test_a_missing_file_refuses(self):
+        (self.copy / "stub.py").unlink()
+        self.refused(self.copy, "radio_stub_file_set_mismatch")
+
+    def test_a_symlink_to_the_pinned_bytes_refuses(self):
+        # The digest would match through the link; the link itself is refused.
+        target = self.work / "real.py"
+        shutil.copyfile(ZIGATE_DIR / "stub.py", target)
+        (self.copy / "stub.py").unlink()
+        (self.copy / "stub.py").symlink_to(target)
+        self.refused(self.copy, "radio_stub_hash_mismatch")
+
 
 # --- The acceptance step on a synthetic Core client; never Core evidence. ---
 
@@ -600,6 +625,40 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(radio=radio), self.assertRaisesRegex(AssertionError, "stub_health_radio_unknown"):
                 await self.step(radio, expected=ZIGBEE_EXPECTED)
         self.assertEqual(self.core.received, [])
+
+    async def test_each_drift_in_the_recorded_call_is_refused(self):
+        # One real call is recorded, then each check is shown to refuse a
+        # single drift in it that the synthetic Core cannot produce on its own.
+        recorded = []
+        real = acceptance._health_call
+
+        async def record(*args):
+            recorded.append(await real(*args))
+            return recorded[-1]
+        with patch.object(acceptance, "_health_call", record):
+            await self.step("zigbee")
+        lease, opened, sent, reply = recorded[0]
+
+        def drift(edit):
+            changed = copy.deepcopy(reply)
+            edit(changed["data"])
+            return changed
+        radios = lambda data: data["radios"]  # noqa: E731
+        cases = (
+            ("stub_health_tool_failed", sent, {"success": False, "error_code": "core_unavailable"}),
+            ("stub_health_lease_violation", sent + ["config_entries/delete"], reply),
+            ("stub_health_schema", sent, drift(lambda d: radios(d).update(schema="radio-health-v2"))),
+            ("stub_health_schema", sent, drift(lambda d: radios(d).update(requested=["zigbee", "zwave"]))),
+            ("stub_health_outcome", sent, drift(lambda d: radios(d).update(outcome="partial"))),
+            ("stub_health_outcome", sent, drift(lambda d: d["partial_reasons"].append("radios_partial"))),
+            ("stub_health_network", sent, drift(lambda d: radios(d)["zigbee"].update(upstream_activity=[]))),
+        )
+        for index, (reason, commands, changed) in enumerate(cases):
+            async def replay(*args, commands=commands, changed=changed):
+                return lease, opened, commands, changed
+            with self.subTest(index=index, reason=reason), patch.object(acceptance, "_health_call", replay), \
+                    self.assertRaisesRegex(AssertionError, reason):
+                await self.step("zigbee")
 
 
 class StubRecordTests(unittest.TestCase):

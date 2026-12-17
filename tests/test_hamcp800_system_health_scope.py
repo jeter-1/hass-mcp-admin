@@ -69,11 +69,12 @@ class RadioScopeTests(unittest.TestCase):
         self.assertEqual((policy["writes_allowed"], policy["fallback_policy"]), ("none", "none"))
 
     def test_the_check_rejects_a_scope_without_the_command(self):
-        # Negative control: the matcher is exact, so a missing or longer
-        # command is not counted as named.
+        # Negative control: the matcher is exact, so a missing command, a
+        # longer one or the tail of one is not counted as named.
         self.assertTrue(named("thread/list_datasets"))
         self.assertFalse(named("zha/devices/clusters"))
         self.assertFalse(named("thread/list"))
+        self.assertFalse(named("network_status"))  # only the tail of zwave_js/network_status
 
 
 if __name__ == "__main__":
