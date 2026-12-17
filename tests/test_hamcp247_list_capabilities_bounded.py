@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import json
 import math
@@ -242,22 +242,35 @@ class _LiveShapedCatalog(unittest.TestCase):
         """The section a section view returned, its next pages followed."""
 
         included = fetched["sections"][name]["included"]
-        if name == "upstream_read_gateway" or included == "full":
+        if name not in PAGED_AT_GROWTH or included == "full":
             self.assertEqual(included, "full")
             return fetched[name]
-        # HAMCP-668: a list section over one reply comes back in pages of
-        # its rows; each next-page request is followed and the rows rejoined.
+        # HAMCP-668: only a section that may page at live size comes back in
+        # pages of its rows; each next-page request is followed once and the
+        # rows rejoined. Every page is a nonempty page of that section, the
+        # first starts at row 0, and only the last has no next request.
         self.assertEqual(included, "paged")
-        value = fetched[name]
-        rows = list(value["rows"])
-        while value["retrieval"]:
-            (request,) = value["retrieval"]
-            value = self.assert_usable(
-                _call(**request["arguments"]), request["arguments"]
-            )[name]
+        rows = []
+        issued = set()
+        data = fetched
+        while True:
+            self.assertEqual(data["sections"][name]["included"], "paged")
+            value = data[name]
+            self.assertIs(value["paged"], True)
+            self.assertTrue(value["rows"], "empty page")
             self.assertEqual(value["page"]["offset"], len(rows))
+            self.assertEqual(value["page"]["row_count"], len(value["rows"]))
+            self.assertEqual(value["page"]["final"], not value["retrieval"])
             rows.extend(value["rows"])
-        return rows
+            if not value["retrieval"]:
+                return rows
+            (request,) = value["retrieval"]
+            key = json.dumps(request["arguments"], sort_keys=True)
+            self.assertNotIn(key, issued, "repeated request")
+            issued.add(key)
+            data = self.assert_usable(
+                _call(**request["arguments"]), request["arguments"]
+            )
 
 
 def _request_of(entry):
@@ -296,28 +309,46 @@ class SizeTests(_LiveShapedCatalog):
             if arguments.get("status") == "beta_native":
                 continue
             with self.subTest(**arguments):
-                data = self.assert_usable(_call(**arguments), arguments)
-                if arguments in MATRIX_RETRIEVED_AT_LIVE_SIZE:
+                self.assert_view_complete(arguments)
+
+    def test_a_paged_filtered_matrix_view_is_complete(self):
+        # R768-02: the filtered matrix shapes above are empty today, so the
+        # paged branch is reached here with every row padded to the bound.
+        with _matrix_padded_to_the_bound():
+            for arguments in (
+                {"detail_section": "provider_matrix"},
+                {"detail_section": "provider_matrix", "category": "evidence"},
+            ):
+                with self.subTest(**arguments):
+                    data = self.assert_view_complete(arguments)
                     self.assertEqual(
-                        data["size_limit"]["omitted_sections"], ["provider_matrix"]
+                        data["sections"]["provider_matrix"]["included"], "paged"
                     )
-                    self.assertTrue(self.section(data, "provider_matrix"))
-                    continue
-                section = arguments.get("detail_section")
-                if (
-                    section in PAGED_AT_GROWTH
-                    and data["sections"][section]["included"] == "paged"
-                ):
-                    # HAMCP-668: the first page names the request for the rest.
-                    self.assertEqual(
-                        data["size_limit"]["omitted_sections"], [section]
-                    )
-                    self.assertEqual(
-                        self.section_rows(data, section),
-                        build_capability_catalog()[section],
-                    )
-                    continue
-                self.assertEqual(data["size_limit"]["omitted_sections"], [])
+
+    def assert_view_complete(self, arguments):
+        data = self.assert_usable(_call(**arguments), arguments)
+        if arguments in MATRIX_RETRIEVED_AT_LIVE_SIZE:
+            self.assertEqual(
+                data["size_limit"]["omitted_sections"], ["provider_matrix"]
+            )
+            self.assertTrue(self.section(data, "provider_matrix"))
+            return data
+        section = arguments.get("detail_section")
+        if (
+            section in PAGED_AT_GROWTH
+            and data["sections"][section]["included"] == "paged"
+        ):
+            # HAMCP-668: the first page names the request for the rest, and
+            # the rows are those of the view's own filters.
+            self.assertEqual(data["size_limit"]["omitted_sections"], [section])
+            filters = {k: v for k, v in arguments.items() if k != "detail_section"}
+            self.assertEqual(
+                self.section_rows(data, section),
+                build_capability_catalog(**filters)[section],
+            )
+            return data
+        self.assertEqual(data["size_limit"]["omitted_sections"], [])
+        return data
 
 
 class AmbientGovernanceTests(_LiveShapedCatalog):
@@ -612,12 +643,19 @@ class SectionSelectorTests(_LiveShapedCatalog):
             data = build_capability_view(**arguments)
             for section, entry in data["sections"].items():
                 with self.subTest(section=section, **arguments):
-                    view = build_capability_view(**entry["request"])
+                    view = self.assert_usable(
+                        _call(**entry["request"]), entry["request"]
+                    )
                     self.assertIn(
                         view["sections"][section]["included"],
                         {"full", "paged"} if section in PAGED_AT_GROWTH else {"full"},
                     )
-                    self.assertIn(section, view)
+                    # HAMCP-668 (R768-03): the request returns the section's
+                    # rows, its pages followed.
+                    self.assertEqual(
+                        self.section_rows(view, section),
+                        build_capability_catalog(**arguments)[section],
+                    )
 
 
 LIST_SECTIONS = ("tools", "beta_native", "dynamic_upstream", "provider_matrix")
@@ -843,6 +881,26 @@ def _matrix_with(extra):
         yield
 
 
+@contextmanager
+def _matrix_padded_to_the_bound():
+    """Every live matrix row padded to ``MATRIX_ROW_MAX_CHARS``."""
+
+    padded = []
+    for row in capabilities.CAPABILITY_PROVIDER_MATRIX:
+        row = {**row, "required_semantics": ""}
+        row["required_semantics"] = "s" * (MATRIX_ROW_MAX_CHARS - len(_compact(row)))
+        padded.append(row)
+    with mock.patch.object(capabilities, "CAPABILITY_PROVIDER_MATRIX", tuple(padded)):
+        yield
+
+
+# HAMCP-668 (R768-05): the forced limit for the discovery matrix's paging
+# tests. Its rows are padded to MATRIX_ROW_MAX_CHARS, so the tests hold for
+# any legal row; the earlier 8,000 left a 4,000-char page budget that a row
+# of about 1,816 chars already broke.
+DISCOVERY_PAGING_LIMIT = 16_000
+
+
 class MatrixPagingHeadroomTests(_LiveShapedCatalog, _Crawler):
     """HAMCP-668: the matrix pages at live size with a per-row bound."""
 
@@ -854,14 +912,31 @@ class MatrixPagingHeadroomTests(_LiveShapedCatalog, _Crawler):
                 self.assertLessEqual(len(_compact(row)), MATRIX_ROW_MAX_CHARS)
 
     def test_a_row_at_the_bound_pages_at_the_default_and_test_limits(self):
-        with _matrix_with(_synthetic_matrix_rows(1, MATRIX_ROW_MAX_CHARS)):
-            source = build_capability_catalog()["provider_matrix"]
-            for limit in (LIMIT, 16_000):
-                with self.subTest(limit=limit):
-                    responses = self.crawl({"detail_section": "provider_matrix"}, limit)
-                    for _, data in responses:
-                        self.assertNotIn("omitted", data["provider_matrix"])
-                    self.assert_same(self.list_rows(responses, "provider_matrix"), source)
+        # R768-04: the row first rides a page that also names the next-page
+        # request; the row last rides the final page.
+        (bound,) = _synthetic_matrix_rows(1, MATRIX_ROW_MAX_CHARS)
+        live = capabilities.CAPABILITY_PROVIDER_MATRIX
+        for position, matrix in (("first", (bound, *live)), ("last", (*live, bound))):
+            with mock.patch.object(capabilities, "CAPABILITY_PROVIDER_MATRIX", matrix):
+                source = build_capability_catalog()["provider_matrix"]
+                for limit in (LIMIT, 16_000):
+                    with self.subTest(position=position, limit=limit):
+                        responses = self.crawl(
+                            {"detail_section": "provider_matrix"}, limit
+                        )
+                        for _, data in responses:
+                            self.assertNotIn("omitted", data["provider_matrix"])
+                        self.assert_same(
+                            self.list_rows(responses, "provider_matrix"), source
+                        )
+                        (page,) = [
+                            data["provider_matrix"]
+                            for _, data in responses
+                            if bound in data["provider_matrix"]["rows"]
+                        ]
+                        self.assertEqual(
+                            page["page"]["final"], position == "last"
+                        )
 
     def test_the_matrix_grown_past_one_reply_crawls_exactly_at_the_default_limit(self):
         live = len(capabilities.CAPABILITY_PROVIDER_MATRIX)
@@ -886,13 +961,8 @@ class MatrixPagingHeadroomTests(_LiveShapedCatalog, _Crawler):
     def test_a_filtered_view_recovers_its_paged_matrix_through_its_request(self):
         # Every live row padded to the bound: the evidence view omits its
         # matrix, and the request it names returns the rows in pages.
-        padded = []
-        for row in capabilities.CAPABILITY_PROVIDER_MATRIX:
-            row = {**row, "required_semantics": ""}
-            row["required_semantics"] = "s" * (MATRIX_ROW_MAX_CHARS - len(_compact(row)))
-            padded.append(row)
         arguments = {"category": "evidence"}
-        with mock.patch.object(capabilities, "CAPABILITY_PROVIDER_MATRIX", tuple(padded)):
+        with _matrix_padded_to_the_bound():
             source = build_capability_catalog(**arguments)["provider_matrix"]
             data = self.assert_usable(_call(**arguments), arguments)
             self.assertIn("provider_matrix", data["size_limit"]["omitted_sections"])
@@ -970,9 +1040,14 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         # One more row than served would not fit; the page is not short.
         for arguments, limit in (
             ({"detail_section": "beta_native"}, 20_000),
-            ({"detail_section": "provider_matrix", "category": "discovery"}, 8_000),
+            ({"detail_section": "provider_matrix", "category": "discovery"},
+             DISCOVERY_PAGING_LIMIT),
         ):
-            with self.subTest(**arguments):
+            with self.subTest(**arguments), (
+                _matrix_padded_to_the_bound()
+                if arguments["detail_section"] == "provider_matrix"
+                else nullcontext()
+            ):
                 data = build_capability_view(**arguments, response_limit=limit)
                 section = arguments["detail_section"]
                 record = data[section]
@@ -991,14 +1066,16 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
                 )
 
     def test_a_category_filtered_oversize_section_pages_with_its_filters(self):
-        responses = self.crawl(
-            {"detail_section": "provider_matrix", "category": "discovery"}, 8_000
-        )
-        self.assertGreater(len(responses), 1)
-        self.assert_same(
-            self.list_rows(responses, "provider_matrix"),
-            build_capability_catalog(category="discovery")["provider_matrix"],
-        )
+        with _matrix_padded_to_the_bound():
+            responses = self.crawl(
+                {"detail_section": "provider_matrix", "category": "discovery"},
+                DISCOVERY_PAGING_LIMIT,
+            )
+            self.assertGreater(len(responses), 1)
+            self.assert_same(
+                self.list_rows(responses, "provider_matrix"),
+                build_capability_catalog(category="discovery")["provider_matrix"],
+            )
 
     def test_an_oversize_gateway_drops_detail_fields_and_says_so(self):
         # Between the identity floor and the full section, per filter.

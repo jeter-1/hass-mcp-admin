@@ -899,7 +899,11 @@ class ToolParityTests(unittest.TestCase):
             # rows; every detail_cursor is followed and the rows rejoined.
             arguments = {"detail_section": name}
             rows = []
+            issued = set()
             while True:
+                key = json.dumps(arguments, sort_keys=True)
+                self.assertNotIn(key, issued, "repeated request")
+                issued.add(key)
                 response = json.loads(
                     asyncio.run(compatibility.list_capabilities(**arguments))
                 )
@@ -909,6 +913,7 @@ class ToolParityTests(unittest.TestCase):
                     self.assertEqual(rows, [], "a full section after a page")
                     return value
                 self.assertTrue(value["paged"], value)
+                self.assertTrue(value["rows"], "empty page")
                 self.assertEqual(value["page"]["offset"], len(rows))
                 rows.extend(value["rows"])
                 if not value["retrieval"]:
@@ -946,11 +951,12 @@ class ToolParityTests(unittest.TestCase):
                 )
             )["data"]
             self.assertEqual(first["sections"]["provider_matrix"]["included"], "paged")
+            paged = section("provider_matrix")
             self.assertEqual(
-                section("provider_matrix"),
+                paged,
                 capability_catalog.build_capability_catalog()["provider_matrix"],
             )
-            self.assertEqual(len(section("provider_matrix")), 62 + 12)
+            self.assertEqual(len(paged), len(provider_matrix) + len(synthetic))
 
 
 class BetaApplicationTests(unittest.TestCase):
