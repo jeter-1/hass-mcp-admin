@@ -1,0 +1,77 @@
+{
+  "canaries": [
+    "778c0ffee0dd5eed778c0ffee0dd5eed",
+    "77:8c:0f:fe:e0:dd:5e:ed:77:8c:0f:fe:e0:dd:5e:ed",
+    "0778deadbeef0778",
+    "07:78:de:ad:be:ef:07:78",
+    "15.778.0-hamcp778-canary-driver",
+    "3.778.0-hamcp778-canary-server",
+    "HAMCP778-Canary-Node-"
+  ],
+  "expected": {
+    "zigbee": {
+      "network": {
+        "devices": {
+          "availability": {
+            "available": 3,
+            "unavailable": 0,
+            "unknown": 0
+          },
+          "total": 3
+        },
+        "status": "ok"
+      }
+    },
+    "zwave": {
+      "network": {
+        "client_state": "connected",
+        "controller": {
+          "firmware_version": "7.99.78",
+          "home_id": 3235776376,
+          "inclusion_state": 0,
+          "is_primary": true,
+          "is_rebuilding_routes": false,
+          "is_suc": true,
+          "own_node_id": 1,
+          "rf_region": 1,
+          "sdk_version": "7.99.78",
+          "status": 0,
+          "supports_long_range": false,
+          "type": 1
+        },
+        "nodes": {
+          "by_status": {
+            "alive": 2,
+            "dead": 1
+          },
+          "ready": 2,
+          "total": 3
+        },
+        "status": "ok"
+      }
+    }
+  },
+  "model": "hamcp778-r1-stub-expectations-v1",
+  "purpose": "HAMCP-778 radio stub lane: the pinned test-only stubs, their disclosure canaries, the synthetic zigbee seed, and the network section get_system_health must return for each radio. Synthetic values only.",
+  "seed": {
+    "zigbee_devices": [
+      "02:07:78:ff:fe:00:00:01",
+      "02:07:78:ff:fe:00:00:02"
+    ]
+  },
+  "status": "ready",
+  "stubs": {
+    "zigbee": {
+      "committed_dir": "tests/fixtures/hamcp778_zigate_radio_stub",
+      "files": {
+        "stub.py": "d2a062672f724c22509427d48309de91063bc1821cd2d34a241c0de07a51567d"
+      }
+    },
+    "zwave": {
+      "committed_dir": "tests/fixtures/hamcp778_zwave_js_server_stub",
+      "files": {
+        "stub.py": "b462481a65c419bd498e7a77c1053bf38e0ddc1b11885c6ecca8131344e8955a"
+      }
+    }
+  }
+}
