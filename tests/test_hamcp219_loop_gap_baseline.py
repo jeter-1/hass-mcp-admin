@@ -22,8 +22,12 @@ total, all with collection held off. Measured idle detection floors
 catalog, native and upstream .2557 / .2559 s wall and .1000 / .1000 s CPU.
 Details in ``support/loop_gap.py``.
 """
+import ast
 import asyncio
+import importlib
+import inspect
 import re
+import textwrap
 import subprocess
 import sys
 import time
@@ -44,6 +48,13 @@ RUN_PROBE = ("import runpy, sys; sys.path[0:0] = sys.argv[1:4]; sys.argv[:] = sy
 VERDICT = re.compile(r"^LOOP_STALL_PROBE (\w+) STALL \[([^\]]*)\] NOISY (True|False) BODY_PASSED (True|False)$", re.M)
 IO_VERDICT = re.compile(r"^LOOP_IO_PROBE (\w+) CONTROL (\d+) HEARTBEAT_IO (\d+) (\[.*\]) BODY_PASSED (True|False)$", re.M)
 BODIES = ("alarmo", "baseline", "continuation", "catalog", "native", "upstream")
+# HAMCP-784 (architect ruling 2026-12-17, option 1): a body converted to loop-turn
+# accounting has no heartbeat, so the heartbeat file-access check cannot apply
+# to it. Each converted body names the helper modules it measures through; the
+# partition and no-heartbeat tests below keep the exclusion from hiding one.
+# StallProbeTests still runs every body.
+LOOP_TURN_BODIES = {"alarmo": ("test_hamcp784_alarmo_loop_turns",)}
+HEARTBEAT_BODIES = tuple(name for name in BODIES if name not in LOOP_TURN_BODIES)
 
 
 def output(result):
@@ -136,6 +147,32 @@ class BaselineTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(loop_gap.gap_bound(measured, .25), loop_gap.STALL_SECONDS)
 
 
+class BodyPartitionTests(unittest.TestCase):
+    def test_heartbeat_and_loop_turn_bodies_cover_every_body_once(self):
+        from support.loop_stall_probe import BODIES as PROBE_BODIES
+
+        self.assertEqual(set(BODIES), set(PROBE_BODIES))
+        self.assertEqual(len(BODIES), len(set(BODIES)))
+        self.assertLessEqual(set(LOOP_TURN_BODIES), set(BODIES))
+        self.assertEqual(set(HEARTBEAT_BODIES) & set(LOOP_TURN_BODIES), set())
+        self.assertEqual(sorted(HEARTBEAT_BODIES + tuple(LOOP_TURN_BODIES)), sorted(BODIES))
+
+    def test_loop_turn_bodies_define_no_heartbeat(self):
+        from support.loop_stall_probe import BODIES as PROBE_BODIES
+
+        def heartbeats(tree):
+            return [node.name for node in ast.walk(tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "heartbeat" in node.name]
+
+        for name, helpers in LOOP_TURN_BODIES.items():
+            with self.subTest(body=name):
+                module_name, case_name, method, *_ = PROBE_BODIES[name]
+                body = getattr(getattr(importlib.import_module(module_name), case_name), method)
+                self.assertEqual(heartbeats(ast.parse(textwrap.dedent(inspect.getsource(body)))), [])
+                for helper in helpers:
+                    self.assertEqual(heartbeats(ast.parse(inspect.getsource(importlib.import_module(helper)))), [])
+
+
 @real_time_measurement("runs the measured responsiveness bodies with and without a 400 ms stall")
 class StallProbeTests(unittest.TestCase):
     def probe(self, name, *, stall, noisy):
@@ -188,7 +225,7 @@ class HeartbeatObservationTests(unittest.TestCase):
         # in-memory counters; the probe's control proves its hook sees a
         # listing and an open, and the body's JSON record proves its heartbeat
         # ran. Body timing is judged by the bodies' own tests, not here.
-        for name in BODIES:
+        for name in HEARTBEAT_BODIES:
             with self.subTest(body=name):
                 result = subprocess.run([sys.executable, "-I", "-B", "-c", RUN_PROBE, *PATH, str(IO_PROBE), name],
                                         cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
