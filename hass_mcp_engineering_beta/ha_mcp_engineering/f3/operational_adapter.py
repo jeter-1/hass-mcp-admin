@@ -53,6 +53,7 @@ from .operational_models import (
     TARGET_CLASSES,
     TARGET_TYPES,
     VERIFICATION_MODELS,
+    accepted_providers,
     provider_binding as _provider_binding_or_none,
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
@@ -360,7 +361,7 @@ class OperationalAdministrationAdapter:
             _enum_value(plan.risk.level),
         ):
             raise OperationalAdapterError("policy_snapshot_mismatch")
-        if operational.provider != strategy.capability.provider:
+        if operational.provider not in accepted_providers(operation):
             raise OperationalAdapterError("provider_identity_mismatch")
         if (
             ApprovalActionKind.SAFETY_CRITICAL_ACKNOWLEDGEMENT

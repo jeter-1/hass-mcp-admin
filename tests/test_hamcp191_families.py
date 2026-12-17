@@ -797,8 +797,8 @@ class OperationalCreationGateTests(FamilyAssertions, unittest.IsolatedAsyncioTes
         class Injected(FakeLifecycleGateway):
             inject = False
 
-            async def planning_evidence(self, operation, target):
-                evidence = await super().planning_evidence(operation, target)
+            async def planning_evidence(self, operation, target, **kwargs):
+                evidence = await super().planning_evidence(operation, target, **kwargs)
                 text = json.dumps(evidence)
                 if self.inject:
                     text = text.replace("Test Home", wrapped).replace("automation.reload", wrapped)

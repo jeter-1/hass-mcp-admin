@@ -90,6 +90,8 @@ from ..f3.operational_models import (
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
     OperationalPreparationRequest,
+    SUPERVISOR_ADDON_PROVIDER,
+    SUPERVISOR_ADDON_PROVIDER_SLUG,
     reload_lock_key,
 )
 from ..f3_configuration.adapter import (
@@ -150,6 +152,7 @@ from ..providers.native_operational import (
     NATIVE_PROVIDER_SLUG,
     native_provider_evidence,
 )
+from ..providers import supervisor_addons
 from ..governance import configuration_rollback_eligibility as inverse_eligibility
 from ..governance.policy import POLICY_VERSION
 from ..governance.entity_metadata import (
@@ -1104,9 +1107,21 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
     still names the ha-mcp provider and keeps the add-on identity path.
     """
 
+    operational = getattr(plan, "operational", None)
+    if (
+        plan.operation is ChangeOperation.RESTART_ADDON
+        and getattr(operational, "provider", None) == SUPERVISOR_ADDON_PROVIDER
+    ):
+        # HAMCP-809: Supervisor is addressed directly; a beta.23 add-on
+        # restart plan names the ha-mcp provider and keeps its identity path.
+        return {
+            "slug": SUPERVISOR_ADDON_PROVIDER_SLUG,
+            "evidence_hash": stable_hash(
+                supervisor_addons.provider_evidence("restart")
+            ),
+        }
     if plan.operation not in _NATIVE_OPERATIONAL_OPERATIONS:
         return None
-    operational = getattr(plan, "operational", None)
     if getattr(operational, "provider", None) != NATIVE_PROVIDER:
         return None
     return {
@@ -2067,8 +2082,8 @@ class _EvidenceCapturingLifecycleGateway:
         self.auditor("provider_response_received")
         return result
 
-    async def planning_evidence(self, operation, target):
-        return await self.delegate.planning_evidence(operation, target)
+    async def planning_evidence(self, operation, target, **kwargs):
+        return await self.delegate.planning_evidence(operation, target, **kwargs)
 
     async def dispatch_reload(self, target, *, before_dispatch):
         return await self._dispatch(
@@ -2078,10 +2093,10 @@ class _EvidenceCapturingLifecycleGateway:
             before_dispatch=before_dispatch,
         )
 
-    async def dispatch_addon_restart(self, slug, *, before_dispatch):
+    async def dispatch_addon_restart(self, slug, *, before_dispatch, **kwargs):
         return await self._dispatch(
             lambda boundary: self.delegate.dispatch_addon_restart(
-                slug, before_dispatch=boundary
+                slug, before_dispatch=boundary, **kwargs
             ),
             before_dispatch=before_dispatch,
         )

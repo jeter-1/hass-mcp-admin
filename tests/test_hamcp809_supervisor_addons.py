@@ -441,6 +441,67 @@ class DispatchTests(unittest.TestCase):
         run(body())
         self.assertEqual(fake.events, ["mark_provider_send", "request:POST:/addons/{}/start"])
 
+    def test_before_dispatch_runs_after_every_check_and_before_the_send(self):
+        for is_async in (False, True):
+            fake = FakeTransport(lambda request: (200, ok({})))
+
+            def sync_hook(fake=fake):
+                fake.events.append("before_dispatch")
+
+            async def async_hook(fake=fake):
+                fake.events.append("before_dispatch")
+
+            hook = async_hook if is_async else sync_hook
+
+            async def body(fake=fake, hook=hook):
+                with observe_provider_send(lambda: fake.events.append("mark_provider_send")):
+                    await client(fake).dispatch(
+                        "stop", "alpha", self_slug=SELF_SLUG, before_dispatch=hook
+                    )
+                    await client(fake).restart_self(
+                        expected_slug=SELF_SLUG, before_dispatch=hook
+                    )
+
+            run(body())
+            self.assertEqual(
+                fake.events,
+                [
+                    "before_dispatch",
+                    "mark_provider_send",
+                    "request:POST:/addons/{}/stop",
+                    "before_dispatch",
+                    "mark_provider_send",
+                    "request:POST:/addons/self/restart",
+                ],
+            )
+
+    def test_before_dispatch_failure_sends_nothing(self):
+        fake = FakeTransport(lambda request: (200, ok({})))
+        marks = []
+
+        def hook():
+            raise RuntimeError("synthetic intent write failed")
+
+        async def body():
+            with observe_provider_send(lambda: marks.append(1)):
+                await client(fake).dispatch(
+                    "restart", "alpha", self_slug=SELF_SLUG, before_dispatch=hook
+                )
+
+        with self.assertRaises(RuntimeError):
+            run(body())
+        self.assertEqual((fake.requests, marks), ([], []))
+
+    def test_refused_dispatch_never_calls_before_dispatch(self):
+        fake = FakeTransport()
+        calls = []
+        with self.assertRaises(sa.SupervisorAddonError):
+            run(client(fake).dispatch(
+                "start", SELF_SLUG, self_slug=SELF_SLUG,
+                before_dispatch=lambda: calls.append(1),
+            ))
+        self.assertEqual((fake.requests, calls), ([], []))
+
     def test_reads_do_not_mark_a_send(self):
         fake = FakeTransport(lambda request: (200, ok(addon("alpha"))))
         marks = []

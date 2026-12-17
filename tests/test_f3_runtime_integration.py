@@ -155,8 +155,8 @@ class _UnusedExactConfigurationGateway(ConfigurationResourceGateway):
 class _F3LifecycleGateway(FakeLifecycleGateway):
     """Extend the legacy lifecycle fake with the accepted C2 add-on identity."""
 
-    async def planning_evidence(self, operation, target):
-        result = await super().planning_evidence(operation, target)
+    async def planning_evidence(self, operation, target, **kwargs):
+        result = await super().planning_evidence(operation, target, **kwargs)
         if operation != "restart_addon":
             return result
         baseline = result["baseline"]

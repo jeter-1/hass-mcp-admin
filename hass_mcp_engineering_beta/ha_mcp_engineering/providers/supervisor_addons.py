@@ -26,6 +26,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -161,6 +162,7 @@ class AddonRequest:
 
 
 Transport = Callable[[AddonRequest], Awaitable[tuple[int, bytes]]]
+BeforeDispatch = Callable[[], None | Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -245,6 +247,11 @@ def provider_evidence(action: str) -> dict[str, Any]:
         "provider_contract_model": PROVIDER_CONTRACT_MODEL,
         "provider_operation": f"supervisor_rest_addon_{action}",
         "transport": TRANSPORT,
+        "argument_constraints": {
+            "action": action,
+            "other_actions_allowed": False,
+            "arbitrary_arguments_allowed": False,
+        },
         "fallback": "none",
         "fallback_occurred": False,
     }
@@ -395,7 +402,14 @@ class SupervisorAddonClient:
 
     # --- lifecycle ---------------------------------------------------------
 
-    async def dispatch(self, action: str, slug: Any, *, self_slug: str | None) -> AddonDispatch:
+    async def dispatch(
+        self,
+        action: str,
+        slug: Any,
+        *,
+        self_slug: str | None,
+        before_dispatch: BeforeDispatch | None = None,
+    ) -> AddonDispatch:
         """Send one start, stop, restart or update POST for another add-on.
 
         ``self_slug`` is the Engineering add-on's own slug from
@@ -412,14 +426,18 @@ class SupervisorAddonClient:
             raise SupervisorAddonError("self_target_refused")
         body = UPDATE_BODY if action == "update" else None
         timeout = self._update_timeout if action == "update" else ACTION_TIMEOUT_SECONDS
-        return await self._post(action, (slug,), slug, body, timeout)
+        return await self._post(action, (slug,), slug, body, timeout, before_dispatch)
 
-    async def restart_self(self, *, expected_slug: str) -> AddonDispatch:
+    async def restart_self(
+        self, *, expected_slug: str, before_dispatch: BeforeDispatch | None = None
+    ) -> AddonDispatch:
         """Restart the Engineering add-on through the caller-relative route only."""
 
         if type(expected_slug) is not str or not _SAFE_SLUG.fullmatch(expected_slug):
             raise SupervisorAddonError("self_identity_unavailable")
-        return await self._post("self_restart", (), expected_slug, None, ACTION_TIMEOUT_SECONDS)
+        return await self._post(
+            "self_restart", (), expected_slug, None, ACTION_TIMEOUT_SECONDS, before_dispatch
+        )
 
     # --- one request -------------------------------------------------------
 
@@ -465,8 +483,15 @@ class SupervisorAddonClient:
         slug: str,
         body: Mapping[str, Any] | None,
         timeout: float,
+        before_dispatch: BeforeDispatch | None = None,
     ) -> AddonDispatch:
         request = self._request(key, values, body, timeout)
+        # Every check is done. ``before_dispatch`` records the caller's
+        # intent; an exception there propagates, so nothing is sent.
+        if before_dispatch is not None:
+            prepared = before_dispatch()
+            if inspect.isawaitable(prepared):
+                await prepared
         mark_provider_send()
         try:
             status, raw = await self._transport(request)

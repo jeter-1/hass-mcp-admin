@@ -20,6 +20,8 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     CREATE_FULL_BACKUP,
     OPERATIONAL_PLAN_CONTRACT_VERSION,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
+    LEGACY_PROVIDER_IDENTITIES,
+    OPERATIONAL_PROVIDER_CONTRACT_MODEL,
     PROVIDER_CONTRACT_MODELS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
@@ -268,9 +270,15 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(prepared.warnings, tuple(plan.warnings))
             self.assertEqual(prepared.limitations, tuple(operational.limitations))
             self.assertEqual(prepared.provider_id, operational.provider)
+            # HAMCP-809: the fixture's add-on restart plan names the
+            # reviewed ha-mcp provider, which keeps its own contract model.
             self.assertEqual(
                 prepared.provider_contract_model,
-                PROVIDER_CONTRACT_MODELS[operation],
+                OPERATIONAL_PROVIDER_CONTRACT_MODEL
+                if operational.provider
+                == LEGACY_PROVIDER_IDENTITIES.get(operation)
+                and operation == RESTART_ADDON
+                else PROVIDER_CONTRACT_MODELS[operation],
             )
             self.assertEqual(
                 prepared.provider_evidence,

@@ -2100,7 +2100,7 @@ class BetaApplicationTests(unittest.TestCase):
 
     def test_ambiguous_self_addon_proposal_audit_fails_closed(self):
         class AmbiguousSelfGateway:
-            async def planning_evidence(self, _operation, _target):
+            async def planning_evidence(self, _operation, _target, **_kwargs):
                 raise LifecycleGatewayError(
                     "self_addon_identity_unavailable"
                 )

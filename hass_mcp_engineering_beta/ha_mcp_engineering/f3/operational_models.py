@@ -35,6 +35,7 @@ from ..providers.native_operational import (
     native_provider_evidence,
 )
 from ..governance import input_select_option as input_select_contract
+from ..providers import supervisor_addons as _supervisor_addons
 
 from ha_mcp_engineering.f3.contracts import (
     AdapterCapabilityDescriptor,
@@ -118,7 +119,10 @@ TARGET_CLASSES = {
 # HAMCP-644: backup create, reload and Home Assistant restart dispatch through
 # the code-owned native provider.  The ha-mcp values stay below only so a plan
 # persisted by an earlier build still validates; no new plan carries them.
-# The add-on restart stays on the reviewed ha-mcp provider until 2.17.
+# HAMCP-809: a new add-on restart dispatches through Supervisor itself. The
+# ha-mcp binding stays a current provider of the add-on restart: a beta.23
+# plan applies through it, and so does a new plan for the upstream ha-mcp
+# add-on (e8), which keeps that provider's class rules.
 LEGACY_PROVIDER_OPERATIONS = {
     CREATE_FULL_BACKUP: "ha_manage_backup",
     CONTROLLED_RELOAD: "ha_reload_core",
@@ -133,12 +137,18 @@ LEGACY_PROVIDER_IDENTITIES = {
     RESTART_HOME_ASSISTANT: "upstream_operational_lifecycle",
 }
 
+SUPERVISOR_ADDON_PROVIDER = _supervisor_addons.PROVIDER_ID
+SUPERVISOR_ADDON_PROVIDER_SLUG = "home-assistant-supervisor"
+
 PROVIDER_OPERATIONS = {
     **LEGACY_PROVIDER_OPERATIONS,
     **{
         operation: NATIVE_PROVIDER_OPERATIONS[operation]
         for operation in NATIVE_OPERATIONS
     },
+    RESTART_ADDON: _supervisor_addons.provider_evidence("restart")[
+        "provider_operation"
+    ],
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_OPERATION,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_OPERATION,
 }
@@ -146,6 +156,7 @@ PROVIDER_OPERATIONS = {
 PROVIDER_IDENTITIES = {
     **LEGACY_PROVIDER_IDENTITIES,
     **{operation: NATIVE_PROVIDER for operation in NATIVE_OPERATIONS},
+    RESTART_ADDON: SUPERVISOR_ADDON_PROVIDER,
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER,
 }
@@ -153,7 +164,7 @@ PROVIDER_IDENTITIES = {
 PROVIDER_CONTRACT_MODELS = {
     CREATE_FULL_BACKUP: NATIVE_PROVIDER_CONTRACT,
     CONTROLLED_RELOAD: NATIVE_PROVIDER_CONTRACT,
-    RESTART_ADDON: OPERATIONAL_PROVIDER_CONTRACT_MODEL,
+    RESTART_ADDON: _supervisor_addons.PROVIDER_CONTRACT_MODEL,
     RESTART_HOME_ASSISTANT: NATIVE_PROVIDER_CONTRACT,
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_CONTRACT,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_CONTRACT,
@@ -177,6 +188,20 @@ def provider_binding(
             LEGACY_PROVIDER_OPERATIONS[operation],
         )
     return None
+
+
+def accepted_providers(operation: str) -> tuple[str, ...]:
+    """Every provider a plan of ``operation`` may name at apply time.
+
+    Only the add-on restart has two: Supervisor, and the reviewed ha-mcp
+    provider for beta.23 plans and the upstream add-on (HAMCP-809).
+    """
+
+    current = PROVIDER_IDENTITIES[operation]
+    if operation == RESTART_ADDON:
+        return (current, LEGACY_PROVIDER_IDENTITIES[RESTART_ADDON])
+    return (current,)
+
 
 VERIFICATION_MODELS = {
     CREATE_FULL_BACKUP: "f3-full-backup-exact-readback-v1",
@@ -863,6 +888,19 @@ def validate_prepared_operational_authority(
             operation.authoritative_provider_slug != NATIVE_PROVIDER_SLUG
             or provider_evidence
             != native_provider_evidence(expected_operation)
+            or operation.provider_identity_evidence_hash
+            != stable_hash(provider_evidence)
+        )
+    ):
+        raise ValueError("prepared direct provider evidence is invalid")
+    if (
+        expected_operation == RESTART_ADDON
+        and operation.provider_id == SUPERVISOR_ADDON_PROVIDER
+        and (
+            operation.authoritative_provider_slug
+            != SUPERVISOR_ADDON_PROVIDER_SLUG
+            or provider_evidence
+            != _supervisor_addons.provider_evidence("restart")
             or operation.provider_identity_evidence_hash
             != stable_hash(provider_evidence)
         )

@@ -850,7 +850,7 @@ class FakeLifecycleGateway:
         self.authoritative_evidence = authoritative_evidence
         self.trace = trace
 
-    async def planning_evidence(self, operation: str, target: str):
+    async def planning_evidence(self, operation: str, target: str, **_kwargs):
         if self.behavior == "provider_unavailable":
             raise LifecycleGatewayError("provider_unavailable")
         return {"provider": deepcopy(self.evidence), "baseline": deepcopy(self.baseline)}
@@ -876,7 +876,7 @@ class FakeLifecycleGateway:
     async def dispatch_reload(self, target, *, before_dispatch):
         return await self._dispatch(before_dispatch=before_dispatch)
 
-    async def dispatch_addon_restart(self, slug, *, before_dispatch):
+    async def dispatch_addon_restart(self, slug, *, before_dispatch, **_kwargs):
         return await self._dispatch(before_dispatch=before_dispatch)
 
     async def dispatch_home_assistant_restart(self, *, before_dispatch):

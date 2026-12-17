@@ -45,6 +45,7 @@ from .operational_models import (
     RESTART_HOME_ASSISTANT,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
+    SUPERVISOR_ADDON_PROVIDER,
     TARGET_CLASSES,
     VERIFICATION_MODELS,
     OperationalCapabilityDescriptor,
@@ -100,6 +101,24 @@ LIFECYCLE_PROVIDER_FIELDS = COMMON_PROVIDER_FIELDS + (
     "lifecycle_addon_response_contract_model",
     "lifecycle_addon_response_envelope_variant",
     "tool_contract_fingerprints",
+)
+# HAMCP-809: the code-owned Supervisor add-on provider contract.
+SUPERVISOR_ADDON_PROVIDER_FIELDS = (
+    "provider",
+    "provider_contract_model",
+    "provider_operation",
+    "transport",
+    "fallback",
+    "fallback_occurred",
+)
+# Supervisor answered a lifecycle POST with a refusal: nothing ran.
+SUPERVISOR_ADDON_CONFIRMED_REFUSALS = frozenset(
+    {
+        "addon_not_found",
+        "capability_unavailable",
+        "operation_rejected",
+        "permission_failure",
+    }
 )
 HELPER_STATE_PROVIDER_FIELDS = (
     "provider",
@@ -535,14 +554,21 @@ class AddonRestartOperationStrategy(OperationalStrategy):
     async def preflight_evidence(self, prepared):
         try:
             fresh = await self.gateway.planning_evidence(
-                self.operation, prepared.target.target_id
+                self.operation,
+                prepared.target.target_id,
+                provider=prepared.provider_id,
             )
         except LifecycleGatewayError as exc:
             return False, exc.category, ("addon_identity",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
+        native = prepared.provider_id == SUPERVISOR_ADDON_PROVIDER
         if not isinstance(provider, dict) or not _provider_matches(
-            prepared.provider_evidence, provider, LIFECYCLE_PROVIDER_FIELDS
+            prepared.provider_evidence,
+            provider,
+            SUPERVISOR_ADDON_PROVIDER_FIELDS
+            if native
+            else LIFECYCLE_PROVIDER_FIELDS,
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -575,26 +601,32 @@ class AddonRestartOperationStrategy(OperationalStrategy):
         if planned.get("upstream_addon_identity") != baseline.get("upstream_addon_identity"):
             return False, "stale_baseline", ("upstream_addon_identity",), fresh
         self.metrics.increment(self.operation, "identity_bindings")
-        model = provider.get("lifecycle_addon_response_contract_model")
-        self.metrics.increment(
-            self.operation,
-            (
-                "structured_response_models"
-                if model == "ha-mcp-lifecycle-addon-structured-content-v1"
-                else "legacy_response_models"
-            ),
-        )
+        if not native:
+            model = provider.get("lifecycle_addon_response_contract_model")
+            self.metrics.increment(
+                self.operation,
+                (
+                    "structured_response_models"
+                    if model == "ha-mcp-lifecycle-addon-structured-content-v1"
+                    else "legacy_response_models"
+                ),
+            )
         return True, "eligible", (), fresh
 
     async def dispatch(self, prepared, *, before_dispatch):
         try:
             result = await self.gateway.dispatch_addon_restart(
-                prepared.target.target_id, before_dispatch=before_dispatch
+                prepared.target.target_id,
+                before_dispatch=before_dispatch,
+                provider=prepared.provider_id,
             )
         except LifecycleGatewayError as exc:
             if not exc.dispatched:
                 raise
-            confirmed = exc.category in {"operation_rejected", "operation_failed"}
+            confirmed = exc.category in {"operation_rejected", "operation_failed"} or (
+                prepared.provider_id == SUPERVISOR_ADDON_PROVIDER
+                and exc.category in SUPERVISOR_ADDON_CONFIRMED_REFUSALS
+            )
             return StrategyDispatch(
                 response_received=confirmed,
                 response_evidence_hash=stable_hash({"category": exc.category}),

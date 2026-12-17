@@ -235,6 +235,7 @@ from .operational import (
     OperationalGatewayError,
     normalize_backup_name,
 )
+from ..providers import supervisor_addons
 from ..providers.native_operational import (
     NATIVE_OPERATIONS,
     NATIVE_PROVIDER,
@@ -6245,7 +6246,12 @@ class ChangeGovernanceService:
                 operation, target_id
             ),
             preconditions=[
-                "The exact reviewed upstream contract remains admitted.",
+                (
+                    "The add-on's Supervisor identity is unchanged."
+                    if provider_evidence.get("provider")
+                    == supervisor_addons.PROVIDER_ID
+                    else "The exact reviewed upstream contract remains admitted."
+                ),
                 "One unexpired external administrator approval is bound to this plan hash.",
                 *(
                     [
@@ -13124,7 +13130,9 @@ class ChangeGovernanceService:
         async with target_lock:
             try:
                 fresh = await self.lifecycle_gateway.planning_evidence(
-                    plan.operation.value, plan.target_id
+                    plan.operation.value,
+                    plan.target_id,
+                    **_lifecycle_provider_hint(plan),
                 )
             except LifecycleGatewayError as exc:
                 code = self._lifecycle_error_code(
@@ -13332,7 +13340,9 @@ class ChangeGovernanceService:
             )
         if plan.operation == ChangeOperation.RESTART_ADDON:
             return await self.lifecycle_gateway.dispatch_addon_restart(
-                plan.target_id, before_dispatch=before_dispatch
+                plan.target_id,
+                before_dispatch=before_dispatch,
+                **_lifecycle_provider_hint(plan),
             )
         if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:
             return await self.lifecycle_gateway.dispatch_home_assistant_restart(
@@ -17503,6 +17513,20 @@ class ChangeGovernanceService:
                     != native_provider_evidence(plan.operation.value)
                 )
             )
+            # HAMCP-809: an add-on restart bound to the Supervisor provider
+            # must carry exactly that provider's code-owned evidence.
+            is_supervisor_addon = (
+                operational is not None
+                and operational.provider == supervisor_addons.PROVIDER_ID
+            )
+            invalid = invalid or (
+                is_supervisor_addon
+                and (
+                    plan.operation != ChangeOperation.RESTART_ADDON
+                    or operational.provider_capability_evidence
+                    != supervisor_addons.provider_evidence("restart")
+                )
+            )
             if plan.operation == ChangeOperation.CREATE_FULL_BACKUP:
                 try:
                     normalized_name = normalize_backup_name(
@@ -17580,6 +17604,7 @@ class ChangeGovernanceService:
                         not in {
                             "upstream_operational_lifecycle",
                             NATIVE_PROVIDER,
+                            supervisor_addons.PROVIDER_ID,
                         },
                         not is_native
                         and constraints.get("arbitrary_arguments_allowed")
@@ -21658,6 +21683,17 @@ def _lifecycle_verification_requirements(
         "post_restart_configuration_valid",
         "zero_fallback",
     ]
+
+
+def _lifecycle_provider_hint(plan: ChangePlan) -> dict[str, Any]:
+    """The add-on restart applies through the provider its plan names."""
+
+    if plan.operation != ChangeOperation.RESTART_ADDON:
+        return {}
+    # A plan always names its provider; an empty name matches no provider
+    # and is refused, never planned anew.
+    provider = getattr(plan.operational, "provider", None)
+    return {"provider": provider if isinstance(provider, str) else ""}
 
 
 def _operational_failure_details(
