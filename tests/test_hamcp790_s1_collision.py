@@ -19,6 +19,7 @@ Synthetic values only. No live Home Assistant.
 
 from __future__ import annotations
 
+from itertools import permutations
 import json
 from pathlib import Path
 import sys
@@ -32,14 +33,17 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
     _sanitize_configuration_caller_context,
 )
 from ha_mcp_engineering.governance.validation import sanitize_context  # noqa: E402
+from ha_mcp_engineering.models.responses import dump_json  # noqa: E402
 
 ALPHA = "synthetic790alpha"
 BRAVO = "synthetic790bravo"
-KNOWN = (ALPHA, BRAVO)
+CHARLIE = "synthetic790charlie"
+KNOWN = (ALPHA, BRAVO, CHARLIE)
 WITHHELD = "[REDACTED:token]"
 # Two keys the known-secret rule renders alike: "k-[REDACTED:token]".
 LEFT = f"k-{ALPHA}"
 RIGHT = f"k-{BRAVO}"
+THIRD = f"k-{CHARLIE}"
 
 
 def strict(value, registry=None):
@@ -101,6 +105,26 @@ class MappingCollisionTests(unittest.TestCase):
                     self.assertNotIn(needle, rendered)
                 # The withheld entry's own password is still counted.
                 self.assertIn("password", result.redaction_categories)
+
+    def test_three_keys_that_render_alike_withhold_their_mapping_in_any_order(self):
+        # S1-R1-01: a third colliding key, nested, through to the serialized text.
+        entries = ((LEFT, "needle790left"), (RIGHT, "needle790right"), (THIRD, "needle790third"))
+        for order in permutations(entries):
+            value = {"outer": {"inner": dict(order), "sibling": "kept790"}, "top": "kept790t"}
+            for name, run in PASSES:
+                with self.subTest(sanitizer=name, order=[key for key, _ in order]):
+                    result = run(value)
+                    self.assertEqual(result.value, {
+                        "outer": {"inner": WITHHELD, "sibling": "kept790"},
+                        "top": "kept790t",
+                    })
+                    # Three keys redacted, then the mapping once.
+                    self.assertEqual(result.redacted_field_count, 4)
+                    self.assertEqual(result.redaction_categories, ("token",))
+                    rendered = dump_json(result.value)
+                    self.assertEqual(json.loads(rendered), result.value)
+                    for needle in ("needle790left", "needle790right", "needle790third"):
+                        self.assertNotIn(needle, rendered)
 
     def test_counts_are_at_least_base_when_the_collision_comes_first(self):
         # Base sanitized every value and kept the last colliding entry; it
