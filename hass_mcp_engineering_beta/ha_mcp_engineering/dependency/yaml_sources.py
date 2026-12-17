@@ -36,9 +36,11 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+import threading
 import time
 from typing import Any, Callable
 
+from ..bulk_executor import run_bulk
 from ..recorder_settings.projection import gateway_envelope
 from ..native_reads.options_reader import OptionsRead
 from ..search.config_files import NATIVE_YAML_PROVIDER
@@ -339,20 +341,34 @@ def _script_documents(value: Any, gaps: Counter) -> list[tuple[str, dict]]:
     return documents
 
 
-async def _read_options(options_reader: Callable[[], Any], timeout: float) -> OptionsRead:
+async def _read_options(options_reader: Callable[[], Any], timeout: float,
+                        abandoned: Counter | None = None) -> OptionsRead:
     """The stored config-entry options read (HAMCP-580): blocking, so in a worker
     thread, as ``search.engine._read_options``. It never raises; a timeout, an
     exception or a result of another type is a failed read with a closed cause.
     A spent deadline is a timeout that never starts the read; the early return
-    keeps that from resting on ``wait_for`` internals."""
+    keeps that from resting on ``wait_for`` internals.
+
+    A timeout cannot stop a read that already started: its thread keeps a bulk
+    slot until the read returns. Each one is counted in ``abandoned`` (HAMCP-801
+    S2), so the profile discloses it; a read still queued is cancelled, not
+    counted."""
 
     if timeout <= 0:
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    began = threading.Event()
+
+    def call() -> Any:
+        began.set()
+        return options_reader()
+
     try:
-        result = await asyncio.wait_for(asyncio.to_thread(options_reader), timeout)
+        result = await asyncio.wait_for(run_bulk(call), timeout)
     except asyncio.CancelledError:
         raise
     except asyncio.TimeoutError:
+        if abandoned is not None and began.is_set():
+            abandoned["options_reads_abandoned"] += 1
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
         return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
@@ -384,6 +400,7 @@ async def collect_yaml_sources(
     reads = 0
     read_time = 0.0
     lost_authority = False
+    abandoned: Counter = Counter()
 
     def is_current() -> bool:
         try:
@@ -442,7 +459,7 @@ async def collect_yaml_sources(
             template_gaps["ui_template_helpers_not_read"] += ui_helpers
         else:
             options_read = await _read_options(
-                options_reader, min(YAML_READ_SECONDS, deadline - clock()))
+                options_reader, min(YAML_READ_SECONDS, deadline - clock()), abandoned)
             helpers, invalid = registry_helpers(registry)
             if invalid:
                 template_gaps["ui_template_helper_entry_id_invalid"] += invalid
@@ -561,7 +578,7 @@ async def collect_yaml_sources(
                 service_documents, script_ids, len(template_sources), target_steps, target_gaps)
 
     (findings, terminals, documents, service_refs, service_gaps, service_documents,
-     script_ids, template_count, target_steps, target_gaps) = await asyncio.to_thread(
+     script_ids, template_count, target_steps, target_gaps) = await run_bulk(
         analyse_all, template_env, script_env)
     del template_env, script_env
     if not registry_complete:
@@ -617,6 +634,7 @@ async def collect_yaml_sources(
          "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
          "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
          "ui_template_helpers_read": len(ui_documents),
+         "options_reads_abandoned": abandoned["options_reads_abandoned"],
          "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
         tuple(target_steps), dict(target_gaps),

@@ -15,6 +15,7 @@ import uvicorn
 from .approval_identity import AdministratorVerifier
 from .approval_web import create_approval_application as create_ingress_web_application
 from .audit import AuditLogger
+from .bulk_executor import BULK_EXECUTOR
 from .fan.service import FAN_OPERATIONS
 from .power.service import POWER_OPERATIONS
 from .helper_value.service import HELPER_VALUE_OPERATIONS
@@ -780,6 +781,9 @@ async def _supervise_operational_reconciliation() -> None:
 async def _serve(settings: Settings) -> None:
     """Run distinct MCP and Ingress listeners in one supervised process."""
 
+    # HAMCP-801/804: bulk thread work runs on its own bounded pool, so the
+    # default executor stays free for DNS and the approval gate.
+    BULK_EXECUTOR.start()
     with _startup_phase("store_load"):
         gateway = create_application(settings)
     # Tests and embedding callers may replace ``create_application`` with a
@@ -947,6 +951,7 @@ async def _serve(settings: Settings) -> None:
             await DEPENDENCY_ANALYSIS.shutdown()
             if trace_watch_task is not None:
                 await TRACE_SNAPSHOTS.shutdown()
+            BULK_EXECUTOR.shutdown()
     finally:
         finish_mcp_observation(mcp_server)
 

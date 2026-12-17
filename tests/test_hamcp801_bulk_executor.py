@@ -363,5 +363,50 @@ class ShutdownTests(BulkExecutorCase):
         self.assertEqual(events, ["start", "shutdown"])
 
 
+class AbandonedOptionsReadTests(BulkExecutorCase):
+    """The YAML options read cannot be stopped once it starts: a timeout leaves
+    its thread holding a bulk slot. Each such read is counted for the profile;
+    a read still queued when it times out is cancelled and not counted.
+    Mutants: never count; count every timeout (queued too). Each fails a case."""
+
+    # The read is meant to time out; no assertion reads the clock. The started
+    # case allows the idle pool ample time to start its thread first.
+    TIMEOUT = 0.05
+    STARTED_TIMEOUT = 1.0
+
+    async def test_a_started_read_that_times_out_is_counted(self):
+        from ha_mcp_engineering.dependency.yaml_sources import _read_options
+
+        began = threading.Event()
+        release = threading.Event()
+
+        def blocked():
+            began.set()
+            release.wait(FAILURE_BOUND_SECONDS)
+
+        abandoned = Counter()
+        try:
+            result = await _read_options(blocked, self.STARTED_TIMEOUT, abandoned)
+        finally:
+            release.set()
+        self.assertEqual((result.status, result.cause), ("failed", "timeout"))
+        self.assertTrue(began.is_set())
+        self.assertEqual(abandoned["options_reads_abandoned"], 1)
+
+    async def test_a_queued_read_that_times_out_is_cancelled_not_counted(self):
+        from ha_mcp_engineering.dependency.yaml_sources import _read_options
+
+        self.saturation.queued = 0
+        await self.saturation.fill()
+        ran = threading.Event()
+        abandoned = Counter()
+        result = await _read_options(ran.set, self.TIMEOUT, abandoned)
+        self.assertEqual((result.status, result.cause), ("failed", "timeout"))
+        self.saturation.release.set()
+        await asyncio.gather(*self.saturation.tasks, return_exceptions=True)
+        self.assertFalse(ran.is_set())
+        self.assertEqual(abandoned["options_reads_abandoned"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

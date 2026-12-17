@@ -698,6 +698,18 @@ async def collect_dashboard_sources(
             "The default dashboard (lovelace) was not in the reviewed dashboard list and was not read."
         )
     profile["read_time_ms"] = round(profile["read_time_ms"], 3)
+    # HAMCP-801 S4: the budget this phase ran under and how much it used. The
+    # refresh publish guard reads listed, inventory_read and reader (S3).
+    profile.update({
+        "budget_seconds": DASHBOARD_SCAN_SECONDS,
+        "read_budget_seconds": DASHBOARD_READ_SECONDS,
+        "concurrency": DASHBOARD_READ_CONCURRENCY,
+        "budget_exhausted": budget_exhausted,
+        "elapsed_ms": round((clock() - started) * 1000, 3),
+        "listed": len(listed),
+        "inventory_read": inventory_read,
+        "reader": "admitted" if reader is not None else "none",
+    })
     coverage = SourceCoverageItem(
         "dashboard", DASHBOARD_PROVIDER if reader is not None else "none", "dashboard_configuration",
         completeness, evidence_count=len(findings), failed_item_count=failed_items,

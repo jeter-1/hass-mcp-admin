@@ -13,6 +13,7 @@ import re
 import time
 from typing import Any
 
+from ..bulk_executor import BULK_EXECUTOR
 from ..errors import client_error_category
 from ..observability import METRICS
 from ..sanitization import ReferenceMarkerRegistry
@@ -43,6 +44,70 @@ MAX_DEPENDENCY_OBLIGATIONS = 10_000
 # A fenced refresh normally needs one rebuild.  The bound keeps a pathological
 # invalidation storm from looping instead of failing closed.
 MAX_FENCED_BUILD_ATTEMPTS = 8
+#: HAMCP-801/804 (E1-C5): after a background refresh is withheld because its
+#: dashboard phase read nothing, the next background attempt waits at least
+#: this long, so the same load cannot start a rebuild storm. Only a withheld
+#: refresh sets it; other refresh failures keep the immediate retry.
+WITHHELD_REFRESH_RETRY_SECONDS = 60.0
+
+
+class DependencyRefreshWithheld(RuntimeError):
+    """A background refresh did not replace a generation with richer dashboard
+    evidence (HAMCP-801/804 S3); the previous generation stays served."""
+
+    category = "dashboards_unread"
+
+
+def _dashboard_answered(profile: dict[str, Any]) -> int:
+    """Dashboards answered: read, or the default with no saved configuration."""
+
+    counts = profile.get("outcome_counts")
+    if not isinstance(counts, dict):
+        return 0
+    return sum(value for key in ("read", "no_saved_configuration")
+               if isinstance(value := counts.get(key), int) and not isinstance(value, bool))
+
+
+def _dashboard_profile(global_sources: Any) -> dict[str, Any] | None:
+    profile = getattr(global_sources, "profile", None)
+    dashboard = profile.get("dashboard") if isinstance(profile, dict) else None
+    return dashboard if isinstance(dashboard, dict) else None
+
+
+def withheld_refresh(new_global_sources: Any, current_global_sources: Any) -> dict[str, Any] | None:
+    """The S3 rule (E1-C6, architect Q-E1a/b/c): why a background refresh must
+    not replace the current generation, or ``None`` when it publishes.
+
+    Withheld only when the admitted dashboard reader read nothing (its list
+    failed, its collection raised, or it listed dashboards and answered none)
+    while the current generation answered at least one. No reader is
+    configuration, not a failed read, and publishes."""
+
+    dashboard = _dashboard_profile(new_global_sources)
+    if dashboard is None or dashboard.get("reader") not in ("admitted", "failed"):
+        return None
+    listed = dashboard.get("listed")
+    listed = listed if isinstance(listed, int) and not isinstance(listed, bool) else 0
+    answered = _dashboard_answered(dashboard)
+    if dashboard["reader"] == "failed":
+        phase = "collection_failed"
+    elif dashboard.get("inventory_read") is not True:
+        phase = "list_failed"
+    elif listed > 0 and answered == 0:
+        phase = "read_nothing"
+    else:
+        return None
+    current = _dashboard_profile(current_global_sources)
+    current_answered = _dashboard_answered(current) if current is not None else 0
+    if current_answered <= 0:
+        return None
+    return {
+        "reason": DependencyRefreshWithheld.category,
+        "dashboards_listed": listed,
+        "dashboards_read": answered,
+        "current_dashboards_read": current_answered,
+        "dashboard_phase": phase,
+    }
 
 
 class DependencyFenceError(RuntimeError):
@@ -174,6 +239,9 @@ class DependencyIndex:
         self._background_refresh_started_at: str | None = None
         self._last_refresh_completed_at: str | None = None
         self._last_refresh_failure_category: str | None = None
+        self._withheld_refresh_count = 0
+        self._last_withheld_refresh: dict[str, Any] | None = None
+        self._withheld_at_monotonic: float | None = None
         self._prewarm_state = "disabled"
         self._prewarm_started_at: str | None = None
         self._prewarm_completed_at: str | None = None
@@ -315,7 +383,8 @@ class DependencyIndex:
 
         METRICS.record_dependency_cache_miss()
         if self._is_usable(age) and not refresh:
-            self._ensure_build(mode="background_refresh")
+            if not self._withheld_retry_pending():
+                self._ensure_build(mode="background_refresh")
             return self.snapshot, False, (time.perf_counter() - lookup_started) * 1000
 
         reason = "explicit_refresh" if refresh else (
@@ -358,6 +427,13 @@ class DependencyIndex:
         raise DependencyFenceError(
             "fenced dependency refresh did not observe a post-fence scan"
         )
+
+    def _withheld_retry_pending(self) -> bool:
+        """E1-C5: a withheld refresh holds the next background attempt for
+        ``WITHHELD_REFRESH_RETRY_SECONDS``; in-call builds are never held."""
+
+        return (self._withheld_at_monotonic is not None
+                and time.monotonic() - self._withheld_at_monotonic < WITHHELD_REFRESH_RETRY_SECONDS)
 
     def _ensure_build(
         self,
@@ -410,7 +486,7 @@ class DependencyIndex:
             )
             async with asyncio.timeout(BUILD_TIMEOUT_SECONDS):
                 with scope as require_current:
-                    return await self._build_snapshot(build_started, require_current)
+                    return await self._build_snapshot(build_started, require_current, mode)
         except asyncio.CancelledError:
             self._last_build_failure_category = "cancelled"
             self._last_refresh_failure_category = "cancelled"
@@ -430,14 +506,15 @@ class DependencyIndex:
             self._build_scan_epoch = None
 
     async def _build_snapshot(
-        self, build_started: float, require_current: Callable[[], None] | None
+        self, build_started: float, require_current: Callable[[], None] | None,
+        mode: str = "initial",
     ) -> DependencyIndexSnapshot:
         # HAMCP-191 D4: one identity record per build, bound for the scan and
         # published with the snapshot it produced.
         registry = ReferenceMarkerRegistry()
         with bind_sanitizer_registry(registry):
             return await self._build_bound_snapshot(
-                build_started, require_current, registry
+                build_started, require_current, registry, mode
             )
 
     async def _build_bound_snapshot(
@@ -445,12 +522,23 @@ class DependencyIndex:
         build_started: float,
         require_current: Callable[[], None] | None,
         registry: ReferenceMarkerRegistry,
+        mode: str = "initial",
     ) -> DependencyIndexSnapshot:
         # The epoch is captured immediately before the source read, so a
         # fence opened after this point is provably not covered by it.
         source_epoch = self._source_epoch
         self._build_scan_epoch = source_epoch
         scan = await self.provider.scan()
+        # HAMCP-801/804 S3: only a background refresh is withheld. In-call
+        # builds (first, explicit, hard-expired, fenced) publish with their
+        # existing disclosure.
+        if mode == "background_refresh" and self.snapshot is not None:
+            withheld = withheld_refresh(scan.global_sources, self.snapshot.global_sources)
+            if withheld is not None:
+                self._withheld_refresh_count += 1
+                self._last_withheld_refresh = {**withheld, "withheld_at": _utc_now()}
+                self._withheld_at_monotonic = time.monotonic()
+                raise DependencyRefreshWithheld("dashboard phase read nothing")
         next_generation = self.generation + 1
         findings = sorted(scan.findings, key=lambda item: item.evidence_id)[: self.max_edges]
         findings_truncated = len(scan.findings) > self.max_edges
@@ -690,6 +778,7 @@ class DependencyIndex:
         self._build_completed_at = _utc_now()
         self._last_refresh_completed_at = self._build_completed_at
         self._last_refresh_failure_category = None
+        self._withheld_at_monotonic = None
         METRICS.set_dependency_index_state(
             source_count=len(coverage),
             edge_count=len(findings),
@@ -849,6 +938,13 @@ class DependencyIndex:
             "background_refresh_started_at": self._background_refresh_started_at,
             "last_refresh_completed_at": self._last_refresh_completed_at,
             "last_refresh_failure_category": self._last_refresh_failure_category,
+            # HAMCP-801/804 S3: refreshes withheld because their dashboard
+            # phase read nothing; counts and closed reasons only.
+            "withheld_refresh_count": self._withheld_refresh_count,
+            "last_withheld_refresh": (dict(self._last_withheld_refresh)
+                                      if self._last_withheld_refresh is not None else None),
+            # E1-C4: the bounded bulk pool, counts only.
+            "bulk_executor": BULK_EXECUTOR.stats(),
             "serving_previous_generation": state in {
                 "stale_refreshing", "stale_available", "refresh_failed_stale_available"
             },

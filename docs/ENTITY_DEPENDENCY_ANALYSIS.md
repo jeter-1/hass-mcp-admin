@@ -537,6 +537,29 @@ until hard expiry. Hard-expired or configuration-invalidated evidence is not
 returned as authoritative. The new generation is published atomically and
 makes generation-bound cursors stale.
 
+Since HAMCP-801/804, a background refresh whose dashboard phase read nothing
+does not replace a generation that answered at least one dashboard (read, or
+the default dashboard with no saved configuration). "Read nothing" means the
+admitted dashboard reader's list failed, its collection raised, or it listed
+dashboards and answered none. No admitted reader is configuration and
+publishes. The withheld refresh is a refresh failure with category
+`dashboards_unread`; the previous generation stays served
+(`refresh_failed_stale_available`), and no background rebuild starts for 60
+seconds after it. Other refresh failures keep the immediate retry. First
+builds, explicit refreshes, hard-expired and fenced builds always publish.
+Health reports `withheld_refresh_count` and `last_withheld_refresh` (reason,
+dashboards listed and answered, the current generation's answered count,
+`dashboard_phase` `read_nothing`, `list_failed` or `collection_failed`, and
+the time), plus `bulk_executor` counts (`max_workers`, `in_flight`,
+`submitted_total`) for the four-thread pool that bulk parses, decodes and
+reads use instead of the loop's default executor. `last_build_profile.phases`
+gives each source phase (`script_diagnostics`, `yaml_sources`, `dashboards`,
+`global_sources`) a start offset, elapsed time and outcome (`completed`,
+`not_configured`, `failed`); the dashboard profile adds its budget, read
+budget, concurrency, `budget_exhausted`, `elapsed_ms`, `listed`,
+`inventory_read` and `reader` (`admitted`, `none`, `failed`), and the YAML
+profile counts `options_reads_abandoned`.
+
 Automation inventory, configuration bodies, blueprint source bytes, event selectors,
 template sources, AST work, abstract values, retained identities, and public evidence
 all have deterministic limits. Exceeding a limit creates explicit coverage failure;
