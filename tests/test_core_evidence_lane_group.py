@@ -588,5 +588,39 @@ class StubBytecode(unittest.TestCase):
         self.assertEqual(str(caught.exception), "a2_stub_file_set_mismatch")
 
 
+class RadioStubBytecode(unittest.TestCase):
+    """HAMCP-778: the same for both radio stubs, against their real pins. The lane-groups job runs
+    no compileall, so with the child environment no __pycache__ can reach the committed stubs."""
+
+    def copy(self, stub):
+        (ROOT / ".artifacts").mkdir(exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=ROOT / ".artifacts")
+        self.addCleanup(scratch.cleanup)
+        directory = Path(scratch.name).resolve() / "stub"
+        shutil.copytree(ROOT / stub["committed_dir"], directory, ignore=shutil.ignore_patterns("__pycache__"))
+        return directory
+
+    def test_child_environment_keeps_each_radio_stub_exact(self):
+        # aiohttp is imported only to serve, so importing either stub needs nothing outside stdlib.
+        for radio_name, stub in radio.expectations()["stubs"].items():
+            with self.subTest(radio=radio_name):
+                directory = self.copy(stub)
+                code = "import sys; sys.path.insert(0, sys.argv[1]); import stub"
+                self.assertEqual(lg.run_harness([sys.executable, "-c", code, str(directory)], 60), 0)
+                self.assertEqual(radio.verify_stub(directory, stub)["files_verified"], 1)
+                env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+                subprocess.run([sys.executable, "-c", code, str(directory)], env=env, check=True, timeout=60)
+                self.assertTrue((directory / "__pycache__").is_dir())
+                with self.assertRaises(a1.Refusal) as caught:
+                    radio.verify_stub(directory, stub)
+                self.assertEqual(str(caught.exception), "radio_stub_file_set_mismatch")
+
+    def test_no_lane_group_step_compiles_the_checkout(self):
+        workflow = (ROOT / ".github/workflows/core-release-evidence.yml").read_text(encoding="utf-8")
+        self.assertNotIn("compileall", workflow)
+        self.assertIn("PYTHONDONTWRITEBYTECODE: '1'", workflow)
+        self.assertIn("python -B scripts/core_evidence_lane_group.py", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
