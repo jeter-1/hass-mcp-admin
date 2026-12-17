@@ -70,6 +70,20 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# compileall over tests/ (ci.yml, check.ps1) writes an ignored __pycache__
+# beside each stub. The lane refuses it there; these tests read only the
+# tracked files, as an extracted copy of the pinned commit holds them.
+NOT_TRACKED = shutil.ignore_patterns("__pycache__")
+
+
+def extracted_copy(test: unittest.TestCase, directory: Path) -> Path:
+    (ROOT / ".artifacts").mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="hamcp778-", dir=ROOT / ".artifacts")).resolve()
+    test.addCleanup(shutil.rmtree, work, True)
+    shutil.copytree(directory, work / directory.name, ignore=NOT_TRACKED)
+    return work / directory.name
+
+
 # --- An independent copy of zigpy-zigate 0.14.0 uart.py, never the stub's code. ---
 
 def ref_escape(data: bytes) -> bytes:
@@ -447,9 +461,10 @@ class ExpectationsTests(unittest.TestCase):
             with self.subTest(radio=radio):
                 stub = self.spec["stubs"][radio]
                 self.assertEqual(ROOT / stub["committed_dir"], directory)
-                self.assertEqual(sorted(p.name for p in directory.iterdir()), ["stub.py"])
+                self.assertEqual(sorted(p.name for p in directory.iterdir() if p.name != "__pycache__"),
+                                 ["stub.py"])
                 self.assertEqual(stub["files"], {"stub.py": sha256(directory / "stub.py")})
-                self.assertEqual(lane.verify_stub(directory, stub)["files_verified"], 1)
+                self.assertEqual(lane.verify_stub(extracted_copy(self, directory), stub)["files_verified"], 1)
 
     def test_the_stub_canaries_are_listed(self):
         canaries = self.spec["canaries"]
@@ -496,7 +511,7 @@ class VerifyStubTests(unittest.TestCase):
         self.work = Path(tempfile.mkdtemp(prefix="hamcp778-", dir=ROOT / ".artifacts")).resolve()
         self.addCleanup(shutil.rmtree, self.work, True)
         self.copy = self.work / "zigate"
-        shutil.copytree(ZIGATE_DIR, self.copy)
+        shutil.copytree(ZIGATE_DIR, self.copy, ignore=NOT_TRACKED)
         self.stub = {"committed_dir": ZIGATE_DIR.relative_to(ROOT).as_posix(),
                      "files": {"stub.py": sha256(ZIGATE_DIR / "stub.py")}}
 
