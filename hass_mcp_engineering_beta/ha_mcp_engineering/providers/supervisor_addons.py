@@ -56,17 +56,40 @@ class RouteSpec:
 
 
 # The closed route table (A2 note §(c)). Nothing else is ever requested.
+# Each route is built only from its own registered literal (HAMCP-200,
+# D103b); ``rest_path`` is looked up when a route is built.
+_ROUTE_BUILDERS: Mapping[str, Callable[..., Any]] = {
+    "list": lambda: rest_path("/addons"),
+    "info": lambda slug: rest_path("/addons/{}/info", slug),
+    "stats": lambda slug: rest_path("/addons/{}/stats", slug),
+    "self_info": lambda: rest_path("/addons/self/info"),
+    "supervisor_info": lambda: rest_path("/supervisor/info"),
+    "start": lambda slug: rest_path("/addons/{}/start", slug),
+    "stop": lambda slug: rest_path("/addons/{}/stop", slug),
+    "restart": lambda slug: rest_path("/addons/{}/restart", slug),
+    "update": lambda slug: rest_path("/store/addons/{}/update", slug),
+    "self_restart": lambda: rest_path("/addons/self/restart"),
+}
+_ROUTE_SHAPES: Mapping[str, tuple[str, bool, int]] = {
+    "list": ("GET", False, 1024 * 1024),
+    "info": ("GET", True, 512 * 1024),
+    "stats": ("GET", True, 64 * 1024),
+    "self_info": ("GET", False, 512 * 1024),
+    "supervisor_info": ("GET", False, 256 * 1024),
+    "start": ("POST", True, 64 * 1024),
+    "stop": ("POST", True, 64 * 1024),
+    "restart": ("POST", True, 64 * 1024),
+    "update": ("POST", True, 64 * 1024),
+    "self_restart": ("POST", False, 64 * 1024),
+}
 ROUTES: Mapping[str, RouteSpec] = {
-    "list": RouteSpec("GET", "/addons", False, 1024 * 1024),
-    "info": RouteSpec("GET", "/addons/{}/info", True, 512 * 1024),
-    "stats": RouteSpec("GET", "/addons/{}/stats", True, 64 * 1024),
-    "self_info": RouteSpec("GET", "/addons/self/info", False, 512 * 1024),
-    "supervisor_info": RouteSpec("GET", "/supervisor/info", False, 256 * 1024),
-    "start": RouteSpec("POST", "/addons/{}/start", True, 64 * 1024),
-    "stop": RouteSpec("POST", "/addons/{}/stop", True, 64 * 1024),
-    "restart": RouteSpec("POST", "/addons/{}/restart", True, 64 * 1024),
-    "update": RouteSpec("POST", "/store/addons/{}/update", True, 64 * 1024),
-    "self_restart": RouteSpec("POST", "/addons/self/restart", False, 64 * 1024),
+    key: RouteSpec(
+        method,
+        _ROUTE_BUILDERS[key](*(("route_template",) if slug_bound else ())).template,
+        slug_bound,
+        max_bytes,
+    )
+    for key, (method, slug_bound, max_bytes) in _ROUTE_SHAPES.items()
 }
 SLUG_ACTIONS = frozenset({"start", "stop", "restart", "update"})
 # Engineering takes its own backup as a separate step (A2 e3); the update is
@@ -286,6 +309,20 @@ def _numeric_version(value: str) -> tuple[int, ...] | None:
     if match is None:
         return None
     return tuple(int(part) for part in match.group(1).split("."))
+
+
+def route_for(key: Any, values: Iterable[Any] = ()) -> Any:
+    """Return the issued route for ``key``, built from its own literal.
+
+    An unknown key, or a value count the route does not take, has no
+    builder: nothing is requested.
+    """
+
+    spec = ROUTES.get(key) if isinstance(key, str) else None
+    values = tuple(values)
+    if spec is None or len(values) != (1 if spec.slug_bound else 0):
+        raise SupervisorAddonError("invalid_request")
+    return _ROUTE_BUILDERS[key](*values)
 
 
 def validate_slug(value: Any) -> str:
@@ -686,9 +723,15 @@ class SupervisorRestTransport:
         spec = ROUTES.get(request.route_key)
         if spec is None or (spec.method, spec.template) != (request.method, request.template):
             raise SupervisorAddonError("invalid_request")
+        if spec.slug_bound and any(
+            type(value) is not str or value.casefold() == "self" for value in request.values
+        ):
+            # A slug route never carries ``self`` in any case: the Engineering
+            # add-on is reached only on its own literal self routes.
+            raise SupervisorAddonError("self_target_refused")
         try:
             url = request_url(
-                self._base_url, rest_path(request.template, *request.values), request.method
+                self._base_url, route_for(request.route_key, request.values), request.method
             )
         except UnsafeRequestPathError:
             # The path registry does not admit this route (or method): the
