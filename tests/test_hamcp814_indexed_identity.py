@@ -18,6 +18,8 @@ Synthetic fixtures only.
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -30,8 +32,13 @@ sys.path.insert(0, str(ROOT))
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime.dispatch_facts import (  # noqa: E402
     OUTCOME_COUNT_KEYS,
+    legacy_dispatch_facts,
+    outcome_counts,
 )
 from ha_mcp_engineering.health import compact_health  # noqa: E402
+from ha_mcp_engineering.governance.task_models import (  # noqa: E402
+    ExecutionTask,
+)
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
 )
@@ -60,6 +67,57 @@ class IndexedIdentityTests(LegacyTaskHarness):
             ExecutionTaskStorageError, IDENTITY_CHANGED
         ):
             self.tasks.indexed_tasks()
+
+    def record_with(self, task, field: str, replacement: str) -> bytes:
+        """The task's record with one identity value changed throughout.
+
+        The record re-materializes from its events, so the value is replaced
+        wherever it occurs, not only at the top level. The result must still
+        deserialize: the refusal is for identity, not for corruption.
+        """
+
+        original = getattr(task, field)
+
+        def swap(value):
+            if isinstance(value, dict):
+                return {key: swap(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [swap(item) for item in value]
+            return replacement if value == original else value
+
+        value = swap(json.loads(self.task_path(task).read_bytes()))
+        loaded = ExecutionTask.from_dict(value)
+        self.assertEqual(getattr(loaded, field), replacement)
+        return json.dumps(
+            value, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+
+    def assert_identity_refused(self, task, data: bytes) -> None:
+        path = self.task_path(task)
+        rewrite_in_place(path, data)
+
+        with self.assertRaisesRegex(
+            ExecutionTaskStorageError, IDENTITY_CHANGED
+        ):
+            self.tasks.indexed_tasks(nonterminal=True)
+        # Refused, not quarantined: the record stays as found.
+        self.assertEqual(path.read_bytes(), data)
+
+    async def test_same_task_id_with_another_plan_id_raises(self):
+        named, _ = await self.legacy_task(terminal=False)
+        other, _ = await self.legacy_task(terminal=False)
+
+        self.assert_identity_refused(
+            named, self.record_with(named, "plan_id", other.plan_id)
+        )
+
+    async def test_another_task_id_with_the_same_plan_id_raises(self):
+        named, _ = await self.legacy_task(terminal=False)
+        other, _ = await self.legacy_task(terminal=False)
+
+        self.assert_identity_refused(
+            named, self.record_with(named, "task_id", other.task_id)
+        )
 
     async def test_excluded_row_with_another_tasks_record_raises(self):
         named, _ = await self.legacy_task(terminal=True)
@@ -173,6 +231,73 @@ class IndexedIdentityCountTests(LegacyTaskHarness):
         self.assertEqual(
             summary["execution_tasks"]["dispatch_outcome_count_basis"],
             "legacy_tasks_only_f3_unavailable",
+        )
+
+    async def test_f3_task_ids_rebuilds_a_stale_index_first(self):
+        """R774-02: a parent written behind the index is still listed."""
+
+        parent = await self.f3_parent()
+        path = self.task_path(parent)
+        aside = path.with_name(path.name + ".aside")
+        os.replace(path, aside)
+        self.tasks.rebuild_navigation_index()
+        self.assertNotIn(parent.task_id, self.tasks._entries)
+        os.replace(aside, path)
+
+        self.assertEqual(self.tasks.f3_task_ids(), (parent.task_id,))
+
+    async def test_summary_basis_is_legacy_only_without_f3(self):
+        """R774-09: with no F3 runtime the basis says legacy tasks only."""
+
+        await self.legacy_task(terminal=True)
+        runtime = self.service.f3_runtime
+        self.service.f3_runtime = None
+        self.addCleanup(setattr, self.service, "f3_runtime", runtime)
+
+        summary = self.service.health_summary()
+
+        self.assertEqual(
+            summary["execution_tasks"]["dispatch_outcome_count_basis"],
+            "legacy_tasks_only",
+        )
+
+    async def test_unavailable_f3_counts_leave_the_legacy_counts(self):
+        """R774-09: the legacy counts are still reported, as read.
+
+        The F3 read is attempted and fails; the counts are the legacy
+        tasks' own, not null. (A legacy task this harness can create counts
+        under no outcome key, so the values are zero; the check is that
+        they are reported, with every key.)
+        """
+
+        await self.f3_parent()
+        legacy, _ = await self.legacy_task(terminal=True)
+        expected = outcome_counts([
+            legacy_dispatch_facts(self.tasks.get(legacy.task_id))
+        ])
+        indexed = self.tasks.indexed_tasks
+        refused = []
+
+        def f3_unreadable(*args, **kwargs):
+            if kwargs.get("f3"):
+                refused.append(True)
+                raise ExecutionTaskStorageError(IDENTITY_CHANGED)
+            return indexed(*args, **kwargs)
+
+        with patch.object(
+            self.tasks, "indexed_tasks", side_effect=f3_unreadable
+        ):
+            summary = self.service.health_summary()
+
+        execution = summary["execution_tasks"]
+        self.assertEqual(
+            execution["dispatch_outcome_count_basis"],
+            "legacy_tasks_only_f3_unavailable",
+        )
+        self.assertTrue(refused)
+        self.assertEqual(execution["dispatch_outcome_counts"], expected)
+        self.assertEqual(
+            set(expected), set(OUTCOME_COUNT_KEYS.values())
         )
 
     async def test_matching_identity_reports_the_counts(self):

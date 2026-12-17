@@ -13,10 +13,14 @@ Synthetic fixtures only.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import dataclasses
 import os
 from pathlib import Path
 import sys
+import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
@@ -108,6 +112,35 @@ class LegacyTaskHarness(ConfigurationPlanTestCase):
     def directory_token(self):
         return self.tasks._directory_token()
 
+    @contextmanager
+    def rewrite_after_read(self, path: Path, data: bytes):
+        """Rewrite ``path`` in place once, right after the store reads it.
+
+        A writer landing between the read and anything the reader does next.
+        """
+
+        load = self.tasks._load
+        fired: list[bool] = []
+
+        def read_then_rewrite(target, *args, **kwargs):
+            task = load(target, *args, **kwargs)
+            if Path(target) == path and not fired:
+                fired.append(True)
+                rewrite_in_place(path, data)
+            return task
+
+        with patch.object(
+            self.tasks, "_load", side_effect=read_then_rewrite
+        ):
+            yield fired
+        self.assertEqual(fired, [True])
+
+    def nonterminal_ids(self) -> list[str]:
+        return [
+            item.task_id
+            for item in self.tasks.indexed_tasks(nonterminal=True)
+        ]
+
 
 class InPlaceRewriteIndexTests(LegacyTaskHarness):
     async def test_rewritten_nonterminal_task_is_returned(self):
@@ -154,6 +187,7 @@ class InPlaceRewriteIndexTests(LegacyTaskHarness):
         for _ in range(200):
             if stamp(path)[3] != before[3]:
                 break
+            time.sleep(0.005)
             os.utime(path, ns=(before[2], before[2]))
         after = stamp(path)
         self.assertEqual(after[:3], before[:3])
@@ -179,6 +213,180 @@ class InPlaceRewriteIndexTests(LegacyTaskHarness):
 
         self.assertEqual([item.task_id for item in returned], [active.task_id])
         self.assertEqual(self.tasks.records_deserialized - reads, 1)
+
+
+class RecordStampTests(LegacyTaskHarness):
+    """agy r1 R774-03/04/06: what the stamp holds, when it is taken, and
+    what a re-read row updates."""
+
+    async def test_the_stamp_is_inode_size_mtime_and_ctime(self):
+        task, _ = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+
+        self.assertEqual(self.tasks._record_stamp(path), stamp(path))
+        self.assertEqual(self.tasks._entries[task.task_id].stamp, stamp(path))
+
+    async def test_an_inode_only_change_is_read_again(self):
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+        rewrite_in_place(path, preflight)
+        current = stamp(path)
+        entry = self.tasks._entries[task.task_id]
+        # Size, mtime and ctime match the file; only the inode differs.
+        self.tasks._entries[task.task_id] = dataclasses.replace(
+            entry, stamp=(current[0] + 1,) + current[1:]
+        )
+
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_no_stamp_means_read_again_never_trust(self):
+        """Ruling (a): a None stamp is re-read on the next call."""
+
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+        rewrite_in_place(path, preflight)
+        entry = self.tasks._entries[task.task_id]
+        self.tasks._entries[task.task_id] = dataclasses.replace(
+            entry, stamp=None
+        )
+
+        with patch.object(self.tasks, "_record_stamp", return_value=None):
+            returned = self.nonterminal_ids()
+
+        self.assertEqual(returned, [task.task_id])
+
+    async def test_indexed_tasks_stamps_before_it_reads(self):
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+        terminal = path.read_bytes()
+        self.assertNotEqual(len(preflight), len(terminal) + 1)
+        # Still terminal, but the stamp moved, so the row is read again.
+        rewrite_in_place(path, terminal + b" ")
+
+        with self.rewrite_after_read(path, preflight):
+            self.assertEqual(self.nonterminal_ids(), [])
+
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_rebuild_stamps_before_it_reads(self):
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+
+        with self.rewrite_after_read(path, preflight):
+            self.tasks.rebuild_navigation_index()
+
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_health_collection_stamps_before_it_reads(self):
+        task, preflight = await self.legacy_task(terminal=True)
+        path = self.task_path(task)
+
+        with self.rewrite_after_read(path, preflight):
+            await self.tasks.collect_health(
+                checkpoint=lambda: None, watch=lambda _path: None
+            )
+
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_revived_row_updates_the_whole_index(self):
+        """R774-04: not only the row; the active sets and counters too."""
+
+        task, preflight = await self.legacy_task(terminal=True)
+        rewrite_in_place(self.task_path(task), preflight)
+        tasks = self.tasks
+        generation = tasks.generation
+        invalidations = tasks.index_invalidation_count
+        active = tasks._legacy_active_task_count
+
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+        self.assertEqual(tasks.generation, generation + 1)
+        self.assertEqual(tasks.index_invalidation_count, invalidations + 1)
+        self.assertEqual(tasks._legacy_active_task_count, active + 1)
+        self.assertFalse(tasks._navigation_index_stale())
+        self.assertIn(task.task_id, tasks.nonterminal_task_ids())
+
+
+class SaveStampTests(LegacyTaskHarness):
+    """agy r1 R774-06: ``save`` stamps the file it wrote, not a later one."""
+
+    def fail_pre_dispatch(self, task):
+        self.service._record_task_event(
+            task,
+            "preflight_failed",
+            new_state=ExecutionTaskState.FAILED_PRE_DISPATCH,
+            changes={"completed_at": self.service._timestamp()},
+            result_status="failure",
+        )
+
+    def after_replace(self, action):
+        def hook(stage: str) -> None:
+            if stage == "after_task_replace":
+                action()
+
+        self.tasks._fault_hook = hook
+        self.addCleanup(setattr, self.tasks, "_fault_hook", None)
+
+    async def test_an_in_place_rewrite_after_the_replace_is_seen(self):
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        self.after_replace(lambda: rewrite_in_place(path, preflight))
+
+        self.fail_pre_dispatch(task)
+
+        self.assertTrue(self.tasks._entries[task.task_id].terminal)
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_same_name_replace_after_the_replace_is_seen(self):
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        other = path.with_name(path.name + ".other")
+
+        def replace() -> None:
+            other.write_bytes(preflight)
+            os.replace(other, path)
+
+        self.after_replace(replace)
+
+        self.fail_pre_dispatch(task)
+
+        self.assertFalse(self.tasks._navigation_index_stale())
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_write_before_the_stamp_leaves_no_stamp(self):
+        """The file at the path is not the one written: no stamp is kept."""
+
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        replace = os.replace
+
+        def replace_then_rewrite(source, target, *args, **kwargs):
+            replace(source, target, *args, **kwargs)
+            if Path(target) == path:
+                rewrite_in_place(path, preflight)
+
+        with patch(
+            "ha_mcp_engineering.governance.task_storage.os.replace",
+            side_effect=replace_then_rewrite,
+        ):
+            self.fail_pre_dispatch(task)
+
+        self.assertIsNone(self.tasks._entries[task.task_id].stamp)
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_an_undisturbed_save_keeps_its_stamp(self):
+        """The normal half: the stamp is the written file's, no re-read."""
+
+        task, _ = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+
+        self.fail_pre_dispatch(task)
+
+        self.assertEqual(self.tasks._entries[task.task_id].stamp, stamp(path))
+        reads = self.tasks.records_deserialized
+        self.assertEqual(self.nonterminal_ids(), [])
+        self.assertEqual(self.tasks.records_deserialized, reads)
 
 
 class InPlaceRewriteApplyTests(LegacyTaskHarness):

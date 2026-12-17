@@ -183,6 +183,35 @@ class ExecutionTaskRepository:
         )
 
     @staticmethod
+    def _saved_stamp(
+        written: os.stat_result | None, path: Path
+    ) -> tuple[int, int, int, int] | None:
+        """HAMCP-792 R774-06: the stamp of the record ``save`` just wrote.
+
+        Taken right after the replace and kept only when the file at the
+        path is still the one written: same inode, size and mtime as the
+        temporary file's ``fstat``. Otherwise, or when either stat failed,
+        None: the next ``indexed_tasks`` reads the record again. A same-size
+        rewrite that restores the mtime between the replace and this stat
+        is not detected.
+        """
+
+        if written is None:
+            return None
+        try:
+            after = os.stat(path)
+        except OSError:
+            return None
+        if (after.st_ino, after.st_size, after.st_mtime_ns) != (
+            written.st_ino, written.st_size, written.st_mtime_ns
+        ):
+            return None
+        return (
+            after.st_ino, after.st_size, after.st_mtime_ns,
+            after.st_ctime_ns,
+        )
+
+    @staticmethod
     def _identifier_signature(values: set[str]) -> tuple[int, int, int]:
         numeric = tuple(int(value, 16) for value in values)
         xor = 0
@@ -712,17 +741,20 @@ class ExecutionTaskRepository:
                     handle.write(payload)
                     handle.flush()
                     os.fsync(handle.fileno())
+                    try:
+                        written = os.fstat(handle.fileno())
+                    except OSError:
+                        written = None
                 self._inject("before_task_replace")
                 os.replace(temporary, path)
+                stamp = self._saved_stamp(written, path)
                 directory_fd = os.open(self.root, os.O_RDONLY)
                 try:
                     os.fsync(directory_fd)
                 finally:
                     os.close(directory_fd)
                 self._inject("after_task_replace")
-                self._put_entry(
-                    task, name=path.name, stamp=self._record_stamp(path)
-                )
+                self._put_entry(task, name=path.name, stamp=stamp)
                 self._mark_navigation_current()
         except ExecutionTaskStorageError as exc:
             if isinstance(exc.__cause__, OSError):
