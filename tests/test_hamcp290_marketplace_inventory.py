@@ -1191,12 +1191,24 @@ class ReaderLoopbackTests(LoopbackTestCase):
 
     async def test_configured_timeout_never_exceeds_the_cap(self):
         # HAMCP-290 mutation B8: a large configured timeout is capped at MAX_SECONDS.
+        # HAMCP-784c: the deadline the reader arms is recorded, not timed. The
+        # recorder never arms more than the cap, so an uncapped reader fails
+        # the assert instead of holding the test for its configured 600 s.
         self.settings.ha_timeout_seconds = 600.0
         self.peer.hold = True
-        started = asyncio.get_running_loop().time()
-        with mock.patch.object(mi, "MAX_SECONDS", 0.3):
+        armed = []
+
+        class Recorded:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            def timeout(self, delay):
+                armed.append(delay)
+                return asyncio.timeout(min(delay, 0.3))
+
+        with mock.patch.object(mi, "MAX_SECONDS", 0.3), mock.patch.object(mi, "asyncio", Recorded()):
             await self.failed("timeout")
-        self.assertLess(asyncio.get_running_loop().time() - started, 4.0)
+        self.assertEqual(armed, [0.3])
         self.assertEqual(len(self.peer.ledger), 1)
 
     async def test_unreachable_peer_is_transport_unavailable(self):

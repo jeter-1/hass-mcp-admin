@@ -22,6 +22,13 @@ on the final release head, so this is a release gate. A path bounded in
   over-target paths are reported); or
 - reads more than its ``PAGE_LIMIT + k`` records, or scans a whole history.
 
+Each screen in ``SCREEN_PATHS`` (the sanitizer on long opener runs, HAMCP-784c)
+is measured too, apart from the house, and fails the gate the same way when it
+blocks the loop for more than the hard bound or is not measured. It has no
+counts. The unit suite pins the marker detector's mechanism instead of timing
+it (``tests.test_hamcp191_shared_sanitizer``); this keeps the timing of the
+whole screen, every sanitizer pattern included, out of the unit suite.
+
 The block and counts of paths still pinned there are reported only; a D PR
 takes on both bounds for a path when it moves the path into ``BOUNDS``. A
 pinned path in ``WATCHED_PINS`` also reports whether its full-house counts
@@ -78,6 +85,7 @@ from tests.test_hamcp738_load_counts import (  # noqa: E402
     bound_violations,
     startup_deltas,
 )
+from ha_mcp_engineering import sanitization  # noqa: E402
 
 
 ENABLED = os.environ.get("HAMCP738_LOOP_BLOCK_PROBE") == "1"
@@ -85,6 +93,13 @@ SAMPLE_SECONDS = 0.010
 HARD_BOUND_MS = 1_000
 TARGET_MS = 250
 REPORT = ROOT / ".artifacts" / "hamcp738-loop-block.json"
+# HAMCP-784c: the long opener runs the HAMCP-191 linear-detector test used to
+# time in the unit suite. Always hard bounded.
+SCREEN_PATHS = {
+    "sanitize opener run [ x65536": "[" * 65_536 + "x",
+    "sanitize opener run ([{< x16384": "([{<" * 16_384 + "redact",
+    "sanitize opener run [_ x32768": "[_" * 32_768,
+}
 JOB_STEP = next(name for name, step in READ_SEQUENCE if step is _projection_rebuild_job)
 
 
@@ -214,13 +229,27 @@ async def measure_paths(
     return blocks, counts
 
 
+async def measure_screens() -> dict[str, float]:
+    """The longest loop block in ms of each screen in ``SCREEN_PATHS``."""
+
+    blocks: dict[str, float] = {}
+    for name, text in SCREEN_PATHS.items():
+        async def screen(text: str = text) -> None:
+            sanitization.marker_like_text(text)
+            sanitization.sanitize_untrusted_data({"template": text}, max_string=None)
+
+        blocks[name] = await max_block_ms(screen)
+    return blocks
+
+
 def probe_failures(paths: dict[str, Any]) -> list[str]:
     """Why a probe result fails the gate; empty when it passes.
 
     ``paths`` maps a path name to its report row (``max_block_ms`` and
     ``counts``). Only a path in ``BOUNDS`` can fail, whatever the row claims:
     it fails when it blocked the loop for more than ``HARD_BOUND_MS``, when its
-    counts break ``bound_violations``, or when it was not measured at all.
+    counts break ``bound_violations``, or when it was not measured at all. A
+    screen in ``SCREEN_PATHS`` fails on the hard bound or when not measured.
     """
 
     failures: list[str] = []
@@ -235,6 +264,16 @@ def probe_failures(paths: dict[str, Any]) -> list[str]:
                 f"{name}: blocked the loop {block} ms, hard bound {HARD_BOUND_MS} ms"
             )
         failures.extend(bound_violations(name, row["counts"]))
+    for name in SCREEN_PATHS:
+        row = paths.get(name)
+        if row is None:
+            failures.append(f"{name}: bounded screen was not measured")
+            continue
+        block = row["max_block_ms"]
+        if block > HARD_BOUND_MS:
+            failures.append(
+                f"{name}: blocked the loop {block} ms, hard bound {HARD_BOUND_MS} ms"
+            )
     return failures
 
 
@@ -312,11 +351,21 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
         }
         for name in WATCHED_PINS:
             rows[name]["differs_from_ci_pin"] = counts[name] != PINS[name]
+        for name, block in (await measure_screens()).items():
+            rows[name] = {
+                "max_block_ms": block,
+                "over_target": block > TARGET_MS,
+                "over_hard_bound": block > HARD_BOUND_MS,
+                "count_bounded": False,
+                "counts": {},
+            }
         write_report(rows)
         for name, row in rows.items():
+            kind = ("bounded" if row["count_bounded"]
+                    else "screen " if name in SCREEN_PATHS else "pinned ")
             print(
                 f"HAMCP-738 loop block {row['max_block_ms']:9.1f} ms "
-                f"{'bounded' if row['count_bounded'] else 'pinned '} {name} "
+                f"{kind} {name} "
                 f"{row['counts']}"
                 + (" DIFFERS FROM THE CI PIN: to the architect"
                    if row.get("differs_from_ci_pin") else "")
@@ -350,9 +399,29 @@ class ProbeFailDecisionTests(unittest.TestCase):
     """``probe_failures`` on synthetic rows: runs in the unit suite."""
 
     NAME = "list_change_plans cold"
+    SCREEN = "sanitize opener run [ x65536"
+
+    def setUp(self) -> None:
+        # The house-path cases below; the screen cases set their own.
+        self.enterContext(mock.patch.dict(SCREEN_PATHS, {}, clear=True))
 
     def row(self, block: float = 1.0, **counts: int) -> dict[str, Any]:
         return {"max_block_ms": block, "counts": counts}
+
+    def test_a_screen_over_the_hard_bound_fails_and_at_it_passes(self) -> None:
+        with mock.patch.dict(BOUNDS, {}, clear=True), \
+                mock.patch.dict(SCREEN_PATHS, {self.SCREEN: "["}, clear=True):
+            failures = probe_failures({self.SCREEN: self.row(HARD_BOUND_MS + 0.1)})
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn("hard bound", failures[0])
+            self.assertEqual(probe_failures({self.SCREEN: self.row(HARD_BOUND_MS)}), [])
+
+    def test_a_screen_not_measured_fails(self) -> None:
+        with mock.patch.dict(BOUNDS, {}, clear=True), \
+                mock.patch.dict(SCREEN_PATHS, {self.SCREEN: "["}, clear=True):
+            self.assertEqual(
+                probe_failures({}), [f"{self.SCREEN}: bounded screen was not measured"]
+            )
 
     def test_a_bounded_path_over_the_hard_bound_fails(self) -> None:
         with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
@@ -408,6 +477,16 @@ class ProbeFailDecisionTests(unittest.TestCase):
             self.assertTrue(probe_failures({self.NAME: row}))
 
 
+class ScreenPathsTests(unittest.TestCase):
+    """The screens are the opener runs HAMCP-191 timed (HAMCP-784c)."""
+
+    def test_the_screens_are_the_hamcp191_opener_runs(self) -> None:
+        self.assertEqual(
+            sorted(SCREEN_PATHS.values()),
+            sorted(("[" * 65_536 + "x", "([{<" * 16_384 + "redact", "[_" * 32_768)),
+        )
+
+
 class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
     """The probe fails through ``probe_failures``, and only through it.
 
@@ -417,7 +496,7 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     NAME = "list_change_plans cold"
 
-    async def run_probe(self, block: float) -> Path:
+    async def run_probe(self, block: float, screen: float = 1.0) -> Path:
         module = sys.modules[__name__]
         blocks = {name: 1.0 for name in MEASURED}
         blocks[self.NAME] = block
@@ -426,10 +505,14 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
         async def synthetic(template, destination):
             return blocks, counts
 
+        async def screens():
+            return {name: screen for name in SCREEN_PATHS}
+
         scratch = tempfile.TemporaryDirectory(prefix="hamcp738-probe-unit-")
         self.addCleanup(scratch.cleanup)
         report = Path(scratch.name) / "report.json"
         with mock.patch.object(module, "measure_paths", synthetic), \
+                mock.patch.object(module, "measure_screens", screens), \
                 mock.patch.object(module, "template_composition",
                                   lambda template: (HOUSE.plans, HOUSE.applies)), \
                 mock.patch.object(module, "REPORT", report), \
@@ -443,16 +526,28 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
             await self.run_probe(HARD_BOUND_MS + 1)
         self.assertIn("hard bound", str(raised.exception))
 
+    async def test_a_screen_over_the_hard_bound_fails_the_probe(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            await self.run_probe(1.0, screen=HARD_BOUND_MS + 1)
+        self.assertIn("sanitize opener run", str(raised.exception))
+
     async def test_a_probe_within_the_bounds_passes_and_reports(self) -> None:
-        report = await self.run_probe(HARD_BOUND_MS)
+        report = await self.run_probe(HARD_BOUND_MS, screen=HARD_BOUND_MS)
         self.assertEqual(set(json.loads(report.read_text(encoding="utf-8"))["paths"]),
-                         set(MEASURED))
+                         set(MEASURED) | set(SCREEN_PATHS))
+
+
+SCREEN_NAMES = tuple(SCREEN_PATHS)
 
 
 class VerifyReportTests(unittest.TestCase):
     """The Evidence verify step's entry point runs ``probe_failures``."""
 
     NAME = "list_change_plans cold"
+
+    def setUp(self) -> None:
+        # The in-process cases hold the screens out; the subprocess reads them.
+        self.enterContext(mock.patch.dict(SCREEN_PATHS, {}, clear=True))
 
     def write(self, payload: Any) -> Path:
         scratch = tempfile.TemporaryDirectory(prefix="hamcp738-verify-")
@@ -476,8 +571,10 @@ class VerifyReportTests(unittest.TestCase):
         self.assertTrue(verify_report(Path(tempfile.gettempdir()) / "hamcp738-no-such-report.json"))
 
     def test_the_module_entry_point_exits_on_the_decision(self) -> None:
-        # The subprocess reads the real BOUNDS, so the passing report measures each.
-        rows = {name: {"max_block_ms": 1.0, "counts": {}} for name in (self.NAME, *BOUNDS)}
+        # The subprocess reads the real BOUNDS and SCREEN_PATHS, so the passing
+        # report measures each.
+        rows = {name: {"max_block_ms": 1.0, "counts": {}}
+                for name in (self.NAME, *BOUNDS, *SCREEN_NAMES)}
         passing = self.write({"paths": rows})
         failing = self.write({})
         for path, code in ((passing, 0), (failing, 1)):
