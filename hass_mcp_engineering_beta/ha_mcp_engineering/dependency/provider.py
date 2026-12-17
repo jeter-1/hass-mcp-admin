@@ -2337,9 +2337,12 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         if yaml_sources.profile["read_attempts"]:
             request_counts["yaml_configuration"] += yaml_sources.profile["read_attempts"]
             request_time_ms["yaml_configuration"] += yaml_sources.profile["read_time_ms"]
+        # R1-08: any other unavailable reason (a reader of the wrong purpose,
+        # a lapsed provider authority) read nothing: failed, not completed.
+        yaml_reason = yaml_sources.profile.get("reason")
         phase_done("yaml_sources", began,
-                   "not_configured" if yaml_sources.profile.get("reason") == "yaml_reader_not_admitted"
-                   else "completed")
+                   "not_configured" if yaml_reason == "yaml_reader_not_admitted"
+                   else "failed" if yaml_reason else "completed")
         dashboards = None
         began = time.perf_counter()
         dashboard_outcome = "not_configured"

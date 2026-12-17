@@ -4,14 +4,20 @@ not replace a generation that read some.
 Under bulk load, a soft-TTL background refresh listed the dashboards, read
 none of them (timeouts, budget) and still replaced the generation that had
 read them all, so the next analyses saw no dashboard evidence. The guard
-(choice E1-C6, the brief's rule) withholds exactly one case: a background
-refresh that listed more than 0 dashboards, answered none (a read or the
-default dashboard's "no saved configuration"), while the current generation
-read at least one. A withheld refresh is a refresh failure with category
+(choice E1-C6, the brief's rule) withholds one case: a background refresh
+whose admitted dashboard reader read nothing (its list failed, its
+collection raised, or it listed more than 0 dashboards and answered none;
+an answer is a read or the default dashboard's "no saved configuration"),
+while the current generation, under a still-current dashboard authority,
+answered at least one. A withheld refresh is a refresh failure with category
 ``dashboards_unread``; the next background attempt waits at least
 ``WITHHELD_REFRESH_RETRY_SECONDS`` (E1-C5) so the same load cannot start a
 rebuild storm. In-call builds (first build, explicit refresh, hard expiry,
-fenced refresh) always publish with their existing disclosure.
+invalidation, fenced refresh) always publish with their existing
+disclosure, also when they join a background refresh already running or the
+current generation stops being usable during the scan (R1-01). A lapsed
+build authority or changed Core semantics fails as that, with the immediate
+retry, before the guard is consulted (R1-06).
 
 Offline and synthetic. Time is a fake monotonic clock patched into the index
 module; nothing reads the wall clock.
@@ -20,6 +26,8 @@ module; nothing reads the wall clock.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -30,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT))
 
+from ha_mcp_engineering.errors import HomeAssistantUnavailableError  # noqa: E402
+from ha_mcp_engineering.governance.helper_dependency import HelperDependencyRiskService  # noqa: E402
 from ha_mcp_engineering.dependency import index as index_module  # noqa: E402
 from ha_mcp_engineering.dependency.global_sources import GlobalSourceDiagnostics  # noqa: E402
 from ha_mcp_engineering.dependency.index import DependencyIndex  # noqa: E402
@@ -103,7 +113,12 @@ class ScriptedProvider(DependencySourceProvider):
 
     def __init__(self):
         self.next_global = dashboards(listed=LISTED, read=LISTED)
+        self.next_semantic_evidence = None
         self.scan_count = 0
+        # A test can hold the scan open: ``started`` is set once it runs and
+        # it waits on ``gate`` before returning.
+        self.gate: asyncio.Event | None = None
+        self.started = asyncio.Event()
 
     @property
     def available(self) -> bool:
@@ -111,6 +126,9 @@ class ScriptedProvider(DependencySourceProvider):
 
     async def scan(self):
         self.scan_count += 1
+        self.started.set()
+        if self.gate is not None:
+            await self.gate.wait()
         return DependencyScanResult(
             findings=[], dynamic_references=[], target_metadata={},
             coverage=[SourceCoverageItem(
@@ -119,6 +137,7 @@ class ScriptedProvider(DependencySourceProvider):
             )],
             obligations=[], obligation_ledger_model=OBLIGATION_LEDGER_MODEL,
             global_sources=self.next_global,
+            semantic_evidence=self.next_semantic_evidence,
         )
 
     async def fetch(self, request):
@@ -213,6 +232,17 @@ class WithheldRefreshTests(RefreshGuardCase):
         # Mutant: collection-failed clause removed; fails.
         await self.assert_withheld(collection_failed(), listed=0, phase="collection_failed")
 
+    async def test_a_current_generation_answered_only_by_nothing_saved_is_still_protected(self):
+        # "No saved configuration" is an answer (R1-03). Mutant: the current
+        # generation's count reads "read" only; fails.
+        current = await self.build_current(dashboards(listed=1, read=0, no_saved=1))
+        served, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIs(self.index.snapshot, current)
+        withheld = self.index.health()["last_withheld_refresh"]
+        self.assertEqual((withheld["current_dashboards_read"], withheld["dashboard_phase"]),
+                         (1, "read_nothing"))
+
     async def test_the_withheld_generation_is_still_served_to_the_next_stale_read(self):
         current = await self.build_current()
         await self.background_refresh(dashboards(listed=LISTED, read=0))
@@ -248,6 +278,41 @@ class PublishedRefreshTests(RefreshGuardCase):
     async def test_a_failed_list_publishes_when_the_current_generation_read_nothing(self):
         # Mutant: list-failure clause ignores the current generation; fails.
         await self.assert_published(list_failed(), current=dashboards(listed=LISTED, read=0))
+
+    async def test_a_raised_collection_publishes_when_the_current_generation_read_nothing(self):
+        # R1-03. Mutant: collection-failed clause ignores the current
+        # generation; fails.
+        await self.assert_published(collection_failed(), current=dashboards(listed=LISTED, read=0))
+
+    async def test_current_dashboards_under_retired_authority_do_not_hold_a_refresh(self):
+        # R1-06: the current generation's dashboard evidence is hidden once its
+        # provider authority is no longer current (GlobalSourceDiagnostics.
+        # visible), so it answers nothing worth protecting. Mutant: the
+        # current authority is not consulted; fails.
+        authority = {"current": True}
+        current = replace(dashboards(listed=LISTED, read=LISTED),
+                          authority_current=lambda: authority["current"])
+        old = await self.build_current(current)
+        authority["current"] = False
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIsNot(self.index.snapshot, old)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
+    async def test_current_dashboards_whose_authority_cannot_be_read_do_not_hold_a_refresh(self):
+        # R1-06: an authority check that raises answers nothing. Mutant: a
+        # raising check counts as current; fails.
+        def unreadable():
+            raise RuntimeError("synthetic authority failure")
+
+        old = await self.build_current(replace(dashboards(listed=LISTED, read=LISTED),
+                                               authority_current=unreadable))
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIsNot(self.index.snapshot, old)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
 
     async def test_no_admitted_reader_publishes(self):
         # No reader is configuration, not a failed read. Mutant: "none" treated
@@ -356,6 +421,221 @@ class RetryIntervalTests(RefreshGuardCase):
         await self.index.get()
         await asyncio.gather(self.index._build_task, return_exceptions=True)
         self.assertEqual(self.provider.scan_count, before + 1)
+
+
+class JoinedForegroundTests(RefreshGuardCase):
+    """R1-01: an in-call build that joins a background refresh already in
+    flight publishes, as it would have on its own. The background refresh is
+    held open on the provider's gate while the in-call read arrives.
+
+    Mutant: the guard keeps the mode the build started with; each case
+    fails."""
+
+    async def start_held_background(self):
+        current = await self.build_current()
+        self.provider.gate = asyncio.Event()
+        self.provider.started.clear()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.clock.now += SOFT_TTL + 1
+        served, refreshed, _ = await self.index.get()
+        self.assertFalse(refreshed)
+        self.assertIs(served, current)
+        return current
+
+    async def assert_joined_publishes(self, join, *, before_scan=False):
+        current = await self.start_held_background()
+        background = self.index._build_task
+        if not before_scan:
+            await self.provider.started.wait()
+        caller = asyncio.create_task(join())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertFalse(caller.done())
+        self.assertIs(self.index._build_task, background)
+        self.provider.gate.set()
+        snapshot, refreshed, _ = await caller
+        self.assertTrue(refreshed)
+        self.assertEqual(self.provider.scan_count, 2)
+        self.assertIsNot(snapshot, current)
+        self.assertIs(snapshot, self.index.snapshot)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.dashboards_read(snapshot), 0)
+        health = self.index.health()
+        self.assertEqual(health["withheld_refresh_count"], 0)
+        self.assertIsNone(health["last_refresh_failure_category"])
+        self.assertFalse(self.index._withheld_retry_pending())
+
+    async def test_an_explicit_refresh_joining_a_background_refresh_publishes(self):
+        await self.assert_joined_publishes(lambda: self.index.get(refresh=True))
+
+    async def test_a_hard_expired_read_joining_a_background_refresh_publishes(self):
+        async def join():
+            self.clock.now += HARD_TTL
+            return await self.index.get()
+
+        await self.assert_joined_publishes(join)
+
+    async def test_an_invalidated_read_joining_a_background_refresh_publishes(self):
+        async def join():
+            self.index.invalidate()
+            return await self.index.get()
+
+        await self.assert_joined_publishes(join)
+
+    async def test_a_fenced_read_joining_before_the_scan_starts_publishes(self):
+        # The fence opens before the background build reads, so that build
+        # satisfies it and the fenced read joins it.
+        fence = []
+
+        async def join():
+            return await self.index.get(min_source_epoch=fence[0])
+
+        current = await self.start_held_background()
+        fence.append(self.index.open_source_fence())
+        caller = asyncio.create_task(join())
+        await self.provider.started.wait()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.provider.gate.set()
+        snapshot, refreshed, _ = await caller
+        self.assertTrue(refreshed)
+        self.assertEqual(self.provider.scan_count, 2)
+        self.assertIsNot(snapshot, current)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
+    async def test_a_fenced_read_after_the_scan_started_rebuilds_and_publishes(self):
+        # A build that read before the fence cannot satisfy it: the fenced read
+        # waits for it, adopts nothing from it, and builds again. The held
+        # background refresh is withheld on its own terms; the rebuild
+        # publishes.
+        current = await self.start_held_background()
+        await self.provider.started.wait()
+        caller = asyncio.create_task(
+            self.index.get(min_source_epoch=self.index.open_source_fence()))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.provider.gate.set()
+        snapshot, refreshed, _ = await caller
+        self.assertTrue(refreshed)
+        self.assertEqual(self.provider.scan_count, 3)
+        self.assertIsNot(snapshot, current)
+        self.assertIs(snapshot, self.index.snapshot)
+        self.assertEqual(self.index.generation, 2)
+        self.assertFalse(self.index._withheld_retry_pending())
+
+
+class UnusableCurrentTests(RefreshGuardCase):
+    """R1-01: a background refresh does not protect a generation that is no
+    longer usable when it finishes (invalidated or hard-expired meanwhile);
+    the next read would rebuild it anyway. Mutant: the guard ignores the
+    current generation's usability; each case fails."""
+
+    async def assert_publishes_after(self, change):
+        current = await self.build_current()
+        self.provider.gate = asyncio.Event()
+        self.provider.started.clear()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.clock.now += SOFT_TTL + 1
+        await self.index.get()
+        task = self.index._build_task
+        await self.provider.started.wait()
+        change()
+        self.provider.gate.set()
+        snapshot = await task
+        self.assertIsNot(snapshot, current)
+        self.assertIs(self.index.snapshot, snapshot)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
+    async def test_invalidated_during_the_scan(self):
+        await self.assert_publishes_after(self.index.invalidate)
+
+    async def test_hard_expired_during_the_scan(self):
+        def expire():
+            self.clock.now += HARD_TTL
+
+        await self.assert_publishes_after(expire)
+
+
+class AuthorityBeforeGuardTests(RefreshGuardCase):
+    """R1-06: a refresh whose build authority lapsed, or whose Core semantics
+    changed, fails as that, not as an unread dashboard phase, and keeps the
+    immediate retry. Mutant: the guard runs before the authority checks;
+    each case fails."""
+
+    async def assert_not_withheld(self, category):
+        health = self.index.health()
+        self.assertEqual(health["withheld_refresh_count"], 0)
+        self.assertEqual(health["last_refresh_failure_category"], category)
+        self.assertFalse(self.index._withheld_retry_pending())
+        self.assertEqual(self.index.generation, 1)
+
+    async def test_lapsed_build_authority_is_not_counted_as_dashboards_unread(self):
+        lapsed = {"value": False}
+
+        def require_current():
+            if lapsed["value"]:
+                raise HomeAssistantUnavailableError("synthetic authority lapse")
+
+        @contextmanager
+        def scope(deadline):
+            yield require_current
+
+        self.index.build_scope = scope
+        await self.build_current()
+        lapsed["value"] = True
+        _, scans = await self.background_refresh(list_failed())
+        self.assertEqual(scans, 1)
+        await self.assert_not_withheld(index_module._failure_category(
+            HomeAssistantUnavailableError("synthetic")))
+        lapsed["value"] = False
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=LISTED), advance=1)
+        self.assertEqual(scans, 1)
+        self.assertEqual(self.index.generation, 2)
+
+    async def test_changed_core_semantics_are_not_counted_as_dashboards_unread(self):
+        stale = object()
+        await self.build_current()
+        self.provider.next_semantic_evidence = stale
+        with patch.object(index_module, "semantic_evidence_current",
+                          lambda evidence, version: evidence is not stale):
+            _, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        await self.assert_not_withheld(index_module.DependencyFenceError.category)
+
+
+class GovernedFollowupTests(RefreshGuardCase):
+    """R1-01 through its production trigger (governance/helper_dependency.py,
+    ``HelperDependencyRiskService.assess``): the snapshot crosses the soft TTL
+    between the identity check and the read, so the read starts a background
+    refresh and returns the stale snapshot, and the follow-up explicit refresh
+    joins that same build. The follow-up must get a published generation, not
+    a failed binding. Mutant: the guard keeps the joined build's background
+    mode; fails."""
+
+    async def test_the_followup_refresh_binds_a_published_generation(self):
+        current = await self.build_current()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        identity = self.index.active_identity
+
+        def identity_then_soft_expiry():
+            observed = identity()
+            self.clock.now += SOFT_TTL + 1
+            return observed
+
+        self.index.active_identity = identity_then_soft_expiry
+        service = HelperDependencyRiskService(
+            self.index, binding_builder=lambda snapshot, **_: {"completeness": "complete"})
+        result = await service.assess("input_boolean.synthetic_helper")
+        provenance = result["provenance"]
+        self.assertNotIn("failure_category", provenance)
+        self.assertEqual(provenance["completeness"], "complete")
+        self.assertEqual(provenance["generation"], 2)
+        self.assertTrue(provenance["refreshed"])
+        self.assertEqual(self.provider.scan_count, 2)
+        self.assertIsNot(self.index.snapshot, current)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
 
 
 if __name__ == "__main__":

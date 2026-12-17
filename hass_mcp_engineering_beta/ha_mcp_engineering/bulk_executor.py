@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import contextvars
 import functools
 import threading
@@ -61,33 +61,37 @@ class BulkExecutor:
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _open_pool(self) -> ThreadPoolExecutor:
+    def _open_pool_locked(self) -> ThreadPoolExecutor:
+        if self._closed:
+            raise BulkExecutorClosed("the bulk executor is shut down")
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=self._max_workers,
+                thread_name_prefix=BULK_THREAD_PREFIX,
+            )
+        return self._pool
+
+    def _finished(self, _future: Future[Any]) -> None:
         with self._lock:
-            if self._closed:
-                raise BulkExecutorClosed("the bulk executor is shut down")
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(
-                    max_workers=self._max_workers,
-                    thread_name_prefix=BULK_THREAD_PREFIX,
-                )
-            return self._pool
+            self._in_flight -= 1
 
     async def run(self, func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
         """Run ``func(*args, **kwargs)`` on the pool with the caller's context
         copied, as ``asyncio.to_thread`` does."""
 
-        pool = self._open_pool()
         context = contextvars.copy_context()
         call = functools.partial(func, *args, **kwargs)
-        loop = asyncio.get_running_loop()
+        # R1-04: submit under the lock, so a stop from another thread either
+        # lands first (BulkExecutorClosed) or waits until the job is queued
+        # (then cancels it if it has not started). ``in_flight`` counts the
+        # pool's work: a cancelled caller whose job already runs keeps its
+        # slot counted until the thread returns.
         with self._lock:
+            future = self._open_pool_locked().submit(context.run, call)
             self._in_flight += 1
             self._submitted_total += 1
-        try:
-            return await loop.run_in_executor(pool, context.run, call)
-        finally:
-            with self._lock:
-                self._in_flight -= 1
+        future.add_done_callback(self._finished)
+        return await asyncio.wrap_future(future)
 
     def stats(self) -> dict[str, int]:
         """Counts only: no names, paths or exception text."""

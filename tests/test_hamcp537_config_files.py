@@ -2507,7 +2507,7 @@ class SourceGuardTests(unittest.TestCase):
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
         # HAMCP-642: no asyncio name may appear. The adapter's thread hop is
         # the bulk pool's run_bulk since HAMCP-801/804 (pinned below).
-        self.assertLessEqual(imports, {"__future__", "asyncio", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
+        self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
         asyncio_attrs = {
             node.attr for node in ast.walk(tree_)
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)

@@ -494,11 +494,12 @@ async def collect_dashboard_sources(
                 return
             profile["list_requests"] += 1
             inventory = await session.list(MAX_DEPENDENCY_DASHBOARDS + 1)
-            inventory_read = True
             entries = list(inventory["dashboards"])
+            paths = [item["url_path"] for item in entries]
+            # R1-09: read only once it parses; the S3 guard reads this flag.
+            inventory_read = True
             if inventory.get("partial"):
                 errors["dashboard_inventory_partial"] += 1
-            paths = [item["url_path"] for item in entries]
             if DEFAULT_DASHBOARD_PATH not in paths:
                 errors["dashboard_default_not_listed"] += 1
             # Upstream truncation, or more entries than were requested, means the

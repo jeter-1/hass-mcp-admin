@@ -352,14 +352,19 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
     A timeout cannot stop a read that already started: its thread keeps a bulk
     slot until the read returns. Each one is counted in ``abandoned`` (HAMCP-801
     S2), so the profile discloses it; a read still queued is cancelled, not
-    counted."""
+    counted. A worker that claims the job after the timeout never starts the
+    read (R1-07)."""
 
     if timeout <= 0:
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
-    began = threading.Event()
+    state_lock = threading.Lock()
+    state = {"started": False, "timed_out": False}
 
     def call() -> Any:
-        began.set()
+        with state_lock:
+            if state["timed_out"]:
+                return None
+            state["started"] = True
         return options_reader()
 
     try:
@@ -367,7 +372,10 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
     except asyncio.CancelledError:
         raise
     except asyncio.TimeoutError:
-        if abandoned is not None and began.is_set():
+        with state_lock:
+            state["timed_out"] = True
+            started = state["started"]
+        if abandoned is not None and started:
             abandoned["options_reads_abandoned"] += 1
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.

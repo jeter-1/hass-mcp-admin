@@ -545,12 +545,18 @@ dashboards and answered none. No admitted reader is configuration and
 publishes. The withheld refresh is a refresh failure with category
 `dashboards_unread`; the previous generation stays served
 (`refresh_failed_stale_available`), and no background rebuild starts for 60
-seconds after it. Other refresh failures keep the immediate retry. First
-builds, explicit refreshes, hard-expired and fenced builds always publish.
-Health reports `withheld_refresh_count` and `last_withheld_refresh` (reason,
-dashboards listed and answered, the current generation's answered count,
+seconds after it. Other refresh failures keep the immediate retry; a lapsed
+build authority or changed Core semantics fails as that, before this guard,
+and never counts as unread dashboards. Current dashboard evidence whose
+reader authority is no longer current answers nothing and holds no refresh.
+First builds, explicit refreshes, hard-expired, invalidated and fenced
+builds always publish, also when they join a background refresh already
+running, and so does a background refresh once the current generation is no
+longer usable.
+Health reports `withheld_refresh_count` and `last_withheld_refresh`
+(`reason`, `dashboards_listed`, `dashboards_read`, `current_dashboards_read`,
 `dashboard_phase` `read_nothing`, `list_failed` or `collection_failed`, and
-the time), plus `bulk_executor` counts (`max_workers`, `in_flight`,
+`withheld_at`), plus `bulk_executor` counts (`max_workers`, `in_flight`,
 `submitted_total`) for the four-thread pool that bulk parses, decodes and
 reads use instead of the loop's default executor. `last_build_profile.phases`
 gives each source phase (`script_diagnostics`, `yaml_sources`, `dashboards`,

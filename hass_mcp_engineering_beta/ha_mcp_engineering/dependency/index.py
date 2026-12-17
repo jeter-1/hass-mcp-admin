@@ -74,6 +74,16 @@ def _dashboard_profile(global_sources: Any) -> dict[str, Any] | None:
     return dashboard if isinstance(dashboard, dict) else None
 
 
+def _authority_current(global_sources: Any) -> bool:
+    authority = getattr(global_sources, "authority_current", None)
+    if authority is None:
+        return True
+    try:
+        return bool(authority())
+    except Exception:  # noqa: BLE001 - uncertain authority answers nothing.
+        return False
+
+
 def withheld_refresh(new_global_sources: Any, current_global_sources: Any) -> dict[str, Any] | None:
     """The S3 rule (E1-C6, architect Q-E1a/b/c): why a background refresh must
     not replace the current generation, or ``None`` when it publishes.
@@ -81,7 +91,9 @@ def withheld_refresh(new_global_sources: Any, current_global_sources: Any) -> di
     Withheld only when the admitted dashboard reader read nothing (its list
     failed, its collection raised, or it listed dashboards and answered none)
     while the current generation answered at least one. No reader is
-    configuration, not a failed read, and publishes."""
+    configuration, not a failed read, and publishes. Current dashboard
+    evidence whose provider authority is no longer current is already hidden
+    (``GlobalSourceDiagnostics.visible``), so it answers none here (R1-06)."""
 
     dashboard = _dashboard_profile(new_global_sources)
     if dashboard is None or dashboard.get("reader") not in ("admitted", "failed"):
@@ -98,7 +110,8 @@ def withheld_refresh(new_global_sources: Any, current_global_sources: Any) -> di
     else:
         return None
     current = _dashboard_profile(current_global_sources)
-    current_answered = _dashboard_answered(current) if current is not None else 0
+    current_answered = (_dashboard_answered(current)
+                        if current is not None and _authority_current(current_global_sources) else 0)
     if current_answered <= 0:
         return None
     return {
@@ -242,6 +255,9 @@ class DependencyIndex:
         self._withheld_refresh_count = 0
         self._last_withheld_refresh: dict[str, Any] | None = None
         self._withheld_at_monotonic: float | None = None
+        # R1-01: an in-call read joined the build in flight, so it publishes
+        # whatever mode it started in.
+        self._build_joined_in_call = False
         self._prewarm_state = "disabled"
         self._prewarm_started_at: str | None = None
         self._prewarm_completed_at: str | None = None
@@ -447,7 +463,10 @@ class DependencyIndex:
             raise RuntimeError("dependency_index_shutdown")
         task = self._build_task
         if task is not None and not task.done():
+            if mode != "background_refresh":
+                self._build_joined_in_call = True
             return task
+        self._build_joined_in_call = False
         if reason:
             self._invalidation_reason = reason
         self._build_mode = mode
@@ -529,10 +548,22 @@ class DependencyIndex:
         source_epoch = self._source_epoch
         self._build_scan_epoch = source_epoch
         scan = await self.provider.scan()
-        # HAMCP-801/804 S3: only a background refresh is withheld. In-call
-        # builds (first, explicit, hard-expired, fenced) publish with their
-        # existing disclosure.
-        if mode == "background_refresh" and self.snapshot is not None:
+        # R1-06: a lapsed build authority or changed Core semantics fails as
+        # that (immediate retry), never as an unread dashboard phase.
+        if require_current is not None:
+            require_current()
+        if not semantic_evidence_current(scan.semantic_evidence, scan.home_assistant_version):
+            raise DependencyFenceError("core_semantic_authority_changed")
+        # HAMCP-801/804 S3: only a background refresh no in-call read joined
+        # is withheld, and only while the generation it would replace is still
+        # usable (R1-01). In-call builds (first, explicit, hard-expired,
+        # invalidated, fenced) publish with their existing disclosure.
+        if (
+            mode == "background_refresh"
+            and not self._build_joined_in_call
+            and self.snapshot is not None
+            and self._is_usable(self._age())
+        ):
             withheld = withheld_refresh(scan.global_sources, self.snapshot.global_sources)
             if withheld is not None:
                 self._withheld_refresh_count += 1

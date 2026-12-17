@@ -249,6 +249,7 @@ class ContextCopyTests(BulkExecutorCase):
 
     async def test_arguments_and_exceptions_pass_through(self):
         self.assertEqual(await bulk_executor.run_bulk(divmod, 17, 5), (3, 2))
+        self.assertEqual(await bulk_executor.run_bulk(int, "ff", base=16), 255)
         with self.assertRaises(ZeroDivisionError):
             await bulk_executor.run_bulk(divmod, 1, 0)
 
@@ -273,13 +274,23 @@ BULK_SITES = {
 # (E1-C3) and the two governance-owned jobs (E1-C2), plus the pool itself.
 EXECUTOR_ALLOWLIST = {
     ("bulk_executor.py", "ThreadPoolExecutor"): 1,
-    ("bulk_executor.py", "run_in_executor"): 1,
     ("clients/websocket.py", "to_thread"): 1,
     ("governance/operational_lifecycle.py", "to_thread"): 1,
     ("governance/service.py", "to_thread"): 1,
 }
 EXECUTOR_NAMES = {"to_thread", "run_in_executor", "ThreadPoolExecutor", "ProcessPoolExecutor",
-                  "set_default_executor"}
+                  "set_default_executor", "Thread", "Timer", "start_new_thread"}
+# Submodules too: ``from asyncio.threads import to_thread`` is the same call.
+EXECUTOR_MODULES = {"asyncio", "asyncio.threads", "concurrent.futures", "concurrent.futures.thread",
+                    "concurrent.futures.process", "threading", "_thread"}
+# Only the server's start and stop drive the pool; everything else awaits
+# ``run_bulk`` (which calls ``run``; the index reads counts for health).
+POOL_CALLS = {
+    ("application.py", "BULK_EXECUTOR.start"): 1,
+    ("application.py", "BULK_EXECUTOR.shutdown"): 1,
+    ("bulk_executor.py", "BULK_EXECUTOR.run"): 1,
+    ("dependency/index.py", "BULK_EXECUTOR.stats"): 1,
+}
 
 
 def _called_name(node: ast.Call) -> str | None:
@@ -300,9 +311,15 @@ def sweep() -> tuple[Counter, Counter]:
                 name = _called_name(node)
                 if name in EXECUTOR_NAMES:
                     executor_calls[(relative, name)] += 1
+                elif (
+                    isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "BULK_EXECUTOR"
+                ):
+                    executor_calls[(relative, f"BULK_EXECUTOR.{node.func.attr}")] += 1
                 elif name == "run_bulk" and relative != "bulk_executor.py":
                     bulk_calls[relative] += 1
-            elif isinstance(node, ast.ImportFrom) and node.module in {"asyncio", "concurrent.futures"}:
+            elif isinstance(node, ast.ImportFrom) and node.module in EXECUTOR_MODULES:
                 for alias in node.names:
                     if alias.name in EXECUTOR_NAMES and relative != "bulk_executor.py":
                         # An aliased import would hide a call from the sweep.
@@ -316,7 +333,7 @@ class StaticSweepTests(unittest.TestCase):
 
     def test_thread_work_outside_the_bulk_pool_is_only_the_allowlist(self):
         executor_calls, _ = sweep()
-        self.assertEqual(dict(executor_calls), EXECUTOR_ALLOWLIST)
+        self.assertEqual(dict(executor_calls), {**EXECUTOR_ALLOWLIST, **POOL_CALLS})
 
     def test_every_listed_bulk_site_uses_run_bulk(self):
         _, bulk_calls = sweep()
@@ -347,9 +364,12 @@ class ShutdownTests(BulkExecutorCase):
     async def test_a_closed_pool_never_falls_back_to_the_default_executor(self):
         bulk_executor.BULK_EXECUTOR.shutdown()
         ran = threading.Event()
+        submitted = bulk_executor.BULK_EXECUTOR.stats()["submitted_total"]
         with self.assertRaises(bulk_executor.BulkExecutorClosed):
             await bulk_executor.run_bulk(ran.set)
         self.assertFalse(ran.is_set())
+        stats = bulk_executor.BULK_EXECUTOR.stats()
+        self.assertEqual((stats["submitted_total"], stats["in_flight"]), (submitted, 0))
 
     async def test_the_application_starts_the_pool_and_shuts_it_down_at_stop(self):
         from tests import test_hamcp097_incremental_health as h097
@@ -361,6 +381,118 @@ class ShutdownTests(BulkExecutorCase):
             self.configured = h097.ServeLaunchTests.configured
             await h097.ServeLaunchTests.serve(self, object())
         self.assertEqual(events, ["start", "shutdown"])
+
+    async def _serve_failing(self, failure: Exception, **patches) -> list[str]:
+        from ha_mcp_engineering import application
+        from tests import test_hamcp097_incremental_health as h097
+
+        events = []
+        pool = bulk_executor.BULK_EXECUTOR
+        with patch.object(pool, "start", side_effect=lambda: events.append("start")), \
+                patch.object(pool, "shutdown", side_effect=lambda: events.append("shutdown")):
+            with self.assertRaises(type(failure)) as raised:
+                if "create_application" in patches:
+                    with patch.object(application, "create_application", side_effect=failure):
+                        await asyncio.wait_for(
+                            application._serve(h097.ServeLaunchTests.configured()), FAILURE_BOUND_SECONDS
+                        )
+                else:
+                    self.configured = h097.ServeLaunchTests.configured
+                    with patch.object(application.DEPENDENCY_ANALYSIS, "shutdown", side_effect=failure):
+                        await h097.ServeLaunchTests.serve(self, object())
+            self.assertIs(raised.exception, failure)
+        return events
+
+    async def test_a_failed_start_still_closes_the_pool(self):
+        # R1-05. Mutant: shut the pool down only after a clean listener stop.
+        events = await self._serve_failing(RuntimeError("synthetic store load failure"), create_application=True)
+        self.assertEqual(events, ["start", "shutdown"])
+
+    async def test_a_failed_teardown_step_still_closes_the_pool(self):
+        # R1-05. Mutant: put the shutdown back after the dependency teardown.
+        events = await self._serve_failing(RuntimeError("synthetic teardown failure"))
+        self.assertEqual(events, ["start", "shutdown"])
+
+
+class InFlightAccountingTests(BulkExecutorCase):
+    """R1-04. ``in_flight`` counts work the pool holds, not awaiting callers:
+    a cancelled caller whose job already runs keeps its slot counted until the
+    thread returns. Mutant: decrement when the caller's await ends; fails."""
+
+    async def _until(self, predicate) -> None:
+        async with asyncio.timeout(FAILURE_BOUND_SECONDS):
+            while not predicate():
+                await asyncio.sleep(0.005)
+
+    async def test_a_cancelled_caller_keeps_a_running_job_counted_until_its_thread_returns(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def job():
+            started.set()
+            release.wait(FAILURE_BOUND_SECONDS)
+
+        task = asyncio.ensure_future(bulk_executor.run_bulk(job))
+        await self._until(started.is_set)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(bulk_executor.BULK_EXECUTOR.stats()["in_flight"], 1)
+        release.set()
+        await self._until(lambda: bulk_executor.BULK_EXECUTOR.stats()["in_flight"] == 0)
+
+    async def test_a_cancelled_queued_job_never_runs_and_frees_its_count(self):
+        self.saturation.queued = 0
+        await self.saturation.fill()
+        ran = threading.Event()
+        task = asyncio.ensure_future(bulk_executor.run_bulk(ran.set))
+        await self._until(lambda: bulk_executor.BULK_EXECUTOR.stats()["in_flight"] == bulk_executor.BULK_WORKERS + 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await self._until(lambda: bulk_executor.BULK_EXECUTOR.stats()["in_flight"] == bulk_executor.BULK_WORKERS)
+        await self.saturation.drain()
+        self.assertFalse(ran.is_set())
+        self.assertEqual(bulk_executor.BULK_EXECUTOR.stats()["in_flight"], 0)
+
+    async def test_a_stop_racing_a_submit_never_surfaces_a_bare_runtime_error(self):
+        # A stop from another thread lands while ``run`` submits. Submitting
+        # under the pool lock makes the stop wait; the caller then sees its
+        # result or the stop's cancellation, never the pool's own
+        # "cannot schedule new futures" error. Mutant: submit outside the lock.
+        pool = bulk_executor.BULK_EXECUTOR
+        held: list[bool] = []
+        racers: list[threading.Thread] = []
+
+        class RacingPool(ThreadPoolExecutor):
+            def submit(self, *args, **kwargs):
+                held.append(pool._lock.locked())
+                racer = threading.Thread(target=pool.shutdown, name="hamcp801-synthetic-stop")
+                racer.start()
+                racers.append(racer)
+                if not held[-1]:
+                    racer.join(FAILURE_BOUND_SECONDS)
+                return super().submit(*args, **kwargs)
+
+        pool.shutdown()
+        pool.start()
+        with patch.object(bulk_executor, "ThreadPoolExecutor", RacingPool):
+            try:
+                outcome = await bulk_executor.run_bulk(divmod, 17, 5)
+            except asyncio.CancelledError as cancelled:
+                outcome = cancelled
+            except RuntimeError as failure:
+                outcome = failure
+        for racer in racers:
+            racer.join(FAILURE_BOUND_SECONDS)
+        self.assertEqual(held, [True])
+        self.assertTrue(
+            outcome == (3, 2) or isinstance(outcome, asyncio.CancelledError),
+            repr(outcome),
+        )
+        await self._until(lambda: pool.stats()["in_flight"] == 0)
+        with self.assertRaises(bulk_executor.BulkExecutorClosed):
+            await bulk_executor.run_bulk(lambda: None)
 
 
 class AbandonedOptionsReadTests(BulkExecutorCase):
@@ -404,6 +536,28 @@ class AbandonedOptionsReadTests(BulkExecutorCase):
         self.assertEqual((result.status, result.cause), ("failed", "timeout"))
         self.saturation.release.set()
         await asyncio.gather(*self.saturation.tasks, return_exceptions=True)
+        self.assertFalse(ran.is_set())
+        self.assertEqual(abandoned["options_reads_abandoned"], 0)
+
+    async def test_a_read_its_worker_reaches_after_the_timeout_never_starts(self):
+        # R1-07: a worker can claim the job just as the timeout cancels it. If
+        # the read then started, it would hold a slot uncounted; it must not
+        # start. Mutant: start the read without checking the timeout; fails.
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        claimed = []
+
+        async def held(call):
+            claimed.append(call)
+            await asyncio.Event().wait()
+
+        ran = threading.Event()
+        abandoned = Counter()
+        with patch.object(yaml_sources, "run_bulk", held):
+            result = await yaml_sources._read_options(ran.set, self.TIMEOUT, abandoned)
+        self.assertEqual((result.status, result.cause), ("failed", "timeout"))
+        self.assertEqual(len(claimed), 1)
+        self.assertIsNone(claimed[0]())
         self.assertFalse(ran.is_set())
         self.assertEqual(abandoned["options_reads_abandoned"], 0)
 

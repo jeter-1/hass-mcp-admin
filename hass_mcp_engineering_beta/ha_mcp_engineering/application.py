@@ -784,176 +784,180 @@ async def _serve(settings: Settings) -> None:
     # HAMCP-801/804: bulk thread work runs on its own bounded pool, so the
     # default executor stays free for DNS and the approval gate.
     BULK_EXECUTOR.start()
-    with _startup_phase("store_load"):
-        gateway = create_application(settings)
-    # Tests and embedding callers may replace ``create_application`` with a
-    # pre-built gateway.  The production composition above always configures
-    # Core authority before this point; an intentionally unconfigured test
-    # double has no Core endpoint to probe.
-    core_reconciliation_enabled = (
-        isinstance(gateway, AuthenticatedMcpGateway)
-        and CORE_READMISSION.configured
-    )
-    with _startup_phase("core_boot") as phase:
-        if core_reconciliation_enabled:
-            await CORE_READMISSION.reconcile_until_initialized()
-        else:
-            phase["outcome"] = "skipped"
-    # No public listener exists until stores, registry, ownership, and the
-    # initial cheap recovery pass have all succeeded.
-    with _startup_phase("f3_recovery") as phase:
-        if isinstance(gateway, AuthenticatedMcpGateway):
-            await _run_f3_recovery_pass("startup", strict=True)
-        else:
-            phase["outcome"] = "skipped"
-    # HAMCP-097: validate retained history in the background, after strict
-    # recovery; health reports it as in progress until it completes.
-    historical_validation_task = (
-        GOVERNANCE.start_historical_validation()
-        if isinstance(gateway, AuthenticatedMcpGateway)
-        else None
-    )
-
-    notification_manager = (
-        GOVERNANCE.service.approval_notifications
-        if GOVERNANCE.service is not None
-        else None
-    )
-    notification_task = None
-    if notification_manager is not None and notification_manager.configured:
-        # HAMCP-610: the same configured service carries the trace watch push.
-        TRACE_SNAPSHOTS.attach_notifier(notification_manager)
-        notification_manager.reconcile_pending(
-            GOVERNANCE.require().pending_external_reviews()
-        )
-        notification_task = asyncio.create_task(
-            notification_manager.run(),
-            name="approval-notification-worker",
-        )
-
-    mcp_server = create_mcp_listener(
-        secret_paths.ResponseGuard(gateway),
-        port=settings.port,
-        log_level=settings.log_level.lower(),
-    )
-    listener_started = asyncio.Event()
-    if not _observe_listener_start(mcp_server, listener_started):
-        listener_started = None
+    # R1-05: every exit, a failed start or a failed teardown included,
+    # closes the pool.
     try:
-        approval_server = uvicorn.Server(
-            uvicorn.Config(
-                secret_paths.ResponseGuard(create_approval_application(settings)),
-                host="0.0.0.0",
-                port=settings.ingress_port,
-                log_level=settings.log_level.lower(),
-                access_log=False,
-                log_config=uvicorn_log_config(),
-            )
+        with _startup_phase("store_load"):
+            gateway = create_application(settings)
+        # Tests and embedding callers may replace ``create_application`` with a
+        # pre-built gateway.  The production composition above always configures
+        # Core authority before this point; an intentionally unconfigured test
+        # double has no Core endpoint to probe.
+        core_reconciliation_enabled = (
+            isinstance(gateway, AuthenticatedMcpGateway)
+            and CORE_READMISSION.configured
         )
-        # Let the MCP server own process signals. The private listener follows its
-        # lifecycle so container shutdown cannot leave an independent authority
-        # process running.
-        approval_server.install_signal_handlers = lambda: None
-        mcp_task = asyncio.create_task(mcp_server.serve())
-        approval_task = asyncio.create_task(approval_server.serve())
-        upstream_reconciliation_task = asyncio.create_task(
-            _supervise_upstream_reconciliation(
-                gateway, listener_started=listener_started
-            ),
-            name="upstream-read-gateway-reconciliation",
-        )
-        core_reconciliation_task = (
-            asyncio.create_task(
-                CORE_READMISSION.supervise(),
-                name="home-assistant-core-capability-reconciliation",
-            )
-            if core_reconciliation_enabled
-            else None
-        )
-        operational_reconciliation_task = asyncio.create_task(
-            _supervise_f3_recovery(perform_startup=False),
-            name="f3-central-recovery-coordinator",
-        )
-        registry_refresh_task = (
-            asyncio.create_task(UPSTREAM_DASHBOARD.refresh_registry_at_startup())
-            if settings.upstream_trust_registry_enabled
-            else None
-        )
-        prewarm_task = (
-            DEPENDENCY_ANALYSIS.start_prewarm(
-                startup_delay_seconds=settings.prewarm_startup_delay_seconds,
-                retry_delay_seconds=settings.prewarm_retry_delay_seconds,
-            )
-            if settings.prewarm_enabled and DEPENDENCY_ANALYSIS.service is not None
-            else None
-        )
-        trace_watch_task = (
-            TRACE_SNAPSHOTS.start_poller()
+        with _startup_phase("core_boot") as phase:
+            if core_reconciliation_enabled:
+                await CORE_READMISSION.reconcile_until_initialized()
+            else:
+                phase["outcome"] = "skipped"
+        # No public listener exists until stores, registry, ownership, and the
+        # initial cheap recovery pass have all succeeded.
+        with _startup_phase("f3_recovery") as phase:
+            if isinstance(gateway, AuthenticatedMcpGateway):
+                await _run_f3_recovery_pass("startup", strict=True)
+            else:
+                phase["outcome"] = "skipped"
+        # HAMCP-097: validate retained history in the background, after strict
+        # recovery; health reports it as in progress until it completes.
+        historical_validation_task = (
+            GOVERNANCE.start_historical_validation()
             if isinstance(gateway, AuthenticatedMcpGateway)
             else None
         )
+
+        notification_manager = (
+            GOVERNANCE.service.approval_notifications
+            if GOVERNANCE.service is not None
+            else None
+        )
+        notification_task = None
+        if notification_manager is not None and notification_manager.configured:
+            # HAMCP-610: the same configured service carries the trace watch push.
+            TRACE_SNAPSHOTS.attach_notifier(notification_manager)
+            notification_manager.reconcile_pending(
+                GOVERNANCE.require().pending_external_reviews()
+            )
+            notification_task = asyncio.create_task(
+                notification_manager.run(),
+                name="approval-notification-worker",
+            )
+
+        mcp_server = create_mcp_listener(
+            secret_paths.ResponseGuard(gateway),
+            port=settings.port,
+            log_level=settings.log_level.lower(),
+        )
+        listener_started = asyncio.Event()
+        if not _observe_listener_start(mcp_server, listener_started):
+            listener_started = None
         try:
-            supervised_tasks = {
-                mcp_task,
-                approval_task,
-                upstream_reconciliation_task,
-                operational_reconciliation_task,
-            }
-            if core_reconciliation_task is not None:
-                supervised_tasks.add(core_reconciliation_task)
-            done, _ = await asyncio.wait(
-                supervised_tasks,
-                return_when=asyncio.FIRST_COMPLETED,
+            approval_server = uvicorn.Server(
+                uvicorn.Config(
+                    secret_paths.ResponseGuard(create_approval_application(settings)),
+                    host="0.0.0.0",
+                    port=settings.ingress_port,
+                    log_level=settings.log_level.lower(),
+                    access_log=False,
+                    log_config=uvicorn_log_config(),
+                )
             )
-            # Either listener ending is a process-level event. A failed private
-            # authority listener must never leave a seemingly healthy MCP listener
-            # running without its required approval channel.
-            for task in done:
-                exception = task.exception()
-                if exception is not None:
-                    raise exception
+            # Let the MCP server own process signals. The private listener follows its
+            # lifecycle so container shutdown cannot leave an independent authority
+            # process running.
+            approval_server.install_signal_handlers = lambda: None
+            mcp_task = asyncio.create_task(mcp_server.serve())
+            approval_task = asyncio.create_task(approval_server.serve())
+            upstream_reconciliation_task = asyncio.create_task(
+                _supervise_upstream_reconciliation(
+                    gateway, listener_started=listener_started
+                ),
+                name="upstream-read-gateway-reconciliation",
+            )
+            core_reconciliation_task = (
+                asyncio.create_task(
+                    CORE_READMISSION.supervise(),
+                    name="home-assistant-core-capability-reconciliation",
+                )
+                if core_reconciliation_enabled
+                else None
+            )
+            operational_reconciliation_task = asyncio.create_task(
+                _supervise_f3_recovery(perform_startup=False),
+                name="f3-central-recovery-coordinator",
+            )
+            registry_refresh_task = (
+                asyncio.create_task(UPSTREAM_DASHBOARD.refresh_registry_at_startup())
+                if settings.upstream_trust_registry_enabled
+                else None
+            )
+            prewarm_task = (
+                DEPENDENCY_ANALYSIS.start_prewarm(
+                    startup_delay_seconds=settings.prewarm_startup_delay_seconds,
+                    retry_delay_seconds=settings.prewarm_retry_delay_seconds,
+                )
+                if settings.prewarm_enabled and DEPENDENCY_ANALYSIS.service is not None
+                else None
+            )
+            trace_watch_task = (
+                TRACE_SNAPSHOTS.start_poller()
+                if isinstance(gateway, AuthenticatedMcpGateway)
+                else None
+            )
+            try:
+                supervised_tasks = {
+                    mcp_task,
+                    approval_task,
+                    upstream_reconciliation_task,
+                    operational_reconciliation_task,
+                }
+                if core_reconciliation_task is not None:
+                    supervised_tasks.add(core_reconciliation_task)
+                done, _ = await asyncio.wait(
+                    supervised_tasks,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                # Either listener ending is a process-level event. A failed private
+                # authority listener must never leave a seemingly healthy MCP listener
+                # running without its required approval channel.
+                for task in done:
+                    exception = task.exception()
+                    if exception is not None:
+                        raise exception
+            finally:
+                mcp_server.should_exit = True
+                approval_server.should_exit = True
+                upstream_reconciliation_task.cancel()
+                if core_reconciliation_task is not None:
+                    core_reconciliation_task.cancel()
+                operational_reconciliation_task.cancel()
+                if historical_validation_task is not None:
+                    historical_validation_task.cancel()
+                if notification_task is not None:
+                    notification_task.cancel()
+                await asyncio.gather(mcp_task, approval_task, return_exceptions=True)
+                await asyncio.gather(upstream_reconciliation_task, return_exceptions=True)
+                if core_reconciliation_task is not None:
+                    await asyncio.gather(
+                        core_reconciliation_task, return_exceptions=True
+                    )
+                await asyncio.gather(
+                    operational_reconciliation_task, return_exceptions=True
+                )
+                if notification_task is not None:
+                    await asyncio.gather(notification_task, return_exceptions=True)
+                if historical_validation_task is not None:
+                    await asyncio.gather(
+                        historical_validation_task, return_exceptions=True
+                    )
+                if registry_refresh_task is not None:
+                    await asyncio.gather(registry_refresh_task, return_exceptions=True)
+                if FAN_OPERATIONS.service is not None:
+                    await FAN_OPERATIONS.service.close()
+                if POWER_OPERATIONS.service is not None:
+                    await POWER_OPERATIONS.service.close()
+                if HELPER_VALUE_OPERATIONS.service is not None:
+                    await HELPER_VALUE_OPERATIONS.service.close()
+                if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
+                    await DEVICE_CONFIGURATION_OPERATIONS.service.close()
+                await DEPENDENCY_ANALYSIS.shutdown()
+                if trace_watch_task is not None:
+                    await TRACE_SNAPSHOTS.shutdown()
         finally:
-            mcp_server.should_exit = True
-            approval_server.should_exit = True
-            upstream_reconciliation_task.cancel()
-            if core_reconciliation_task is not None:
-                core_reconciliation_task.cancel()
-            operational_reconciliation_task.cancel()
-            if historical_validation_task is not None:
-                historical_validation_task.cancel()
-            if notification_task is not None:
-                notification_task.cancel()
-            await asyncio.gather(mcp_task, approval_task, return_exceptions=True)
-            await asyncio.gather(upstream_reconciliation_task, return_exceptions=True)
-            if core_reconciliation_task is not None:
-                await asyncio.gather(
-                    core_reconciliation_task, return_exceptions=True
-                )
-            await asyncio.gather(
-                operational_reconciliation_task, return_exceptions=True
-            )
-            if notification_task is not None:
-                await asyncio.gather(notification_task, return_exceptions=True)
-            if historical_validation_task is not None:
-                await asyncio.gather(
-                    historical_validation_task, return_exceptions=True
-                )
-            if registry_refresh_task is not None:
-                await asyncio.gather(registry_refresh_task, return_exceptions=True)
-            if FAN_OPERATIONS.service is not None:
-                await FAN_OPERATIONS.service.close()
-            if POWER_OPERATIONS.service is not None:
-                await POWER_OPERATIONS.service.close()
-            if HELPER_VALUE_OPERATIONS.service is not None:
-                await HELPER_VALUE_OPERATIONS.service.close()
-            if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
-                await DEVICE_CONFIGURATION_OPERATIONS.service.close()
-            await DEPENDENCY_ANALYSIS.shutdown()
-            if trace_watch_task is not None:
-                await TRACE_SNAPSHOTS.shutdown()
-            BULK_EXECUTOR.shutdown()
+            finish_mcp_observation(mcp_server)
     finally:
-        finish_mcp_observation(mcp_server)
+        BULK_EXECUTOR.shutdown()
 
 
 def main() -> None:

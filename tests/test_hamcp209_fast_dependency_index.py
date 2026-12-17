@@ -3344,6 +3344,7 @@ class ScanPhaseProfileTests(unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering.dependency import global_sources as g
 
         dashboard = profile["global_sources"]["dashboard"]
+        self.assertLessEqual(set(DASHBOARD_BUDGET_KEYS), set(dashboard))
         self.assertEqual(
             (dashboard["budget_seconds"], dashboard["read_budget_seconds"], dashboard["concurrency"]),
             (g.DASHBOARD_SCAN_SECONDS, g.DASHBOARD_READ_SECONDS, g.DASHBOARD_READ_CONCURRENCY),
@@ -3366,6 +3367,23 @@ class ScanPhaseProfileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcomes["script_diagnostics"], "not_configured")
         self.assertEqual(outcomes["dashboards"], "not_configured")
         self.assertEqual(outcomes["global_sources"], "completed")
+
+    async def test_a_yaml_phase_without_a_usable_reader_reports_failed(self):
+        # R1-08. Mutant: only a missing reader maps away from "completed".
+        from ha_mcp_engineering.dependency import yaml_sources as y
+
+        real = y.collect_yaml_sources
+        for reason in ("yaml_reader_purpose_mismatch", "provider_authority_changed"):
+            async def collect(*args, reason=reason, **kwargs):
+                sources = await real(*args, **kwargs)
+                sources.profile["reason"] = reason
+                return sources
+
+            ha = SyntheticHomeAssistant(representative_automations())
+            with self.subTest(reason=reason), patch(BLUEPRINT_READER, side_effect=read_blueprint), \
+                    patch.object(y, "collect_yaml_sources", collect):
+                scan = await provider_for(ha).scan()
+                self.assertEqual(self.assert_phases(scan.profile)["yaml_sources"], "failed")
 
     async def test_health_last_build_profile_carries_phases_and_budget(self):
         ha = SyntheticHomeAssistant(representative_automations())
