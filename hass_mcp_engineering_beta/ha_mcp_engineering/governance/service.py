@@ -19866,9 +19866,12 @@ class ChangeGovernanceService:
                     for key, value in execution["dispatch_outcome_counts"].items()
                 }
         execution["dispatch_outcome_count_basis"] = (
-            "parent_aggregate_phase"
-            if self.f3_runtime is not None
-            else "legacy_tasks_only"
+            "legacy_tasks_only"
+            if self.f3_runtime is None
+            else "parent_aggregate_phase"
+            if isinstance(f3_outcomes, dict)
+            # HAMCP-814 (ruling e2): F3 counts unavailable, legacy only.
+            else "legacy_tasks_only_f3_unavailable"
         )
         summary["approval_notifications"] = (
             self.approval_notifications.health_snapshot()

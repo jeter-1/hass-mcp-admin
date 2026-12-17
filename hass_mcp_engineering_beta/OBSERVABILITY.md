@@ -1,5 +1,33 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.19.0 task-index rewrites and F3 dispatch-outcome basis (HAMCP-792, HAMCP-814)
+
+The execution-task navigation index now notices a task record rewritten in
+place (same file, no rename). Each index row keeps the file's inode, size,
+mtime and ctime from just before it was read. When a caller asks for only some
+rows (for example, nonterminal tasks for the F3 legacy-conflict check), each
+row it leaves out is checked with one `stat`. If the stamp moved, the record is
+read again and the row follows it. A record read this way must still be its
+row's task and plan; otherwise the store raises "Execution-task record
+identity changed", as paged task listing already did.
+
+Two consequences are visible:
+
+- An F3 apply whose legacy-conflict check meets that error is refused before
+  dispatch. The child ends `preflight_rejected` with the diagnostic code
+  `execution_task_storage_error`, the task ends `failed_pre_dispatch`, and
+  nothing is written.
+- F3 health (`governance.f3`) then reports `dispatch_outcome_counts` as
+  `null`, not zero, and `dispatch_outcome_count_basis` as
+  `"unavailable_task_storage_error"`. Readiness does not fault for this. The
+  normal basis is unchanged: `"f3_parent_aggregate_phase"`.
+  `dispatch_outcome_count_basis` is now also in compact `get_server_health`
+  (`governance.f3`).
+- The governance summary's `execution_tasks.dispatch_outcome_count_basis`
+  is then `"legacy_tasks_only_f3_unavailable"`: its outcome counts cover
+  legacy tasks only. With F3 counts available it stays
+  `"parent_aggregate_phase"`, and without an F3 runtime `"legacy_tasks_only"`.
+
 ## 2.18.0 `list_change_plans` projection index (HAMCP-738)
 
 `list_change_plans` never rebuilds a stale plan index while it answers a tool

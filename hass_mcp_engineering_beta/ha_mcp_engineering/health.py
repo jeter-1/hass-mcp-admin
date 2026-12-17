@@ -314,7 +314,7 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
             for key in (
                 "status", "execution_ready", "readiness",
                 "nonterminal_execution_count", "manual_review_count",
-                "corrupt_record_count",
+                "corrupt_record_count", "dispatch_outcome_count_basis",
             )
         },
     },

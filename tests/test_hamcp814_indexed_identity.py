@@ -5,8 +5,11 @@ longer the task the row named. ``indexed_tasks`` used the record as read. It
 now raises the same ``ExecutionTaskStorageError``, both for a row the filter
 keeps and for an excluded row re-read after an in-place rewrite (HAMCP-792).
 
-Ruling e2: the apply side fails closed with EXECUTION_TASK_STORAGE_ERROR and
-nothing is written. Also pinned here (test-only): ``list_execution_tasks``
+Ruling e2: the apply side fails closed: the F3 preflight is rejected with the
+diagnostic ``execution_task_storage_error`` and nothing is written. The count
+side degrades: F3 health reports ``dispatch_outcome_counts`` as null (not
+zero) with ``dispatch_outcome_count_basis`` "unavailable_task_storage_error",
+and readiness does not fault. Also pinned here (test-only): ``list_execution_tasks``
 fails closed after ``size + 1`` selections when every listed row keeps
 failing to read, with no partial page.
 
@@ -25,6 +28,10 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT))
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3_runtime.dispatch_facts import (  # noqa: E402
+    OUTCOME_COUNT_KEYS,
+)
+from ha_mcp_engineering.health import compact_health  # noqa: E402
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
 )
@@ -88,14 +95,111 @@ class IndexedIdentityTests(LegacyTaskHarness):
             self.task_path(named), self.task_path(other).read_bytes()
         )
 
-        with self.assertRaises(GovernanceError) as raised:
-            await self.service.apply(current["plan_id"], current["plan_hash"])
-
-        self.assertEqual(
-            raised.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+        result = await self.service.apply(
+            current["plan_id"], current["plan_hash"]
         )
+
+        declaration = self.runtime.children.declarations_for_task(
+            result["task_id"]
+        )[0]
+        child = self.runtime.children.get(declaration["child_id"])
+        self.assertEqual(result["task_state"], "failed_pre_dispatch")
+        self.assertEqual(child.normalized_outcome, "preflight_rejected")
+        self.assertTrue(any(
+            "execution_task_storage_error" in event["diagnostic_codes"]
+            for event in child.events
+        ))
         self.assertEqual(
             sum(call[0] == "write" for call in self.gateway.calls), 0
+        )
+
+
+class IndexedIdentityCountTests(LegacyTaskHarness):
+    """Ruling e2, count side: F3 health discloses, it does not fault."""
+
+    async def f3_parent(self):
+        plan = await self.create_automation_plan()
+        await self.approve(plan)
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "succeeded_verified")
+        return self.tasks.get(result["task_id"])
+
+    async def test_changed_identity_reports_null_counts_without_a_fault(self):
+        parent = await self.f3_parent()
+        legacy, _ = await self.legacy_task(terminal=True)
+        readiness = self.runtime.readiness_state()
+        rewrite_in_place(
+            self.task_path(parent), self.task_path(legacy).read_bytes()
+        )
+
+        health = self.runtime.health()
+
+        self.assertIsNone(health["dispatch_outcome_counts"])
+        self.assertEqual(
+            health["dispatch_outcome_count_basis"],
+            "unavailable_task_storage_error",
+        )
+        self.assertEqual(self.runtime.readiness_state(), readiness)
+        self.assertNotEqual(health["readiness"]["status"], "faulted")
+        compact = compact_health({"governance": {"f3": health}})
+        self.assertEqual(
+            compact["governance"]["f3"]["dispatch_outcome_count_basis"],
+            "unavailable_task_storage_error",
+        )
+
+    async def test_summary_basis_is_legacy_only_when_f3_counts_are_unavailable(
+        self,
+    ):
+        """The governance summary does not claim F3 parents it could not read.
+
+        Only the F3 read fails here: a changed identity under an F3 parent also
+        breaks plan ownership, which the summary reads first (a separate,
+        disclosed limitation), so the storage error is raised directly.
+        """
+
+        await self.f3_parent()
+        indexed = self.tasks.indexed_tasks
+
+        def f3_unreadable(*args, **kwargs):
+            if kwargs.get("f3"):
+                raise ExecutionTaskStorageError(IDENTITY_CHANGED)
+            return indexed(*args, **kwargs)
+
+        with patch.object(
+            self.tasks, "indexed_tasks", side_effect=f3_unreadable
+        ):
+            summary = self.service.health_summary()
+
+        self.assertEqual(
+            summary["execution_tasks"]["dispatch_outcome_count_basis"],
+            "legacy_tasks_only_f3_unavailable",
+        )
+
+    async def test_matching_identity_reports_the_counts(self):
+        """The normal half: the F3 parent is counted, basis unchanged."""
+
+        await self.f3_parent()
+
+        health = self.runtime.health()
+
+        # A verified success sits under none of the outcome keys; the parent
+        # was read and every key is reported.
+        self.assertEqual(
+            health["dispatch_outcome_counts"],
+            {key: 0 for key in OUTCOME_COUNT_KEYS.values()},
+        )
+        self.assertEqual(
+            health["dispatch_outcome_count_basis"], "f3_parent_aggregate_phase"
+        )
+        compact = compact_health({"governance": {"f3": health}})
+        self.assertEqual(
+            compact["governance"]["f3"]["dispatch_outcome_count_basis"],
+            "f3_parent_aggregate_phase",
+        )
+        summary = self.service.health_summary()
+        self.assertEqual(
+            summary["execution_tasks"]["dispatch_outcome_count_basis"],
+            "parent_aggregate_phase",
         )
 
 
