@@ -68,6 +68,25 @@ class SettledMixin:
         except TimeoutError:
             self.fail(f"hang guard: the poller neither ended nor paused after {self.clock.pauses}")
 
+    async def asyncTearDown(self):
+        """The harness's teardown cancel, with the hang guard on its wait.
+
+        ``RetirementCase`` awaits the cancelled poller without a bound, so a
+        poller that swallows the cancel would hang the run instead of failing
+        it. The guard only fails; the harness teardown then runs with no task."""
+
+        task, self.task = self.task, None
+        try:
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    async with asyncio.timeout(HANG_GUARD_SECONDS):
+                        await asyncio.gather(task, return_exceptions=True)
+                except TimeoutError:
+                    self.fail("hang guard: the poller did not end after the teardown cancel")
+        finally:
+            await super().asyncTearDown()
+
 
 class WaitPathTests(SettledMixin, RetirementCase):
     def faulting_route_status(self):
