@@ -16,6 +16,11 @@ Only F3 acquires that lease, so an approved config-entry reload refuses
 outside F3 before any plan event, task, provider dispatch or Home Assistant
 request (L-E3 C).  A domain reload outside F3 is unchanged.  With F3, an
 unapproved reload of either kind still stops at F3's own approval check.
+
+The profile is runtime-only and auto-eligible (L-E2 F): a fresh signed
+registry admits it on the HAMCP-156 capability checks.  Without current
+registry authority it is not admitted, and the plan row and the F3 lease
+refuse with the closed reason the row already gives, with no fallback.
 """
 
 from __future__ import annotations
@@ -37,13 +42,18 @@ from ha_mcp_engineering.f3.contracts import OperationTarget  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
+from ha_mcp_engineering.ha_core_readmission.registry import (  # noqa: E402
+    CAPABILITY_CHECK_EXCLUSIONS,
+)
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    CORE_LEASE_REQUIREMENTS_UNAVAILABLE,
     STATIC_TOOL_CORE_REQUIREMENTS,
     f3_requirements,
     static_tool_requirements,
 )
 # Imported as a module so unittest does not collect its test classes here.
 import tests.test_2_1a_beta2_operational_lifecycle as lifecycle21a  # noqa: E402
+import tests.test_core_capability_admission as admission  # noqa: E402
 import tests.test_f3_runtime_integration as f3_integration  # noqa: E402
 
 
@@ -140,6 +150,52 @@ class F3LeaseTests(unittest.TestCase):
             target=OperationTarget("backup", ENTRY_ID),
         )
         self.assertNotIn(PROFILE, f3_requirements(other))
+
+
+class RegistryAuthorityTests(admission.AdmissionBase):
+    """L-E2 F: admitted on capability checks only while registry authority is current."""
+
+    def test_the_entry_read_is_auto_eligible_and_not_excluded(self):
+        profile = next(
+            item for item in CORE_RUNTIME_CAPABILITY_PROFILES if item.capability_id == PROFILE
+        )
+        self.assertTrue(profile.auto_eligible)
+        self.assertNotIn(PROFILE, CAPABILITY_CHECK_EXCLUSIONS)
+
+    async def test_a_fresh_registry_admits_the_entry_read_on_capability_checks(self):
+        await self.publish()
+        await self.reconcile()
+        self.assertIn(PROFILE, self.admitted())
+        self.assertEqual(self.reasons({PROFILE}), {PROFILE: admission.CHECKS})
+        self.assertTrue(self.core.route_status(static_tool_requirements(TOOL, {}))["available"])
+        decision = self.core.acquire_f3_decision(prepared(ENTRY_ID))
+        self.assertTrue(decision.requirements_admitted)
+        self.assertIsNotNone(decision.authority)
+
+    def assert_closed(self):
+        self.assertNotIn(PROFILE, self.admitted())
+        row = static_tool_requirements(TOOL, {})
+        self.assertIn(PROFILE, row)
+        status = self.core.route_status(row)
+        self.assertFalse(status["available"])
+        # The closed reason the row gave before the entry read joined it.
+        self.assertEqual(
+            status, self.core.route_status(tuple(c for c in row if c != PROFILE))
+        )
+        decision = self.core.acquire_f3_decision(prepared(ENTRY_ID))
+        self.assertIsNone(decision.authority)
+        self.assertFalse(decision.requirements_admitted)
+        self.assertEqual(decision.refusal, CORE_LEASE_REQUIREMENTS_UNAVAILABLE)
+
+    async def test_a_registry_never_fetched_admits_no_entry_read(self):
+        await self.reconcile()
+        self.assert_closed()
+
+    async def test_an_expired_registry_closes_the_entry_read(self):
+        await self.publish()
+        self.now = admission.NOW + admission.timedelta(days=400)
+        await self.reconcile()
+        self.assert_closed()
 
 
 class GetSingleSenderSweepTests(unittest.TestCase):
