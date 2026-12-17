@@ -30,6 +30,7 @@ import asyncio
 from copy import deepcopy
 import json
 import math
+import random
 from pathlib import Path
 import sys
 import unittest
@@ -573,9 +574,31 @@ class DependencyScanHopTests(unittest.IsolatedAsyncioTestCase):
         # budget, not a per-slice one, decides which later pairs stay.
         wide = "x" * (dependency_module.MAX_ENTITY_REGISTRY_CANONICAL_RECORD_BYTES - 200)
         budget = [row(i, note=wide) for i in range(300) for _ in (0, 1)]
+        def seeded(seed):
+            # A property over random mixes: identical and conflicting
+            # duplicates (near and across slice edges), invalid identities,
+            # non-dict rows, and record sizes that vary.
+            rng = random.Random(seed)
+            rows = []
+            for _ in range(rng.randrange(1, 4 * DEDUPE_SLICE_ROWS)):
+                pick = rng.random()
+                i = rng.randrange(0, 300)
+                if pick < 0.6:
+                    rows.append(row(i, size="y" * rng.randrange(0, 400)))
+                elif pick < 0.8:
+                    rows.append(row(i))
+                elif pick < 0.88:
+                    rows.append(row(i, platform=rng.choice(["a", "b"])))
+                elif pick < 0.94:
+                    rows.append({"entity_id": rng.choice(["Not Valid", None, 7, "x"])})
+                else:
+                    rows.append(rng.choice([None, "not a row", 12, []]))
+            return rows
+
         expected = {}
-        for name, registry in (("empty", []), ("one", [row(0)]), ("mixed", mixed),
-                               ("budget", budget)):
+        fixtures = [("empty", []), ("one", [row(0)]), ("mixed", mixed), ("budget", budget),
+                    *((f"seed {seed}", seeded(seed)) for seed in range(6))]
+        for name, registry in fixtures:
             with self.subTest(name=name):
                 events = []
                 with patch.object(dependency_module, HOP, Recorder(events), create=True):
@@ -586,6 +609,9 @@ class DependencyScanHopTests(unittest.IsolatedAsyncioTestCase):
                     events.count("hop"), math.ceil(len(registry) / DEDUPE_SLICE_ROWS) - 1)
         # The fixtures exercise what the comparison is for: duplicates are
         # collapsed, and the byte budget runs out part way (600 -> 472).
+        # Most seeds collapse something (5 of 6 at the time of writing).
+        self.assertGreaterEqual(sum(len(expected[name]) < len(registry)
+                                    for name, registry in fixtures[4:]), 4)
         self.assertLess(len(expected["mixed"]), len(mixed))
         self.assertLess(len(expected["budget"]), len(budget))
         self.assertGreater(len(expected["budget"]), len(budget) // 2)
