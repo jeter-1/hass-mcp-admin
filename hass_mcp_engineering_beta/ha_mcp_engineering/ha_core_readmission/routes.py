@@ -61,6 +61,21 @@ _F3_GOVERNED_CONFIGURATION_OPERATIONS = frozenset(
     }
 )
 
+_F3_CONTROLLED_RELOAD = (
+    "reload_home_assistant_configuration_domain",
+    "controlled_reload",
+)
+# HAMCP-695: the one exact config-entry read (``config_entries/get_single``).
+CONFIG_ENTRY_READ_PROFILE = "core.config_entry_read"
+
+
+def _config_entry_target(prepared: Any) -> bool:
+    from ..providers.native_operational import is_config_entry_id
+
+    target = getattr(prepared, "target", None)
+    return is_config_entry_id(getattr(target, "target_id", None))
+
+
 _F3_ENTITY_METADATA_OPERATIONS = frozenset(
     {
         (
@@ -455,11 +470,17 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     ),
     "get_logbook": ("core.basic_rest_read",),
     "get_error_log": ("core.basic_websocket_read",),
-    "list_automations": ("core.automation_configuration_read",),
+    # HAMCP-692: the list also reads ``GET /api/states``.
+    "list_automations": (
+        "core.automation_configuration_read",
+        "core.basic_rest_read",
+    ),
     "get_automation_config": ("core.automation_configuration_read",),
     "list_devices": ("core.direct_device_registry_read",),
     "list_entity_registry": ("core.non_device_registry_read",),
-    "search_entities": ("core.direct_entity_state_read",),
+    # HAMCP-691: the search reads ``GET /api/states``, which only
+    # core.basic_rest_read declares.
+    "search_entities": ("core.direct_entity_state_read", "core.basic_rest_read"),
     "get_entity": ("core.direct_entity_state_read", "core.basic_rest_read"),
     "search_services": ("core.state_service_discovery",),
     "list_services": ("core.state_service_discovery", "core.basic_websocket_read"),
@@ -518,10 +539,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.state_service_discovery",
     ),
     # HAMCP-644 / D22: the planning reads are the reload plan's two profiles
-    # plus one ``config_entries/get_single`` on the exact entry.
+    # plus one ``config_entries/get_single`` on the exact entry, which
+    # core.config_entry_read declares (HAMCP-695).
     "create_config_entry_reload_plan": (
         "core.configuration_validation",
         "core.state_service_discovery",
+        CONFIG_ENTRY_READ_PROFILE,
     ),
     "create_addon_restart_plan": ("core.basic_websocket_read",),
     "create_home_assistant_restart_plan": (
@@ -1395,6 +1418,11 @@ def f3_requirements(prepared: Any) -> tuple[str, ...]:
         values.add("core.typed_helper_operation")
     elif identity in _F3_GOVERNED_CONFIGURATION_OPERATIONS:
         values.add("core.governed_configuration_operation")
+        if identity == _F3_CONTROLLED_RELOAD and _config_entry_target(prepared):
+            # HAMCP-695: the preflight and read-back of an exact config
+            # entry send ``config_entries/get_single``.  A domain reload
+            # sends none.
+            values.add(CONFIG_ENTRY_READ_PROFILE)
     elif identity in _F3_ENTITY_AVAILABILITY_EXPOSURE_OPERATIONS:
         values.add(_F3_ENTITY_AVAILABILITY_EXPOSURE_OPERATIONS[identity])
     elif identity in _F3_CONFIGURATION_DELETE_OPERATIONS:

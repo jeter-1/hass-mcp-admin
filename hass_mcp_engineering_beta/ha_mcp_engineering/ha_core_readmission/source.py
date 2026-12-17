@@ -325,6 +325,10 @@ def capability_evidence_for_probes(
                 "core.storage_collection_helper_configuration_operation",
             ):
                 add(capability_id, rest_ok and websocket_ok, semantic=True)
+            # HAMCP-695 (L-E2 F): the one exact ``config_entries/get_single``
+            # of a config-entry reload.  WebSocket transport readiness only;
+            # no probe is dispatched for it.
+            add("core.config_entry_read", websocket_ok, semantic=True)
             # HAMCP-641: the dashboard save needs the same dashboard probe
             # shape the signed read profile checks, not transport readiness
             # alone; it is admitted by these checks and never by a version pin.

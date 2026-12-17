@@ -156,7 +156,7 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
     async def test_every_runtime_profile_is_admitted_on_capability_checks(self):
         await self.publish()
         health = await self.reconcile()
-        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
+        self.assertEqual(len(RUNTIME_PROFILES), 42)  # HAMCP-710: + template condition; HAMCP-695: + config entry read
         self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
         for capability in WRITE_PROFILES:
             with self.subTest(capability=capability):
@@ -686,7 +686,7 @@ class FourOperationalWritesTests(AdmissionBase):
     def test_twenty_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
-        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
+        self.assertEqual(len(RUNTIME_PROFILES), 42)  # HAMCP-710: + template condition; HAMCP-695: + config entry read
         self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 20)
         self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)

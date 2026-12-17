@@ -94,6 +94,8 @@ CREATE_FIELDS = frozenset({"id", "name", "icon", "entities"})
 REGISTRY_LIST_COMMAND = "config/entity_registry/list"
 REGISTRY_GET_COMMAND = "config/entity_registry/get"
 ALLOWED_COMMANDS = frozenset({REGISTRY_LIST_COMMAND, REGISTRY_GET_COMMAND})
+# HAMCP-693: the create gateway's profile declares no registry get.
+CREATE_ALLOWED_COMMANDS = frozenset({REGISTRY_LIST_COMMAND})
 WRITE_METHOD = "POST"
 # Never sent by this boundary: activation, dynamic scenes, deletion, reload.
 NEVER_SENT = (
@@ -999,6 +1001,30 @@ class SceneCreateGateway(SceneConfigurationGateway):
     @staticmethod
     def command_errors(command: Any) -> list[str]:
         return create_command_errors(command)
+
+    async def _command(self, command: dict[str, Any]) -> Any:
+        # HAMCP-693: core.scene_create_delete_operation declares the registry
+        # list only, so ``config/entity_registry/get`` is refused before I/O.
+        if command.get("type") not in CREATE_ALLOWED_COMMANDS:
+            raise SceneConfigurationContractError(
+                "scene_configuration_command_outside_vocabulary"
+            )
+        return await super()._command(command)
+
+    async def device_class(self, entity_id: str) -> str | None:
+        """HAMCP-693 (L-E4 C): the class from the declared state read only.
+
+        No state, or a state without a class, raises, so the member is
+        ``device_class_unresolved`` (protected).  A class only the registry
+        holds is therefore not used here, unlike the update gateway.
+        """
+
+        state = await self.read_entity_state(entity_id)
+        attributes = state.get("attributes") if state is not None else None
+        value = attributes.get("device_class") if isinstance(attributes, dict) else None
+        if not isinstance(value, str):
+            raise EntityMetadataProviderError("scene_device_class_unresolved")
+        return value
 
     async def target_absent_reason(self, config_id: str) -> str | None:
         """``None`` when the id is free: config 404 and no ``scene.*`` entry."""
