@@ -42,6 +42,9 @@ from ha_mcp_engineering.f3.contracts import OperationTarget  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
+from ha_mcp_engineering.ha_core_readmission.source import (  # noqa: E402
+    capability_evidence_for_probes,
+)
 from ha_mcp_engineering.ha_core_readmission.registry import (  # noqa: E402
     CAPABILITY_CHECK_EXCLUSIONS,
 )
@@ -150,6 +153,26 @@ class F3LeaseTests(unittest.TestCase):
             target=OperationTarget("backup", ENTRY_ID),
         )
         self.assertNotIn(PROFILE, f3_requirements(other))
+
+
+class EvidenceTests(unittest.TestCase):
+    """The capability check passes on WebSocket transport readiness only."""
+
+    def evidence(self, websocket_version):
+        inputs = admission.probe_inputs(None, None, "2026.9.1")
+        inputs["websocket_config"] = {"version": websocket_version}
+        return {
+            item["capability_id"]: item
+            for item in capability_evidence_for_probes(**inputs)
+        }
+
+    def test_a_ready_websocket_passes_the_get_single_check(self):
+        item = self.evidence("2026.9.1")[PROFILE]
+        self.assertEqual(item["passed_checks"], [GET_SINGLE_CHECK])
+        self.assertIsNotNone(item["semantic_fingerprint"])
+
+    def test_a_websocket_on_another_version_passes_nothing(self):
+        self.assertNotIn(PROFILE, self.evidence("2026.9.0"))
 
 
 class RegistryAuthorityTests(admission.AdmissionBase):

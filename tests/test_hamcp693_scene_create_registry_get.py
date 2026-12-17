@@ -153,6 +153,27 @@ class CreateGatewayRegistryGetTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(websocket.sent, [])
 
+    async def test_an_unresolved_class_attempts_no_registry_command(self):
+        # Unresolved on the state read alone: no registry get is even
+        # attempted, so the vocabulary refusal is a second line only.
+        for states in ({}, {COVER: state(COVER)}):
+            with self.subTest(states=sorted(states)):
+                built, _rest, _websocket = gateway(
+                    scene.SceneCreateGateway, states=states
+                )
+                attempted = []
+                original = built._command
+
+                async def spy(command, original=original):
+                    attempted.append(command.get("type"))
+                    return await original(command)
+
+                built._command = spy
+                with self.assertRaises(scene.EntityMetadataProviderError) as caught:
+                    await built.device_class(COVER)
+                self.assertEqual(caught.exception.category, "scene_device_class_unresolved")
+                self.assertEqual(attempted, [])
+
     async def test_a_resolved_class_keeps_its_protection_outcome(self):
         built, _rest, _websocket = gateway(
             scene.SceneCreateGateway,
