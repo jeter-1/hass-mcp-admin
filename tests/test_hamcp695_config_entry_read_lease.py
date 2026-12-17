@@ -1,0 +1,212 @@
+"""HAMCP-695: a config-entry reload's ``config_entries/get_single`` is leased.
+
+``create_config_entry_reload_plan`` reads one exact entry
+(governance/operational_lifecycle.py ``read_config_entry``) at planning, at the
+F3 apply preflight and at read-back.  Its static row and its F3 lease named
+only core.configuration_validation, core.state_service_discovery,
+core.f3_mutation_verification and core.governed_configuration_operation, and
+none of them declares that read.  The row now names core.config_entry_read,
+and ``f3_requirements`` adds it for a controlled reload whose target is an
+exact config entry id.  A reviewed domain reload is unchanged.
+
+Every sender of ``config_entries/get_single`` is swept: each one sits under a
+lease whose profile declares ``websocket_config_entries_get_single``.
+
+Only F3 acquires that lease, so an approved config-entry reload refuses
+outside F3 before any plan event, task, provider dispatch or Home Assistant
+request (L-E3 C).  A domain reload outside F3 is unchanged.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3.contracts import OperationTarget  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
+    CORE_RUNTIME_CAPABILITY_PROFILES,
+)
+from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    STATIC_TOOL_CORE_REQUIREMENTS,
+    f3_requirements,
+    static_tool_requirements,
+)
+# Imported as a module so unittest does not collect its test classes here.
+import tests.test_2_1a_beta2_operational_lifecycle as lifecycle21a  # noqa: E402
+
+
+PROFILE = "core.config_entry_read"
+GET_SINGLE_CHECK = "websocket_config_entries_get_single"
+TOOL = "create_config_entry_reload_plan"
+RELOAD = ("reload_home_assistant_configuration_domain", "controlled_reload")
+ENTRY_ID = "01SYNTHETICENTRY0000000000"
+ENGINEERING = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+SEND = re.compile(r"""["']type["']\s*:\s*["']config_entries/get_single["']""")
+
+# Every module that sends get_single, and the lease that covers its send.
+SENDERS = {
+    # HAMCP-695: the reload plan row and the F3 lease of a config-entry reload.
+    "governance/operational_lifecycle.py": (
+        PROFILE,
+        (
+            lambda: static_tool_requirements(TOOL, {}),
+            lambda: f3_requirements(prepared(ENTRY_ID)),
+        ),
+    ),
+    # HAMCP-226: the helper options plan row.
+    "governance/helper_options.py": (
+        "core.config_entry_helper_options_operation",
+        (lambda: static_tool_requirements("create_helper_options_plan", {}),),
+    ),
+    # HAMCP-069B: only an "enable" reads the entry, under the availability
+    # profile the row is narrowed to for that operation.
+    "governance/entity_availability_exposure.py": (
+        "core.entity_registry_availability_operation",
+        (
+            lambda: static_tool_requirements(
+                "create_entity_availability_exposure_plan", {"operation": "enable"}
+            ),
+        ),
+    ),
+}
+
+
+def prepared(target_id):
+    return SimpleNamespace(
+        capability_id=RELOAD[0],
+        operation=RELOAD[1],
+        target=OperationTarget("reload_domain", target_id),
+    )
+
+
+def checks(profile_id):
+    return next(
+        (
+            profile.required_checks
+            for profile in CORE_RUNTIME_CAPABILITY_PROFILES
+            if profile.capability_id == profile_id
+        ),
+        (),
+    )
+
+
+class PlanRowTests(unittest.TestCase):
+    def test_the_plan_row_names_the_entry_read(self):
+        expected = (
+            PROFILE,
+            "core.configuration_validation",
+            "core.state_service_discovery",
+        )
+        self.assertEqual(tuple(sorted(STATIC_TOOL_CORE_REQUIREMENTS[TOOL])), expected)
+        self.assertEqual(tuple(sorted(static_tool_requirements(TOOL, {}))), expected)
+
+    def test_the_domain_reload_plan_row_is_unchanged(self):
+        self.assertNotIn(PROFILE, static_tool_requirements("create_reload_plan", {}))
+
+
+class F3LeaseTests(unittest.TestCase):
+    BASE = {"core.f3_mutation_verification", "core.governed_configuration_operation"}
+
+    def test_a_config_entry_reload_adds_the_entry_read(self):
+        self.assertEqual(set(f3_requirements(prepared(ENTRY_ID))), self.BASE | {PROFILE})
+
+    def test_a_domain_reload_is_unchanged(self):
+        for domain in ("automation", "script", "input_boolean"):
+            with self.subTest(domain=domain):
+                self.assertEqual(set(f3_requirements(prepared(domain))), self.BASE)
+
+    def test_a_reload_without_a_target_is_unchanged(self):
+        # f3_entry_admission_profiles and the capability-check pins pass an
+        # identity with no target; it never names the entry read.
+        bare = SimpleNamespace(capability_id=RELOAD[0], operation=RELOAD[1])
+        self.assertEqual(set(f3_requirements(bare)), self.BASE)
+
+    def test_another_operation_with_an_entry_shaped_target_is_unchanged(self):
+        other = SimpleNamespace(
+            capability_id="create_full_home_assistant_backup",
+            operation="create_full_backup",
+            target=OperationTarget("backup", ENTRY_ID),
+        )
+        self.assertNotIn(PROFILE, f3_requirements(other))
+
+
+class GetSingleSenderSweepTests(unittest.TestCase):
+    def test_the_sender_set_is_exactly_the_reviewed_one(self):
+        found = {
+            path.relative_to(ENGINEERING).as_posix()
+            for path in ENGINEERING.rglob("*.py")
+            if SEND.search(path.read_text(encoding="utf-8"))
+        }
+        self.assertEqual(found, set(SENDERS))
+
+    def test_every_sender_sits_under_a_lease_that_declares_the_read(self):
+        for module, (profile_id, leases) in SENDERS.items():
+            with self.subTest(module=module):
+                self.assertIn(GET_SINGLE_CHECK, checks(profile_id))
+                for lease in leases:
+                    self.assertIn(profile_id, lease())
+
+
+def store_bytes(root: Path) -> dict[str, bytes]:
+    """Every plan, task, child, manifest and lock record, byte for byte."""
+
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+class NoF3RefusalTests(unittest.IsolatedAsyncioTestCase):
+    """L-E3 C: the service has no F3 runtime, so nothing can hold the lease."""
+
+    _harness = lifecycle21a.GovernedOperationalLifecycleTests
+    asyncSetUp = _harness.asyncSetUp
+    asyncTearDown = _harness.asyncTearDown
+    grant = _harness.grant
+    apply_as = _harness.apply_as
+
+    async def test_an_approved_config_entry_reload_refuses_outside_f3(self):
+        created = await self.service.create_config_entry_reload_plan(entry_id=ENTRY_ID)
+        plan = await self.grant(created)
+        self.assertIsNone(self.service.f3_runtime)
+        planning = self.lifecycle.planning_count
+        root = Path(self.temp.name) / "plans"
+        before = store_bytes(root)
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.apply_as("hamcp695-no-f3", plan)
+
+        error = raised.exception
+        self.assertEqual(error.code, ErrorCode.PROVIDER_UNAVAILABLE)
+        self.assertEqual(error.details["reason_code"], "core_authority_unavailable")
+        self.assertEqual(error.details["required_action"], "active_f3_execution_required")
+        self.assertIs(error.details["execution_state_persisted"], False)
+        self.assertIs(error.details["provider_dispatch_occurred"], False)
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        # No preflight entry read either.
+        self.assertEqual(self.lifecycle.planning_count, planning)
+        self.assertEqual(store_bytes(root), before)
+        self.assertIsNone(self.service.task_repository.get_for_plan(plan["plan_id"]))
+
+    async def test_an_approved_domain_reload_still_applies_outside_f3(self):
+        created = await self.service.create_reload_plan(reload_target="automation")
+        plan = await self.grant(created)
+
+        await self.apply_as("hamcp695-domain", plan)
+
+        self.assertEqual(self.lifecycle.dispatch_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
