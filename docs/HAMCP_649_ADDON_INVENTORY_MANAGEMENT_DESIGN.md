@@ -1215,6 +1215,11 @@ Each test has a mutant that disables its guard, counted after a baseline pass:
   a tampered plan hash is refused. Mutant: skip approval.
 - **T18** O9 read: `self`, `SELF`, an unavailable self identity (no `info`
   request) and an `info.slug` mismatch are refused on the read path.
+  e9: synthetic slugs shaped like a store `ha-mcp` app and its webhook proxy
+  (`0a1b2c3d_ha_mcp`, `0a1b2c3d_ha_mcp_webhook_proxy`), and the slug named
+  by the configured upstream URL's host, are refused for options read and
+  plan with the closed reason and no Supervisor request. Mutant: drop the
+  `is_withheld_addon_slug` check.
 - **T19** O2: `include_options` without `slug`, or with a cursor, is refused;
   a non-bool value is refused; omitting it returns no options; the response
   stays within `response_size_limit`.
