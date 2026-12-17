@@ -120,6 +120,11 @@ GAPS = {
     C + "matter/config_flow.py": (STUB, "Creates the lane's Matter entry against the stub. Drift either still "
                                         "creates the entry, which the capability then reads through the listed "
                                         "matter files, or fails the entry setup, so the group is WITHHELD."),
+    # HAMCP-778, architect ruling 2026-12-17 (R1 option A): a disclosed gap; O3's read list is unchanged.
+    **{C + name + "/config_flow.py": (frozenset({"thread_matter_topology"}), (
+        "Creates the radio stub lane's " + name + " entry against its stub. Drift either still creates the "
+        "entry, which get_system_health then reads through the listed " + name + " files, or fails the entry "
+        "setup, so the group is WITHHELD.")) for name in ("zwave_js", "zha")},
     YAML_LOADER: (CREATED, "Parses the lane's !include lines (empty automations, scripts and scenes files). Drift "
                            "either loads them or fails Core's configuration load, so the group is WITHHELD; the "
                            "created objects are proven by read-back through listed files."),

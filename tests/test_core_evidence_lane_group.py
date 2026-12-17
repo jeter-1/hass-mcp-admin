@@ -27,6 +27,9 @@ import core_evidence_workflow as w  # noqa: E402
 import core_release_evidence as e  # noqa: E402
 import core_thread_matter_topology_a2_local as a2  # noqa: E402
 import core_thread_matter_topology_local as a1  # noqa: E402
+# HAMCP-778, architect ruling 2026-12-17 (R1 option A): the radio stub lane is the thread group's third
+# process, admitted wherever A2 is, and the group passes only when all three do.
+import core_radio_stub_lane_local as radio  # noqa: E402
 from marketplace_read_contract_acceptance import ExternalDependencyUnavailable  # noqa: E402
 from test_core_release_evidence import RUN, assembly_inputs, ctx  # noqa: E402
 
@@ -127,16 +130,27 @@ class GroupMap(unittest.TestCase):
                         self.assertEqual(lane[1:], ((), module.RECEIPT, tuple(getattr(module, n) for n in names),
                                                     module.NETWORK))
 
-    def test_thread_runs_a1_and_a2_on_separate_networks(self):
+    def assert_thread_is_a1_a2_and_radio(self):
         lanes = lg.lanes("thread_matter_topology")
-        self.assertEqual([lane[0] for lane in lanes], [a1, a2])
-        self.assertNotEqual(lanes[0][4], lanes[1][4])
+        self.assertEqual([lane[0] for lane in lanes], [a1, a2, radio])
+        self.assertEqual(len({lane[4] for lane in lanes}), 3)
         self.assertEqual(lanes[1][3], (a2.CORE, a2.STUB))
+        self.assertEqual(lanes[2][3], (radio.CORE, radio.ZWAVE_STUB, radio.ZIGATE_STUB, radio.SEED))
+
+    def test_thread_runs_a1_a2_and_radio_on_separate_networks(self):
+        self.assert_thread_is_a1_a2_and_radio()
+
+    def test_a_fourth_thread_process_is_refused(self):
+        # HAMCP-778 ruling: admitting the radio lane admits no other process.
+        fourth = (*lg.HARNESSES["thread_matter_topology"], (a1, ("CORE",)))
+        with mock.patch.dict(lg.HARNESSES, {"thread_matter_topology": fourth}), \
+                self.assertRaises(AssertionError):
+            self.assert_thread_is_a1_a2_and_radio()
 
     def test_owned_containers_are_the_ones_each_harness_tears_down(self):
         for group in e.LANE_GROUPS:
             for module, names in lg.HARNESSES[group]:
-                if names is None or module is a2:
+                if names is None or module in (a2, radio):
                     continue
                 tree = ast.parse(Path(module.__file__).read_text())
                 torn = {tuple(elt.id for elt in kw.value.elts) for node in ast.walk(tree)
@@ -204,9 +218,11 @@ class Process(Scratch):
     def test_child_argv_is_exact(self):
         (passed, _), harness = self.group("thread_matter_topology", [
             (0, a1.RECEIPT, receipt("thread_matter_topology", self.value)),
-            (0, a2.RECEIPT, receipt("thread_matter_topology", self.value))])
+            (0, a2.RECEIPT, receipt("thread_matter_topology", self.value)),
+            (0, radio.RECEIPT, receipt("thread_matter_topology", self.value))])
         self.assertTrue(passed)
-        for index, ((argv, _), module) in enumerate(zip(harness.calls, (a1, a2))):
+        self.assertEqual(len(harness.calls), 3)
+        for index, ((argv, _), module) in enumerate(zip(harness.calls, (a1, a2, radio))):
             self.assertEqual(argv, [sys.executable, "-B", str(ROOT / "scripts" / (module.__name__ + ".py")),
                                     "--mode", "ci", "--pull", "digest", "--source-archive", ARCHIVE, "--run-dir",
                                     str(self.base / "runner/1" / ("lane-group-thread_matter_topology-" + str(index)))])
@@ -238,12 +254,14 @@ class Process(Scratch):
             self.assertEqual(process.wait.call_args_list[1], mock.call(timeout=lg.TEARDOWN_TIMEOUT))
 
     def test_one_deadline_for_the_whole_group(self):
-        ticks = iter([0, 0, 1400, 1400])
+        ticks = iter([0, 0, 900, 1400])
         (passed, _), harness = self.group("thread_matter_topology", [
             (0, a1.RECEIPT, receipt("thread_matter_topology", self.value)),
-            (0, a2.RECEIPT, receipt("thread_matter_topology", self.value))], clock=lambda: next(ticks))
+            (0, a2.RECEIPT, receipt("thread_matter_topology", self.value)),
+            (0, radio.RECEIPT, receipt("thread_matter_topology", self.value))], clock=lambda: next(ticks))
         self.assertTrue(passed)
-        self.assertEqual([timeout for _, timeout in harness.calls], [lg.GROUP_TIMEOUT, lg.GROUP_TIMEOUT - 1400])
+        self.assertEqual([timeout for _, timeout in harness.calls],
+                         [lg.GROUP_TIMEOUT, lg.GROUP_TIMEOUT - 900, lg.GROUP_TIMEOUT - 1400])
 
     def test_spent_deadline_starts_no_process(self):
         ticks = iter([0, 0, lg.GROUP_TIMEOUT])
@@ -318,21 +336,26 @@ class Verdict(Scratch):
                     self.assertEqual(self.single(group, receipt(group, self.value, lane=lane)),
                                      (False, {"failure_type": "ValueError"}))
 
-    def test_thread_needs_a1_and_a2(self):
+    def test_thread_needs_a1_a2_and_radio(self):
         good = receipt("thread_matter_topology", self.value)
         bad = receipt("thread_matter_topology", self.value, result="WITHHELD")
-        for first, second in ((good, bad), (bad, good), (bad, bad)):
-            (passed, result), harness = self.group("thread_matter_topology",
-                                                   [(0, a1.RECEIPT, first), (0, a2.RECEIPT, second)])
-            with self.subTest(first=first["result"], second=second["result"]):
+        for results in ((good, good, bad), (good, bad, good), (bad, good, good), (bad, bad, bad)):
+            (passed, result), harness = self.group("thread_matter_topology", [
+                (0, a1.RECEIPT, results[0]), (0, a2.RECEIPT, results[1]), (0, radio.RECEIPT, results[2])])
+            with self.subTest(results=[r["result"] for r in results]):
                 self.assertEqual((passed, result), (False, {"failure_type": "ValueError"}))
-                self.assertEqual(len(harness.calls), 2)
-        (passed, result), harness = self.group("thread_matter_topology",
-                                               [RuntimeError("a1"), (0, a2.RECEIPT, good)])
-        self.assertEqual((passed, result), (False, {"failure_type": "RuntimeError"}))
-        self.assertEqual(len(harness.calls), 2)
-        (passed, result), _ = self.group("thread_matter_topology", [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good)])
-        self.assertEqual((passed, set(result)), (True, {"thread_matter_topology", "thread_matter_topology_a2"}))
+                self.assertEqual(len(harness.calls), 3)
+        for position in range(3):
+            outcomes = [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good), (0, radio.RECEIPT, good)]
+            outcomes[position] = RuntimeError("process")
+            (passed, result), harness = self.group("thread_matter_topology", outcomes)
+            with self.subTest(raised=position):
+                self.assertEqual((passed, result), (False, {"failure_type": "RuntimeError"}))
+                self.assertEqual(len(harness.calls), 3)
+        (passed, result), _ = self.group("thread_matter_topology", [
+            (0, a1.RECEIPT, good), (0, a2.RECEIPT, good), (0, radio.RECEIPT, good)])
+        self.assertEqual((passed, set(result)),
+                         (True, {"thread_matter_topology", "thread_matter_topology_a2", "radio_stub"}))
 
 
 class ExternalDependency(Scratch):
@@ -411,13 +434,14 @@ class Written(Scratch):
                                        "networks": [lg.lanes("helper_value")[0][4]]}})
         self.assertTrue(self.assemble(prepared, receipts, env)["lane_groups"]["helper_value"])
 
-    def test_thread_owned_names_cover_both_processes(self):
+    def test_thread_owned_names_cover_all_three_processes(self):
         good = receipt("thread_matter_topology", self.value)
         code, prepared, receipts, env, folder = self.run_main(
-            "thread_matter_topology", [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good)])
+            "thread_matter_topology", [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good), (0, radio.RECEIPT, good)])
         owned = e.read_json(folder / "cleanup-thread_matter_topology.json")["owned"]
-        self.assertEqual(owned, {"containers": sorted({a1.CORE, a2.CORE, a2.STUB}),
-                                 "networks": sorted({a1.NETWORK, a2.NETWORK})})
+        self.assertEqual(owned, {"containers": sorted({a1.CORE, a2.CORE, a2.STUB, radio.CORE, radio.ZWAVE_STUB,
+                                                       radio.ZIGATE_STUB, radio.SEED}),
+                                 "networks": sorted({a1.NETWORK, a2.NETWORK, radio.NETWORK})})
         self.assertTrue(self.assemble(prepared, receipts, env)["lane_groups"]["thread_matter_topology"])
 
     def test_failed_group_is_recorded_and_withheld(self):
@@ -439,10 +463,12 @@ class Written(Scratch):
     def test_residue_writes_nothing(self):
         lanes = lg.lanes("thread_matter_topology")
         good = receipt("thread_matter_topology", self.value)
-        for present in (((a2.STUB,), ()), ((), (lanes[0][4],)), ((a1.CORE, "unrelated"), (a2.NETWORK,))):
+        for present in (((a2.STUB,), ()), ((), (lanes[0][4],)), ((a1.CORE, "unrelated"), (a2.NETWORK,)),
+                        ((radio.ZIGATE_STUB,), ()), ((radio.SEED,), ()), ((), (radio.NETWORK,))):
             with self.subTest(present=present):
                 with self.assertRaisesRegex(ValueError, "^owned disposable residue remains$"):
-                    self.run_main("thread_matter_topology", [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good)],
+                    self.run_main("thread_matter_topology",
+                                  [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good), (0, radio.RECEIPT, good)],
                                   present=present)
                 folder = self.base / "assembly/receipts" / w.producer_name("coverage", "thread_matter_topology")
                 self.assertFalse(folder.exists())
@@ -479,11 +505,15 @@ class Written(Scratch):
                 self.assertEqual(code, 1)
             shutil.rmtree(self.base / "assembly")
 
-    def test_thread_needs_both_proofs(self):
+    def test_thread_needs_every_proof(self):
         good, failed = receipt("thread_matter_topology", self.value), receipt(
             "thread_matter_topology", self.value, result="FAIL", d6a={**PROVED, "proved": False, "internal": True})
-        code, *_ = self.run_main("thread_matter_topology", [(0, a1.RECEIPT, good), (1, a2.RECEIPT, failed)])
-        self.assertEqual(code, 1)
+        for name, outcomes in (("a2", [(0, a1.RECEIPT, good), (1, a2.RECEIPT, failed), (0, radio.RECEIPT, good)]),
+                               ("radio", [(0, a1.RECEIPT, good), (0, a2.RECEIPT, good), (1, radio.RECEIPT, failed)])):
+            with self.subTest(failed=name):
+                code, *_ = self.run_main("thread_matter_topology", outcomes)
+                self.assertEqual(code, 1)
+            shutil.rmtree(self.base / "assembly")
 
     def test_a_lane_that_never_reached_its_proof_stays_a_recorded_failure(self):
         body = receipt("security_metadata", self.value, result="FAIL", failure="x", d6a=Ellipsis)
