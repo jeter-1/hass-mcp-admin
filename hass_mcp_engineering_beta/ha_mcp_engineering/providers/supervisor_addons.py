@@ -69,6 +69,8 @@ _ROUTE_BUILDERS: Mapping[str, Callable[..., Any]] = {
     "restart": lambda slug: rest_path("/addons/{}/restart", slug),
     "update": lambda slug: rest_path("/store/addons/{}/update", slug),
     "self_restart": lambda: rest_path("/addons/self/restart"),
+    "options": lambda slug: rest_path("/addons/{}/options", slug),
+    "options_validate": lambda slug: rest_path("/addons/{}/options/validate", slug),
 }
 _ROUTE_SHAPES: Mapping[str, tuple[str, bool, int]] = {
     "list": ("GET", False, 1024 * 1024),
@@ -81,6 +83,8 @@ _ROUTE_SHAPES: Mapping[str, tuple[str, bool, int]] = {
     "restart": ("POST", True, 64 * 1024),
     "update": ("POST", True, 64 * 1024),
     "self_restart": ("POST", False, 64 * 1024),
+    "options": ("POST", True, 64 * 1024),
+    "options_validate": ("POST", True, 64 * 1024),
 }
 ROUTES: Mapping[str, RouteSpec] = {
     key: RouteSpec(
@@ -104,6 +108,14 @@ STATS_STARTED_CAP = 32
 STATS_CONCURRENCY = 4
 STATS_CALL_BUDGET_SECONDS = 45.0
 MAX_WITHHELD_NAMES = 32
+# A2 options (O4b): the info read, the one options POST and the planning
+# validate call each have their own bound.
+OPTIONS_INFO_TIMEOUT_SECONDS = 15.0
+OPTIONS_TIMEOUT_SECONDS = 30.0
+VALIDATE_TIMEOUT_SECONDS = 60.0
+# Only these roles read options in full; under any other role Supervisor
+# returns ``{}``, which must never be shown as empty options (7.3).
+OPTIONS_ROLES = frozenset({"manager", "admin"})
 
 ERROR_CODES = frozenset({
     "addon_not_found",
@@ -117,6 +129,7 @@ ERROR_CODES = frozenset({
     "self_identity_unavailable",
     "self_target_refused",
     "supervisor_unavailable",
+    "validate_timeout",
 })
 
 ADDON_STATES = frozenset({"started", "stopped", "startup", "error", "unknown"})
@@ -148,6 +161,7 @@ class SupervisorAddonError(Exception):
         dispatched: bool = False,
         response_received: bool = False,
         status: int | None = None,
+        error_envelope: bool = False,
     ) -> None:
         if code not in ERROR_CODES:
             code = "invalid_response"
@@ -156,6 +170,9 @@ class SupervisorAddonError(Exception):
         self.dispatched = dispatched
         self.response_received = response_received
         self.status = status
+        # True only when the body was Supervisor's own error envelope: a
+        # definitive refusal, as opposed to a proxy or aiohttp answer.
+        self.error_envelope = error_envelope
 
 
 class TransportFailure(Exception):
@@ -250,6 +267,29 @@ class StatsCollection:
 
 
 @dataclass(frozen=True)
+class AddonOptionsSnapshot:
+    """One raw ``info`` read for the options gateway (O4 S1/S2, O6).
+
+    ``options`` and ``schema`` are Supervisor's raw values: only the options
+    gateway classifies them (``providers/addon_options.py``), and they are
+    never in a repr.
+    """
+
+    record: AddonRecord
+    version: str | None
+    options: dict[str, Any] = field(repr=False)
+    schema: list[Any] | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class OptionsValidation:
+    """Supervisor's validate answer: ``valid`` and ``pwned`` only, never text."""
+
+    valid: bool
+    pwned: bool | None
+
+
+@dataclass(frozen=True)
 class AddonDispatch:
     """Confirmed Supervisor acceptance of one lifecycle POST."""
 
@@ -263,7 +303,7 @@ class AddonDispatch:
 def provider_evidence(action: str) -> dict[str, Any]:
     """Code-owned provider evidence for one lifecycle action."""
 
-    if action not in SLUG_ACTIONS and action != "self_restart":
+    if action not in SLUG_ACTIONS and action not in ("self_restart", "set_options"):
         raise ValueError("unknown add-on action")
     return {
         "provider": PROVIDER_ID,
@@ -399,6 +439,33 @@ class SupervisorAddonClient:
         data = await self._read("supervisor_info", ())
         return _version_text(data.get("version"))
 
+    async def options_role_allowed(self) -> bool:
+        """True only when Engineering's own role reads options in full (7.3)."""
+
+        data = await self._read("self_info", ())
+        role = data.get("hassio_role")
+        return type(role) is str and role in OPTIONS_ROLES
+
+    async def options_snapshot(self, slug: Any) -> AddonOptionsSnapshot:
+        """One raw ``info`` read of another add-on's options and UI schema.
+
+        The response must be for ``slug``, its options a dict and its schema
+        a list or ``None``; anything else is ``invalid_response``.
+        """
+
+        slug = validate_slug(slug)
+        data = await self._read("info", (slug,), timeout=OPTIONS_INFO_TIMEOUT_SECONDS)
+        record = _project_addon(data, _WithheldCollector())
+        options = data.get("options")
+        schema = data.get("schema")
+        if (
+            record.slug != slug
+            or not isinstance(options, dict)
+            or not (schema is None or isinstance(schema, list))
+        ):
+            raise SupervisorAddonError("invalid_response", response_received=True)
+        return AddonOptionsSnapshot(record, record.installed_version, options, schema)
+
     async def addon_stats(self, slug: Any) -> dict[str, float | None]:
         slug = validate_slug(slug)
         data = await self._read("stats", (slug,))
@@ -465,6 +532,102 @@ class SupervisorAddonClient:
         timeout = self._update_timeout if action == "update" else ACTION_TIMEOUT_SECONDS
         return await self._post(action, (slug,), slug, body, timeout, before_dispatch)
 
+    async def validate_options(
+        self, slug: Any, candidate: Mapping[str, Any], *, self_slug: str | None
+    ) -> OptionsValidation:
+        """Post the bare candidate once to ``options/validate`` (O3).
+
+        Planning only: nothing is stored, so this is not a provider send.
+        Supervisor's ``message`` is never read.
+        """
+
+        slug = self._other_addon(slug, self_slug)
+        if not isinstance(candidate, dict):
+            raise SupervisorAddonError("invalid_request")
+        request = self._request(
+            "options_validate", (slug,), candidate, VALIDATE_TIMEOUT_SECONDS
+        )
+        try:
+            status, raw = await self._transport(request)
+        except SupervisorAddonError:
+            raise
+        except TransportFailure as exc:
+            raise SupervisorAddonError(
+                "validate_timeout" if exc.timeout else "supervisor_unavailable"
+            ) from None
+        except (asyncio.TimeoutError, TimeoutError):
+            raise SupervisorAddonError("validate_timeout") from None
+        except (aiohttp.ClientError, OSError):
+            raise SupervisorAddonError("supervisor_unavailable") from None
+        _check_response_type(status, raw)
+        if status != 200:
+            raise SupervisorAddonError(
+                _read_status_code(status, raw, slug_bound=True),
+                response_received=True,
+                status=status,
+            )
+        if len(raw) > request.max_bytes:
+            raise SupervisorAddonError(
+                "bounded_output_exceeded", response_received=True, status=status
+            )
+        data = _envelope_data(raw)
+        valid = data.get("valid")
+        if type(valid) is not bool or "pwned" not in data:
+            raise SupervisorAddonError("invalid_response", response_received=True)
+        pwned = data["pwned"]
+        if pwned is not None and type(pwned) is not bool:
+            raise SupervisorAddonError("invalid_response", response_received=True)
+        return OptionsValidation(valid, pwned)
+
+    async def set_options(
+        self,
+        slug: Any,
+        options: Mapping[str, Any],
+        *,
+        self_slug: str | None,
+        before_dispatch: BeforeDispatch | None = None,
+    ) -> AddonDispatch:
+        """Send exactly one ``POST /addons/{slug}/options`` (O4 step 6).
+
+        A 4xx carrying Supervisor's error envelope is a definitive refusal
+        (``operation_rejected``); anything else that is not ok is
+        ``indeterminate_dispatch``. Nothing is ever resent.
+        """
+
+        slug = self._other_addon(slug, self_slug)
+        if not isinstance(options, dict):
+            raise SupervisorAddonError("invalid_request")
+        try:
+            return await self._post(
+                "options",
+                (slug,),
+                slug,
+                {"options": options},
+                OPTIONS_TIMEOUT_SECONDS,
+                before_dispatch,
+            )
+        except SupervisorAddonError as exc:
+            if not exc.dispatched or (
+                exc.status is not None
+                and 400 <= exc.status < 500
+                and exc.error_envelope
+            ):
+                raise
+            raise SupervisorAddonError(
+                "indeterminate_dispatch",
+                dispatched=True,
+                response_received=exc.response_received,
+                status=exc.status,
+            ) from None
+
+    def _other_addon(self, slug: Any, self_slug: str | None) -> str:
+        slug = validate_slug(slug)
+        if type(self_slug) is not str or not _SAFE_SLUG.fullmatch(self_slug):
+            raise SupervisorAddonError("self_identity_unavailable")
+        if slug == self_slug:
+            raise SupervisorAddonError("self_target_refused")
+        return slug
+
     async def restart_self(
         self, *, expected_slug: str, before_dispatch: BeforeDispatch | None = None
     ) -> AddonDispatch:
@@ -494,8 +657,12 @@ class SupervisorAddonClient:
             max_bytes=spec.max_bytes,
         )
 
-    async def _read(self, key: str, values: tuple[str, ...]) -> dict[str, Any]:
-        request = self._request(key, values, None, self._read_timeout)
+    async def _read(
+        self, key: str, values: tuple[str, ...], *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        request = self._request(
+            key, values, None, self._read_timeout if timeout is None else timeout
+        )
         try:
             status, body = await self._transport(request)
         except SupervisorAddonError:
@@ -552,13 +719,14 @@ class SupervisorAddonClient:
                     slug=slug,
                     status=status,
                     response_evidence_hash=hashlib.sha256(raw).hexdigest(),
-                    evidence=provider_evidence(key),
+                    evidence=provider_evidence("set_options" if key == "options" else key),
                 )
         raise SupervisorAddonError(
             _post_status_code(status, raw, slug_bound=bool(values)),
             dispatched=True,
             response_received=True,
             status=status,
+            error_envelope=_supervisor_error_envelope(raw),
         )
 
 

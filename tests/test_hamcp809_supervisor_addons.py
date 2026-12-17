@@ -90,6 +90,8 @@ class RouteTableTests(unittest.TestCase):
                 "restart": ("POST", "/addons/{}/restart"),
                 "update": ("POST", "/store/addons/{}/update"),
                 "self_restart": ("POST", "/addons/self/restart"),
+                "options": ("POST", "/addons/{}/options"),
+                "options_validate": ("POST", "/addons/{}/options/validate"),
             },
         )
 

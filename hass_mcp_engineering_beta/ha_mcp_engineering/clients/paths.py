@@ -55,6 +55,8 @@ ROUTE_TEMPLATES = frozenset({
     # Each admits only its one reviewed method (``_route_methods``).
     "/addons",
     "/addons/{}/info",
+    "/addons/{}/options",
+    "/addons/{}/options/validate",
     "/addons/{}/restart",
     "/addons/{}/start",
     "/addons/{}/stats",
@@ -341,6 +343,10 @@ def _route_methods(route: Route) -> frozenset[str] | None:
         or route.template == "/addons/{}/restart"
         or route.template == "/store/addons/{}/update"
         or route.template == "/addons/self/restart"
+        # A2 (g, h): the options write and its validation, governed by
+        # ``set_addon_options`` (``providers/addon_options.py``).
+        or route.template == "/addons/{}/options"
+        or route.template == "/addons/{}/options/validate"
     ):
         return frozenset({"POST"})
     return None

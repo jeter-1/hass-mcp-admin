@@ -38,6 +38,8 @@ SUPERVISOR_TEMPLATES = {
     "/store/addons/{}/update": "POST",
     "/addons/self/restart": "POST",
     "/supervisor/info": "GET",
+    "/addons/{}/options": "POST",
+    "/addons/{}/options/validate": "POST",
 }
 
 
