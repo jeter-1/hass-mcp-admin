@@ -82,6 +82,7 @@ REQUIREMENTS = ("synthetic.capability",)
 ARGUMENTS = {"synthetic": "argument"}
 CALLER = "hamcp782-synthetic-caller"
 DISPATCHES = 3
+LIFECYCLE = frozenset({"acquire", "consume", "revalidate", "finish", "release", "refused"})
 SUCCESS = {"success": True, "data": {"synthetic": True}}
 REFUSAL = {"success": False, "error": {"code": "HAMCP782_SYNTHETIC_REFUSAL"}}
 
@@ -151,24 +152,50 @@ def carries_refusal(value) -> bool:
         except ValueError:
             return False
     if isinstance(value, (tuple, list)):
-        return any(carries_refusal(item) for item in value)
+        # A refusal wrapped beside a success item is not a refusal (R769-09).
+        return any(carries_refusal(item) for item in value) and not any(carries_success(item) for item in value)
+    return False
+
+
+def carries_success(value) -> bool:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return False
+    if isinstance(value, dict):
+        return value.get("success") is True
+    if isinstance(value, (tuple, list)):
+        return any(carries_success(item) for item in value)
     return False
 
 
 class SyntheticRuntime:
     def __init__(self, decisions, calls):
         self.decisions, self.calls, self.overrun = list(decisions), calls, []
+        self.finished = False
+        self.probing = False
+        self.telemetry = lambda: None
+        self.authorized_during_finish = []
 
     def acquire(self, requirements, target=None):
         self.calls.append(("acquire",))
         return LEASE
 
     def consume(self, lease):
+        if self.probing:
+            return COMMITS
         self.calls.append(("consume", lease))
         return COMMITS
 
     def revalidate(self, lease, commits):
+        if self.probing:
+            return True
         self.calls.append(("revalidate", lease, commits))
+        if self.finished:
+            # As coordinator.validate_commits: a finished commit never revalidates.
+            self.overrun.append("revalidate_after_finish")
+            return False
         if not self.decisions:
             self.overrun.append("revalidate")
             return False
@@ -176,6 +203,16 @@ class SyntheticRuntime:
 
     def finish(self, commits):
         self.calls.append(("finish", commits))
+        self.finished = True
+        telemetry = self.telemetry()
+        if telemetry is not None:
+            # Was the request's authorizer already closed when finish ran? Ask it
+            # with the runtime answering yes and recording nothing (R769-09).
+            self.probing = True
+            try:
+                self.authorized_during_finish.append(telemetry.authorize_core_dispatch())
+            finally:
+                self.probing = False
         return True
 
     def release(self, lease):
@@ -193,6 +230,7 @@ class Harness:
         self.sent: list[int] = []
         self.refused_at = None
         self.telemetry = None
+        self.runtime.telemetry = lambda: self.telemetry
         harness = self
 
         class Tool:
@@ -208,12 +246,15 @@ class Harness:
     async def dispatch(self, reply):
         # The provider boundary: each Core command asks the current request's
         # authorizer first and nothing is sent once it refuses.
-        telemetry = current_telemetry()
-        self.telemetry = telemetry
         for index in range(DISPATCHES):
+            # Read per dispatch, as the real provider boundary does (R769-09).
+            telemetry = current_telemetry()
+            if telemetry is not None:
+                self.telemetry = telemetry
             if (telemetry is None or telemetry.core_dispatch_authorizer is None
                     or not telemetry.authorize_core_dispatch()):
                 self.refused_at = index
+                self.calls.append(("refused", index))
                 if self.mode == "raise":
                     raise Refused(index)
                 return reply(REFUSAL)
@@ -291,7 +332,7 @@ def bind_dashboard(h):
     async def command(payload):
         if payload["type"].endswith("/start"):
             return {"interval_id": "synthetic-interval"}
-        h.calls.append(("observer_finish", payload["interval_id"]))
+        h.calls.append(("observer_finish", payload["interval_id"], current_telemetry() is None))
         return {}
 
     @contextmanager
@@ -448,6 +489,7 @@ async def execute(site: Site, decisions, mode: str, mutate_true: bool = False) -
         sent=list(harness.sent), refused_at=harness.refused_at, calls=list(harness.calls),
         overrun=list(harness.runtime.overrun), reply_raises=site.bind(Harness([], mode))[2],
         authorized_after_exit=None, calls_after_probe=None,
+        authorized_during_finish=list(harness.runtime.authorized_during_finish),
     )
     if site.form == "consume" and harness.telemetry is not None:
         # After the step, a dispatch on its request must be refused without
@@ -504,10 +546,11 @@ class LaneRevalidationRefusalTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(carries_refusal(outcome.result), where)
         self.assertEqual(outcome.refused_at, refused, where)
         self.assertEqual(outcome.sent, list(range(refused)), where)
-        self.assertEqual([call for call in outcome.calls if call[0] == "revalidate"],
-                         [("revalidate", LEASE, COMMITS)] * len(decisions), where)
-        self.assertEqual([call for call in outcome.calls if call[0] in {"consume", "finish", "release"}],
-                         [("consume", LEASE), ("finish", COMMITS)], where)
+        # One ordered lifecycle: a single acquire and consume, one revalidate per
+        # later dispatch, the refusal, and only then finish; never a release (R769-06).
+        self.assertEqual([call for call in outcome.calls if call[0] in LIFECYCLE],
+                         [("acquire",), ("consume", LEASE)] + [("revalidate", LEASE, COMMITS)] * len(decisions)
+                         + [("refused", refused), ("finish", COMMITS)], where)
         self.assertEqual(outcome.overrun, [], where)
         self.assertIsNone(outcome.before, where)
         self.assertIsNone(outcome.after, where)
@@ -515,10 +558,14 @@ class LaneRevalidationRefusalTests(unittest.IsolatedAsyncioTestCase):
             # The request's authorizer is closed with the request.
             self.assertIs(outcome.authorized_after_exit, False, where)
             self.assertEqual(outcome.calls_after_probe, outcome.calls, where)
+            # It is closed before finish, so a failing finish cannot leave it open (R769-09).
+            self.assertEqual(outcome.authorized_during_finish, [False], where)
         if site.script == DASHBOARD:
             names = [call[0] for call in outcome.calls]
             self.assertIn("observer_finish", names, where)
             self.assertLess(names.index("finish"), names.index("observer_finish"), where)
+            # The request is closed before the observer's finish (R769-08).
+            self.assertIs(outcome.calls[names.index("observer_finish")][2], True, where)
 
     async def test_a_refused_revalidation_fails_the_step_sends_nothing_and_finishes_the_commit(self):
         for site in self.sites:
@@ -536,11 +583,17 @@ class LaneRevalidationRefusalTests(unittest.IsolatedAsyncioTestCase):
         # The step with its revalidate call replaced by True lets every later
         # dispatch through; the refusal assertions must reject it.
         for site in self.sites:
-            with self.subTest(site.where):
-                outcome = await execute(site, [False], "raise", mutate_true=True)
-                self.assertNotIn("revalidate", [call[0] for call in outcome.calls])
-                with self.assertRaises(AssertionError):
-                    self.assert_refused(site, outcome, [False])
+            for mode in ("raise", "reply"):
+                with self.subTest(site=site.where, mode=mode):
+                    outcome = await execute(site, [False], mode, mutate_true=True)
+                    self.assertNotIn("revalidate", [call[0] for call in outcome.calls])
+                    # The mutant ran and let every dispatch through (R769-07).
+                    self.assertIsNone(outcome.refused_at)
+                    self.assertEqual(outcome.sent, list(range(DISPATCHES)))
+                    if outcome.reply_raises is None:
+                        self.assertIsNone(outcome.error)
+                    with self.assertRaises(AssertionError):
+                        self.assert_refused(site, outcome, [False])
 
 
 if __name__ == "__main__":
