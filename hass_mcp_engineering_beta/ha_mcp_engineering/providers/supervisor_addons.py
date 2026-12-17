@@ -1,0 +1,759 @@
+"""Native Supervisor add-on client (HAMCP-809, release 2.19.0 A2).
+
+Engineering reads installed add-ons and sends add-on lifecycle actions to
+Supervisor itself, with the add-on's own Supervisor token. Every request
+names one entry of the closed ``ROUTES`` table; a slug enters a template only
+after validation, and only ``rest_path``/``request_url`` (HAMCP-200) build
+the URL. There is no free-form path, no retry, no redirect and no fallback
+route: a 404 or 405 from a missing route is ``capability_unavailable``.
+
+Responses pass a positive field allowlist at the parse boundary. Every other
+key, add-on ``options`` included, is dropped there and only its NAME is
+reported (``fields_withheld``, at most 32 names, then an overflow count).
+
+A lifecycle POST is sent at most once. ``mark_provider_send`` runs
+immediately before it. A transport failure after the send is
+``indeterminate_dispatch``: the caller reads the add-on back and never
+resends. The Engineering add-on itself is reachable only through
+``POST /addons/self/restart``; start, stop and update of the Engineering
+add-on, and the literal ``self`` slug on any slug route, are refused before
+any request exists.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+import hashlib
+import json
+import math
+import re
+import time
+from typing import Any
+
+import aiohttp
+
+from ..clients.paths import request_url, rest_path
+from ..observability import METRICS
+from ..request_context import current_telemetry, mark_provider_send
+from .supervisor_self import strict_json_loads
+
+
+SUPERVISOR_BASE_URL = "http://supervisor"
+PROVIDER_ID = "direct_supervisor_addon_lifecycle"
+PROVIDER_CONTRACT_MODEL = "direct-supervisor-addon-v1"
+TRANSPORT = "supervisor_rest"
+
+
+@dataclass(frozen=True)
+class RouteSpec:
+    method: str
+    template: str
+    slug_bound: bool
+    max_bytes: int
+
+
+# The closed route table (A2 note §(c)). Nothing else is ever requested.
+ROUTES: Mapping[str, RouteSpec] = {
+    "list": RouteSpec("GET", "/addons", False, 1024 * 1024),
+    "info": RouteSpec("GET", "/addons/{}/info", True, 512 * 1024),
+    "stats": RouteSpec("GET", "/addons/{}/stats", True, 64 * 1024),
+    "self_info": RouteSpec("GET", "/addons/self/info", False, 512 * 1024),
+    "supervisor_info": RouteSpec("GET", "/supervisor/info", False, 256 * 1024),
+    "start": RouteSpec("POST", "/addons/{}/start", True, 64 * 1024),
+    "stop": RouteSpec("POST", "/addons/{}/stop", True, 64 * 1024),
+    "restart": RouteSpec("POST", "/addons/{}/restart", True, 64 * 1024),
+    "update": RouteSpec("POST", "/store/addons/{}/update", True, 64 * 1024),
+    "self_restart": RouteSpec("POST", "/addons/self/restart", False, 64 * 1024),
+}
+SLUG_ACTIONS = frozenset({"start", "stop", "restart", "update"})
+# Engineering takes its own backup as a separate step (A2 e3); the update is
+# awaited in the foreground and bounded by UPDATE_TIMEOUT_SECONDS (e5).
+UPDATE_BODY: Mapping[str, bool] = {"backup": False, "background": False}
+
+READ_TIMEOUT_BOUNDS = (1.0, 30.0)
+ACTION_TIMEOUT_SECONDS = 30.0
+UPDATE_TIMEOUT_SECONDS = 600.0
+MAX_ADDONS = 1000
+STATS_STARTED_CAP = 32
+STATS_CONCURRENCY = 4
+STATS_CALL_BUDGET_SECONDS = 45.0
+MAX_WITHHELD_NAMES = 32
+
+ERROR_CODES = frozenset({
+    "addon_not_found",
+    "bounded_output_exceeded",
+    "capability_unavailable",
+    "indeterminate_dispatch",
+    "invalid_request",
+    "invalid_response",
+    "operation_rejected",
+    "permission_failure",
+    "self_identity_unavailable",
+    "self_target_refused",
+    "supervisor_unavailable",
+})
+
+ADDON_STATES = frozenset({"started", "stopped", "startup", "error", "unknown"})
+VERSION_RELATIONS = frozenset({
+    "newer_available", "equal", "store_older", "not_comparable", "unknown",
+})
+
+_SAFE_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}\Z")
+_FIELD_NAME = re.compile(r"[a-z0-9_]{1,64}\Z")
+_SAFE_TEXT = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,512}\Z")
+_VERSION_TEXT = re.compile(r"[^\x00-\x20\x7f-\x9f]{1,64}\Z")
+_NUMERIC_VERSION = re.compile(r"v?(\d{1,9}(?:\.\d{1,9}){0,7})\Z")
+TEXT_CAP = 200
+
+_ADDON_TEXT_FIELDS = ("name", "description", "repository")
+_ADDON_FIELDS = frozenset(
+    {"slug", "version", "version_latest", "update_available", "state", *_ADDON_TEXT_FIELDS}
+)
+_STATS_FIELDS = ("cpu_percent", "memory_usage", "memory_limit", "memory_percent")
+
+
+class SupervisorAddonError(Exception):
+    """A closed failure. Never carries Supervisor text or a refused value."""
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        dispatched: bool = False,
+        response_received: bool = False,
+        status: int | None = None,
+    ) -> None:
+        if code not in ERROR_CODES:
+            code = "invalid_response"
+        super().__init__(code)
+        self.code = code
+        self.dispatched = dispatched
+        self.response_received = response_received
+        self.status = status
+
+
+class TransportFailure(Exception):
+    """The real transport could not complete one request.
+
+    ``sent`` is False only when the connection was never established, so
+    nothing can have reached Supervisor.
+    """
+
+    def __init__(self, *, sent: bool, timeout: bool = False) -> None:
+        super().__init__("transport_failure")
+        self.sent = sent
+        self.timeout = timeout
+
+
+@dataclass(frozen=True)
+class AddonRequest:
+    """One request for the transport: a closed route plus validated values."""
+
+    route_key: str
+    method: str
+    template: str
+    values: tuple[str, ...]
+    body: Mapping[str, Any] | None
+    timeout_seconds: float
+    max_bytes: int
+
+
+Transport = Callable[[AddonRequest], Awaitable[tuple[int, bytes]]]
+
+
+@dataclass(frozen=True)
+class WithheldNames:
+    names: tuple[str, ...] = ()
+    overflow: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"fields_withheld": list(self.names), "fields_withheld_overflow": self.overflow}
+
+
+@dataclass(frozen=True)
+class AddonRecord:
+    """The allowlisted projection of one installed add-on."""
+
+    slug: str
+    name: str | None
+    description: str | None
+    repository: str | None
+    state: str
+    installed_version: str | None
+    latest_version: str | None
+    version_relation: str
+    update_available: bool | None
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "slug": self.slug,
+            "name": self.name,
+            "description": self.description,
+            "repository": self.repository,
+            "state": self.state,
+            "installed": True,
+            "installed_version": self.installed_version,
+            "latest_version": self.latest_version,
+            "version_relation": self.version_relation,
+        }
+        # Supervisor's flag is reported only next to both versions and the
+        # relation that explains it, never alone (design §1.1 C6).
+        if self.update_available is not None:
+            out["update_available"] = self.update_available
+        return out
+
+
+@dataclass(frozen=True)
+class AddonListing:
+    addons: tuple[AddonRecord, ...]
+    withheld: WithheldNames
+
+
+@dataclass(frozen=True)
+class AddonInfo:
+    record: AddonRecord
+    withheld: WithheldNames
+
+
+@dataclass(frozen=True)
+class StatsCollection:
+    stats: Mapping[str, Mapping[str, float | None]]
+    withheld: tuple[str, ...]
+    unavailable: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AddonDispatch:
+    """Confirmed Supervisor acceptance of one lifecycle POST."""
+
+    action: str
+    slug: str
+    status: int
+    response_evidence_hash: str
+    evidence: Mapping[str, Any] = field(default_factory=dict)
+
+
+def provider_evidence(action: str) -> dict[str, Any]:
+    """Code-owned provider evidence for one lifecycle action."""
+
+    if action not in SLUG_ACTIONS and action != "self_restart":
+        raise ValueError("unknown add-on action")
+    return {
+        "provider": PROVIDER_ID,
+        "provider_contract_model": PROVIDER_CONTRACT_MODEL,
+        "provider_operation": f"supervisor_rest_addon_{action}",
+        "transport": TRANSPORT,
+        "fallback": "none",
+        "fallback_occurred": False,
+    }
+
+
+def version_relation(installed: str | None, latest: str | None) -> str:
+    """Compare installed with latest without guessing.
+
+    A missing version is ``unknown``. Equal strings are ``equal``. Otherwise
+    both must be dotted numeric versions (an optional leading ``v``); any
+    other text is ``not_comparable``: string inequality is not ordering.
+    """
+
+    if installed is None or latest is None:
+        return "unknown"
+    if installed == latest:
+        return "equal"
+    left = _numeric_version(installed)
+    right = _numeric_version(latest)
+    if left is None or right is None:
+        return "not_comparable"
+    width = max(len(left), len(right))
+    left += (0,) * (width - len(left))
+    right += (0,) * (width - len(right))
+    if left == right:
+        return "equal"
+    return "newer_available" if right > left else "store_older"
+
+
+def _numeric_version(value: str) -> tuple[int, ...] | None:
+    match = _NUMERIC_VERSION.fullmatch(value)
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def validate_slug(value: Any) -> str:
+    """Return a Supervisor slug, refusing ``self`` in any case first."""
+
+    if type(value) is not str:
+        raise SupervisorAddonError("invalid_request")
+    if value.casefold() == "self":
+        raise SupervisorAddonError("self_target_refused")
+    if not _SAFE_SLUG.fullmatch(value):
+        raise SupervisorAddonError("invalid_request")
+    return value
+
+
+class SupervisorAddonClient:
+    """Closed-route Supervisor add-on reads and single-send lifecycle POSTs."""
+
+    def __init__(
+        self,
+        *,
+        transport: Transport,
+        read_timeout_seconds: float = 10.0,
+        update_timeout_seconds: float = UPDATE_TIMEOUT_SECONDS,
+        stats_call_budget_seconds: float = STATS_CALL_BUDGET_SECONDS,
+    ) -> None:
+        low, high = READ_TIMEOUT_BOUNDS
+        self._transport = transport
+        self._read_timeout = max(low, min(float(read_timeout_seconds), high))
+        self._update_timeout = max(1.0, min(float(update_timeout_seconds), UPDATE_TIMEOUT_SECONDS))
+        self._stats_budget = max(1.0, float(stats_call_budget_seconds))
+
+    # --- reads -------------------------------------------------------------
+
+    async def list_addons(self) -> AddonListing:
+        data = await self._read("list", ())
+        items = data.get("addons")
+        if not isinstance(items, list):
+            raise SupervisorAddonError("invalid_response", response_received=True)
+        if len(items) > MAX_ADDONS:
+            raise SupervisorAddonError("bounded_output_exceeded", response_received=True)
+        withheld = _WithheldCollector()
+        records = []
+        seen = set()
+        for item in items:
+            record = _project_addon(item, withheld)
+            if record.slug in seen:
+                raise SupervisorAddonError("invalid_response", response_received=True)
+            seen.add(record.slug)
+            records.append(record)
+        return AddonListing(tuple(records), withheld.result())
+
+    async def addon_info(self, slug: Any) -> AddonInfo:
+        slug = validate_slug(slug)
+        data = await self._read("info", (slug,))
+        withheld = _WithheldCollector()
+        record = _project_addon(data, withheld)
+        if record.slug != slug:
+            raise SupervisorAddonError("invalid_response", response_received=True)
+        return AddonInfo(record, withheld.result())
+
+    async def self_info(self) -> AddonInfo:
+        """The Engineering add-on's own identity, or ``self_identity_unavailable``."""
+
+        try:
+            data = await self._read("self_info", ())
+            withheld = _WithheldCollector()
+            return AddonInfo(_project_addon(data, withheld), withheld.result())
+        except SupervisorAddonError as exc:
+            raise SupervisorAddonError(
+                "self_identity_unavailable", response_received=exc.response_received
+            ) from None
+
+    async def supervisor_version(self) -> str | None:
+        data = await self._read("supervisor_info", ())
+        return _version_text(data.get("version"))
+
+    async def addon_stats(self, slug: Any) -> dict[str, float | None]:
+        slug = validate_slug(slug)
+        data = await self._read("stats", (slug,))
+        return {name: _stat_number(data.get(name)) for name in _STATS_FIELDS}
+
+    async def collect_stats(self, started_slugs: Iterable[str]) -> StatsCollection:
+        """Stats for at most 32 started add-ons, at most 4 requests in flight.
+
+        Slugs past the cap are named in ``withheld``. A slug whose request
+        fails, or is still pending when the whole-call budget ends, is named
+        in ``unavailable``; no partial body is ever used.
+        """
+
+        ordered = list(dict.fromkeys(started_slugs))
+        selected = ordered[:STATS_STARTED_CAP]
+        withheld = tuple(ordered[STATS_STARTED_CAP:])
+        gate = asyncio.Semaphore(STATS_CONCURRENCY)
+
+        async def one(slug: str) -> dict[str, float | None]:
+            async with gate:
+                return await self.addon_stats(slug)
+
+        tasks = {slug: asyncio.ensure_future(one(slug)) for slug in selected}
+        if tasks:
+            _done, pending = await asyncio.wait(tasks.values(), timeout=self._stats_budget)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        stats: dict[str, Mapping[str, float | None]] = {}
+        unavailable = []
+        for slug, task in tasks.items():
+            if task.cancelled() or task.exception() is not None:
+                unavailable.append(slug)
+            else:
+                stats[slug] = task.result()
+        return StatsCollection(stats, withheld, tuple(unavailable))
+
+    # --- lifecycle ---------------------------------------------------------
+
+    async def dispatch(self, action: str, slug: Any, *, self_slug: str | None) -> AddonDispatch:
+        """Send one start, stop, restart or update POST for another add-on.
+
+        ``self_slug`` is the Engineering add-on's own slug from
+        ``self_info``. Without it nothing is sent. The Engineering add-on is
+        never a target here: its restart goes through ``restart_self``.
+        """
+
+        if action not in SLUG_ACTIONS:
+            raise SupervisorAddonError("invalid_request")
+        slug = validate_slug(slug)
+        if type(self_slug) is not str or not _SAFE_SLUG.fullmatch(self_slug):
+            raise SupervisorAddonError("self_identity_unavailable")
+        if slug == self_slug:
+            raise SupervisorAddonError("self_target_refused")
+        body = UPDATE_BODY if action == "update" else None
+        timeout = self._update_timeout if action == "update" else ACTION_TIMEOUT_SECONDS
+        return await self._post(action, (slug,), slug, body, timeout)
+
+    async def restart_self(self, *, expected_slug: str) -> AddonDispatch:
+        """Restart the Engineering add-on through the caller-relative route only."""
+
+        if type(expected_slug) is not str or not _SAFE_SLUG.fullmatch(expected_slug):
+            raise SupervisorAddonError("self_identity_unavailable")
+        return await self._post("self_restart", (), expected_slug, None, ACTION_TIMEOUT_SECONDS)
+
+    # --- one request -------------------------------------------------------
+
+    def _request(
+        self, key: str, values: tuple[str, ...], body: Mapping[str, Any] | None, timeout: float
+    ) -> AddonRequest:
+        spec = ROUTES[key]
+        if spec.slug_bound != bool(values) or len(values) > 1:
+            raise SupervisorAddonError("invalid_request")
+        return AddonRequest(
+            route_key=key,
+            method=spec.method,
+            template=spec.template,
+            values=values,
+            body=dict(body) if body is not None else None,
+            timeout_seconds=timeout,
+            max_bytes=spec.max_bytes,
+        )
+
+    async def _read(self, key: str, values: tuple[str, ...]) -> dict[str, Any]:
+        request = self._request(key, values, None, self._read_timeout)
+        try:
+            status, body = await self._transport(request)
+        except SupervisorAddonError:
+            raise
+        except (TransportFailure, asyncio.TimeoutError, TimeoutError, aiohttp.ClientError, OSError):
+            raise SupervisorAddonError("supervisor_unavailable") from None
+        _check_response_type(status, body)
+        if status != 200:
+            raise SupervisorAddonError(
+                _read_status_code(status, body, slug_bound=bool(values)),
+                response_received=True,
+                status=status,
+            )
+        if len(body) > request.max_bytes:
+            raise SupervisorAddonError("bounded_output_exceeded", response_received=True, status=status)
+        return _envelope_data(body)
+
+    async def _post(
+        self,
+        key: str,
+        values: tuple[str, ...],
+        slug: str,
+        body: Mapping[str, Any] | None,
+        timeout: float,
+    ) -> AddonDispatch:
+        request = self._request(key, values, body, timeout)
+        mark_provider_send()
+        try:
+            status, raw = await self._transport(request)
+        except SupervisorAddonError:
+            raise
+        except TransportFailure as exc:
+            if not exc.sent:
+                raise SupervisorAddonError("supervisor_unavailable") from None
+            raise SupervisorAddonError("indeterminate_dispatch", dispatched=True) from None
+        except (asyncio.TimeoutError, TimeoutError, aiohttp.ClientError, OSError):
+            raise SupervisorAddonError("indeterminate_dispatch", dispatched=True) from None
+        _check_response_type(status, raw)
+        if status == 200 and len(raw) <= request.max_bytes:
+            try:
+                ok = _is_ok_envelope(raw)
+            except SupervisorAddonError:
+                ok = False
+            if ok:
+                return AddonDispatch(
+                    action=key,
+                    slug=slug,
+                    status=status,
+                    response_evidence_hash=hashlib.sha256(raw).hexdigest(),
+                    evidence=provider_evidence(key),
+                )
+        raise SupervisorAddonError(
+            _post_status_code(status, raw, slug_bound=bool(values)),
+            dispatched=True,
+            response_received=True,
+            status=status,
+        )
+
+
+# --- status mapping ---------------------------------------------------------
+
+
+def _check_response_type(status: Any, body: Any) -> None:
+    if type(status) is not int or type(body) is not bytes:
+        raise SupervisorAddonError("invalid_response", response_received=True)
+
+
+def _supervisor_error_envelope(body: bytes) -> bool:
+    """True when the body is Supervisor's own JSON error envelope."""
+
+    try:
+        payload = strict_json_loads(body)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return False
+    return isinstance(payload, dict) and payload.get("result") == "error"
+
+
+def _read_status_code(status: int, body: bytes, *, slug_bound: bool) -> str:
+    if status in (401, 403):
+        return "permission_failure"
+    if status in (404, 405):
+        # aiohttp's own 404 for an unregistered route has no Supervisor
+        # envelope; Supervisor's "app not installed" carries one.
+        if status == 404 and slug_bound and _supervisor_error_envelope(body):
+            return "addon_not_found"
+        return "capability_unavailable"
+    if 400 <= status < 500:
+        return "operation_rejected"
+    return "supervisor_unavailable"
+
+
+def _post_status_code(status: int, body: bytes, *, slug_bound: bool) -> str:
+    if status in (401, 403):
+        return "permission_failure"
+    if status in (404, 405):
+        if status == 404 and slug_bound and _supervisor_error_envelope(body):
+            return "addon_not_found"
+        return "capability_unavailable"
+    if 400 <= status < 500:
+        return "operation_rejected"
+    # 5xx, an oversize body or a 200 without an "ok" envelope: the action
+    # may have run. The caller reads the add-on back; nothing is resent.
+    return "indeterminate_dispatch"
+
+
+def _parse(body: bytes) -> object:
+    try:
+        return strict_json_loads(body)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise SupervisorAddonError("invalid_response", response_received=True) from None
+
+
+def _envelope_data(body: bytes) -> dict[str, Any]:
+    payload = _parse(body)
+    if (
+        not isinstance(payload, dict)
+        or payload.get("result") != "ok"
+        or not isinstance(payload.get("data"), dict)
+    ):
+        raise SupervisorAddonError("invalid_response", response_received=True)
+    return payload["data"]
+
+
+def _is_ok_envelope(body: bytes) -> bool:
+    payload = _parse(body)
+    return isinstance(payload, dict) and payload.get("result") == "ok"
+
+
+# --- projection -------------------------------------------------------------
+
+
+class _WithheldCollector:
+    def __init__(self) -> None:
+        self._names: set[str] = set()
+        self._unnamed = 0
+
+    def add(self, key: Any) -> None:
+        if isinstance(key, str) and _FIELD_NAME.fullmatch(key):
+            self._names.add(key)
+        else:
+            self._unnamed += 1
+
+    def result(self) -> WithheldNames:
+        ordered = sorted(self._names)
+        named = tuple(ordered[:MAX_WITHHELD_NAMES])
+        return WithheldNames(named, len(ordered) - len(named) + self._unnamed)
+
+
+def _project_addon(raw: Any, withheld: _WithheldCollector) -> AddonRecord:
+    if not isinstance(raw, dict):
+        raise SupervisorAddonError("invalid_response", response_received=True)
+    for key in raw:
+        if key not in _ADDON_FIELDS:
+            withheld.add(key)
+    slug = raw.get("slug")
+    if type(slug) is not str or not _SAFE_SLUG.fullmatch(slug):
+        raise SupervisorAddonError("invalid_response", response_received=True)
+    texts = {}
+    for name in _ADDON_TEXT_FIELDS:
+        value = raw.get(name)
+        if value is None:
+            texts[name] = None
+        elif isinstance(value, str) and _SAFE_TEXT.fullmatch(value):
+            texts[name] = value[:TEXT_CAP]
+        else:
+            texts[name] = None
+            withheld.add(name)
+    state = raw.get("state")
+    if state not in ADDON_STATES:
+        state = "unknown"
+    installed = _version_text(raw.get("version"))
+    latest = _version_text(raw.get("version_latest"))
+    relation = version_relation(installed, latest)
+    flag = raw.get("update_available")
+    update_available = (
+        flag if type(flag) is bool and installed is not None and latest is not None else None
+    )
+    return AddonRecord(
+        slug=slug,
+        name=texts["name"],
+        description=texts["description"],
+        repository=texts["repository"],
+        state=state,
+        installed_version=installed,
+        latest_version=latest,
+        version_relation=relation,
+        update_available=update_available,
+    )
+
+
+def _version_text(value: Any) -> str | None:
+    return value if isinstance(value, str) and _VERSION_TEXT.fullmatch(value) else None
+
+
+def _stat_number(value: Any) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+# --- the real transport -----------------------------------------------------
+
+
+class SupervisorRestTransport:
+    """One aiohttp request per call to ``http://supervisor``.
+
+    The URL comes only from ``rest_path``/``request_url``. No redirect,
+    proxy, decompression or transport-level retry; the body is read in
+    bounded chunks up to one byte past the route's cap.
+    """
+
+    def __init__(self, *, token_source: Callable[[], str], base_url: str | None = None) -> None:
+        self.token_source = token_source
+        self._base_url = base_url or SUPERVISOR_BASE_URL
+
+    async def __call__(self, request: AddonRequest) -> tuple[int, bytes]:
+        spec = ROUTES.get(request.route_key)
+        if spec is None or (spec.method, spec.template) != (request.method, request.template):
+            raise SupervisorAddonError("invalid_request")
+        url = request_url(
+            self._base_url, rest_path(request.template, *request.values), request.method
+        )
+        token = self.token_source()
+        if not token:
+            raise SupervisorAddonError("permission_failure")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        }
+        payload = None if request.body is None else json.dumps(dict(request.body)).encode()
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+
+        async def no_transport_retry(req, handler):
+            # One wire attempt: aiohttp may otherwise retry an idempotent request.
+            try:
+                return await handler(req)
+            except aiohttp.ClientConnectorError as exc:
+                raise TransportFailure(sent=False) from exc
+            except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError) as exc:
+                raise TransportFailure(sent=True) from exc
+
+        telemetry = current_telemetry()
+        started = time.perf_counter()
+        if telemetry:
+            telemetry.begin_ha_attempt(started)
+        timed_out = False
+        outcome = "failed"
+        try:
+            async with asyncio.timeout(request.timeout_seconds):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=request.timeout_seconds),
+                    auto_decompress=False,
+                    trust_env=False,
+                    middlewares=(no_transport_retry,),
+                ) as session:
+                    async with session.request(
+                        request.method, url, headers=headers, data=payload, allow_redirects=False
+                    ) as response:
+                        body = bytearray()
+                        while len(body) <= request.max_bytes:
+                            chunk = await response.content.read(request.max_bytes + 1 - len(body))
+                            if not chunk:
+                                break
+                            body.extend(chunk)
+                        outcome = "complete" if response.status == 200 else "failed"
+                        return response.status, bytes(body)
+        except TransportFailure:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            timed_out = True
+            raise TransportFailure(sent=True, timeout=True) from exc
+        except aiohttp.ClientConnectorError as exc:
+            raise TransportFailure(sent=False) from exc
+        except (aiohttp.ClientError, OSError) as exc:
+            raise TransportFailure(sent=True) from exc
+        finally:
+            finished = time.perf_counter()
+            duration = round((finished - started) * 1000, 3)
+            METRICS.record_ha(duration, timeout=timed_out)
+            if telemetry:
+                telemetry.ha_duration_ms += duration
+                telemetry.finish_ha_attempt(finished)
+                telemetry.timeout_occurred = telemetry.timeout_occurred or timed_out
+                telemetry.endpoint_categories.add("supervisor_addons")
+            METRICS.record_provider_result(PROVIDER_ID, outcome, dispatched=True)
+
+
+__all__ = [
+    "ACTION_TIMEOUT_SECONDS",
+    "AddonDispatch",
+    "AddonInfo",
+    "AddonListing",
+    "AddonRecord",
+    "AddonRequest",
+    "ERROR_CODES",
+    "MAX_WITHHELD_NAMES",
+    "PROVIDER_CONTRACT_MODEL",
+    "PROVIDER_ID",
+    "ROUTES",
+    "STATS_CONCURRENCY",
+    "STATS_STARTED_CAP",
+    "StatsCollection",
+    "SupervisorAddonClient",
+    "SupervisorAddonError",
+    "SupervisorRestTransport",
+    "TransportFailure",
+    "UPDATE_BODY",
+    "UPDATE_TIMEOUT_SECONDS",
+    "VERSION_RELATIONS",
+    "provider_evidence",
+    "validate_slug",
+    "version_relation",
+]
