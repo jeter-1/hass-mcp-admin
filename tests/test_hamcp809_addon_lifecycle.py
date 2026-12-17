@@ -69,6 +69,8 @@ class FakeSupervisor:
         self.post_status = 200
         self.post_failure: Exception | None = None
         self.events: list[str] = []
+        # ``GET /addons/self/info``: the Engineering add-on's own record.
+        self.self_record: dict | None = None
 
     async def __call__(self, request: sa.AddonRequest):
         self.requests.append(request)
@@ -77,8 +79,12 @@ class FakeSupervisor:
             if self.post_failure is not None:
                 raise self.post_failure
             return self.post_status, ok({})
-        if request.route_key == "info":
-            item = self.addons.get(request.values[0])
+        if request.route_key in {"info", "self_info"}:
+            item = (
+                self.self_record
+                if request.route_key == "self_info"
+                else self.addons.get(request.values[0])
+            )
             if item is None:
                 return 404, json.dumps(
                     {"result": "error", "message": "synthetic"}
@@ -151,6 +157,8 @@ def gateway(
     legacy: LegacyProvider | None = None,
     upstream_host: str | None = UPSTREAM_HOST,
     self_identity: SupervisorSelfAddonIdentity | None = SELF,
+    process_instance_id: str = "synthetic-hamcp809-process",
+    runtime: dict | None = None,
 ) -> OperationalLifecycleGateway:
     async def resolve():
         if self_identity is None:
@@ -165,8 +173,8 @@ def gateway(
         None,  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]
         configuration_validator=no_validation,
-        runtime_snapshot=lambda: {},
-        process_instance_id="synthetic-hamcp809-process",
+        runtime_snapshot=lambda: dict(runtime or {}),
+        process_instance_id=process_instance_id,
         self_addon_identity_resolver=resolve,
         addons=(
             sa.SupervisorAddonClient(transport=supervisor)
@@ -528,6 +536,330 @@ class NativeRestartVerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "pending")
         self.assertEqual(result["mismatch_fields"], ["addon_unavailable"])
         self.assertEqual(supervisor.posts, [])
+
+
+RUNTIME = {
+    "server_version": "2.19.0",
+    "build_sha": "synthetic-hamcp809-build",
+    "registered_tool_count": 12,
+    "engineering_tool_count": 8,
+    "delegated_tool_count": 4,
+    "governance_plan_count": 1,
+    "governance_storage_status": "healthy",
+    "audit_storage_status": "healthy",
+    "audit_write_failures": 0,
+    "fallback_count": 0,
+}
+
+
+def self_record(**changes) -> dict:
+    record = info(
+        SELF.slug, name=SELF.name, version=SELF.version,
+        repository=SELF.repository,
+    )
+    record.update(changes)
+    return record
+
+
+def self_supervisor() -> FakeSupervisor:
+    supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+    supervisor.self_record = self_record()
+    return supervisor
+
+
+class SelfRestartTargetTests(unittest.TestCase):
+    """D54: ``self`` or the bound own slug is the self-restart, nothing else."""
+
+    def test_self_names_resolve_to_the_bound_own_slug(self):
+        supervisor = self_supervisor()
+        for target in ("self", "SELF", "Self", SELF.slug):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    run(gateway(supervisor).self_addon_restart_target(target)),
+                    SELF.slug,
+                )
+        self.assertIsNone(
+            run(gateway(supervisor).self_addon_restart_target("core_vlc"))
+        )
+        self.assertEqual(supervisor.requests, [])
+
+    def test_without_a_native_client_self_stays_on_the_legacy_path(self):
+        for target in ("self", SELF.slug):
+            self.assertIsNone(
+                run(gateway(None).self_addon_restart_target(target))
+            )
+
+    def test_unknown_self_identity_fails_closed_before_any_request(self):
+        supervisor = self_supervisor()
+        for target in ("self", "SELF", "core_vlc"):
+            with self.subTest(target=target):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(
+                        gateway(
+                            supervisor, self_identity=None
+                        ).self_addon_restart_target(target)
+                    )
+                self.assertEqual(
+                    caught.exception.category, "self_addon_identity_unavailable"
+                )
+        self.assertEqual(supervisor.requests, [])
+
+
+class SelfRestartPlanningTests(unittest.TestCase):
+    def test_plan_binds_the_engineering_baseline_and_self_route(self):
+        supervisor = self_supervisor()
+        evidence = run(
+            gateway(supervisor, runtime=RUNTIME).planning_evidence(
+                "restart_self_addon", SELF.slug
+            )
+        )
+        self.assertEqual(evidence["provider"], sa.provider_evidence("self_restart"))
+        baseline = evidence["baseline"]
+        self.assertEqual(baseline["target_class"], "engineering_addon")
+        self.assertEqual(baseline["addon"]["slug"], SELF.slug)
+        self.assertEqual(baseline["addon"]["version"], SELF.version)
+        self.assertIs(baseline["target_identity"]["authoritative_self_match"], True)
+        self.assertEqual(
+            baseline["target_identity"]["identity_source"],
+            SELF.as_dict()["identity_source"],
+        )
+        self.assertEqual(baseline["process_instance_id"], "synthetic-hamcp809-process")
+        self.assertEqual(baseline["runtime"], RUNTIME)
+        self.assertEqual(
+            [r.route_key for r in supervisor.requests], ["self_info"]
+        )
+
+    def test_any_target_other_than_the_bound_slug_is_refused(self):
+        supervisor = self_supervisor()
+        for target in ("core_vlc", "self", UPSTREAM_SLUG):
+            with self.subTest(target=target):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(
+                        gateway(supervisor).planning_evidence(
+                            "restart_self_addon", target
+                        )
+                    )
+                self.assertEqual(caught.exception.category, "invalid_request")
+        self.assertEqual(supervisor.requests, [])
+
+    def test_self_identity_unavailable_fails_closed(self):
+        supervisor = self_supervisor()
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(supervisor, self_identity=None).planning_evidence(
+                    "restart_self_addon", SELF.slug
+                )
+            )
+        self.assertEqual(caught.exception.category, "self_addon_identity_unavailable")
+        self.assertEqual(supervisor.requests, [])
+        supervisor.self_record = None
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(supervisor).planning_evidence(
+                    "restart_self_addon", SELF.slug
+                )
+            )
+        self.assertEqual(caught.exception.category, "self_addon_identity_unavailable")
+        self.assertEqual(supervisor.posts, [])
+
+    def test_self_info_that_disagrees_with_the_bound_identity_is_refused(self):
+        for changes in (
+            {"slug": "abcd1234_other_synthetic"},
+            {"version": "2.18.0"},
+            {"name": "Another Synthetic"},
+        ):
+            with self.subTest(changes=changes):
+                supervisor = self_supervisor()
+                supervisor.self_record = self_record(**changes)
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(
+                        gateway(supervisor).planning_evidence(
+                            "restart_self_addon", SELF.slug
+                        )
+                    )
+                self.assertEqual(
+                    caught.exception.category, "self_addon_identity_unavailable"
+                )
+                self.assertEqual(supervisor.posts, [])
+
+    def test_self_restart_has_only_the_native_provider(self):
+        supervisor = self_supervisor()
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(supervisor).planning_evidence(
+                    "restart_self_addon", SELF.slug, provider=LEGACY_PROVIDER
+                )
+            )
+        self.assertEqual(caught.exception.category, "provider_identity_mismatch")
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(None).planning_evidence(
+                    "restart_self_addon", SELF.slug, provider=sa.PROVIDER_ID
+                )
+            )
+        self.assertEqual(caught.exception.category, "provider_unavailable")
+        self.assertEqual(supervisor.requests, [])
+
+
+class SelfRestartDispatchTests(unittest.TestCase):
+    def dispatch(self, supervisor, target, *, provider=sa.PROVIDER_ID, before=None):
+        return run(
+            gateway(supervisor).dispatch_self_addon_restart(
+                target,
+                before_dispatch=before or (lambda: None),
+                provider=provider,
+            )
+        )
+
+    def test_only_the_caller_relative_route_is_posted(self):
+        supervisor = self_supervisor()
+
+        def before():
+            supervisor.events.append("before_dispatch")
+
+        result = self.dispatch(supervisor, SELF.slug, before=before)
+        self.assertEqual(supervisor.posts, [("/addons/self/restart", ())])
+        self.assertNotIn(
+            "/addons/{}/restart", [r.template for r in supervisor.requests]
+        )
+        self.assertEqual(
+            supervisor.events, ["before_dispatch", "POST:/addons/self/restart"]
+        )
+        self.assertEqual(
+            result.provider_evidence, sa.provider_evidence("self_restart")
+        )
+        self.assertEqual(
+            result.response["provider_operation"],
+            "supervisor_rest_addon_self_restart",
+        )
+
+    def test_another_target_or_provider_is_refused_with_zero_posts(self):
+        supervisor = self_supervisor()
+        for target, provider, category in (
+            ("core_vlc", sa.PROVIDER_ID, "invalid_request"),
+            ("self", sa.PROVIDER_ID, "invalid_request"),
+            (SELF.slug, LEGACY_PROVIDER, "provider_identity_mismatch"),
+            (SELF.slug, None, "provider_identity_mismatch"),
+        ):
+            with self.subTest(target=target, provider=provider):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    self.dispatch(supervisor, target, provider=provider)
+                self.assertEqual(caught.exception.category, category)
+                self.assertFalse(caught.exception.dispatched)
+        self.assertEqual(supervisor.posts, [])
+
+    def test_unknown_or_changed_self_identity_sends_nothing(self):
+        supervisor = self_supervisor()
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(supervisor, self_identity=None).dispatch_self_addon_restart(
+                    SELF.slug, before_dispatch=lambda: None,
+                    provider=sa.PROVIDER_ID,
+                )
+            )
+        self.assertEqual(caught.exception.category, "self_addon_identity_unavailable")
+        other = SupervisorSelfAddonIdentity(
+            slug="abcd1234_other_synthetic", name=SELF.name,
+            version=SELF.version, repository=SELF.repository,
+        )
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            run(
+                gateway(supervisor, self_identity=other).dispatch_self_addon_restart(
+                    SELF.slug, before_dispatch=lambda: None,
+                    provider=sa.PROVIDER_ID,
+                )
+            )
+        self.assertEqual(caught.exception.category, "invalid_request")
+        self.assertEqual(supervisor.posts, [])
+
+    def test_lost_response_is_dispatched_and_never_retried(self):
+        supervisor = self_supervisor()
+        supervisor.post_failure = sa.TransportFailure(sent=True)
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            self.dispatch(supervisor, SELF.slug)
+        self.assertEqual(caught.exception.category, "indeterminate_dispatch")
+        self.assertTrue(caught.exception.dispatched)
+        self.assertEqual(supervisor.posts, [("/addons/self/restart", ())])
+
+
+class SelfRestartVerificationTests(unittest.TestCase):
+    """The plan settles from durable evidence on the new process."""
+
+    def baseline(self, supervisor) -> dict:
+        return run(
+            gateway(supervisor, runtime=RUNTIME).planning_evidence(
+                "restart_self_addon", SELF.slug
+            )
+        )["baseline"]
+
+    def verify(self, supervisor, baseline, *, process, runtime=RUNTIME,
+               received=True):
+        return run(
+            gateway(
+                supervisor, process_instance_id=process, runtime=runtime
+            ).verify_self_addon_restart(
+                SELF.slug,
+                baseline=baseline,
+                provider_response_received=received,
+                provider_evidence=sa.provider_evidence("self_restart"),
+            )
+        )
+
+    def test_same_process_is_pending_even_when_acknowledged(self):
+        supervisor = self_supervisor()
+        baseline = self.baseline(supervisor)
+        result = self.verify(
+            supervisor, baseline, process="synthetic-hamcp809-process"
+        )
+        self.assertEqual(result["status"], "pending")
+        self.assertNotIn("restart_proof", result["evidence"])
+
+    def test_new_process_with_restored_runtime_is_verified(self):
+        supervisor = self_supervisor()
+        baseline = self.baseline(supervisor)
+        for received in (True, False):
+            with self.subTest(received=received):
+                result = self.verify(
+                    supervisor, baseline, process="synthetic-process-two",
+                    received=received,
+                )
+                self.assertEqual(result["status"], "verified")
+                self.assertEqual(
+                    result["evidence"]["restart_proof"], "process_identity"
+                )
+        self.assertEqual(supervisor.posts, [])
+
+    def test_new_process_without_restored_runtime_is_pending(self):
+        supervisor = self_supervisor()
+        baseline = self.baseline(supervisor)
+        result = self.verify(
+            supervisor, baseline, process="synthetic-process-two",
+            runtime={**RUNTIME, "governance_storage_status": "degraded"},
+        )
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(result["mismatch_fields"], ["engineering_runtime"])
+
+    def test_changed_identity_fails_and_unreadable_self_is_pending(self):
+        supervisor = self_supervisor()
+        baseline = self.baseline(supervisor)
+        supervisor.self_record = self_record(version="2.19.1")
+        result = self.verify(supervisor, baseline, process="synthetic-process-two")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["mismatch_fields"], ["addon_identity"])
+        supervisor.self_record = self_record(slug="abcd1234_other_synthetic")
+        result = self.verify(supervisor, baseline, process="synthetic-process-two")
+        self.assertEqual(result["status"], "failed")
+        supervisor.self_record = None
+        result = self.verify(supervisor, baseline, process="synthetic-process-two")
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(result["mismatch_fields"], ["addon_unavailable"])
+        self.assertEqual(supervisor.posts, [])
+
+    def test_a_baseline_for_another_class_is_never_verified(self):
+        supervisor = self_supervisor()
+        baseline = dict(self.baseline(supervisor), target_class="other_addon")
+        result = self.verify(supervisor, baseline, process="synthetic-process-two")
+        self.assertEqual(result["status"], "failed")
 
 
 if __name__ == "__main__":

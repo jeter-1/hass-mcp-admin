@@ -203,6 +203,8 @@ class OperationalLifecycleGateway:
         anew. Only ``restart_addon`` has more than one provider.
         """
 
+        if operation == "restart_self_addon":
+            return await self._self_addon_restart_planning(target, provider)
         if operation == "restart_addon" and self._addon_restart_is_native(
             target, provider
         ):
@@ -379,6 +381,18 @@ class OperationalLifecycleGateway:
 
         if isinstance(target, str) and target.casefold() == "self":
             raise LifecycleGatewayError("self_target_refused")
+        self_identity = await self._bound_self_identity()
+        if target == self_identity.slug:
+            raise LifecycleGatewayError("self_target_refused")
+        if self._upstream_addon_route(target):
+            raise LifecycleGatewayError(
+                "upstream_addon_identity_unavailable"
+            )
+        return self_identity
+
+    async def _bound_self_identity(self) -> SupervisorSelfAddonIdentity:
+        """The Engineering add-on's own identity, or fail closed."""
+
         if self.self_addon_identity_resolver is None:
             raise LifecycleGatewayError("self_addon_identity_unavailable")
         try:
@@ -389,12 +403,43 @@ class OperationalLifecycleGateway:
             ) from None
         if not isinstance(self_identity, SupervisorSelfAddonIdentity):
             raise LifecycleGatewayError("self_addon_identity_unavailable")
-        if target == self_identity.slug:
-            raise LifecycleGatewayError("self_target_refused")
-        if self._upstream_addon_route(target):
-            raise LifecycleGatewayError(
-                "upstream_addon_identity_unavailable"
-            )
+        return self_identity
+
+    async def self_addon_restart_target(self, target: Any) -> str | None:
+        """The bound own slug when ``target`` names Engineering (D54).
+
+        ``self`` in any case and the bound own slug both name the
+        Engineering add-on, whose restart is its own operation over the
+        caller-relative route. Without the native client every restart,
+        self included, stays on the reviewed ha-mcp provider. An unknown
+        self identity fails closed: no target can be told apart from it.
+        """
+
+        if self.addons is None:
+            return None
+        self_identity = await self._bound_self_identity()
+        if (
+            isinstance(target, str) and target.casefold() == "self"
+        ) or target == self_identity.slug:
+            return self_identity.slug
+        return None
+
+    async def _bound_self_target(
+        self, target: str, provider: str | None
+    ) -> SupervisorSelfAddonIdentity:
+        """Refuse a self-restart that is not exactly the bound own slug.
+
+        Only the native client restarts Engineering itself; a plan names its
+        own slug, never ``self``, so nothing else is ever restarted here.
+        """
+
+        if provider is not None and provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        self_identity = await self._bound_self_identity()
+        if target != self_identity.slug:
+            raise LifecycleGatewayError("invalid_request")
         return self_identity
 
     async def _native_addon_record(self, target: str) -> dict[str, Any]:
@@ -406,13 +451,42 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 exc.code, dispatched=exc.dispatched
             ) from None
-        record = info.record
+        return _native_record(info)
+
+    async def _self_addon_restart_planning(
+        self, target: str, provider: str | None
+    ) -> dict[str, Any]:
+        self_identity = await self._bound_self_target(target, provider)
+        assert self.addons is not None
+        try:
+            addon = _native_record(await self.addons.self_info())
+        except SupervisorAddonError:
+            raise LifecycleGatewayError(
+                "self_addon_identity_unavailable"
+            ) from None
+        if not _is_bound_self_record(addon, self_identity):
+            raise LifecycleGatewayError("self_addon_identity_unavailable")
         return {
-            "slug": record.slug,
-            "name": record.name,
-            "version": record.installed_version,
-            "state": record.state,
-            "repository": record.repository,
+            "provider": supervisor_addons.provider_evidence("self_restart"),
+            "baseline": {
+                "addon": _addon_identity(addon),
+                "target_class": "engineering_addon",
+                "target_identity": {
+                    "requested_slug": target,
+                    "resolved_slug": addon["slug"],
+                    "resolved_name": addon["name"],
+                    "resolved_version": addon["version"],
+                    "resolved_repository": addon["repository"],
+                    "identity_source": self_identity.as_dict().get(
+                        "identity_source"
+                    ),
+                    "authoritative_self_match": True,
+                    "authoritative_upstream_match": False,
+                    "target_class": "engineering_addon",
+                },
+                "process_instance_id": self.process_instance_id,
+                "runtime": self.runtime_snapshot(),
+            },
         }
 
     async def _native_addon_restart_planning(
@@ -577,6 +651,44 @@ class OperationalLifecycleGateway:
                 exc.code, dispatched=exc.dispatched
             ) from None
         evidence = supervisor_addons.provider_evidence("restart")
+        return NativeAddonDispatchResult(
+            provider_evidence=evidence,
+            provider_response_received=True,
+            response={
+                "provider": evidence["provider"],
+                "provider_operation": evidence["provider_operation"],
+                "status": accepted.status,
+                "response_evidence_hash": accepted.response_evidence_hash,
+            },
+        )
+
+    async def dispatch_self_addon_restart(
+        self,
+        slug: str,
+        *,
+        before_dispatch: Callable[[], None | Awaitable[None]],
+        provider: str | None = None,
+    ) -> NativeAddonDispatchResult:
+        """Send the one Engineering self-restart (D54).
+
+        Only ``POST /addons/self/restart`` is ever sent: Supervisor resolves
+        it to the calling add-on, so it cannot reach another add-on.
+        """
+
+        if provider != supervisor_addons.PROVIDER_ID:
+            raise LifecycleGatewayError("provider_identity_mismatch")
+        self_identity = await self._bound_self_target(slug, provider)
+        assert self.addons is not None
+        try:
+            accepted = await self.addons.restart_self(
+                expected_slug=self_identity.slug,
+                before_dispatch=before_dispatch,
+            )
+        except SupervisorAddonError as exc:
+            raise LifecycleGatewayError(
+                exc.code, dispatched=exc.dispatched
+            ) from None
+        evidence = supervisor_addons.provider_evidence("self_restart")
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
             provider_response_received=True,
@@ -762,6 +874,53 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 exc.category, dispatched=True
             ) from None
+        return await self._addon_restart_outcome(
+            addon,
+            baseline=baseline,
+            provider_response_received=provider_response_received,
+            provider_evidence=provider_evidence,
+        )
+
+    async def verify_self_addon_restart(
+        self,
+        slug: str,
+        *,
+        baseline: dict[str, Any],
+        provider_response_received: bool,
+        provider_evidence: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Read back the Engineering add-on after its own restart (D54).
+
+        Only a changed process with its runtime restored proves the restart,
+        so the same process stays pending and a later process settles the
+        plan from the persisted baseline, never by sending again.
+        """
+
+        if self.addons is None:
+            raise LifecycleGatewayError("provider_unavailable", dispatched=True)
+        try:
+            addon = _native_record(await self.addons.self_info())
+        except SupervisorAddonError:
+            return {
+                "status": "pending",
+                "mismatch_fields": ["addon_unavailable"],
+                "evidence": {
+                    "failure_category": "self_addon_identity_unavailable",
+                    "redispatch_performed": False,
+                },
+            }
+        if (
+            baseline.get("target_class") != "engineering_addon"
+            or addon["slug"] != slug
+        ):
+            return {
+                "status": "failed",
+                "mismatch_fields": ["addon_identity"],
+                "evidence": {
+                    "addon": _addon_identity(addon),
+                    "redispatch_performed": False,
+                },
+            }
         return await self._addon_restart_outcome(
             addon,
             baseline=baseline,
@@ -1575,6 +1734,34 @@ def _addon_identity(value: dict[str, Any]) -> dict[str, Any]:
         "version": value.get("version"),
         "state": value.get("state"),
     }
+
+
+def _native_record(info: Any) -> dict[str, Any]:
+    record = info.record
+    return {
+        "slug": record.slug,
+        "name": record.name,
+        "version": record.installed_version,
+        "state": record.state,
+        "repository": record.repository,
+    }
+
+
+def _is_bound_self_record(
+    addon: dict[str, Any], self_identity: SupervisorSelfAddonIdentity
+) -> bool:
+    """True when Supervisor's own record is exactly the bound identity."""
+
+    return (
+        addon.get("slug") == self_identity.slug
+        and addon.get("name") == self_identity.name
+        and addon.get("version") == self_identity.version
+        and (
+            self_identity.repository is None
+            or addon.get("repository") is None
+            or addon.get("repository") == self_identity.repository
+        )
+    )
 
 
 def _self_lookalike(
