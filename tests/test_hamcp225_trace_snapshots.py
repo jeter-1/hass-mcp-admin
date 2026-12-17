@@ -1021,12 +1021,52 @@ class PollTests(ServiceCase):
     async def test_slow_first_watch_cannot_starve_the_next_and_the_start_rotates(self):
         await self.two_watches()
 
+        # HAMCP-784c: stopped clocks and recorded read deadlines instead of a
+        # 0.3 s sleep racing a 0.2 s tick. Each Core read arms a deadline at
+        # its watch's share of the tick; the slow read is cut by expiring its
+        # own armed deadline, and nothing else depends on how fast the host is.
+        armed, scopes, stalled = [], [], asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        class StoppedLoop:
+            def __getattr__(self, name):
+                return getattr(loop, name)
+
+            def time(self):
+                return 500.0
+
+        class Recorded:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            def get_running_loop(self):
+                return StoppedLoop()
+
+            def timeout_at(self, when):
+                armed.append(round(when - 500.0, 9))
+                scopes.append(asyncio.timeout(None))
+                return scopes[-1]
+
+        class Stopped:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return 100.0
+
         async def slow(payload):
             if payload["item_id"] == "a1" and payload["type"] == "trace/get":
-                await asyncio.sleep(0.3)
+                # The deadline of this read passes while it is still blocked.
+                scopes[-1].reschedule(loop.time())
+                await stalled.wait()
             return await self.core.command(payload)
         self.service.command = slow
-        await self.service.poll_once(authority=self.AUTHORITY, deadline=time.monotonic() + 0.2)
+        with patch.object(service_module, "asyncio", Recorded()), \
+                patch.object(service_module, "time", Stopped()):
+            async with asyncio.timeout(30):  # hang guard only
+                await self.service.poll_once(authority=self.AUTHORITY, deadline=100.2)
+        # a1 is read for half the tick; a2 for all that is left of it.
+        self.assertEqual(armed, [0.1, 0.1, 0.2, 0.2])
         lists = [p["item_id"] for p in self.core.sent if p["type"] == "trace/list"]
         held = {(e["automation_id"], e["run_id"]) for e in self.index()["snapshots"]}
         self.assertIn(("a2", "w1"), held)
