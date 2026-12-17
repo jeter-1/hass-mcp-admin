@@ -1,10 +1,27 @@
 # Changelog
 
+## 2.4.2-beta.24 - 2.19.0 build: native add-on management, load starvation, integrity coverage, radio proof on real Core, review-found fixes (HAMCP-816)
+
+Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). In progress: its
+items land in `release/2.19.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.19.0`, created from `main` at
+  14469502, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.23 to 2.4.2-beta.24 (HAMCP-816; owner
+  decisions D91b and D96b).
+- New in-progress `V2_4_2_BETA24` release notes and acceptance contract.
+  None of the 2.19.0 items has landed yet.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
 
-Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). In progress: its
-items land in `release/2.18.0`; the final release pull request completes
-this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). Items landed in
+`release/2.18.0`. The release pull request #764 merged to `main` as
+45958a39 and bound the final head's integration review, Evidence tier and
+release CI. Published as GitHub pre-release `v2.4.2-beta.23` (tag object
+8786a53c) on 2026-12-15 (23:49 CST, 2026-12-16 05:49 UTC). Accepted as
+installed with notes (D83b).
 
 - Version materialized on `release/2.18.0`, created from `main` at
   6e7f7acf, so item pull requests carry no version change. The release
@@ -41,7 +58,11 @@ this entry with its Evidence, release CI, catalog and rollback.
   792, 793, 797, 798, 765 and 800; `list_change_plans` timing and
   `moved_candidates`; the records page after the first acknowledgement
   (D81b).
-- Rollback: pending; stated by the final release pull request.
+- Tool catalog unchanged: 118 tools (115 registered by Engineering and 3
+  delegated reads).
+- Rollback: restore the pre-deploy backup or VM snapshot to 2.4.2-beta.22
+  (`v2.4.2-beta.22`, 01da738d); in-place downgrade is not supported (see
+  the 2.4.2-beta.23 release notes, Rollback).
 
 ## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
 
