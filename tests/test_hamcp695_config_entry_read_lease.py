@@ -31,6 +31,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +49,9 @@ from ha_mcp_engineering.ha_core_readmission.source import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.registry import (  # noqa: E402
     CAPABILITY_CHECK_EXCLUSIONS,
 )
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module  # noqa: E402
+from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_LEASE_REQUIREMENTS_UNAVAILABLE,
     F3_ENTRY_ADMISSION_PROFILES,
@@ -161,6 +165,86 @@ class F3LeaseTests(unittest.TestCase):
             target=OperationTarget("backup", ENTRY_ID),
         )
         self.assertNotIn(PROFILE, f3_requirements(other))
+
+
+def every_f3_identity():
+    """Every reviewed F3 (capability id, operation) pair in routes."""
+
+    pairs = set()
+    for name, value in vars(routes).items():
+        if name.startswith("_F3_") and name.endswith("_OPERATIONS"):
+            if not hasattr(value, "items"):
+                pairs.update(value)
+            elif all(isinstance(key, tuple) for key in value):
+                pairs.update(value)  # identity -> its profile
+            else:
+                pairs.update(value.items())  # capability -> operation
+    return pairs
+
+
+class EntryAdmissionIndependenceTests(unittest.TestCase):
+    """Architect condition on D101b: with the entry read NOT admitted, F3
+    entry admission proceeds for every other operation; the read is required
+    only on the exact config-entry controlled_reload, by its own lease."""
+
+    def test_the_identity_inventory_is_complete(self):
+        pairs = every_f3_identity()
+        self.assertIn(RELOAD, pairs)
+        self.assertGreater(len(pairs), 30)
+        for capability in routes._F3_OPERATIONAL_ENTRY_OPERATIONS:
+            self.assertIn(capability, {capability for capability, _ in pairs})
+
+    def test_no_identity_needs_the_read_at_entry(self):
+        capabilities = sorted({capability for capability, _ in every_f3_identity()})
+        for capability in capabilities:
+            with self.subTest(capability=capability):
+                self.assertNotIn(PROFILE, f3_entry_admission_profiles([capability]))
+        self.assertNotIn(PROFILE, f3_entry_admission_profiles(capabilities))
+
+    def test_only_the_config_entry_reload_lease_names_the_read(self):
+        for capability, operation in sorted(every_f3_identity()):
+            for target_id in (ENTRY_ID, "automation", None):
+                with self.subTest(identity=(capability, operation), target=target_id):
+                    item = SimpleNamespace(
+                        capability_id=capability,
+                        operation=operation,
+                        target=OperationTarget("synthetic_695", target_id),
+                    )
+                    expected = (capability, operation) == RELOAD and target_id == ENTRY_ID
+                    self.assertEqual(PROFILE in f3_requirements(item), expected)
+
+    def test_the_runtime_entry_check_never_asks_for_the_read(self):
+        asked = []
+
+        def admits(profile):
+            asked.append(profile)
+            # Core admits every dormant profile except the entry read.
+            return profile != PROFILE
+
+        runtime_self = SimpleNamespace(core_runtime=None, _core_admits_profile=admits)
+        capabilities = sorted({capability for capability, _ in every_f3_identity()})
+        with mock.patch.object(
+            f3_runtime_module, "_configuration_capability", lambda op: op.capability
+        ):
+            for capability in capabilities:
+                with self.subTest(capability=capability):
+                    plan = SimpleNamespace(
+                        contract_version=2,
+                        operation=None,
+                        operations=(
+                            SimpleNamespace(
+                                capability=capability,
+                                resource_type="synthetic_695",
+                                action="synthetic_695",
+                                helper_type=None,
+                                proposed_config={},
+                            ),
+                        ),
+                    )
+                    # Proceeds: no refusal for any F3 identity.
+                    F3RuntimeIntegration._refuse_unadmitted_entry(runtime_self, plan)
+        self.assertTrue(asked)
+        self.assertNotIn(PROFILE, asked)
 
 
 class EvidenceTests(unittest.TestCase):
