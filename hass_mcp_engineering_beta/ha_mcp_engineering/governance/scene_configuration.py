@@ -1015,14 +1015,15 @@ class SceneCreateGateway(SceneConfigurationGateway):
         """HAMCP-693 (L-E4 C): the class from the declared state read only.
 
         No state, or a state without a class, raises, so the member is
-        ``device_class_unresolved`` (protected).  A class only the registry
-        holds is therefore not used here, unlike the update gateway.
+        ``device_class_unresolved`` (protected).  An empty or whitespace-only
+        class is no class (PR777-R1-02).  A class only the registry holds is
+        therefore not used here, unlike the update gateway.
         """
 
         state = await self.read_entity_state(entity_id)
         attributes = state.get("attributes") if state is not None else None
         value = attributes.get("device_class") if isinstance(attributes, dict) else None
-        if not isinstance(value, str):
+        if not isinstance(value, str) or not value.strip():
             raise EntityMetadataProviderError("scene_device_class_unresolved")
         return value
 

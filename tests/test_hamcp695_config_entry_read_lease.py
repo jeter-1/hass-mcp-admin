@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
+from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3.contracts import OperationTarget  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
@@ -50,7 +51,15 @@ from ha_mcp_engineering.ha_core_readmission.registry import (  # noqa: E402
     CAPABILITY_CHECK_EXCLUSIONS,
 )
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module  # noqa: E402
-from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
+from ha_mcp_engineering.f3_runtime.runtime import (  # noqa: E402
+    UNSIGNED_PROFILE_REQUIREMENTS,
+    F3RuntimeIntegration,
+)
+from ha_mcp_engineering.governance import (  # noqa: E402
+    created_object_delete as created_object_delete_contract,
+    scene_configuration as scene_configuration_contract,
+)
+from ha_mcp_engineering.governance.models import ChangeOperation  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_LEASE_REQUIREMENTS_UNAVAILABLE,
@@ -60,10 +69,13 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     f3_requirements,
     static_tool_requirements,
 )
+from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 # Imported as a module so unittest does not collect its test classes here.
 import tests.test_2_1a_beta2_operational_lifecycle as lifecycle21a  # noqa: E402
 import tests.test_core_capability_admission as admission  # noqa: E402
 import tests.test_f3_runtime_integration as f3_integration  # noqa: E402
+import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
+from tests.test_readonly_upstream_gateway import settings  # noqa: E402
 
 
 PROFILE = "core.config_entry_read"
@@ -133,6 +145,11 @@ class PlanRowTests(unittest.TestCase):
 
     def test_the_domain_reload_plan_row_is_unchanged(self):
         self.assertNotIn(PROFILE, static_tool_requirements("create_reload_plan", {}))
+
+    def test_the_profile_constant_is_exported(self):
+        # PR777-R1-04: exported like its sibling profile constants.
+        self.assertEqual(routes.CONFIG_ENTRY_READ_PROFILE, PROFILE)
+        self.assertIn("CONFIG_ENTRY_READ_PROFILE", routes.__all__)
 
 
 class F3LeaseTests(unittest.TestCase):
@@ -246,6 +263,48 @@ class EntryAdmissionIndependenceTests(unittest.TestCase):
         self.assertTrue(asked)
         self.assertNotIn(PROFILE, asked)
 
+    def test_every_operational_entry_proceeds_without_the_read(self):
+        # PR777-R1-03 (c): a non-v2 plan is checked through
+        # ``_unsigned_profiles`` and ``core_runtime``, keyed by the plan's
+        # operation and each child's resource type.  Core admits every
+        # profile except the entry read, so every entry must proceed.
+        queried = []
+
+        def route_status(profiles, **_):
+            queried.append(tuple(profiles))
+            return {"available": PROFILE not in profiles}
+
+        runtime_self = SimpleNamespace(
+            core_runtime=SimpleNamespace(route_status=route_status),
+            _core_admits_profile=lambda profile: profile != PROFILE,
+        )
+        children = [
+            SimpleNamespace(
+                resource_type=resource_type,
+                action=action,
+                proposed_config=proposed_config,
+            )
+            for resource_type in sorted(UNSIGNED_PROFILE_REQUIREMENTS)
+            for action, proposed_config in (
+                ("update", {}),
+                (scene_configuration_contract.ACTION, {}),
+                (scene_configuration_contract.CREATE_ACTION, {}),
+                (created_object_delete_contract.ACTION, {}),
+            )
+        ]
+        for operation in ChangeOperation:
+            for child in (None, *children):
+                with self.subTest(operation=operation.value, child=child):
+                    plan = SimpleNamespace(
+                        contract_version=3,
+                        operation=operation,
+                        target_id=ENTRY_ID,
+                        operations=() if child is None else (child,),
+                    )
+                    F3RuntimeIntegration._refuse_unadmitted_entry(runtime_self, plan)
+        self.assertTrue(queried)
+        self.assertFalse(any(PROFILE in profiles for profiles in queried))
+
 
 class EvidenceTests(unittest.TestCase):
     """The capability check passes on WebSocket transport readiness only."""
@@ -286,6 +345,24 @@ class RegistryAuthorityTests(admission.AdmissionBase):
         decision = self.core.acquire_f3_decision(prepared(ENTRY_ID))
         self.assertTrue(decision.requirements_admitted)
         self.assertIsNotNone(decision.authority)
+
+    async def test_a_fresh_registry_lets_the_tool_reach_the_provider(self):
+        # PR777-R1-03 (a): the admitted side of PlanRowGatewayTests.
+        await self.publish()
+        await self.reconcile()
+        app = core9._RecordingMcpApp()
+        configured = settings()
+        gateway = AuthenticatedMcpGateway(
+            app,
+            configured,
+            AuditLogger("unused", configured.access_secret, enabled=False),
+            core_runtime=self.core,
+        )
+        admitted = await core9.Core20269StaticRouteTests._call(
+            gateway, TOOL, {"entry_id": ENTRY_ID}
+        )
+        self.assertNotIn(b"CoreCapabilityUnavailable", admitted)
+        self.assertEqual(len(app.calls), 1)
 
     def assert_closed(self):
         self.assertNotIn(PROFILE, self.admitted())
@@ -406,6 +483,172 @@ class F3ApprovalPinTests(f3_integration._OperationalActivationBase):
                 self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
                 self.assertEqual(self.lifecycle.dispatch_count, 0)
                 self.assertIsNone(self.service.task_repository.get_for_plan(plan["plan_id"]))
+
+
+
+class PlanRowGatewayTests(unittest.IsolatedAsyncioTestCase):
+    """PR777-R1-03 (a): only the entry read withheld; every other row profile admitted.
+
+    The compiled 2026.9 runtime admits the row's other profiles and, since
+    the entry read is runtime-only, never that one.  The admitted side, on a
+    fresh registry, is in RegistryAuthorityTests.
+    """
+
+    async def asyncTearDown(self):
+        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
+
+        replace_dynamic_upstream_capabilities((), {})
+
+    async def _gateway(self, evidence):
+        runtime, _source = await core9.Core20269RuntimeTests()._runtime(
+            core9._snapshot("2026.9.1", evidence=evidence)
+        )
+        app = core9._RecordingMcpApp()
+        configured = settings()
+        gateway = AuthenticatedMcpGateway(
+            app,
+            configured,
+            AuditLogger("unused", configured.access_secret, enabled=False),
+            core_runtime=runtime,
+        )
+        return gateway, app, runtime
+
+    async def test_only_the_entry_read_withheld_refuses_before_the_provider(self):
+        evidence = [
+            item
+            for item in core9._core_2026_9_evidence(version="2026.9.1")
+            if item["capability_id"] != PROFILE
+        ]
+        gateway, app, runtime = await self._gateway(evidence)
+        row = static_tool_requirements(TOOL, {})
+        others = tuple(profile for profile in row if profile != PROFILE)
+        self.assertTrue(others)
+        self.assertTrue(runtime.route_status(others)["available"])
+        self.assertFalse(runtime.route_status((PROFILE,))["available"])
+
+        refused = await core9.Core20269StaticRouteTests._call(
+            gateway, TOOL, {"entry_id": ENTRY_ID}
+        )
+
+        self.assertIn(b"CoreCapabilityUnavailable", refused)
+        self.assertEqual(app.calls, [])
+        self.assertEqual(runtime.health_snapshot()["fallback_count"], 0)
+
+
+
+class EntryReadCore:
+    """A Core that admits every profile except, while withheld, the entry read.
+
+    The ``tests/test_hamcp346_storage_helper_edits.py`` ``StorageHelperCore``
+    pattern: each F3 lease names the real ``f3_requirements`` of the prepared
+    operation, and every issued authority is revalidated against the current
+    admitted set.
+    """
+
+    def __init__(self, *, withheld: bool) -> None:
+        self.withheld = withheld
+        self.f3_leases: list[tuple[str, ...]] = []
+
+    def _admits(self, requirements) -> bool:
+        return not (self.withheld and PROFILE in set(requirements))
+
+    async def reconcile_once(self, reason):
+        return None
+
+    def route_status(self, capability_ids, **_):
+        return {"available": bool(capability_ids) and self._admits(capability_ids)}
+
+    def acquire_f3(self, prepared, plan_created_at=None):
+        requirements = tuple(f3_requirements(prepared))
+        self.f3_leases.append(requirements)
+        if not self._admits(requirements):
+            return None
+        return SimpleNamespace(requirements=requirements)
+
+    def consume(self, authority):
+        return ("synthetic-commit",)
+
+    def revalidate(self, authority, commits):
+        return self._admits(authority.requirements)
+
+    def release(self, authority):
+        return True
+
+    def finish(self, commits):
+        return True
+
+
+class F3CoreLeaseApplyTests(f3_integration._OperationalActivationBase):
+    """PR777-R1-03 (b): a governed F3 apply with a Core runtime wired.
+
+    ``OperationalExecutionAdapter.prepare`` builds the prepared operation, and
+    the F3 preflight acquires its Core lease before the adapter's first read,
+    so a withheld entry read refuses before the entry is read
+    (``planning_count``) or the reload is sent (``dispatch_count``).
+    """
+
+    asyncSetUp = f3_integration.F3OperationalActivationTests.asyncSetUp
+
+    def wire(self, *, withheld):
+        core = EntryReadCore(withheld=withheld)
+        self.runtime.core_runtime = core
+        return core
+
+    async def test_an_approved_config_entry_reload_applies_when_admitted(self):
+        plan = await self._grant(
+            await self.service.create_config_entry_reload_plan(entry_id=ENTRY_ID)
+        )
+        core = self.wire(withheld=False)
+
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "succeeded_verified")
+        self.assertEqual(self.lifecycle.dispatch_count, 1)
+        self.assertTrue(core.f3_leases)
+        self.assertTrue(all(PROFILE in lease for lease in core.f3_leases))
+
+    async def test_an_approved_config_entry_reload_refuses_when_withheld(self):
+        plan = await self._grant(
+            await self.service.create_config_entry_reload_plan(entry_id=ENTRY_ID)
+        )
+        core = self.wire(withheld=True)
+        planning = self.lifecycle.planning_count
+
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "failed_pre_dispatch")
+        self.assertIs(result["provider_dispatch_occurred"], False)
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        # No preflight entry read either: the lease refused first.
+        self.assertEqual(self.lifecycle.planning_count, planning)
+        self.assertEqual(len(core.f3_leases), 1)
+        self.assertIn(PROFILE, core.f3_leases[0])
+
+    async def test_a_domain_reload_still_applies_when_the_entry_read_is_withheld(self):
+        plan = await self._grant(
+            await self.service.create_reload_plan(reload_target="automation")
+        )
+        core = self.wire(withheld=True)
+
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(result["task_state"], "succeeded_verified")
+        self.assertEqual(self.lifecycle.dispatch_count, 1)
+        self.assertTrue(core.f3_leases)
+        self.assertFalse(any(PROFILE in lease for lease in core.f3_leases))
+
+    async def test_an_unapproved_reload_with_core_wired_stops_at_the_approval_check(self):
+        # F3ApprovalPinTests with Core wired and the entry read withheld.
+        core = self.wire(withheld=True)
+        plan = (
+            await self.service.create_config_entry_reload_plan(entry_id=ENTRY_ID)
+        )["plan"]
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        self.assertEqual(core.f3_leases, [])
+        self.assertIsNone(self.service.task_repository.get_for_plan(plan["plan_id"]))
 
 
 if __name__ == "__main__":

@@ -138,6 +138,9 @@ class CreateGatewayRegistryGetTests(unittest.IsolatedAsyncioTestCase):
         cases = {
             "no state": {},
             "no class": {COVER: state(COVER), SENSOR: state(SENSOR)},
+            # PR777-R1-02: an empty or whitespace-only class is no class.
+            "empty class": {COVER: state(COVER, ""), SENSOR: state(SENSOR, "")},
+            "blank class": {COVER: state(COVER, "   "), SENSOR: state(SENSOR, "   ")},
         }
         for name, states in cases.items():
             for entity_id in (COVER, SENSOR):
@@ -156,8 +159,14 @@ class CreateGatewayRegistryGetTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unresolved_class_attempts_no_registry_command(self):
         # Unresolved on the state read alone: no registry get is even
         # attempted, so the vocabulary refusal is a second line only.
-        for states in ({}, {COVER: state(COVER)}):
-            with self.subTest(states=sorted(states)):
+        cases = [({}, entity_id) for entity_id in (COVER, SENSOR)] + [
+            ({entity_id: state(entity_id, *device_class)}, entity_id)
+            for entity_id in (COVER, SENSOR)
+            # PR777-R1-02: no class, an empty class and a blank class.
+            for device_class in ((), ("",), ("   ",))
+        ]
+        for states, entity_id in cases:
+            with self.subTest(states=states, entity_id=entity_id):
                 built, _rest, _websocket = gateway(
                     scene.SceneCreateGateway, states=states
                 )
@@ -170,7 +179,7 @@ class CreateGatewayRegistryGetTests(unittest.IsolatedAsyncioTestCase):
 
                 built._command = spy
                 with self.assertRaises(scene.EntityMetadataProviderError) as caught:
-                    await built.device_class(COVER)
+                    await built.device_class(entity_id)
                 self.assertEqual(caught.exception.category, "scene_device_class_unresolved")
                 self.assertEqual(attempted, [])
 
