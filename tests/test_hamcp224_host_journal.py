@@ -19,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +33,7 @@ from ha_mcp_engineering.errors import GovernanceError  # noqa: E402
 from ha_mcp_engineering.incident_logs import contracts as c  # noqa: E402
 from ha_mcp_engineering.incident_logs import host_journal as hj  # noqa: E402
 from ha_mcp_engineering.incident_logs import service as service_module  # noqa: E402
+from ha_mcp_engineering.incident_logs import transport as transport_module  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.incident_logs.service import IncidentLogService  # noqa: E402
 from ha_mcp_engineering.incident_logs.transport import JournalTransport  # noqa: E402
@@ -646,13 +648,25 @@ class JournalServiceTests(Roots, unittest.IsolatedAsyncioTestCase):
             def read(self, plans, digest, deadline):
                 seen.append((threading.current_thread() is threading.main_thread(), plans, deadline))
                 return real.read(plans, digest, deadline)
-        page = await self.read(service=self.make_service(Watching()), sources=["host", "supervisor"])
+        # HAMCP-784c: the call budget's clock stops when the call starts, so the
+        # reader's deadline is exact: the call deadline less one second, which
+        # leaves the exit time to finish. Every other clock runs.
+        started = time.monotonic()
+
+        class Stopped:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return started
+
+        with patch.object(transport_module, "time", Stopped()):
+            page = await self.read(service=self.make_service(Watching()), sources=["host", "supervisor"])
         self.assertGreater(page["returned"], 0)
         [(on_main_thread, plans, deadline)] = seen
         self.assertFalse(on_main_thread)
         self.assertEqual([plan.key for plan in plans], ["host", "supervisor"])
-        # The reader stops a full second before the call deadline, leaving the exit time to finish.
-        self.assertLess(deadline - hj.time.monotonic(), c.CALL_DEADLINE_SECONDS - 1.0)
+        self.assertEqual(deadline, started + c.CALL_DEADLINE_SECONDS - 1.0)
 
 
 class ZstdJournalServiceTests(JournalServiceTests):
