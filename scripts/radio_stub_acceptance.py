@@ -12,9 +12,15 @@ each under its own ``core.basic_websocket_read`` lease (``_health_call``, as
 the A1 lane runs it). Each run must open exactly the radio's reads, send
 ``system_health/info``, ``config_entries/get`` and the radio's network read
 (``zwave_js/network_status`` or ``zha/devices``), parse the success shape into
-the pinned network, and copy no stub canary. Each stub's own record must show
-the network read reached it, and the ZiGate record must show no network was
-formed.
+the pinned network, and copy no stub canary. The zwave stub's record must show exactly one
+``controller.get_state`` and no other command between a mark taken just before
+the zwave health call and a read just after it (R772-04): that read is the
+health call's own network read, not Core's setup.
+
+The ZiGate record is weaker evidence. Its ``0x0009`` (get network state) is
+ZHA's startup load of the stored network, not a read caused by ``zha/devices``,
+which ZHA answers from its own device registry. The ZiGate record shows only
+that ZHA loaded an existing network from the stub and formed none.
 """
 import json
 import re
@@ -57,17 +63,18 @@ def ready_expectations(spec):
         raise ExpectationsPending("r1_stub_pending")
     for stub in stubs.values():
         files = stub.get("files") if type(stub) is dict else None
-        if (not stub.get("committed_dir") or type(files) is not dict or set(files) != {"stub.py"}
+        if (type(stub) is not dict or type(stub.get("committed_dir")) is not str or not stub["committed_dir"]
+                or type(files) is not dict or set(files) != {"stub.py"}
                 or not all(type(d) is str and SHA256.fullmatch(d) for d in files.values())):
             raise ExpectationsPending("r1_stub_pending")
     canaries = spec.get("canaries")
     if (type(canaries) is not list or len(canaries) < MIN_CANARIES
             or any(type(c) is not str or len(c) < 6 for c in canaries)):
         raise ExpectationsPending("r1_canaries_pending")
-    expected = spec.get("expected") or {}
-    if (set(expected) != set(RADIOS) or any(type(expected[r]) is not dict
-                                             or type(expected[r].get("network")) is not dict for r in RADIOS)
-            or type((spec.get("seed") or {}).get("zigbee_devices")) is not list):
+    expected, seed = spec.get("expected"), spec.get("seed")
+    if (type(expected) is not dict or set(expected) != set(RADIOS)
+            or any(type(expected[r]) is not dict or type(expected[r].get("network")) is not dict for r in RADIOS)
+            or type(seed) is not dict or type(seed.get("zigbee_devices")) is not list):
         raise ExpectationsPending("r1_expectations_incomplete")
     return spec
 
@@ -104,9 +111,8 @@ async def stub_radio_health(configured, runtime, canaries, radio, expected, *,
             "canary_leaks": 0}
 
 
-def check_stub_record(lines, radio):
-    """A stub's jsonl record: the network read reached it; for ZiGate, no
-    network was formed. Returns the counts kept in the receipt."""
+def stub_commands(lines):
+    """The commands in a stub's jsonl record, in order, and the dropped-frame count."""
     commands, dropped = [], 0
     for line in lines:
         if not line.strip():
@@ -116,6 +122,13 @@ def check_stub_record(lines, radio):
             commands.append(value["command"])
         elif value.get("kind") == "dropped":
             dropped += 1
+    return commands, dropped
+
+
+def check_stub_record(lines, radio):
+    """A stub's jsonl record: the network read reached it; for ZiGate, no
+    network was formed. Returns the counts kept in the receipt."""
+    commands, dropped = stub_commands(lines)
     reads = commands.count(NETWORK_READ[radio])
     assert reads >= 1, "stub_record_network_read_missing"
     summary = {"commands": len(commands), "distinct_commands": sorted(set(commands)), "network_reads": reads,
@@ -143,15 +156,25 @@ async def run(configured, entry, directory, *, mode, expectations, read_stub_rec
     try:
         with diagnostics.check("helper_setup", "authority_setup"):
             assert runtime.route_status(HEALTH_LEASE)["available"], "stub_health_lease_unavailable"
-        health = {radio: await stub_radio_health(configured, runtime, canaries, radio,
-                                                 expectations["expected"][radio])
-                  for radio in RADIOS}
+        health, window = {}, None
+        for radio in RADIOS:
+            if radio == "zwave":
+                # The stub writes each command before it replies, so a read after
+                # the call returns sees every command the call caused.
+                mark = len(stub_commands(read_stub_records()["zwave"])[0])
+            health[radio] = await stub_radio_health(configured, runtime, canaries, radio,
+                                                    expectations["expected"][radio])
+            if radio == "zwave":
+                with diagnostics.check("readback", "state_readback"):
+                    window = stub_commands(read_stub_records()["zwave"])[0][mark:]
+                    assert window == [NETWORK_READ["zwave"]], f"stub_record_call_window zwave {window}"
     finally:
         with diagnostics.check("cleanup", "service_close"):
             await close_disposable_authority(runtime)
     with diagnostics.check("readback", "state_readback"):
         records = read_stub_records()
         stub_records = {radio: check_stub_record(records[radio], radio) for radio in RADIOS}
+        stub_records["zwave"]["call_window"] = window
     return {"result": "PASS", "group": "thread_matter_topology", "scenario": "radio_stub",
             "profile": reference(), "radio_health": health, "stub_records": stub_records,
             "canaries_checked": len(canaries), "canary_leaks": 0}

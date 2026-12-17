@@ -606,9 +606,11 @@ class RadioStubBytecode(unittest.TestCase):
             with self.subTest(radio=radio_name):
                 directory = self.copy(stub)
                 code = "import sys; sys.path.insert(0, sys.argv[1]); import stub"
-                self.assertEqual(lg.run_harness([sys.executable, "-c", code, str(directory)], 60), 0)
-                self.assertEqual(radio.verify_stub(directory, stub)["files_verified"], 1)
                 env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+                # The parent's own no-bytecode setting is removed, so only run_harness can keep the copy exact.
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(lg.run_harness([sys.executable, "-c", code, str(directory)], 60), 0)
+                self.assertEqual(radio.verify_stub(directory, stub)["files_verified"], 1)
                 subprocess.run([sys.executable, "-c", code, str(directory)], env=env, check=True, timeout=60)
                 self.assertTrue((directory / "__pycache__").is_dir())
                 with self.assertRaises(a1.Refusal) as caught:

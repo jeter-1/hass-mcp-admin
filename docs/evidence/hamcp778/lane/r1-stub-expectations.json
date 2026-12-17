@@ -6,7 +6,8 @@
     "07:78:de:ad:be:ef:07:78",
     "15.778.0-hamcp778-canary-driver",
     "3.778.0-hamcp778-canary-server",
-    "HAMCP778-Canary-Node-"
+    "HAMCP778-Canary-Node-",
+    "ws://zwave-stub:3000"
   ],
   "expected": {
     "zigbee": {

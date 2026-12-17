@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
+from dataclasses import replace
 import hashlib
 import importlib.util
 import json
@@ -25,6 +27,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -495,9 +498,15 @@ class ExpectationsTests(unittest.TestCase):
             "r1_stub_pending": lambda s: s.update(status="pending"),
             "r1_stub_pending ": lambda s: s["stubs"]["zwave"]["files"].update({"stub.py": "0" * 63}),
             "r1_stub_pending  ": lambda s: s["stubs"]["zigbee"].pop("committed_dir"),
+            "r1_stub_pending   ": lambda s: s["stubs"].update(zwave=ZWAVE_DIR.relative_to(ROOT).as_posix()),
             "r1_canaries_pending": lambda s: s.update(canaries=s["canaries"][:2]),
+            "r1_canaries_pending ": lambda s: s["canaries"].append("short"),
+            "r1_canaries_pending  ": lambda s: s["canaries"].append(77877877),
             "r1_expectations_incomplete": lambda s: s["expected"].pop("zigbee"),
             "r1_expectations_incomplete ": lambda s: s["expected"]["zwave"].pop("network"),
+            "r1_expectations_incomplete  ": lambda s: s.update(expected=["zwave", "zigbee"]),
+            "r1_expectations_incomplete   ": lambda s: s.update(seed=[list(zigate.DEVICE_IEEES)]),
+            "r1_expectations_incomplete    ": lambda s: s["seed"].update(zigbee_devices="02:07:78:ff:fe:00:00:01"),
         }
         for reason, mutate in cases.items():
             with self.subTest(reason=reason):
@@ -551,13 +560,14 @@ class VerifyStubTests(unittest.TestCase):
         (self.copy / "stub.py").symlink_to(target)
         self.refused(self.copy, "radio_stub_hash_mismatch")
 
+    def test_a_symlinked_directory_refuses(self):
+        # Under .artifacts/ and holding the pinned bytes, but reached through a link.
+        link = self.work / "link"
+        link.symlink_to(self.copy, target_is_directory=True)
+        self.refused(link, "radio_stub_directory_not_committed_or_task_artifact")
+
 
 # --- The acceptance step on a synthetic Core client; never Core evidence. ---
-
-ZIGBEE_EXPECTED = {"entry_domain": "zha",
-                   "network": {"status": "ok", "devices": {"total": 3, "availability": {
-                       "available": 3, "unavailable": 0, "unknown": 0}}},
-                   "upstream_activity": ["device_list_read"]}
 
 
 class StubCore(RadioCore):
@@ -574,7 +584,8 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.configured = SimpleNamespace(ha_token=TOKEN, access_secret=SECRET, upstream_dashboard_mcp_url="",
                                           websocket_url="ws://127.0.0.1:9/ws")
         spec = json.loads(EXPECTATIONS.read_text(encoding="utf-8"))
-        self.expected = {"zwave": spec["expected"]["zwave"], "zigbee": ZIGBEE_EXPECTED}
+        # The committed expectations, so a stub or projection change cannot leave them behind.
+        self.expected = spec["expected"]
         self.canaries = tuple(spec["canaries"]) + (TOKEN, SECRET)
         search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
         search.start()
@@ -638,7 +649,7 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_another_radio_fails_before_any_send(self):
         for radio in ("thread", "matter", "zwave_js"):
             with self.subTest(radio=radio), self.assertRaisesRegex(AssertionError, "stub_health_radio_unknown"):
-                await self.step(radio, expected=ZIGBEE_EXPECTED)
+                await self.step(radio, expected=self.expected["zigbee"])
         self.assertEqual(self.core.received, [])
 
     async def test_each_drift_in_the_recorded_call_is_refused(self):
@@ -665,6 +676,11 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
             ("stub_health_schema", sent, drift(lambda d: radios(d).update(schema="radio-health-v2"))),
             ("stub_health_schema", sent, drift(lambda d: radios(d).update(requested=["zigbee", "zwave"]))),
             ("stub_health_outcome", sent, drift(lambda d: radios(d).update(outcome="partial"))),
+            # Each field of the section's own completeness, one at a time.
+            ("stub_health_outcome", sent, drift(lambda d: radios(d)["zigbee"].update(outcome="partial"))),
+            ("stub_health_outcome", sent, drift(lambda d: radios(d)["zigbee"].update(complete=False))),
+            ("stub_health_outcome", sent, drift(lambda d: radios(d)["zigbee"].update(completeness=["devices"]))),
+            ("stub_health_outcome", sent, drift(lambda d: radios(d)["zigbee"].update(withheld_text_count=1))),
             ("stub_health_outcome", sent, drift(lambda d: d["partial_reasons"].append("radios_partial"))),
             ("stub_health_network", sent, drift(lambda d: radios(d)["zigbee"].update(upstream_activity=[]))),
         )
@@ -699,6 +715,543 @@ class StubRecordTests(unittest.TestCase):
                                                               "args": ""}), "zigbee")
         with self.assertRaisesRegex(AssertionError, "stub_record_network_read_missing"):
             acceptance.check_stub_record(ok[:1], "zigbee")
+
+
+def record(command):
+    return json.dumps({"kind": "command", "command": command, "args": {}})
+
+
+class RunTests(unittest.IsolatedAsyncioTestCase):
+    """``acceptance.run`` around stand-in authority and health steps: order,
+    cleanup, canaries, and the zwave call window (R772-04)."""
+
+    async def asyncSetUp(self):
+        self.spec = acceptance.ready_expectations(json.loads(EXPECTATIONS.read_text(encoding="utf-8")))
+        self.configured = SimpleNamespace(ha_token=TOKEN, access_secret=SECRET)
+        self.entry = {"capabilities": ("synthetic.capability",)}
+        self.directory = Path("/nonexistent-hamcp778-run")
+        self.events, self.closed, self.health_args = [], [], []
+        self.available, self.health_raises = True, None
+        # Core's setup reads before the mark; the health call's read inside the window.
+        self.records = {"zwave": [record("initialize"), record("start_listening")],
+                        "zigbee": [record("0x0010"), record("0x0009")]}
+        self.zwave_window = ["controller.get_state"]
+        self.runtime = SimpleNamespace(route_status=lambda lease: {"available": self.available})
+
+        async def authority(configured, entry, capabilities, path):
+            self.events.append("authority")
+            self.authority_args = (configured, entry, capabilities, path)
+            return self.runtime
+
+        async def close(runtime):
+            self.events.append("close")
+            self.closed.append(runtime)
+
+        async def health(configured, runtime, canaries, radio, expected):
+            self.events.append(f"health {radio}")
+            self.health_args.append((runtime, canaries, radio, expected))
+            if self.health_raises:
+                raise self.health_raises
+            if radio == "zwave":
+                self.records["zwave"] += [record(c) for c in self.zwave_window]
+            return {"radio": radio}
+
+        for name, value in (("disposable_authority", authority), ("close_disposable_authority", close),
+                            ("stub_radio_health", health)):
+            stand_in = patch.object(acceptance, name, value)
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
+
+    def read(self):
+        self.events.append("records")
+        return {radio: [*lines, ""] for radio, lines in self.records.items()}
+
+    async def run_lane(self, mode="local"):
+        return await acceptance.run(self.configured, self.entry, self.directory, mode=mode,
+                                    expectations=self.spec, read_stub_records=self.read)
+
+    async def test_both_radios_pass_with_the_window_and_cleanup(self):
+        result = await self.run_lane()
+        self.assertEqual(self.events, ["authority", "records", "health zwave", "records", "health zigbee", "close",
+                                       "records"])
+        self.assertEqual(self.authority_args, (self.configured, self.entry, self.entry["capabilities"],
+                                               self.directory / "r1-registry.json"))
+        self.assertEqual(self.closed, [self.runtime])
+        self.assertEqual((result["result"], result["scenario"], result["canary_leaks"]), ("PASS", "radio_stub", 0))
+        self.assertEqual(result["radio_health"], {"zwave": {"radio": "zwave"}, "zigbee": {"radio": "zigbee"}})
+        self.assertEqual(result["stub_records"]["zwave"]["call_window"], ["controller.get_state"])
+        self.assertEqual(result["stub_records"]["zigbee"]["forming_commands"], 0)
+        self.assertEqual(result["profile"], acceptance.reference())
+
+    async def test_each_step_gets_every_canary_and_its_committed_expectation(self):
+        canaries = (*self.spec["canaries"], TOKEN, SECRET)
+        result = await self.run_lane(mode="ci")
+        self.assertEqual(self.health_args, [(self.runtime, canaries, radio, self.spec["expected"][radio])
+                                            for radio in ("zwave", "zigbee")])
+        self.assertEqual(result["canaries_checked"], len(canaries))
+
+    async def test_a_formed_zigbee_network_is_refused(self):
+        self.records["zigbee"].append(record("0x0024"))
+        with self.assertRaisesRegex(AssertionError, "stub_record_network_formed"):
+            await self.run_lane()
+        self.assertEqual(self.closed, [self.runtime])
+
+    async def test_the_zwave_window_holds_exactly_the_network_read(self):
+        cases = {
+            # The read only before the mark: Core's setup, not the health call.
+            "read before the mark only": (["controller.get_state"], []),
+            "no command in the window": ([], []),
+            "another command in the window": ([], ["controller.get_state", "controller.get_provisioning_entries"]),
+            "a command before the read": ([], ["start_listening", "controller.get_state"]),
+            "the read twice": ([], ["controller.get_state", "controller.get_state"]),
+        }
+        for name, (before, window) in cases.items():
+            with self.subTest(name):
+                self.events, self.closed = [], []
+                self.records["zwave"] = [record("initialize"), *map(record, before)]
+                self.zwave_window = window
+                with self.assertRaisesRegex(AssertionError, "stub_record_call_window"):
+                    await self.run_lane()
+                # Refused before the zigbee step; the authority still closes.
+                self.assertNotIn("health zigbee", self.events)
+                self.assertEqual(self.closed, [self.runtime])
+
+    async def test_an_unavailable_lease_refuses_before_any_health_call(self):
+        self.available = False
+        with self.assertRaisesRegex(AssertionError, "stub_health_lease_unavailable"):
+            await self.run_lane()
+        self.assertEqual(self.events, ["authority", "close"])
+
+    async def test_a_failed_health_step_still_closes(self):
+        self.health_raises = AssertionError("stub_health_outcome")
+        with self.assertRaisesRegex(AssertionError, "stub_health_outcome"):
+            await self.run_lane()
+        self.assertEqual(self.closed, [self.runtime])
+        self.assertNotIn("health zigbee", self.events)
+
+    async def test_an_unknown_mode_refuses_before_anything(self):
+        with self.assertRaisesRegex(ValueError, "lane_mode_unknown"):
+            await self.run_lane(mode="evidence")
+        self.assertEqual(self.events, [])
+
+
+# --- The lane's own Docker and Core steps, on stand-ins; never Docker or a Core. ---
+
+NET_ID = "a" * 64
+RUN = "hamcp778-synthetic-run"
+SUBNET = "192.0.2.0/24"
+
+
+def network(**changes):
+    value = {"Id": NET_ID, "Name": lane.NETWORK, "Labels": {lane.a1.LABEL: RUN}, "Driver": "bridge",
+             "Internal": True, "IPAM": {"Config": [{"Subnet": SUBNET, "Gateway": "192.0.2.1"}]}}
+    value.update(changes)
+    return value
+
+
+class CreatedNetworkTests(unittest.TestCase):
+    def created(self, reply, network_id=NET_ID, returncode=0):
+        stdout = reply if type(reply) is str else json.dumps(reply)
+        with patch.object(lane, "command", return_value=SimpleNamespace(returncode=returncode, stdout=stdout)) as ran:
+            self.ran = ran
+            return lane.created_network(network_id, RUN)
+
+    def test_this_runs_internal_bridge_gives_its_subnet(self):
+        self.assertEqual(self.created([network()]), SUBNET)
+        self.ran.assert_called_once_with("docker", "network", "inspect", NET_ID, check=False)
+
+    def test_a_malformed_id_refuses_before_any_command(self):
+        for network_id in ("A" * 64, "a" * 63, NET_ID + "\n", f"{lane.NETWORK}", None):
+            with self.subTest(network_id=network_id), self.assertRaisesRegex(Refusal, "lane_network_not_created_by_run"):
+                try:
+                    self.created([network()], network_id=network_id)
+                finally:
+                    self.ran.assert_not_called()
+
+    def test_refusals(self):
+        cases = (
+            ("lane_network_not_created_by_run", [network(Id="b" * 64)], 0),
+            ("lane_network_not_created_by_run", [network(Name="bridge")], 0),
+            ("lane_network_not_created_by_run", [network(Labels={lane.a1.LABEL: "another-run"})], 0),
+            ("lane_network_not_created_by_run", [network(Labels=None)], 0),
+            ("lane_network_not_created_by_run", [network(), network()], 0),
+            ("lane_network_not_created_by_run", [], 0),
+            ("lane_network_not_created_by_run", "not json", 0),
+            ("lane_network_not_created_by_run", [network()], 1),
+            ("lane_requires_internal_bridge", [network(Driver="overlay")], 0),
+            ("lane_requires_internal_bridge", [network(Internal=False)], 0),
+            ("lane_requires_internal_bridge", [network(Internal="true")], 0),
+            ("lane_network_subnet_unreadable", [network(IPAM={"Config": []})], 0),
+            ("lane_network_subnet_unreadable", [network(IPAM=None)], 0),
+            ("lane_network_subnet_unreadable", [network(IPAM={"Config": [{"Subnet": SUBNET}, {"Subnet": "198.51.100.0/24"}]})], 0),
+            ("lane_network_subnet_unreadable", [network(IPAM={"Config": [{"Gateway": "192.0.2.1"}]})], 0),
+        )
+        for index, (reason, reply, returncode) in enumerate(cases):
+            with self.subTest(index=index, reason=reason), self.assertRaisesRegex(Refusal, reason):
+                self.created(reply, returncode=returncode)
+
+
+def container(networks=None, ports=None):
+    if networks is None:
+        networks = {lane.NETWORK: {"NetworkID": NET_ID, "IPAddress": "192.0.2.7"}}
+    return {"NetworkSettings": {"Networks": networks, "Ports": ports if ports is not None else {}}}
+
+
+class AddressTests(unittest.TestCase):
+    def address(self, data):
+        with patch.object(lane, "inspect_owned", return_value=data) as inspected:
+            try:
+                return lane.address(lane.CORE, RUN, NET_ID)
+            finally:
+                inspected.assert_called_once_with("container", lane.CORE, RUN)
+
+    def test_the_address_on_this_runs_network(self):
+        self.assertEqual(self.address(container()), "192.0.2.7")
+        # Exposed but unpublished ports are listed with no binding.
+        self.assertEqual(self.address(container(ports={"8123/tcp": None})), "192.0.2.7")
+
+    def test_refusals(self):
+        on_lane = {"NetworkID": NET_ID, "IPAddress": "192.0.2.7"}
+        cases = (
+            ("lane_container_network_unsafe", None),
+            ("lane_container_network_unsafe", container(networks={})),
+            ("lane_container_network_unsafe", container(networks={lane.NETWORK: on_lane, "bridge": on_lane})),
+            ("lane_container_network_unsafe", container(networks={"bridge": on_lane})),
+            ("lane_container_network_unsafe", container(ports={"8123/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8123"}]})),
+            ("lane_container_network_not_created_by_run",
+             container(networks={lane.NETWORK: {"NetworkID": "b" * 64, "IPAddress": "192.0.2.7"}})),
+            ("lane_container_address_missing", container(networks={lane.NETWORK: {"NetworkID": NET_ID}})),
+            ("lane_container_address_missing",
+             container(networks={lane.NETWORK: {"NetworkID": NET_ID, "IPAddress": ""}})),
+        )
+        for index, (reason, data) in enumerate(cases):
+            with self.subTest(index=index, reason=reason), self.assertRaisesRegex(Refusal, reason):
+                self.address(data)
+
+
+class HandOverTests(unittest.TestCase):
+    def setUp(self):
+        import real_ha_contract_tests as harness
+        self.harness = harness
+
+    def test_the_harness_gets_this_runs_core_and_subnet(self):
+        with patch.object(lane, "created_network", return_value=SUBNET) as created, \
+                patch.object(lane, "address", return_value="192.0.2.7") as found, \
+                patch.object(self.harness, "use_internal_lane_core", return_value="http://192.0.2.7:8123") as use:
+            origin, recorded = lane.hand_over_core(NET_ID, RUN)
+        created.assert_called_once_with(NET_ID, RUN)
+        found.assert_called_once_with(lane.CORE, RUN, NET_ID)
+        use.assert_called_once_with("http://192.0.2.7:8123", SUBNET)
+        self.assertEqual((origin, recorded),
+                         ("http://192.0.2.7:8123", {"name": lane.NETWORK, "subnet": SUBNET, "target_address": "192.0.2.7"}))
+
+    def test_a_refused_network_never_reaches_the_harness(self):
+        with patch.object(lane, "created_network", side_effect=Refusal("lane_requires_internal_bridge")), \
+                patch.object(lane, "address") as found, \
+                patch.object(self.harness, "use_internal_lane_core") as use, \
+                self.assertRaisesRegex(Refusal, "lane_requires_internal_bridge"):
+            lane.hand_over_core(NET_ID, RUN)
+        found.assert_not_called()
+        use.assert_not_called()
+
+
+ZHA_MENU = {"choose_setup_strategy": ["setup_strategy_recommended", "setup_strategy_advanced"],
+            "choose_formation_strategy": ["form_new_network", "reuse_settings", "choose_automatic_backup",
+                                          "upload_manual_backup"]}
+
+
+def flow_step(step, kind="form", flow_id="f1", **extra):
+    value = {"type": kind, "step_id": step, "flow_id": flow_id, **extra}
+    if kind == "menu" and "menu_options" not in extra:
+        value["menu_options"] = ZHA_MENU.get(step, [])
+    return value
+
+
+class ConfigureFlowTests(unittest.IsolatedAsyncioTestCase):
+    """The two config flows, step by step, on a scripted Core."""
+
+    def admin(self, replies):
+        admin = object.__new__(lane.CoreAdmin)
+        self.sent, self.loaded, replies = [], [], list(replies)
+
+        async def core(method, path, body=None):
+            self.sent.append((method, path, body))
+            return replies.pop(0)
+
+        async def wait_loaded(domain):
+            self.loaded.append(domain)
+        admin.core, admin.wait_loaded = core, wait_loaded
+        return admin
+
+    ZHA_DETECTED = (flow_step("choose_serial_port"), flow_step("verify_radio"),
+                    flow_step("choose_setup_strategy", "menu"), flow_step("choose_formation_strategy", "menu"),
+                    {"type": "create_entry"})
+
+    async def test_zha_reuses_the_stubs_network(self):
+        result = await self.admin(self.ZHA_DETECTED).configure_zha()
+        self.assertEqual(result["steps"], ["choose_serial_port", "verify_radio", "choose_setup_strategy",
+                                           "choose_formation_strategy"])
+        self.assertEqual(self.sent[0], ("POST", "/api/config/config_entries/flow", {"handler": "zha"}))
+        self.assertEqual(self.sent[1:], [("POST", "/api/config/config_entries/flow/f1", lane.ZHA_STEPS[step][1])
+                                         for step in result["steps"]])
+        bodies = json.dumps([body for _, _, body in self.sent])
+        self.assertIn("reuse_settings", bodies)
+        self.assertNotIn("form_new_network", bodies)
+        self.assertNotIn("setup_strategy_recommended", bodies)
+        self.assertEqual(self.loaded, ["zha"])
+
+    async def test_zha_manual_radio_pick(self):
+        replies = (flow_step("choose_serial_port"), flow_step("manual_pick_radio_type"),
+                   flow_step("manual_port_config"), *self.ZHA_DETECTED[1:])
+        result = await self.admin(replies).configure_zha()
+        self.assertEqual(result["steps"][:3], ["choose_serial_port", "manual_pick_radio_type", "manual_port_config"])
+        self.assertEqual(self.sent[2][2], {"radio_type": lane.ZIGATE_RADIO})
+
+    async def test_zha_refusals(self):
+        cases = (
+            ("zha_flow_unexpected_step", (flow_step("form_new_network"),)),
+            ("zha_flow_unexpected_step", (flow_step("choose_serial_port", "menu"),)),
+            ("zha_flow_unexpected_step", (flow_step("choose_setup_strategy", "form"),)),
+            ("zha_flow_unexpected_step", (flow_step("choose_serial_port"), flow_step("choose_serial_port"))),
+            ("zha_flow_unexpected_step", ({"type": "abort", "reason": "not_zha_device"},)),
+            ("zha_flow_option_missing", (flow_step("choose_serial_port"), flow_step("verify_radio"),
+                                         flow_step("choose_setup_strategy", "menu"),
+                                         flow_step("choose_formation_strategy", "menu",
+                                                   menu_options=["form_new_network"]))),
+            ("zha_flow_option_missing", (flow_step("choose_setup_strategy", "menu",
+                                                   menu_options=["setup_strategy_recommended"]),)),
+        )
+        for index, (reason, replies) in enumerate(cases):
+            with self.subTest(index=index, reason=reason):
+                admin = self.admin(replies)
+                with self.assertRaisesRegex(Refusal, reason):
+                    await admin.configure_zha()
+                # The refused step is never answered and nothing waits for a load.
+                self.assertEqual(len(self.sent), len(replies))
+                self.assertEqual(self.loaded, [])
+
+    async def test_zwave_points_at_the_stub(self):
+        result = await self.admin((flow_step("manual", flow_id="z1"), {"type": "create_entry"})).configure_zwave()
+        self.assertEqual(result, {"steps": ["manual"]})
+        self.assertEqual(self.sent, [("POST", "/api/config/config_entries/flow", {"handler": "zwave_js"}),
+                                     ("POST", "/api/config/config_entries/flow/z1", {"url": "ws://zwave-stub:3000"})])
+        self.assertEqual(self.loaded, ["zwave_js"])
+
+    async def test_zwave_refusals(self):
+        cases = (
+            ("zwave_js_flow_unexpected_step", (flow_step("on_supervisor"),)),
+            ("zwave_js_flow_unexpected_step", (flow_step("manual", "menu"),)),
+            ("zwave_js_flow_unexpected_step", ({"type": "abort", "reason": "already_configured"},)),
+            ("zwave_js_flow_not_created", (flow_step("manual"), flow_step("manual", errors={"base": "cannot_connect"}))),
+            ("zwave_js_flow_not_created", (flow_step("manual"), {"type": "abort", "reason": "cannot_connect"})),
+        )
+        for index, (reason, replies) in enumerate(cases):
+            with self.subTest(index=index, reason=reason):
+                admin = self.admin(replies)
+                with self.assertRaisesRegex(Refusal, reason):
+                    await admin.configure_zwave()
+                self.assertEqual(len(self.sent), len(replies))
+                self.assertEqual(self.loaded, [])
+
+    def entries(self, states, domain="zha"):
+        admin = object.__new__(lane.CoreAdmin)
+        self.polled, states = [], list(states)
+
+        async def core(method, path, body=None):
+            self.polled.append((method, path))
+            state = states.pop(0) if len(states) > 1 else states[0]
+            return [{"domain": "met", "state": "loaded"}, *([{"domain": domain, "state": state}] if state else [])]
+        admin.core = core
+        return admin
+
+    async def asleep(self, admin, domain):
+        slept = []
+
+        async def sleep(seconds):
+            slept.append(seconds)
+        with patch.object(lane.asyncio, "sleep", sleep):
+            try:
+                await admin.wait_loaded(domain)
+            finally:
+                self.slept = slept
+
+    async def test_wait_loaded_polls_until_loaded(self):
+        await self.asleep(self.entries(["setup_in_progress", "setup_retry", "loaded"]), "zha")
+        self.assertEqual(self.slept, [2, 2])
+        self.assertEqual(self.polled, [("GET", "/api/config/config_entries/entry")] * 3)
+
+    async def test_an_entry_that_never_loads_refuses(self):
+        with self.assertRaisesRegex(Refusal, "zwave_js_not_loaded_from_stub"):
+            await self.asleep(self.entries(["setup_retry"], "zwave_js"), "zwave_js")
+        self.assertEqual(len(self.polled), 60)
+
+    async def test_exactly_one_entry(self):
+        with self.assertRaisesRegex(AssertionError, "zha_entry_count"):
+            await self.asleep(self.entries([None]), "zha")
+        admin = object.__new__(lane.CoreAdmin)
+
+        async def two(method, path, body=None):
+            return [{"domain": "zha", "state": "loaded"}, {"domain": "zha", "state": "loaded"}]
+        admin.core = two
+        with self.assertRaisesRegex(AssertionError, "zha_entry_count"):
+            await admin.wait_loaded("zha")
+
+
+@dataclasses.dataclass(frozen=True)
+class SyntheticSettings:
+    ha_url: str
+    ha_token: str
+    access_secret: str
+    upstream_dashboard_mcp_url: str = ""
+    audit_path: str = ""
+
+
+class ExerciseTests(unittest.IsolatedAsyncioTestCase):
+    """``exercise``: the harness, both flows and every running identity before acceptance."""
+
+    URL = "http://192.0.2.7:8123"
+    IMAGE = "example.invalid/synthetic-core:2026.11.0"
+    DIGEST = "sha256:" + "c" * 64
+    MEMORY = "2g"
+
+    async def asyncSetUp(self):
+        import real_ha_contract_tests as harness
+        (ROOT / ".artifacts").mkdir(exist_ok=True)
+        self.run_dir = Path(tempfile.mkdtemp(prefix="hamcp778-", dir=ROOT / ".artifacts")).resolve()
+        self.addCleanup(shutil.rmtree, self.run_dir, True)
+        (self.run_dir / "zwave.jsonl").write_text(record("controller.get_state") + "\n", encoding="utf-8")
+        self.records = {"zwave": self.run_dir / "zwave.jsonl", "zigbee": self.run_dir / "absent.jsonl"}
+        self.calls = []
+        self.settings = SyntheticSettings(self.URL, TOKEN, SECRET)
+        self.observed = {"version": lane.a1.VERSION, "components": ["met", "zwave_js", "zha"]}
+        self.containers = {name: {"Image": self.DIGEST, "Config": {"Image": self.IMAGE},
+                                  "HostConfig": {"Memory": lane.host.memory_bytes(memory)}}
+                           for name, memory in ((lane.CORE, self.MEMORY), (lane.ZWAVE_STUB, lane.STUB_MEMORY),
+                                                (lane.ZIGATE_STUB, lane.STUB_MEMORY))}
+        test = self
+
+        class Admin:
+            def __init__(self, ha_url, token):
+                test.calls.append(("admin", ha_url, token))
+
+            async def configure_zwave(self):
+                test.calls.append("zwave")
+                return {"steps": ["manual"]}
+
+            async def configure_zha(self):
+                test.calls.append("zha")
+                return {"steps": ["choose_serial_port"]}
+
+            async def core(self, method, path, body=None):
+                test.calls.append((method, path))
+                return test.observed
+
+        async def bootstrap():
+            self.calls.append("bootstrap")
+            return TOKEN
+
+        async def ready(client):
+            self.calls.append(("ready", client))
+
+        async def run(configured, entry, run_dir, *, mode, expectations, read_stub_records):
+            self.calls.append(("run", mode))
+            self.run_args = (configured, entry, run_dir, expectations, read_stub_records())
+            return {"result": "PASS"}
+
+        for stand_in in (
+                patch.object(harness, "HA_URL", self.URL),
+                patch.object(harness, "bootstrap_disposable_admin", bootstrap),
+                patch.object(harness, "settings", lambda token: self.settings),
+                patch.object(harness, "wait_for_runtime_ready", ready),
+                patch("ha_mcp_engineering.clients.HomeAssistantRestClient", lambda configured: ("rest", configured)),
+                patch.object(lane, "CoreAdmin", Admin),
+                patch.object(lane, "inspect_owned", lambda kind, name, run_id: self.containers.get(name)),
+                patch.object(lane.a1, "cached_image", lambda image: self.DIGEST if image == self.IMAGE else None),
+                patch.object(acceptance, "run", run)):
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
+        self.harness = harness
+
+    async def exercise(self, mode="local", ha_url=None):
+        return await lane.exercise(self.run_dir, {"entry": "synthetic"}, {"spec": "synthetic"}, self.IMAGE, RUN,
+                                   self.MEMORY, self.records, ha_url or self.URL, mode=mode)
+
+    async def test_the_pass_shape(self):
+        result = await self.exercise()
+        configured = replace(self.settings, audit_path=str(self.run_dir / "audit.jsonl"))
+        self.assertEqual(self.calls, ["bootstrap", ("ready", ("rest", configured)), ("admin", self.URL, TOKEN),
+                                      "zwave", "zha", ("GET", "/api/config"), ("run", "local")])
+        self.assertEqual(self.run_args, (configured, {"entry": "synthetic"}, self.run_dir, {"spec": "synthetic"},
+                                         {"zwave": [record("controller.get_state")], "zigbee": []}))
+        self.assertEqual(result["result"], "PASS")
+        self.assertEqual(result["integration_setup"], {"zwave": {"steps": ["manual"]},
+                                                       "zigbee": {"steps": ["choose_serial_port"]}})
+        self.assertEqual(result["images"], {name: {"image": self.IMAGE, "config_digest": self.DIGEST,
+                                                   "memory_bytes": data["HostConfig"]["Memory"]}
+                                            for name, data in self.containers.items()})
+
+    async def test_the_mode_is_passed_through(self):
+        await self.exercise(mode="ci")
+        self.assertEqual(self.calls[-1], ("run", "ci"))
+
+    async def test_another_core_address_refuses_before_bootstrap(self):
+        with self.assertRaisesRegex(Refusal, "harness_core_address_mismatch"):
+            await self.exercise(ha_url="http://192.0.2.8:8123")
+        self.assertEqual(self.calls, [])
+
+    async def test_an_upstream_refuses(self):
+        self.settings = SyntheticSettings(self.URL, TOKEN, SECRET, upstream_dashboard_mcp_url="http://192.0.2.9/mcp")
+        with self.assertRaisesRegex(Refusal, "upstream_not_expected"):
+            await self.exercise()
+        self.assertEqual(self.calls, ["bootstrap"])
+
+    async def test_the_running_core_must_be_the_version_with_both_integrations(self):
+        for observed in ({"version": "2026.12.2", "components": ["zwave_js", "zha"]},
+                         {"version": lane.a1.VERSION, "components": ["zwave_js"]},
+                         {"version": lane.a1.VERSION, "components": ["zha"]},
+                         {"version": lane.a1.VERSION}):
+            with self.subTest(observed=observed):
+                self.calls, self.observed = [], observed
+                with self.assertRaisesRegex(Refusal, "running_integration_set_mismatch"):
+                    await self.exercise()
+                self.assertNotIn(("run", "local"), self.calls)
+
+    async def test_each_running_container_must_be_the_image_and_memory(self):
+        def changed(name, edit):
+            data = copy.deepcopy(self.containers)
+            edit(data[name])
+            return data
+        for name in (lane.CORE, lane.ZWAVE_STUB, lane.ZIGATE_STUB):
+            cases = (
+                ("running_image_mismatch", changed(name, lambda d: d.update(Image="sha256:" + "d" * 64))),
+                ("running_image_mismatch", changed(name, lambda d: d["Config"].update(Image="example.invalid/other:1"))),
+                ("running_image_mismatch", {k: v for k, v in self.containers.items() if k != name}),
+                ("running_container_memory_mismatch", changed(name, lambda d: d["HostConfig"].update(Memory=0))),
+                ("running_container_memory_mismatch", changed(name, lambda d: d.pop("HostConfig"))),
+            )
+            for index, (reason, containers) in enumerate(cases):
+                with self.subTest(name=name, index=index, reason=reason):
+                    original, self.containers, self.calls = self.containers, containers, []
+                    try:
+                        with self.assertRaisesRegex(Refusal, reason):
+                            await self.exercise()
+                    finally:
+                        self.containers = original
+                    self.assertNotIn(("run", "local"), self.calls)
+
+
+class AssertionsRequiredTests(unittest.TestCase):
+    def test_main_refuses_when_assertions_are_compiled_out(self):
+        # As core_marketplace_read_local: the refusal is reachable only under -O.
+        # No arguments are given, so were it gone, argparse would exit 2 first.
+        code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport core_radio_stub_lane_local as lane\n"
+                "try:\n    lane._main([])\nexcept lane.Refusal as refusal:\n"
+                "    print(__debug__, type(refusal).__name__, *refusal.args)\n")
+        for flags, expected in ((("-O",), (0, "False Refusal assertions_required")), ((), (2, ""))):
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, "-I", "-B", *flags, "-c", code, str(ROOT / "scripts")],
+                                        capture_output=True, text=True, timeout=60, cwd=ROOT)
+                self.assertEqual((result.returncode, result.stdout.strip()), expected, result.stderr[-400:])
 
 
 class SyntheticIdentifierTests(unittest.TestCase):

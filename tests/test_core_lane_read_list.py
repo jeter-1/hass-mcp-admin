@@ -128,10 +128,11 @@ GAPS = {
     YAML_LOADER: (CREATED, "Parses the lane's !include lines (empty automations, scripts and scenes files). Drift "
                            "either loads them or fails Core's configuration load, so the group is WITHHELD; the "
                            "created objects are proven by read-back through listed files."),
-    CONSTRAINTS: (STUB, "Pins the release image's aiohttp, on which the hash-pinned Matter stub runs. The stub "
-                        "serves JSON frames over aiohttp's WebSocket server: a library drift that breaks it fails "
-                        "the lane's Matter entry setup, and A2 also checks the stub's own command record. Core's "
-                        "Matter client is pinned by matter/manifest.json, which is listed."),
+    CONSTRAINTS: (STUB, "Pins the release image's aiohttp, on which the hash-pinned Matter and zwave-js-server "
+                        "stubs run. Each serves JSON frames over aiohttp's WebSocket server: a library drift that "
+                        "breaks one fails the lane's Matter or zwave_js entry setup, and A2 and the radio stub lane "
+                        "also check each stub's own command record. Core's Matter and Z-Wave clients are pinned by "
+                        "matter/manifest.json and zwave_js/manifest.json."),
     **{DUMPS + name: (STUB, "Outside homeassistant/, so O3 can never list it. Device CI mode reads it from the "
                             "release archive and refuses unless it equals its committed anchor copy (stub_assets); "
                             "A2 serves the committed, hash-pinned anchor copy (stub.py PINNED_DUMPS). Drift "
