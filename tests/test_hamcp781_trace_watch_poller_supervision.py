@@ -20,7 +20,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests.test_hamcp750_trace_watch_retirement import ObservedPoller, RetirementCase  # noqa: E402
+from tests.test_hamcp750_trace_watch_retirement import (  # noqa: E402
+    HANG_GUARD_SECONDS, ObservedPoller, RetirementCase)
 from ha_mcp_engineering.trace_snapshots import poller as poller_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.runtime import TraceSnapshotRuntime  # noqa: E402
 
@@ -46,7 +47,29 @@ class _BehindFaultService:
         return getattr(self._service, name)
 
 
-class WaitPathTests(RetirementCase):
+class SettledMixin:
+    async def settled(self):
+        """The poller task ends before it pauses again.
+
+        Event-driven, as ``pause``: a poller that swallowed the cancel reaches
+        its next pause and fails here at once. The harness hang guard only
+        bounds a hang; no test passes on it."""
+
+        before = len(self.clock.pauses)
+        try:
+            async with asyncio.timeout(HANG_GUARD_SECONDS):
+                while not self.task.done():
+                    if len(self.clock.pauses) > before:
+                        self.fail(f"the poller paused again after the cancel: {self.clock.pauses}")
+                    self.clock.paused.clear()
+                    paused = asyncio.ensure_future(self.clock.paused.wait())
+                    await asyncio.wait({paused, self.task}, return_when=asyncio.FIRST_COMPLETED)
+                    paused.cancel()
+        except TimeoutError:
+            self.fail(f"hang guard: the poller neither ended nor paused after {self.clock.pauses}")
+
+
+class WaitPathTests(SettledMixin, RetirementCase):
     def faulting_route_status(self):
         """``route_status`` raises after the first tick, until the test clears it."""
 
@@ -142,8 +165,8 @@ class WaitPathTests(RetirementCase):
         self.start()
         self.assertEqual(await self.pause(1), "interval")
         self.task.cancel()
-        results = await asyncio.wait_for(asyncio.gather(self.task, return_exceptions=True), 120)
-        self.assertIsInstance(results[0], asyncio.CancelledError)
+        await self.settled()
+        self.assertTrue(self.task.cancelled())
 
     async def test_cancel_during_the_wait_path_is_not_swallowed(self):
         await self.watched()
@@ -152,14 +175,14 @@ class WaitPathTests(RetirementCase):
         # Cancellation raised by the check itself must end run(), not be counted.
         self.fault_with = lambda _text: asyncio.CancelledError()
         self.start()
-        results = await asyncio.wait_for(asyncio.gather(self.task, return_exceptions=True), 120)
-        self.assertIsInstance(results[0], asyncio.CancelledError)
+        await self.settled()
+        self.assertTrue(self.task.cancelled())
         self.assertEqual(self.poller.ticks, 1)
         self.assertEqual(self.poller.catch_up_failures, 0)
         self.assertEqual(self.clock.pauses, [])
 
 
-class HealthTests(RetirementCase):
+class HealthTests(SettledMixin, RetirementCase):
     def runtime_for(self, poller):
         runtime = TraceSnapshotRuntime()
         runtime.service = self.service
@@ -183,7 +206,7 @@ class HealthTests(RetirementCase):
         self.poller.task = self.task
         await self.pause(1)
         self.task.cancel()
-        await asyncio.gather(self.task, return_exceptions=True)
+        await self.settled()
         health = self.runtime_for(self.poller).health()
         self.assertIs(health["poller_running"], False)
 
