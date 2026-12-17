@@ -53,7 +53,10 @@ from tests import test_execution_tasks as task_fixtures  # noqa: E402
 from tests import test_governance as fixtures  # noqa: E402
 from tests import test_hamcp097_incremental_health as incremental  # noqa: E402
 from tests import test_hamcp271_stranded_children as stranded  # noqa: E402
-from test_beta_observability import settings  # noqa: E402
+from test_beta_observability import (  # noqa: E402
+    preserve_create_application_state,
+    settings,
+)
 from test_hamcp753_compact_health import (  # noqa: E402
     COMPACT_LIMIT_BYTES,
     WORST_CASE_LIMIT_BYTES,
@@ -95,7 +98,18 @@ EXPECTED_COMPACT_PATHS = frozenset({
 _APPLICATION: dict = {}
 
 
+class _ModuleScope:
+    """Hands preserve_create_application_state's restore to the module."""
+
+    addClassCleanup = staticmethod(unittest.addModuleCleanup)
+
+
 def setUpModule():
+    # create_application configures process-wide singletons, the published
+    # gateway summary, the server's session manager and the root logger's
+    # filter. Restore them when the module ends, or the module leaks them
+    # to later modules in the shard (HAMCP-248, HAMCP-362).
+    preserve_create_application_state(_ModuleScope)
     temporary = tempfile.TemporaryDirectory()
     _APPLICATION["temporary"] = temporary
     create_application(settings(str(Path(temporary.name) / "audit.jsonl")))
