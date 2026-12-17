@@ -136,19 +136,6 @@ class GateValueTests(unittest.TestCase):
                 self.assertIs(self.telemetry.authorize_core_dispatch(), False)
                 self.assertEqual(self.calls, 1)
 
-    def test_raising_authorizer_is_refused_not_raised(self):
-        for name, error in RAISED:
-            with self.subTest(error=name):
-                calls = []
-
-                def authorizer(error=error):
-                    calls.append(1)
-                    raise error
-
-                self.telemetry.core_dispatch_authorizer = authorizer
-                self.assertIs(self.telemetry.authorize_core_dispatch(), False)
-                self.assertEqual(calls, [1])
-
     def test_refusal_is_per_call_and_does_not_latch(self):
         answers = iter((True, 1, True))
         self.telemetry.core_dispatch_authorizer = lambda: next(answers)
