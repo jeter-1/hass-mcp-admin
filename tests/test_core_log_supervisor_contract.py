@@ -152,28 +152,76 @@ class SupervisorCoreLogContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matches[0].handler.keywords,
                          {"identifier": "homeassistant", "default_verbose": False})
 
-    async def test_permission_expansion_is_visible_and_not_misrepresented_as_read_only(self):
-        root = Path(__file__).resolve().parents[1]
-        manifest = yaml.safe_load((root / "hass_mcp_engineering_beta/config.yaml").read_text())
-        self.assertIs(manifest["hassio_api"], True)
-        self.assertEqual(manifest["hassio_role"], "homeassistant")
+    async def secured_outcome(self, method, path):
+        """Return True when the exact Supervisor middleware admits the path."""
+
         observed = []
+
         async def harmless(request):
             observed.append(request.path)
             return web.Response()
-        for path in ("/core/restart", "/core/stop", "/core/update"):
-            request = make_mocked_request("POST", path,
-                headers={"Authorization": "Bearer synthetic-supervisor-token"})
+
+        request = make_mocked_request(method, path,
+            headers={"Authorization": "Bearer synthetic-supervisor-token"})
+        try:
             await self.ns["token_validation"](self.security, request, harmless)
-        self.assertEqual(len(observed), 3)
+        except web.HTTPForbidden:
+            self.assertEqual(observed, [])
+            return False
+        self.assertEqual(observed, [path])
+        return True
+
+    async def test_permission_expansion_is_visible_and_not_misrepresented_as_read_only(self):
+        # HAMCP-809 (A2, D94b, e4): 2.19 ships hassio_role manager. The exact
+        # Supervisor role patterns, not a summary, decide what the token reaches.
+        root = Path(__file__).resolve().parents[1]
+        manifest = yaml.safe_load((root / "hass_mcp_engineering_beta/config.yaml").read_text())
+        self.assertIs(manifest["hassio_api"], True)
+        self.assertEqual(manifest["hassio_role"], "manager")
+        self.app_identity.hassio_role = manifest["hassio_role"]
+        for path in ("/core/restart", "/core/stop", "/core/update"):
+            self.assertTrue(await self.secured_outcome("POST", path), path)
+        # The manager role reaches far more than the add-on actions Engineering
+        # uses; that wider reach is disclosed, never described as read-only.
         for path in ("/host/reboot", "/addons/other/restart", "/backups/new/full",
-                     "/core/api/hassio/core/logs"):
-            with self.assertRaises(web.HTTPForbidden):
-                await self.ns["token_validation"](self.security,
-                    make_mocked_request("POST", path,
-                        headers={"Authorization": "Bearer synthetic-supervisor-token"}),
-                    harmless)
-        self.assertEqual(len(observed), 3)
+                     "/os/update", "/store/addons/other/update"):
+            self.assertTrue(await self.secured_outcome("POST", path), path)
+        # Still refused under manager: the blacklist, Core-only routes, and the
+        # manager exclusions.
+        for path in ("/core/api/hassio/core/logs", "/addons/other/sys_options",
+                     "/addons/other/security", "/os/datadisk/wipe",
+                     "/os/ssh/authorized_keys"):
+            self.assertFalse(await self.secured_outcome("POST", path), path)
+
+    async def test_the_previous_role_could_not_reach_the_addon_actions(self):
+        # HAMCP-809 (A2, e4): the role change is what admits the governed add-on
+        # actions; homeassistant reaches Core only.
+        self.app_identity.hassio_role = "homeassistant"
+        for path in ("/addons/other/restart", "/addons/other/options",
+                     "/store/addons/other/update", "/host/reboot", "/backups/new/full"):
+            self.assertFalse(await self.secured_outcome("POST", path), path)
+        self.assertTrue(await self.secured_outcome("POST", "/core/restart"))
+
+    async def test_every_engineering_addon_route_is_admitted_by_the_manager_role(self):
+        # HAMCP-809 (A2, e4): each entry of the closed Supervisor add-on route
+        # table crosses the exact middleware under manager, and the table names
+        # no host, OS, backup or security route.
+        from ha_mcp_engineering.providers import supervisor_addons as sa
+
+        self.app_identity.hassio_role = "manager"
+        self.assertEqual(len(sa.ROUTES), 12)
+        for key, spec in sa.ROUTES.items():
+            path = spec.template.format("local_synthetic_target") if spec.slug_bound else spec.template
+            with self.subTest(route=key):
+                self.assertRegex(path, r"^/(?:addons|store/addons|supervisor/info)(?:/|$)")
+                self.assertNotIn("security", path)
+                self.assertTrue(await self.secured_outcome(spec.method, path), path)
+        self.app_identity.hassio_role = "homeassistant"
+        for key in ("start", "stop", "restart", "update", "options", "options_validate"):
+            spec = sa.ROUTES[key]
+            with self.subTest(previous_role=key):
+                self.assertFalse(await self.secured_outcome(
+                    spec.method, spec.template.format("local_synthetic_target")))
 
 
 if __name__ == "__main__":
