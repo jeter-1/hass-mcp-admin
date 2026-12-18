@@ -138,6 +138,16 @@ class StrictInputRefusalTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertRefusedBeforeService({"action": "set_options", "changes": [change]})
 
+    def test_a_boolean_value_comes_only_from_a_real_boolean(self):
+        # The arguments are validated in Python mode, where a lax bool would
+        # coerce bytes such as b"true" or b"1" to True; the strict union
+        # refuses them, so no stored option becomes a boolean by coercion.
+        for value in (b"true", b"1", b"false", b"0"):
+            with self.subTest(value=value):
+                self.assertRefusedBeforeService(
+                    {"action": "set_options", "changes": [{"path": ["log_level"], "value": value}]}
+                )
+
     def test_the_change_list_is_bounded(self):
         for changes in ([], [CHANGE] * 33, CHANGE, "log_level"):
             with self.subTest(size=len(changes)):
