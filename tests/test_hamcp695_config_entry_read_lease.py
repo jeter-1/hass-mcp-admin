@@ -457,6 +457,24 @@ class NoF3RefusalTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.lifecycle.dispatch_count, 1)
 
+    def test_only_a_reload_refuses_on_an_entry_shaped_target(self):
+        # PR777-R2-01: an add-on slug or automation id can look like an
+        # entry id; only a controlled reload of one refuses outside F3.
+        for operation in ChangeOperation:
+            plan = SimpleNamespace(
+                operation=operation, target_id=ENTRY_ID, operations=[]
+            )
+            with self.subTest(operation=operation.value):
+                if operation is ChangeOperation.CONTROLLED_RELOAD:
+                    with self.assertRaises(GovernanceError) as raised:
+                        self.service._refuse_dormant_profile_without_f3(plan)
+                    self.assertEqual(
+                        raised.exception.details["reason_code"],
+                        "core_authority_unavailable",
+                    )
+                else:
+                    self.service._refuse_dormant_profile_without_f3(plan)
+
 
 class F3ApprovalPinTests(f3_integration._OperationalActivationBase):
     """L-E3 P1 moves only the no-F3 refusal; F3 still checks approval first.
