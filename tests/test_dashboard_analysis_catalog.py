@@ -175,7 +175,10 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "ha_config_get_yaml",  # + HAMCP-642
                           "ha_get_skill_guide",  # + HAMCP-640 (D28)
                           "ha_get_app"})  # + HAMCP-809 (native, A2)
-        # HAMCP-686 is undone first: it is the newest change to list_blueprints.
+        # HAMCP-809 is undone first: it is the only change to create_addon_restart_plan.
+        from hamcp809_descriptor_changes import without_hamcp809_descriptor_changes  # + HAMCP-809
+        current = without_hamcp809_descriptor_changes(self, current)
+        # HAMCP-686 is undone next: it is the newest change to list_blueprints.
         from hamcp686_descriptor_changes import without_hamcp686_descriptor_changes  # + HAMCP-686
         current = without_hamcp686_descriptor_changes(self, current)
         # HAMCP-680 is undone next: it is the newest change to get_automation_config.

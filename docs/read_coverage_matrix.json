@@ -7264,7 +7264,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "e49ec24425042e91168c8c16812b24e71e14d70832986f83a264e901d9b1dde2",
+   "fingerprint": "cbe6251188c6dc05f62f091c05034aabd8e1cad5b6c00ddc87e80218e3874259",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7385,7 +7385,7 @@
     "native:control_fan": "9dda0784d2d6680f",
     "native:control_helper": "83fe8ba593a3dd23",
     "native:control_power": "3fa31f0bf72612f6",
-    "native:create_addon_restart_plan": "a0c7e581232344c7",
+    "native:create_addon_restart_plan": "ee19524771c0b920",
     "native:create_backup_plan": "236de2b4ce1c211e",
     "native:create_change_plan": "895c397d9123f486",
     "native:create_config_entry_reload_plan": "97da9639a3a0a746",
@@ -7545,7 +7545,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "2a42f8bbaed7974fe92fc7915648c94509db5b816d9d3af49263b7558a0a8db7",
+   "fingerprint": "5a904ebc3c9fef68eacc9b8324359421a2d9bb8bb753afed46af3b7def9e2462",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7649,7 +7649,7 @@
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "0e27a5c438fb7608",
-    "provider_matrix:ha_get_app": "fc0b177e7bfb90f3",
+    "provider_matrix:ha_get_app": "02269a21258359b7",
     "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "103d13dc3595ba24",

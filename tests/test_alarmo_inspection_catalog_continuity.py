@@ -125,7 +125,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "ha_get_app"})  # + HAMCP-809 (A2; native)
         # HAMCP-690 (D77): the held read canary is retired, the only removal.
         self.assertEqual(set(expected) - set(actual), {"run_held_read_canary"})
-        # HAMCP-686 is undone first: it is the newest change to list_blueprints.
+        # HAMCP-809 is undone first: it is the only change to create_addon_restart_plan.
+        from hamcp809_descriptor_changes import without_hamcp809_descriptor_changes  # + HAMCP-809
+        actual = without_hamcp809_descriptor_changes(self, actual)
+        # HAMCP-686 is undone next: it is the newest change to list_blueprints.
         from hamcp686_descriptor_changes import without_hamcp686_descriptor_changes  # + HAMCP-686
         actual = without_hamcp686_descriptor_changes(self, actual)
         # HAMCP-680 is undone next: it is the newest change to get_automation_config.

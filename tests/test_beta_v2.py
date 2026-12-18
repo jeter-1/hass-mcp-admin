@@ -1791,8 +1791,11 @@ class BetaApplicationTests(unittest.TestCase):
             },
             "create_addon_restart_plan": {
                 "addon_slug",
+                "action",
+                "acknowledge_version_relation",
+                "changes",
                 "expiration_minutes",
-            },
+            },  # HAMCP-809 (A2)
             "create_home_assistant_restart_plan": {
                 "expiration_minutes",
             },

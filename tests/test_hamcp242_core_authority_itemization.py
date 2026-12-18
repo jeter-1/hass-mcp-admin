@@ -316,7 +316,7 @@ EXPECTED_AFFECTED_TOOLS = {
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
-        "create_addon_restart_plan",
+        # HAMCP-809 (A2 e7): create_addon_restart_plan plans through Supervisor only.
         "create_backup_plan",
         "get_assistant_exposure",  # HAMCP-591
         "get_backup_inventory",

@@ -421,7 +421,16 @@ NON_IDENTIFIER_INPUTS: dict[str, frozenset[str]] = {
     "create_scene_configuration_plan": frozenset(
         {"name", "icon", "entities", "expiration_minutes"}
     ),
-    "create_addon_restart_plan": frozenset({"expiration_minutes"}),
+    # HAMCP-809 (A2): action is a screened identifier input; the update
+    # acknowledgement echoes schema-bounded version strings the service
+    # compares exactly, and changes[] are the option path and value the
+    # options planner classifies and bounds.
+    "create_addon_restart_plan": frozenset(
+        {
+            "expiration_minutes", "acknowledge_version_relation",
+            "changes[].path", "changes[].value",
+        }
+    ),
     "create_home_assistant_restart_plan": frozenset({"expiration_minutes"}),
     "create_change_plan": frozenset(
         {"title", "description", "proposed_config", "expiration_minutes", "caller_context"}
@@ -594,6 +603,13 @@ class IdentifierBoundaryEnumerationTests(unittest.IsolatedAsyncioTestCase):
                             for key in governance_tools.LABEL_PLAN_INPUT_SCHEMA[
                                 "properties"
                             ]["operations"]["items"]["properties"]
+                        }
+                    elif name == "create_addon_restart_plan" and parameter == "changes":
+                        # HAMCP-809 (A2): add-on option changes, not helper
+                        # option changes.
+                        expected |= {
+                            f"{parameter}[].{key}"
+                            for key in governance_tools.AddonOptionsChange.__annotations__
                         }
                     elif parameter in ITEM_TYPES:
                         expected |= {

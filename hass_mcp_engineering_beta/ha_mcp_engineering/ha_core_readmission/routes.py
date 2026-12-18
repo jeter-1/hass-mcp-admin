@@ -531,7 +531,8 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.configuration_validation",
         "core.state_service_discovery",
     ),
-    "create_addon_restart_plan": ("core.basic_websocket_read",),
+    # HAMCP-809 (A2 e7): create_addon_restart_plan plans through Supervisor
+    # only; see CORE_INDEPENDENT_STATIC_TOOLS.
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",
         "core.configuration_validation",
@@ -636,9 +637,22 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
         "ha_get_app": CoreIndependence(
             CORE_INDEPENDENT_SUPERVISOR_ONLY,
             "Lists installed add-ons through GET /addons (and, on request, "
-            "bounded GET /addons/<slug>/stats) with the add-on's Supervisor "
-            "token and must stay available while Core is down; it makes no "
-            "Core API call and no upstream dispatch (HAMCP-809).",
+            "bounded GET /addons/<slug>/stats, or for one named add-on GET "
+            "/addons/self/info and GET /addons/<slug>/info for its classified "
+            "options) with the add-on's Supervisor token and must stay "
+            "available while Core is down; it makes no Core API call and no "
+            "upstream dispatch (HAMCP-809).",
+        ),
+        "create_addon_restart_plan": CoreIndependence(
+            CORE_INDEPENDENT_SUPERVISOR_ONLY,
+            "Plans one add-on action from fixed Supervisor add-on reads "
+            "(self info, add-on info and, for options, the options "
+            "validation) so a plan can be made while Core is down; it "
+            "dispatches nothing, and applying the plan still needs the "
+            "owner's external approval and "
+            "apply_change_plan's own authority. Restart plans for the ha-mcp "
+            "add-on keep the legacy restart provider's planning read "
+            "(HAMCP-809 A2 e7, e8).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,

@@ -530,12 +530,25 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
-        "policy": "governed_exact_addon_restart_proposal",
+        # HAMCP-809 (A2): restart, start, stop, update and set_options go
+        # through the closed-route Supervisor add-on client; a restart planned
+        # with the reviewed upstream contract keeps it, and an update's own
+        # backup is a Home Assistant Core backup.
+        "provider": "direct_supervisor_addon_lifecycle",
+        "data_providers": [
+            "direct_supervisor_addon_lifecycle",
+            "upstream_operational_lifecycle",
+            "direct_home_assistant_operational",
+        ],
+        "policy": "governed_exact_addon_action_proposal",
+        "actions": ["restart", "start", "stop", "update", "set_options"],
         "fallback": "none",
         "external_approval_required": True,
+        "readback_required": True,
         "rollback_available": False,
+        "reverse_plan_available": True,
         "direct_write_allowed": False,
+        "apply_tool": "apply_change_plan",
     },
     {
         "tool": "create_helper_state_plan",
@@ -1645,13 +1658,13 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "ha_get_app",
         "capability": "installed_app_inventory",
-        "required_semantics": "Installed add-on listing with installed and latest versions and their relation, Engineering-side slug filtering, offset/limit paging, withheld field names, and optional stats for at most 32 started add-ons on the page.",
+        "required_semantics": "Installed add-on listing with installed and latest versions and their relation, Engineering-side slug filtering, offset/limit paging, withheld field names, optional stats for at most 32 started add-ons on the page, and (HAMCP-809 A2) the classified options of one named add-on on include_options.",
         "standard_ha_mcp_coverage": "semantically_unsuitable",
         "direct_ha_coverage": "not_used",
         "selected_provider": "engineering",
         "completeness": "partial_when_stats_are_withheld_or_unavailable_or_the_page_is_shortened",
         "fallback_policy": "none",
-        "security_justification": "HAMCP-809: one GET /addons through the closed-route Supervisor client with the add-on's own Supervisor token; no per-add-on info call, so options are never read. A positive field allowlist is applied at the parse boundary and only withheld field names are disclosed. Stats are GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight. Arguments are closed and validated before any request; the slug is compared locally and never sent. No store reload, Core call, write or upstream dispatch.",
+        "security_justification": "HAMCP-809: one GET /addons through the closed-route Supervisor client with the add-on's own Supervisor token; no per-add-on info call unless include_options names one slug, when self_info and that add-on's info are read once each, Engineering's own add-on and add-ons whose logs are withheld are refused before any options read, only classified values are shown and password-format or unclassified values are withheld by path. A positive field allowlist is applied at the parse boundary and only withheld field names are disclosed. Stats are GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight. Arguments are closed and validated before any request; the slug is compared locally and never sent. No store reload, Core call, write or upstream dispatch.",
         "trust_mode": "reviewed_native_read",
         "trust_profile": "installed-app-inventory-read-v1",
         "writes": "none",

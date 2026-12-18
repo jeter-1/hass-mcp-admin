@@ -94,7 +94,7 @@ STATIC_CORE_TABLE = {
     "control_power": DOWNSTREAM,
     "control_helper": DOWNSTREAM,
     "control_device_configuration": DOWNSTREAM,
-    "create_addon_restart_plan": MAPPED,
+    "create_addon_restart_plan": SUPERVISOR,  # HAMCP-809 (A2 e7): plans through Supervisor only
     "create_backup_plan": MAPPED,
     "create_change_plan": MAPPED,
     "create_configuration_delete_plan": MAPPED,
@@ -320,7 +320,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 26)  # HAMCP-809: + ha_get_app (Supervisor only); HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 27)  # HAMCP-809 (A2 e7): + create_addon_restart_plan (Supervisor only); HAMCP-809: + ha_get_app (Supervisor only); HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[

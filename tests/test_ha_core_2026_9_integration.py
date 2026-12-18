@@ -3702,7 +3702,8 @@ class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
                 "core.configuration_validation",
                 "core.state_service_discovery",
             ),
-            "create_addon_restart_plan": ("core.basic_websocket_read",),
+            # HAMCP-809 (A2 e7): create_addon_restart_plan plans through
+            # Supervisor only; it is admitted below without Core authority.
             "create_home_assistant_restart_plan": (
                 "core.basic_rest_read",
                 "core.configuration_validation",
@@ -3732,6 +3733,15 @@ class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
         # unavailable Core authority causes zero provider calls.
         self.assertEqual(app.calls, [])
         self.assertEqual(runtime.health_snapshot()["fallback_count"], 0)
+
+        # HAMCP-809 (A2 e7): an add-on plan can be made while Core authority
+        # is unavailable; applying it still needs the owner's approval.
+        self.assertEqual(static_tool_requirements("create_addon_restart_plan"), ())
+        admitted = await self._call(
+            gateway, "create_addon_restart_plan", {"addon_slug": "local_synthetic"}
+        )
+        self.assertIn(b'"isError": false', admitted)
+        self.assertEqual(len(app.calls), 1)
 
     async def test_missing_validation_probe_refuses_consumers_before_provider(self):
         evidence = [
