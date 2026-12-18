@@ -446,6 +446,21 @@ class SupervisorAddonClient:
         role = data.get("hassio_role")
         return type(role) is str and role in OPTIONS_ROLES
 
+    async def options_read_context(self) -> tuple[AddonRecord, bool]:
+        """Engineering's own record and whether its role reads options in
+        full, from one ``self_info`` read; ``self_identity_unavailable`` when
+        the read fails (O2, O9, 7.3)."""
+
+        try:
+            data = await self._read("self_info", ())
+            record = _project_addon(data, _WithheldCollector())
+        except SupervisorAddonError as exc:
+            raise SupervisorAddonError(
+                "self_identity_unavailable", response_received=exc.response_received
+            ) from None
+        role = data.get("hassio_role")
+        return record, type(role) is str and role in OPTIONS_ROLES
+
     async def options_snapshot(self, slug: Any) -> AddonOptionsSnapshot:
         """One raw ``info`` read of another add-on's options and UI schema.
 

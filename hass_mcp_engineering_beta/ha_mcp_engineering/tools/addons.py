@@ -9,11 +9,20 @@ outside the allowlist are dropped at the parse boundary and named in
 ``fields_withheld``. Nothing is dispatched to an upstream and nothing falls
 back to one.
 
+``include_options`` (HAMCP-809 A2, design O2) adds one add-on's options to
+a one-slug read: never with a continuation offset, never for Engineering's
+own add-on (``self``, its slug, or one that cannot be told apart from it) or
+an add-on whose logs Engineering withholds, and only when Engineering's role
+reads options in full. Values are shown only where the reviewed classifier
+in ``providers/addon_options.py`` allows; the rest are withheld by path or
+count, and ``secret_set.redact_tree`` runs over the whole response.
+
 The read needs no Core lease (``supervisor_api_only``), so add-ons can be
 listed while Core is down. Engineering sends no store reload, so
 ``latest_version`` is what Supervisor last saw (``store_freshness: unknown``).
 
-The argument boundary is closed (slug, include_stats, offset, limit) and is
+The argument boundary is closed (slug, include_stats, include_options,
+offset, limit) and is
 checked on the raw arguments before SDK coercion; a refused value is never
 reflected. Every failure is a closed code and carries no Supervisor text.
 """
@@ -34,6 +43,8 @@ from ..errors import ErrorCode, GovernanceError
 from ..logging_config import log_event
 from ..models import FailureResponse
 from ..models.responses import dump_json_with_truncation
+from .. import secret_paths, secret_set
+from ..providers import addon_options
 from ..providers import routing as provider_routing
 from ..providers import supervisor_addons
 from ..providers.models import ProviderCapability
@@ -75,6 +86,14 @@ PUBLIC_SCHEMA: dict[str, Any] = {
                 "returned page (at most 32; the rest are named in stats_withheld)."
             ),
         },
+        "include_options": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "Include this add-on's classified options. Needs slug and "
+                "offset 0; values that may be credentials are withheld."
+            ),
+        },
         "offset": {
             "type": "integer",
             "minimum": 0,
@@ -94,7 +113,7 @@ PUBLIC_SCHEMA: dict[str, Any] = {
 
 # sha256 of the canonical JSON (sorted keys, compact separators) of
 # PUBLIC_SCHEMA; a schema change must change this pin in review.
-PUBLIC_SCHEMA_SHA256 = "5a7aabd4c79e130ba3245bb3d4865296eacd4d11f765e04317b6b14db76248cb"
+PUBLIC_SCHEMA_SHA256 = "5444cf3a7bba6c3759aca9cb4f8de4f944ab8f13cda2bc7bc675b190184af5e2"
 
 DESCRIPTION = (
     "List installed Home Assistant add-ons (apps) from Supervisor (read-only).\n"
@@ -107,8 +126,15 @@ DESCRIPTION = (
     "unknown). update_available appears only next to both versions.\n"
     "- latest_version is what Supervisor last saw; Engineering does not "
     "refresh the add-on store (data.store_freshness is unknown).\n"
-    "- Add-on options and every field outside the allowlist are never "
+    "- Add-on options and every field outside the allowlist are not "
     "returned; their names are listed in data.fields_withheld.\n"
+    "- include_options (with slug, offset 0) adds that add-on's options: "
+    "options_shown (path and value) only for values the reviewed classifier "
+    "allows; options_withheld names each withheld path with its state "
+    "(set/empty) and reason, never its value; unnamed withheld paths are "
+    "counted. Engineering's own add-on and the ha-mcp app are refused "
+    "(target_refused); a Supervisor role that cannot read options in full "
+    "gives capability_unavailable.\n"
     "- include_stats adds CPU and memory statistics for at most 32 started "
     "add-ons on the page; the rest are named in data.stats_withheld and a "
     "failed sample is named in data.warnings (stats_unavailable:<slug>).\n"
@@ -134,13 +160,29 @@ SUPERVISOR_UNAVAILABLE = "supervisor_unavailable"
 BOUNDED_OUTPUT_EXCEEDED = "bounded_output_exceeded"
 PERMISSION_FAILURE = "permission_failure"
 INVALID_RESPONSE = "invalid_response"
+TARGET_REFUSED = "target_refused"
+SELF_IDENTITY_UNAVAILABLE = "self_identity_unavailable"
+OPTIONS_BOUNDS_EXCEEDED = "options_bounds_exceeded"
 
 # code -> (failure category, fixed public message)
 FAILURES: dict[str, tuple[str, str]] = {
     INVALID_REQUEST: (
         "invalid_request",
         "Arguments are slug (an add-on slug or null), include_stats (boolean), "
-        "offset (0-1000) and limit (1-100).",
+        "include_options (boolean; needs slug and offset 0), offset (0-1000) "
+        "and limit (1-100).",
+    ),
+    TARGET_REFUSED: (
+        "invalid_request",
+        "Engineering does not read the options of this add-on.",
+    ),
+    SELF_IDENTITY_UNAVAILABLE: (
+        "provider_unavailable",
+        "Engineering could not confirm its own add-on identity, so it read no options.",
+    ),
+    OPTIONS_BOUNDS_EXCEEDED: (
+        "provider_invalid_response",
+        "The add-on options are larger than Engineering's bound; none were returned.",
     ),
     ADDON_NOT_FOUND: ("resource_not_found", "The requested installed add-on was not found."),
     CAPABILITY_UNAVAILABLE: (
@@ -195,7 +237,14 @@ def validate_arguments(arguments: Any) -> tuple[dict[str, Any] | None, str | Non
     limit = arguments.get("limit", DEFAULT_LIMIT)
     if not _is_int(limit) or not 1 <= limit <= MAX_LIMIT:
         return None, INVALID_REQUEST
-    return {"slug": slug, "include_stats": include_stats, "offset": offset, "limit": limit}, None
+    include_options = arguments.get("include_options", False)
+    if type(include_options) is not bool:
+        return None, INVALID_REQUEST
+    # One add-on, never a continuation: a bulk options read is impossible.
+    if include_options and (slug is None or offset != 0):
+        return None, INVALID_REQUEST
+    return {"slug": slug, "include_stats": include_stats,
+            "include_options": include_options, "offset": offset, "limit": limit}, None
 
 
 def audit_parameters(parameters: Any) -> dict:
@@ -256,6 +305,64 @@ def _failure(code: str, started: float) -> str:
     ).to_json(_response_limit())
 
 
+def _options_target_refused(slug: str) -> bool:
+    """O9 and e9 before any request: ``self`` and the withheld-log add-ons."""
+
+    return slug.casefold() == "self" or secret_paths.is_withheld_addon_slug(slug)
+
+
+def _indistinguishable(record: supervisor_addons.AddonRecord,
+                       own: supervisor_addons.AddonRecord) -> bool:
+    """True for Engineering's own slug, or an add-on that cannot be told
+    apart from it (the lifecycle gateway's rule)."""
+
+    return record.slug == own.slug or (
+        record.name == own.name
+        and record.installed_version == own.installed_version
+        and (own.repository is None or record.repository is None
+             or record.repository == own.repository)
+    )
+
+
+async def _read_options(client, listed: supervisor_addons.AddonRecord) -> dict[str, Any] | str:
+    """The O2 options output for ``listed``, or a closed failure code."""
+
+    try:
+        own, role_allowed = await client.options_read_context()
+    except supervisor_addons.SupervisorAddonError as exc:
+        return exc.code
+    if _indistinguishable(listed, own):
+        return TARGET_REFUSED
+    if not role_allowed:
+        # T21: a lesser role reads ``options: {}``; never shown as empty.
+        return CAPABILITY_UNAVAILABLE
+    try:
+        snapshot = await client.options_snapshot(listed.slug)
+    except supervisor_addons.SupervisorAddonError as exc:
+        return exc.code
+    if _indistinguishable(snapshot.record, own):
+        return TARGET_REFUSED
+    try:
+        addon_options.check_bounds(snapshot.options, snapshot.schema)
+        classification = addon_options.classify(
+            listed.slug, snapshot.version, snapshot.options, snapshot.schema
+        )
+    except addon_options.OptionsRefusal as exc:
+        return OPTIONS_BOUNDS_EXCEEDED if exc.code == "options_bounds_exceeded" else INVALID_RESPONSE
+    output = classification.output()
+    telemetry = current_telemetry()
+    if telemetry:
+        # Counts and shown paths only; never a value (O2).
+        telemetry.audit_context["addon_options_read"] = {
+            "shown_paths": [entry["path"] for entry in output["options_shown"]],
+            "shown_omitted": output.get("options_shown_omitted", 0),
+            "withheld_named": len(output["options_withheld"]),
+            "withheld_overflow": sum(output["options_withheld_overflow"].values()),
+            "withheld_unnamed": sum(output["options_withheld_unnamed"].values()),
+        }
+    return output
+
+
 def _app(record: supervisor_addons.AddonRecord) -> dict[str, Any]:
     projected = record.as_dict()
     app: dict[str, Any] = {}
@@ -267,7 +374,8 @@ def _app(record: supervisor_addons.AddonRecord) -> dict[str, Any]:
     return app
 
 
-def _page_data(page, listing, values, total, summary, stats, warnings_for) -> dict[str, Any]:
+def _page_data(page, listing, values, total, summary, stats, warnings_for,
+               options=None) -> dict[str, Any]:
     offset = values["offset"]
     end = offset + len(page)
     next_offset = end if end < total else None
@@ -276,6 +384,8 @@ def _page_data(page, listing, values, total, summary, stats, warnings_for) -> di
         app = _app(record)
         if values["include_stats"]:
             app["stats"] = dict(stats.stats[record.slug]) if record.slug in stats.stats else None
+        if options is not None:
+            app["options"] = deepcopy(options)
         apps.append(app)
     data: dict[str, Any] = {
         "success": True,
@@ -296,6 +406,9 @@ def _page_data(page, listing, values, total, summary, stats, warnings_for) -> di
     data["store_freshness"] = STORE_FRESHNESS
     partial = bool(data["warnings"]) or bool(data.get("stats_withheld"))
     data["completeness"] = "partial" if partial else "complete"
+    if options is not None:
+        # The backstop over the whole options response (O2).
+        data = secret_set.redact_tree(data)
     return data
 
 
@@ -306,6 +419,8 @@ async def ha_get_app(arguments: Any) -> str:
     values, refusal = validate_arguments(arguments)
     if refusal is not None:
         return _failure(refusal, started)
+    if values["include_options"] and _options_target_refused(values["slug"]):
+        return _failure(TARGET_REFUSED, started)
     metadata = {**_metadata(), "upstream_calls": 0}
     if not addons_policy_allows_read():
         async def prohibited():
@@ -338,6 +453,12 @@ async def ha_get_app(arguments: Any) -> str:
     total = len(records)
     page = records[values["offset"]:values["offset"] + values["limit"]]
 
+    options = None
+    if values["include_options"]:
+        options = await _read_options(client, page[0])
+        if isinstance(options, str):
+            return _failure(options, started)
+
     stats = supervisor_addons.StatsCollection({}, (), ())
     if values["include_stats"]:
         stats = await client.collect_stats(
@@ -350,7 +471,8 @@ async def ha_get_app(arguments: Any) -> str:
     budget = _response_limit() - _ENVELOPE_RESERVE
 
     def build(count: int) -> dict[str, Any]:
-        return _page_data(page[:count], listing, values, total, summary, stats, warnings_for)
+        return _page_data(page[:count], listing, values, total, summary, stats, warnings_for,
+                          options)
 
     def fits(data: dict[str, Any]) -> bool:
         return not dump_json_with_truncation(data, budget)[1]

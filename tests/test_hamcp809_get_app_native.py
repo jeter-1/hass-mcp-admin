@@ -157,8 +157,8 @@ class ArgumentBoundaryTests(unittest.TestCase):
     def test_audit_records_validated_values_or_names_only(self):
         self.assertEqual(
             addons.audit_parameters({"slug": "synthetic_001", "include_stats": True, "limit": 5}),
-            {"slug": "synthetic_001", "include_stats": True, "offset": 0, "limit": 5,
-             "provider": "engineering", "fallback": "none"},
+            {"slug": "synthetic_001", "include_stats": True, "include_options": False,
+             "offset": 0, "limit": 5, "provider": "engineering", "fallback": "none"},
         )
         refused = addons.audit_parameters({"slug": SECRET + " /", SECRET: 1})
         self.assertEqual(refused["validation"], "rejected")
@@ -421,7 +421,8 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(set(addons.FAILURES), {
             "invalid_request", "addon_not_found", "capability_unavailable",
             "supervisor_unavailable", "bounded_output_exceeded", "permission_failure",
-            "invalid_response",
+            "invalid_response", "target_refused", "self_identity_unavailable",
+            "options_bounds_exceeded",
         })
 
 
