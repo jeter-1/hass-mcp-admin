@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,7 @@ from ha_mcp_engineering.providers import addon_options  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
+    LEGACY_PROVIDER,
     SELF,
     UPSTREAM_SLUG,
     gateway,
@@ -216,6 +218,40 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         self.assertEqual(self.repository.list(), [])
         self.assert_no_secret_anywhere()
 
+    async def test_incomplete_options_planning_evidence_is_never_planned(self):
+        # The gateway always returns the options, the changes and a known
+        # password-check result; evidence without them is an invariant
+        # violation, not a plan.
+        service = await self.started(self.lifecycle())
+        gateway_ = service.lifecycle_gateway
+        original = gateway_.planning_evidence
+        for name, mutate in {
+            "options_missing": lambda baseline: baseline.pop("options"),
+            "options_not_a_dict": lambda baseline: baseline.update(options=[]),
+            "changes_missing": lambda baseline: baseline.pop("options_changes"),
+            "changes_empty": lambda baseline: baseline.update(options_changes=[]),
+            "password_check_unknown": lambda baseline: baseline.update(
+                password_check="synthetic-unknown"
+            ),
+        }.items():
+            async def malformed(*args, _mutate=mutate, **kwargs):
+                evidence = await original(*args, **kwargs)
+                _mutate(evidence["baseline"])
+                return evidence
+
+            with self.subTest(case=name), mock.patch.object(
+                gateway_, "planning_evidence", malformed
+            ):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(
+                        addon_slug=SLUG, action="set_options", changes=CHANGE
+                    )
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.INTERNAL_INVARIANT_VIOLATION
+                )
+        self.assertEqual(self.repository.list(), [])
+        self.assertEqual(self.options_posts(), [])
+
     async def test_self_and_upstream_options_are_never_planned(self):
         self.supervisor.addons = {
             SELF.slug: info(SELF.slug),
@@ -265,12 +301,24 @@ class GovernedAddonOptionsTests(_ServiceHarness):
                 ]
             },
             "no_changes": baseline | {"options_changes": []},
+            # The plan hash and the baseline fingerprint bind the changes
+            # too, so only this variant (empty changes under both recomputed)
+            # reaches the explicit options-changes rule alone.
+            "no_changes_rehashed": baseline | {"options_changes": []},
             "changes_missing": {
                 key: value
                 for key, value in baseline.items()
                 if key != "options_changes"
             },
         }
+        rehashed = service_module.stable_hash(
+            {
+                "operation": plan.operation.value,
+                "target_type": plan.target_type,
+                "target_id": plan.target_id,
+                "options_changes": [],
+            }
+        )
         for name, changed in variants.items():
             with self.subTest(variant=name):
                 self.assert_contract_mismatch(
@@ -278,8 +326,26 @@ class GovernedAddonOptionsTests(_ServiceHarness):
                     replace(
                         plan,
                         operational=replace(plan.operational, baseline=changed),
+                        **(
+                            {
+                                "proposed_config_hash": rehashed,
+                                "current_state_fingerprint": (
+                                    service_module.stable_hash(changed)
+                                ),
+                            }
+                            if name == "no_changes_rehashed"
+                            else {}
+                        ),
                     ),
                 )
+        # Only the Supervisor provider may carry an options write.
+        self.assert_contract_mismatch(
+            service,
+            replace(
+                plan,
+                operational=replace(plan.operational, provider=LEGACY_PROVIDER),
+            ),
+        )
         for name, evidence in {
             "restart_evidence": sa.provider_evidence("restart"),
             "update_evidence": sa.provider_evidence("update"),
@@ -339,20 +405,26 @@ class GovernedAddonOptionsTests(_ServiceHarness):
 
     async def test_changed_options_before_apply_send_nothing(self):
         service, plan = await self.granted()
+        before = len(self.supervisor.requests)
         self.supervisor.addons[SLUG]["options"]["verbose"] = True
 
         await self.assert_stale_at_apply(service, plan)
 
         self.assertEqual(self.options_posts(), [])
+        # The service's own pre-dispatch check refuses on its one fresh
+        # read; the gateway's dispatch read is never reached.
+        self.assertEqual(self.supervisor.routes[before:], ["info"])
         self.assertIs(self.stored()["verbose"], True)
 
     async def test_a_changed_withheld_value_before_apply_sends_nothing(self):
         service, plan = await self.granted()
+        before = len(self.supervisor.requests)
         self.supervisor.addons[SLUG]["options"]["password"] = "synthetic-other"
 
         await self.assert_stale_at_apply(service, plan)
 
         self.assertEqual(self.options_posts(), [])
+        self.assertEqual(self.supervisor.routes[before:], ["info"])
 
     async def test_a_supervisor_refusal_is_not_applied(self):
         service, plan = await self.granted()
@@ -456,6 +528,48 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
         self.assertEqual(self.options_posts(), [OPTIONS_POST])
 
+    async def test_a_dispatch_block_descriptor_needs_an_ok_outcome(self):
+        # Outside F3 the reverse plan reads the descriptor from the source
+        # plan's verification evidence, and only after an ``ok`` write.
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        persisted = self.repository.get(plan["plan_id"])
+        for outcome in ("definitive", "ambiguous", None):
+            crafted = replace(
+                persisted,
+                operational=replace(
+                    persisted.operational,
+                    dispatch={
+                        **persisted.operational.dispatch,
+                        "options_outcome": outcome,
+                    },
+                ),
+            )
+            with self.subTest(outcome=outcome):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_options_rollback_plan(crafted)
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE
+                )
+        self.assertEqual(len(self.repository.list()), 1)
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+
+    async def test_a_dispatch_block_rollback_in_a_new_process_is_refused(self):
+        # The descriptor's digests are keyed per process: a new process
+        # names the restart instead of comparing them.
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        restarted = await self.started(self.lifecycle("synthetic-process-two"))
+
+        with self.assertRaises(GovernanceError) as raised:
+            await restarted.create_addon_options_rollback_plan(
+                self.repository.get(plan["plan_id"])
+            )
+
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        self.assertEqual(raised.exception.details["reason_code"], "process_restarted")
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+
     async def rollback(self, service, plan):
         # Outside F3, ``rollback_change`` refuses every contract-2 plan, so
         # the dispatch-block branch is reachable only by this direct call.
@@ -544,6 +658,12 @@ class F3AddonOptionsTests(GovernedAddonOptionsTests):
 
     async def test_rollback_change_refuses_without_f3(self):
         """Not applicable: this class runs with F3."""
+
+    async def test_a_dispatch_block_descriptor_needs_an_ok_outcome(self):
+        """Not applicable: F3 never writes the dispatch block (below)."""
+
+    async def test_a_dispatch_block_rollback_in_a_new_process_is_refused(self):
+        """Not applicable: under F3 see the process-restart test below."""
 
     async def test_options_and_restart_share_one_addon_lock(self):
         # An options write still observing holds ``addon:{slug}``: a restart

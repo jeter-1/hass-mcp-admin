@@ -664,6 +664,20 @@ class PlanRefusalTests(unittest.TestCase):
         self.assertEqual(current["tags"], ["a", "b"])
 
 
+class LocalValueCheckTests(unittest.TestCase):
+    """O5: the coercion rule, behind the shape check's finite-float rule."""
+
+    def test_a_value_the_supervisor_would_coerce_differently_is_refused(self):
+        # plan_changes refuses a non-finite float first (value_invalid), so
+        # only a direct call reaches this rule: NaN passes the type and range
+        # checks (it compares false to both bounds) and float(NaN) != NaN.
+        nodes = o.parse_schema([node("ratio", "float", lengthMin=0, lengthMax=1)])
+        with self.assertRaises(OptionsRefusal) as caught:
+            o._local_value_check(nodes["ratio"], float("nan"))
+        self.assertEqual(caught.exception.code, "coercion_change")
+        o._local_value_check(nodes["ratio"], 0.5)
+
+
 class PasswordCheckTests(unittest.TestCase):
     """T13 mapping (the gateway tests send the validate POST)."""
 

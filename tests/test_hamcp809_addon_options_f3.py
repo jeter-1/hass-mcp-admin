@@ -272,6 +272,38 @@ class AddonOptionsOutcomeTests(_Root):
                 )
                 self.assertIsNone(strategy.rollback_descriptor(prepared.plan_id))
 
+    async def test_only_an_ok_write_keeps_a_descriptor(self):
+        # The strategy's own rule, not only the gateway's: a descriptor in a
+        # read-back after an unknown or refused write is never kept.
+        for behavior in ("response_lost_after_effect", "confirmed_rejection"):
+            with self.subTest(behavior=behavior):
+                context, prepared = await self.prepared(behavior)
+                context.lifecycle.behavior = behavior
+                strategy = context.adapter.strategies[SET_ADDON_OPTIONS]
+                original = context.lifecycle.verify_addon_options
+
+                async def with_descriptor(*args, _original=original, **kwargs):
+                    result = dict(await _original(*args, **kwargs))
+                    result["evidence"] = {
+                        **dict(result.get("evidence") or {}),
+                        "rollback_descriptor": {
+                            "kind": "addon_options_rollback",
+                            "slug": prepared.target.target_id,
+                        },
+                    }
+                    return result
+
+                context.lifecycle.verify_addon_options = with_descriptor
+                dispatched = await strategy.dispatch(prepared, before_dispatch=no_hook)
+                observed = await strategy.observe(
+                    prepared,
+                    provider_response_received=dispatched.response_received,
+                    recovering=False,
+                    evidence=None,
+                )
+                self.assertEqual(observed.status, "failed")
+                self.assertIsNone(strategy.rollback_descriptor(prepared.plan_id))
+
     async def test_an_unknown_gateway_outcome_is_treated_as_ambiguous(self):
         context, prepared = await self.prepared()
         strategy = context.adapter.strategies[SET_ADDON_OPTIONS]
