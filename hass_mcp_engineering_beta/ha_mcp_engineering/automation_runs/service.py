@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import time
 
+from ..bulk_executor import run_bulk
 from ..clients import logbook
 from ..clients.logbook import LOGBOOK
 from ..clients.paths import rest_path
@@ -162,7 +163,7 @@ async def count_runs(client, checked, *, now=None, clock=time.monotonic,
                         raise
                     text, cause = None, limit
                 if cause is None:
-                    worker = asyncio.create_task(asyncio.to_thread(
+                    worker = asyncio.create_task(run_bulk(
                         _count, text, groups[index], lo, hi, lo == start, hi == end))
                     try:
                         runs, state_rows, other_rows = await asyncio.shield(worker)

@@ -385,12 +385,13 @@ class OutcomeTests(MatterBase):
 
     async def test_projection_runs_off_the_event_loop(self):
         threads = []
-        real = asyncio.to_thread
+        real = service.run_bulk
 
         async def recorded(function, *args, **kwargs):
             threads.append(function)
             return await real(function, *args, **kwargs)
-        with patch.object(service.asyncio, "to_thread", recorded):
+        # HAMCP-801/804: the projection runs on the bounded bulk pool.
+        with patch.object(service, "run_bulk", recorded):
             await self.matter()
         self.assertEqual(threads, [radio_health.prepare_matter])
 

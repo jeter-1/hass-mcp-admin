@@ -714,9 +714,10 @@ class ReachabilityTests(unittest.TestCase):
     ALLOWED_IMPORTS = {
         # HAMCP-643: the engine runs the injected options reader and keeps one
         # failed-read value, so it imports the reader's result type (not its
-        # reader) and ``MappingProxyType``.
-        "engine": {"..native_reads.options_reader", ".:config_files,configs,entities", ".:core_contracts",
-                   ".reply", "__future__", "asyncio", "dataclasses", "json", "math", "time", "types",
+        # reader) and ``MappingProxyType``. HAMCP-801: it runs the readers on
+        # the bounded bulk pool (a leaf module), no longer ``asyncio.to_thread``.
+        "engine": {"..bulk_executor", "..native_reads.options_reader", ".:config_files,configs,entities",
+                   ".:core_contracts", ".reply", "__future__", "dataclasses", "json", "math", "time", "types",
                    "typing"},
         "entities": {".:core_contracts", ".:scoring", ".core_reads", ".reply", "__future__",
                      "dataclasses", "re", "types", "typing"},
