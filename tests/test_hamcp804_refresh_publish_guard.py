@@ -362,6 +362,19 @@ class InCallBuildTests(RefreshGuardCase):
         self.assertTrue(refreshed)
         self.assertEqual(self.dashboards_read(snapshot), 0)
 
+    async def test_an_invalidated_read_builds_and_publishes(self):
+        # R2-04: a configuration change on its own, with no background refresh
+        # in flight, is an in-call build.
+        current = await self.build_current()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.index.invalidate()
+        snapshot, refreshed, _ = await self.index.get()
+        self.assertTrue(refreshed)
+        self.assertIsNot(snapshot, current)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.dashboards_read(snapshot), 0)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
     async def test_an_explicit_refresh_after_a_withheld_one_builds_at_once(self):
         await self.build_current()
         await self.background_refresh(dashboards(listed=LISTED, read=0))
@@ -442,11 +455,10 @@ class JoinedForegroundTests(RefreshGuardCase):
         self.assertIs(served, current)
         return current
 
-    async def assert_joined_publishes(self, join, *, before_scan=False):
+    async def assert_joined_publishes(self, join):
         current = await self.start_held_background()
         background = self.index._build_task
-        if not before_scan:
-            await self.provider.started.wait()
+        await self.provider.started.wait()
         caller = asyncio.create_task(join())
         for _ in range(5):
             await asyncio.sleep(0)
@@ -636,6 +648,86 @@ class GovernedFollowupTests(RefreshGuardCase):
         self.assertEqual(self.provider.scan_count, 2)
         self.assertIsNot(self.index.snapshot, current)
         self.assertEqual(self.index.health()["withheld_refresh_count"], 0)
+
+
+class StillWithheldTests(RefreshGuardCase):
+    """R2-01: the companions of the R1-01 and R1-06 publish cases. Each keeps
+    a background refresh that read nothing withheld where only the new
+    branch's boundary separates it from a publish."""
+
+    async def test_current_dashboards_under_current_authority_still_hold_a_refresh(self):
+        # Production snapshots carry a callable authority (the dashboard
+        # reader's ``current``), not None. Mutant: every callable authority
+        # counts as retired; fails.
+        authority = {"current": True}
+        current = await self.build_current(replace(dashboards(listed=LISTED, read=LISTED),
+                                                   authority_current=lambda: authority["current"]))
+        served, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIs(served, current)
+        self.assertIs(self.index.snapshot, current)
+        self.assertEqual(self.index.generation, 1)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 1)
+        authority["current"] = False
+        _, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIsNot(self.index.snapshot, current)
+        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 1)
+
+    async def test_a_second_stale_read_does_not_join_a_background_refresh_as_in_call(self):
+        # A soft-expired read during a held background refresh reuses it as a
+        # background read, not an in-call one. Mutant: every caller that finds
+        # a build in flight marks it joined; fails.
+        current = await self.build_current()
+        self.provider.gate = asyncio.Event()
+        self.provider.started.clear()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.clock.now += SOFT_TTL + 1
+        await self.index.get()
+        background = self.index._build_task
+        await self.provider.started.wait()
+        served, refreshed, _ = await self.index.get()
+        self.assertFalse(refreshed)
+        self.assertIs(served, current)
+        self.assertIs(self.index._build_task, background)
+        self.provider.gate.set()
+        await asyncio.gather(background, return_exceptions=True)
+        self.assertEqual(self.provider.scan_count, 2)
+        self.assertIs(self.index.snapshot, current)
+        self.assertEqual(self.index.generation, 1)
+        health = self.index.health()
+        self.assertEqual(health["withheld_refresh_count"], 1)
+        self.assertEqual(health["last_refresh_failure_category"], "dashboards_unread")
+
+    async def test_a_joined_build_does_not_exempt_a_later_background_refresh(self):
+        # The joined mark belongs to one build. After a joined explicit refresh
+        # publishes, a rich generation is rebuilt on the same index and a later
+        # background refresh that read nothing is withheld again. Mutant: the
+        # mark is not cleared when the next build starts; fails.
+        await self.build_current()
+        self.provider.gate = asyncio.Event()
+        self.provider.started.clear()
+        self.provider.next_global = dashboards(listed=LISTED, read=0)
+        self.clock.now += SOFT_TTL + 1
+        await self.index.get()
+        await self.provider.started.wait()
+        caller = asyncio.create_task(self.index.get(refresh=True))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.provider.gate.set()
+        _, refreshed, _ = await caller
+        self.assertTrue(refreshed)
+        self.assertEqual(self.index.generation, 2)
+        self.provider.gate = None
+        rich = await self.build_current(dashboards(listed=LISTED, read=LISTED))
+        self.assertEqual(self.index.generation, 3)
+        served, scans = await self.background_refresh(dashboards(listed=LISTED, read=0))
+        self.assertEqual(scans, 1)
+        self.assertIs(served, rich)
+        self.assertIs(self.index.snapshot, rich)
+        self.assertEqual(self.index.generation, 3)
+        self.assertEqual(self.index.health()["withheld_refresh_count"], 1)
 
 
 if __name__ == "__main__":
