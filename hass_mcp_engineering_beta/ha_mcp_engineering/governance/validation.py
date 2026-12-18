@@ -114,6 +114,7 @@ def sanitize_context(
     # HAMCP-726: every screen also sees the process-wide known-secret set.
     sensitive_values = secret_set.union(tuple(sensitive_values))
     safe: dict[str, Any] = {}
+    withheld: set[str] = set()
     for key, value in context.items():
         if str(key).lower() in SENSITIVE_KEYS:
             continue
@@ -122,7 +123,17 @@ def sanitize_context(
                 secret and secret in value for secret in sensitive_values
             ):
                 continue
-            safe[str(key)[:64]] = value[:256] if isinstance(value, str) else value
+            safe_key = str(key)[:64]
+            if safe_key in withheld:
+                continue
+            if safe_key in safe:
+                # HAMCP-790 class (R-S1-6): keys that read alike once cut
+                # would keep only the last entry. The whole group is
+                # withheld, and a later key that reads alike stays out.
+                del safe[safe_key]
+                withheld.add(safe_key)
+                continue
+            safe[safe_key] = value[:256] if isinstance(value, str) else value
     return safe
 
 
