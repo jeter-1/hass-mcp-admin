@@ -1,0 +1,602 @@
+"""HAMCP-809 (2.19.0 A2 h): governed add-on options writes end to end.
+
+``create_addon_restart_plan(action="set_options", changes=...)`` plans one
+write of another add-on's shown options (A1 O3). The plan is externally
+approved and applied through the governance service, with and without the F3
+runtime: one options POST built from a fresh read, then an exact read-back.
+A rollback is its own plan, bound to that read-back (O8). Supervisor is an
+in-process fake; every value is synthetic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BETA_DIR = ROOT / "hass_mcp_engineering_beta"
+sys.path.insert(0, str(BETA_DIR))
+sys.path.insert(0, str(ROOT))
+
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance import service as service_module  # noqa: E402
+from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
+    CORE_DEPENDENCY_TEXT,
+)
+from ha_mcp_engineering.providers import addon_options  # noqa: E402
+from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
+
+from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
+    SELF,
+    UPSTREAM_SLUG,
+    gateway,
+    info,
+)
+from tests.test_hamcp809_addon_options_gateway import (  # noqa: E402
+    CHANGE,
+    SECRET,
+    SLUG,
+    OptionsSupervisor,
+)
+from tests.test_hamcp809_addon_restart_service import (  # noqa: E402
+    _ServiceHarness,
+    _with_f3,
+)
+
+
+PLANNING_ROUTES = ["self_info", "info", "options_validate"]
+OPTIONS_POST = ("/addons/{}/options", (SLUG,))
+
+
+class GovernedAddonOptionsTests(_ServiceHarness):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.supervisor = OptionsSupervisor()
+
+    def lifecycle(self, process: str = "synthetic-hamcp809-process"):
+        return gateway(self.supervisor, process_instance_id=process)
+
+    async def planned(self, changes=None):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(
+            addon_slug=SLUG,
+            action="set_options",
+            changes=list(CHANGE if changes is None else changes),
+        )
+        return service, created
+
+    async def granted(self, changes=None):
+        service, created = await self.planned(changes)
+        return service, await self.grant(service, created)
+
+    def options_posts(self):
+        return [
+            (request.template, tuple(request.values))
+            for request in self.supervisor.requests
+            if request.route_key == "options"
+        ]
+
+    def stored(self):
+        return self.supervisor.addons[SLUG]["options"]
+
+    def assert_no_secret_anywhere(self):
+        for path in Path(self.temp.name).rglob("*"):
+            if path.is_file():
+                self.assertNotIn(SECRET, path.read_text(errors="replace"), path)
+
+    # Planning -----------------------------------------------------------
+
+    async def test_plan_binds_the_changes_review_and_disclosures(self):
+        service, created = await self.planned()
+        persisted = self.repository.get(created["plan"]["plan_id"])
+        self.assertEqual(persisted.operation.value, "set_addon_options")
+        self.assertEqual(persisted.target_id, SLUG)
+        self.assertEqual(persisted.operational.provider, sa.PROVIDER_ID)
+        self.assertEqual(
+            persisted.operational.provider_capability_evidence,
+            sa.provider_evidence("set_options"),
+        )
+        baseline = persisted.operational.baseline
+        self.assertEqual(
+            baseline["options_changes"],
+            [{"path": ["log_level"], "before": "info", "after": "debug"}],
+        )
+        self.assertEqual(
+            persisted.policy_decision.policy_class.value, "elevated_admin"
+        )
+        # The action leads the title; every disclosure reaches the review.
+        self.assertTrue(persisted.title.startswith("Set add-on options"))
+        for text in (*addon_options.DISCLOSURES, CORE_DEPENDENCY_TEXT):
+            self.assertIn(text, persisted.warnings)
+        self.assertTrue(
+            any(
+                warning.startswith("Password check result:")
+                for warning in persisted.warnings
+            )
+        )
+        rows = {
+            row["field"]: row
+            for row in created["plan"]["dry_run_results"]["changed_fields"]
+        }
+        self.assertEqual(
+            rows['options["log_level"]'],
+            {
+                "field": 'options["log_level"]',
+                "before": '"info"',
+                "after": '"debug"',
+            },
+        )
+        self.assertEqual(
+            rows['options["password"]']["after"], "unchanged, value not shown"
+        )
+        # Planning reads and validates only; it never writes.
+        self.assertEqual(self.supervisor.routes, PLANNING_ROUTES)
+        self.assertEqual(self.options_posts(), [])
+        self.assert_no_secret_anywhere()
+
+    async def test_changes_are_required_and_set_options_only(self):
+        service = await self.started(self.lifecycle())
+        ack = {
+            "installed_version": "1.0.0",
+            "latest_version": "1.1.0",
+            "version_relation": "newer_available",
+        }
+        refused = {
+            "set_options_without_changes": ("set_options", None, None),
+            "set_options_with_ack": ("set_options", CHANGE, ack),
+            "restart_with_changes": ("restart", CHANGE, None),
+            "start_with_changes": ("start", CHANGE, None),
+            "stop_with_changes": ("stop", CHANGE, None),
+            "update_with_changes": ("update", CHANGE, ack),
+        }
+        for name, (action, changes, version_ack) in refused.items():
+            with self.subTest(case=name):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(
+                        addon_slug=SLUG,
+                        action=action,
+                        changes=changes,
+                        acknowledge_version_relation=version_ack,
+                    )
+                self.assertEqual(
+                    raised.exception.code,
+                    ErrorCode.OPERATIONAL_VALIDATION_FAILED,
+                )
+                self.assertEqual(
+                    raised.exception.details["failure_category"],
+                    "invalid_request",
+                )
+        self.assertEqual(self.supervisor.requests, [])
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_a_local_refusal_never_validates(self):
+        # T25: a change the classifier refuses never reaches options/validate.
+        service = await self.started(self.lifecycle())
+        for name, changes in {
+            "empty": [],
+            "not_a_list": {"log_level": "debug"},
+            "unknown_path": [{"path": ["no_such_option"], "value": 1}],
+            "withheld_path": [{"path": ["password"], "value": "x"}],
+            "wrong_type": [{"path": ["verbose"], "value": "yes"}],
+            "not_a_choice": [{"path": ["log_level"], "value": "trace"}],
+        }.items():
+            with self.subTest(case=name):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(
+                        addon_slug=SLUG, action="set_options", changes=changes
+                    )
+                self.assertEqual(
+                    raised.exception.code,
+                    ErrorCode.OPERATIONAL_VALIDATION_FAILED,
+                )
+        # The change set is classified against the fresh read, so these
+        # refusals follow the reads but precede any validate or write.
+        self.assertNotIn("options_validate", self.supervisor.routes)
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_a_candidate_supervisor_refuses_is_never_planned(self):
+        self.supervisor.validation = {
+            "valid": False,
+            "message": f"synthetic invalid {SECRET}",
+            "pwned": None,
+        }
+        service = await self.started(self.lifecycle())
+        with self.assertRaises(GovernanceError) as raised:
+            await service.create_addon_restart_plan(
+                addon_slug=SLUG, action="set_options", changes=CHANGE
+            )
+        self.assertNotIn(SECRET, json.dumps(raised.exception.details, default=repr))
+        self.assertEqual(self.supervisor.routes, PLANNING_ROUTES)
+        self.assertEqual(self.repository.list(), [])
+        self.assert_no_secret_anywhere()
+
+    async def test_self_and_upstream_options_are_never_planned(self):
+        self.supervisor.addons = {
+            SELF.slug: info(SELF.slug),
+            UPSTREAM_SLUG: info(UPSTREAM_SLUG),
+        }
+        service = await self.started(self.lifecycle())
+        for target in ("self", SELF.slug, UPSTREAM_SLUG):
+            with self.subTest(target=target):
+                with self.assertRaises(GovernanceError):
+                    await service.create_addon_restart_plan(
+                        addon_slug=target, action="set_options", changes=CHANGE
+                    )
+        self.assertNotIn("options_validate", self.supervisor.routes)
+        self.assertEqual(self.options_posts(), [])
+        self.assertEqual(self.repository.list(), [])
+
+    # Approval -----------------------------------------------------------
+
+    async def test_apply_needs_an_approval_of_this_exact_plan(self):
+        service, created = await self.planned()
+        plan = created["plan"]
+        with self.assertRaises(GovernanceError):
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        with self.assertRaises(GovernanceError) as raised:
+            service.approve(plan["plan_id"], "0" * 64)
+        self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
+        self.assertEqual(self.options_posts(), [])
+
+    async def test_normalization_holds_the_planned_changes(self):
+        service, created = await self.planned()
+        plan = self.repository.get(created["plan"]["plan_id"])
+        service._require_current_normalization(plan)
+        baseline = plan.operational.baseline
+        exact = sa.provider_evidence("set_options")
+        constraints = exact["argument_constraints"]
+        variants = {
+            "other_after": baseline
+            | {
+                "options_changes": [
+                    {"path": ["log_level"], "before": "info", "after": "warning"}
+                ]
+            },
+            "other_path": baseline
+            | {
+                "options_changes": [
+                    {"path": ["verbose"], "before": "info", "after": "debug"}
+                ]
+            },
+            "no_changes": baseline | {"options_changes": []},
+            "changes_missing": {
+                key: value
+                for key, value in baseline.items()
+                if key != "options_changes"
+            },
+        }
+        for name, changed in variants.items():
+            with self.subTest(variant=name):
+                self.assert_contract_mismatch(
+                    service,
+                    replace(
+                        plan,
+                        operational=replace(plan.operational, baseline=changed),
+                    ),
+                )
+        for name, evidence in {
+            "restart_evidence": sa.provider_evidence("restart"),
+            "update_evidence": sa.provider_evidence("update"),
+            "action_changed": exact
+            | {"argument_constraints": constraints | {"action": "restart"}},
+            # The only variant that kills the normalization mutant: an extra
+            # argument key on otherwise exact options evidence.
+            "extra_key": exact
+            | {"argument_constraints": constraints | {"restart": True}},
+        }.items():
+            with self.subTest(variant=name):
+                self.assert_contract_mismatch(
+                    service,
+                    replace(
+                        plan,
+                        operational=replace(
+                            plan.operational,
+                            provider_capability_evidence=evidence,
+                        ),
+                    ),
+                )
+
+    def assert_contract_mismatch(self, service, plan):
+        with self.assertRaises(GovernanceError) as raised:
+            service._require_current_normalization(plan)
+        self.assertEqual(raised.exception.code, ErrorCode.APPROVAL_HASH_MISMATCH)
+        self.assertEqual(
+            raised.exception.details["reason"],
+            "operational_plan_contract_mismatch",
+        )
+
+    # Apply --------------------------------------------------------------
+
+    async def test_apply_sends_one_write_and_verifies(self):
+        service, plan = await self.granted()
+        before = list(self.supervisor.routes)
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assert_applied(result)
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+        # The body is the fresh stored record with only the planned value
+        # changed: the withheld password goes back unchanged and unshown.
+        (body,) = self.supervisor.sent_bodies
+        self.assertEqual(
+            body["options"],
+            {"verbose": False, "log_level": "debug", "password": SECRET},
+        )
+        self.assertEqual(self.stored()["log_level"], "debug")
+        applied_routes = self.supervisor.routes[len(before):]
+        self.assertNotIn("options_validate", applied_routes)
+        self.assertEqual(applied_routes.count("options"), 1)
+        self.assert_verified(service, plan, result)
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+        self.assert_no_secret_anywhere()
+
+    async def test_changed_options_before_apply_send_nothing(self):
+        service, plan = await self.granted()
+        self.supervisor.addons[SLUG]["options"]["verbose"] = True
+
+        await self.assert_stale_at_apply(service, plan)
+
+        self.assertEqual(self.options_posts(), [])
+        self.assertIs(self.stored()["verbose"], True)
+
+    async def test_a_changed_withheld_value_before_apply_sends_nothing(self):
+        service, plan = await self.granted()
+        self.supervisor.addons[SLUG]["options"]["password"] = "synthetic-other"
+
+        await self.assert_stale_at_apply(service, plan)
+
+        self.assertEqual(self.options_posts(), [])
+
+    async def test_a_supervisor_refusal_is_not_applied(self):
+        service, plan = await self.granted()
+        self.supervisor.options_reply = (
+            400,
+            json.dumps(
+                {"result": "error", "message": f"synthetic {SECRET}"}
+            ).encode(),
+        )
+
+        await self.assert_refused_after_send(service, plan)
+
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+        self.assertEqual(self.stored()["log_level"], "info")
+        self.assert_no_secret_anywhere()
+
+    async def test_options_and_restart_share_one_addon_lock(self):
+        service, options = await self.granted()
+        restart = await self.grant(
+            service,
+            await service.create_addon_restart_plan(addon_slug=SLUG),
+        )
+        key = service_module._lifecycle_lock_key(
+            self.repository.get(restart["plan_id"])
+        )
+        self.assertEqual(
+            key,
+            service_module._lifecycle_lock_key(
+                self.repository.get(options["plan_id"])
+            ),
+        )
+        async with service._target_locks.setdefault(key, asyncio.Lock()):
+            with self.assertRaises(GovernanceError) as raised:
+                await service.apply(options["plan_id"], options["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.CHANGE_IN_PROGRESS)
+        self.assertEqual(self.options_posts(), [])
+
+    # Rollback (O8) ------------------------------------------------------
+
+    async def test_rollback_is_a_new_approved_plan_that_returns_the_value(self):
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(self.stored()["log_level"], "debug")
+
+        created = await self.rollback(service, plan)
+
+        self.assertEqual(created["status"], "rollback_plan_created")
+        self.assertIs(created["approval_required"], True)
+        reverse = self.repository.get(created["rollback_plan_id"])
+        self.assertEqual(reverse.operation.value, "set_addon_options")
+        self.assertEqual(
+            reverse.operational.baseline["options_changes"],
+            [{"path": ["log_level"], "before": "debug", "after": "info"}],
+        )
+        # Creating the reverse plan writes nothing.
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+        granted = await self.grant(
+            service,
+            {
+                "plan": {
+                    "plan_id": created["rollback_plan_id"],
+                    "plan_hash": created["plan_hash"],
+                }
+            },
+        )
+        result = await service.apply(granted["plan_id"], granted["plan_hash"])
+
+        self.assert_applied(result)
+        self.assertEqual(self.options_posts(), [OPTIONS_POST, OPTIONS_POST])
+        self.assertEqual(
+            self.stored(),
+            {"verbose": False, "log_level": "info", "password": SECRET},
+        )
+        self.assert_no_secret_anywhere()
+
+    async def test_rollback_refuses_after_the_options_moved(self):
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.supervisor.addons[SLUG]["options"]["verbose"] = True
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.rollback(service, plan)
+
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        self.assertEqual(
+            raised.exception.details["reason_code"], "rollback_baseline_drift"
+        )
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+
+    async def test_a_refused_write_offers_no_rollback(self):
+        service, plan = await self.granted()
+        self.supervisor.options_reply = (
+            400,
+            json.dumps({"result": "error", "message": "synthetic"}).encode(),
+        )
+        await self.assert_refused_after_send(service, plan)
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.rollback(service, plan)
+
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+
+    async def rollback(self, service, plan):
+        # Outside F3, ``rollback_change`` refuses every contract-2 plan, so
+        # the dispatch-block branch is reachable only by this direct call.
+        return await service.create_addon_options_rollback_plan(
+            self.repository.get(plan["plan_id"])
+        )
+
+    async def test_rollback_change_refuses_without_f3(self):
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        with self.assertRaises(GovernanceError) as raised:
+            await service.rollback_change(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+
+    # Outcome hooks ------------------------------------------------------
+
+    def assert_applied(self, result):
+        self.assertEqual(result["status"], "applied", result)
+
+    def assert_verified(self, service, plan, result):
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.status.value, "applied")
+        self.assertEqual(persisted.operational.verification.status, "verified")
+        self.assertEqual(persisted.operational.dispatch["options_outcome"], "ok")
+
+    async def assert_stale_at_apply(self, service, plan):
+        with self.assertRaises(GovernanceError) as raised:
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertIs(raised.exception.details["provider_dispatch_occurred"], False)
+
+    async def assert_refused_after_send(self, service, plan):
+        with self.assertRaises(GovernanceError) as raised:
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(
+            raised.exception.code, ErrorCode.OPERATIONAL_VERIFICATION_FAILED
+        )
+        self.assertIs(raised.exception.details["provider_dispatch_occurred"], True)
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.status.value, "verification_failed")
+        self.assertEqual(
+            persisted.operational.dispatch["options_outcome"], "definitive"
+        )
+
+
+class VanishingSupervisor(OptionsSupervisor):
+    """Hides the add-on right after an options POST, once armed."""
+
+    vanish = False
+    hidden: dict | None = None
+
+    async def __call__(self, request):
+        result = await super().__call__(request)
+        if self.vanish and request.route_key == "options":
+            self.hidden = self.addons.pop(SLUG)
+        return result
+
+
+class F3AddonOptionsTests(GovernedAddonOptionsTests):
+    """The same options plans through the F3 runtime."""
+
+    def service(self, lifecycle):
+        return _with_f3(self, super().service(lifecycle), lifecycle)
+
+    def assert_applied(self, result):
+        self.assertEqual(result["task_state"], "succeeded_verified", result)
+
+    def assert_verified(self, service, plan, result):
+        task = service.get_execution_task(result["task_id"])
+        self.assertEqual(task["state"], "succeeded_verified", task)
+
+    async def assert_stale_at_apply(self, service, plan):
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
+        self.assertIs(result["provider_dispatch_occurred"], False)
+
+    async def assert_refused_after_send(self, service, plan):
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "failed_post_dispatch", result)
+        task = result["execution_task"]
+        self.assertEqual(
+            task["legacy_projection"]["execution_outcome"], "not_applied"
+        )
+
+    async def rollback(self, service, plan):
+        return await service.rollback_change(plan["plan_id"], plan["plan_hash"])
+
+    async def test_rollback_change_refuses_without_f3(self):
+        """Not applicable: this class runs with F3."""
+
+    async def test_options_and_restart_share_one_addon_lock(self):
+        # An options write still observing holds ``addon:{slug}``: a restart
+        # of the same add-on fails before dispatch. The add-on is unreadable
+        # right after the write, so its read-back stays pending.
+        self.supervisor = VanishingSupervisor()
+        service, options = await self.granted()
+        restart = await self.grant(
+            service,
+            await service.create_addon_restart_plan(addon_slug=SLUG),
+        )
+        self.supervisor.vanish = True
+        first = await service.apply(options["plan_id"], options["plan_hash"])
+        self.assertEqual(first["task_state"], "observing", first)
+        self.supervisor.addons[SLUG] = self.supervisor.hidden
+
+        second = await service.apply(restart["plan_id"], restart["plan_hash"])
+
+        self.assertEqual(second["task_state"], "failed_pre_dispatch", second)
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+        self.assertEqual(self.supervisor.posts.count(("/addons/{}/restart", (SLUG,))), 0)
+
+    async def test_the_dispatch_block_branch_is_unused_under_f3(self):
+        # F3 never writes the source plan's dispatch block, so a direct call
+        # without the in-process descriptor finds nothing to reverse.
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        with self.assertRaises(GovernanceError) as raised:
+            await service.create_addon_options_rollback_plan(
+                self.repository.get(plan["plan_id"])
+            )
+        self.assertEqual(
+            raised.exception.details["reason_code"],
+            "addon_options_rollback_not_prepared",
+        )
+
+    async def test_rollback_after_a_process_restart_is_refused(self):
+        # The descriptor lives in this process only (disclosed): a new
+        # process has none, and the digests it bound are keyed per process.
+        service, plan = await self.granted()
+        await service.apply(plan["plan_id"], plan["plan_hash"])
+        restarted = await self.started(self.lifecycle("synthetic-process-two"))
+
+        with self.assertRaises(GovernanceError) as raised:
+            await restarted.rollback_change(plan["plan_id"], plan["plan_hash"])
+
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        self.assertEqual(
+            raised.exception.details["reason_code"],
+            "addon_options_rollback_not_prepared",
+        )
+        self.assertEqual(self.options_posts(), [OPTIONS_POST])
+
+
+if __name__ == "__main__":
+    unittest.main()

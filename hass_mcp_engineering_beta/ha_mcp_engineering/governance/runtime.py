@@ -385,6 +385,7 @@ class GovernanceRuntime:
                 "start_addon",
                 "stop_addon",
                 "update_addon",
+                "set_addon_options",
                 "restart_home_assistant",
                 "set_input_boolean_state",
             )

@@ -38,6 +38,7 @@ class ChangeOperation(str, Enum):
     START_ADDON = "start_addon"
     STOP_ADDON = "stop_addon"
     UPDATE_ADDON = "update_addon"
+    SET_ADDON_OPTIONS = "set_addon_options"
     RESTART_HOME_ASSISTANT = "restart_home_assistant"
     SET_INPUT_BOOLEAN_STATE = "set_input_boolean_state"
     SET_INPUT_SELECT_OPTION = "set_input_select_option"

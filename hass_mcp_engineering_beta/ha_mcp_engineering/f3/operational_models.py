@@ -85,6 +85,9 @@ ADDON_STATE_OPERATIONS = {START_ADDON: "start", STOP_ADDON: "stop"}
 # HAMCP-809 (A2 d): update another installed add-on to the version the plan
 # bound, after Engineering's own add-on backup. Never self, never upstream.
 UPDATE_ADDON = "update_addon"
+# HAMCP-809 (A2 h): set the shown options of another add-on, one POST of the
+# fresh full options with only the planned values changed. No restart.
+SET_ADDON_OPTIONS = "set_addon_options"
 
 SUPPORTED_OPERATIONS = (
     CREATE_FULL_BACKUP,
@@ -97,6 +100,7 @@ SUPPORTED_OPERATIONS = (
     START_ADDON,
     STOP_ADDON,
     UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
 )
 #: Exact helper state/option operations: direct provider, no add-on lock,
 #: dependency-bound lock graph.
@@ -112,6 +116,7 @@ CAPABILITY_IDENTITIES = {
     START_ADDON: "start_installed_home_assistant_addon",
     STOP_ADDON: "stop_installed_home_assistant_addon",
     UPDATE_ADDON: "update_installed_home_assistant_addon",
+    SET_ADDON_OPTIONS: "set_installed_home_assistant_addon_options",
     RESTART_HOME_ASSISTANT: "restart_home_assistant_core",
     SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_OPERATION,
@@ -126,6 +131,7 @@ TARGET_TYPES = {
     START_ADDON: "addon",
     STOP_ADDON: "addon",
     UPDATE_ADDON: "addon",
+    SET_ADDON_OPTIONS: "addon",
     SET_INPUT_BOOLEAN_STATE: "input_boolean",
     SET_INPUT_SELECT_OPTION: input_select_contract.TARGET_TYPE,
 }
@@ -138,6 +144,7 @@ TARGET_CLASSES = {
     START_ADDON: "installed_home_assistant_addon",
     STOP_ADDON: "installed_home_assistant_addon",
     UPDATE_ADDON: "installed_home_assistant_addon",
+    SET_ADDON_OPTIONS: "installed_home_assistant_addon",
     RESTART_HOME_ASSISTANT: "home_assistant_core",
     SET_INPUT_BOOLEAN_STATE: "exact_input_boolean_entity",
     SET_INPUT_SELECT_OPTION: "exact_input_select_entity",
@@ -188,6 +195,9 @@ PROVIDER_OPERATIONS = {
     UPDATE_ADDON: _supervisor_addons.provider_evidence("update")[
         "provider_operation"
     ],
+    SET_ADDON_OPTIONS: _supervisor_addons.provider_evidence("set_options")[
+        "provider_operation"
+    ],
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_OPERATION,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_OPERATION,
 }
@@ -200,6 +210,7 @@ PROVIDER_IDENTITIES = {
     START_ADDON: SUPERVISOR_ADDON_PROVIDER,
     STOP_ADDON: SUPERVISOR_ADDON_PROVIDER,
     UPDATE_ADDON: SUPERVISOR_ADDON_PROVIDER,
+    SET_ADDON_OPTIONS: SUPERVISOR_ADDON_PROVIDER,
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER,
 }
@@ -212,6 +223,7 @@ PROVIDER_CONTRACT_MODELS = {
     START_ADDON: _supervisor_addons.PROVIDER_CONTRACT_MODEL,
     STOP_ADDON: _supervisor_addons.PROVIDER_CONTRACT_MODEL,
     UPDATE_ADDON: _supervisor_addons.PROVIDER_CONTRACT_MODEL,
+    SET_ADDON_OPTIONS: _supervisor_addons.PROVIDER_CONTRACT_MODEL,
     RESTART_HOME_ASSISTANT: NATIVE_PROVIDER_CONTRACT,
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_CONTRACT,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_CONTRACT,
@@ -258,6 +270,7 @@ VERIFICATION_MODELS = {
     START_ADDON: "f3-addon-start-exact-state-readback-v1",
     STOP_ADDON: "f3-addon-stop-exact-state-readback-v1",
     UPDATE_ADDON: "f3-addon-update-four-version-readback-v1",
+    SET_ADDON_OPTIONS: "f3-addon-options-exact-readback-v1",
     RESTART_HOME_ASSISTANT: "f3-home-assistant-restart-outage-recovery-v1",
     SET_INPUT_BOOLEAN_STATE: "f3-input-boolean-exact-state-readback-v1",
     SET_INPUT_SELECT_OPTION: "f3-input-select-exact-option-readback-v1",
@@ -271,6 +284,7 @@ EVIDENCE_DEADLINE_CLASSES = {
     START_ADDON: "addon_state_evidence",
     STOP_ADDON: "addon_state_evidence",
     UPDATE_ADDON: "addon_update_evidence",
+    SET_ADDON_OPTIONS: "addon_options_evidence",
     RESTART_HOME_ASSISTANT: "home_assistant_restart_evidence",
     SET_INPUT_BOOLEAN_STATE: "short_helper_state_evidence",
     SET_INPUT_SELECT_OPTION: "short_helper_state_evidence",
@@ -284,6 +298,7 @@ EXPECTED_EFFECT_CODES = {
     START_ADDON: ("installed_addon_started",),
     STOP_ADDON: ("installed_addon_stopped",),
     UPDATE_ADDON: ("installed_addon_updated",),
+    SET_ADDON_OPTIONS: ("installed_addon_options_set",),
     RESTART_HOME_ASSISTANT: ("home_assistant_core_restarted",),
     SET_INPUT_BOOLEAN_STATE: ("input_boolean_exact_state_set",),
     SET_INPUT_SELECT_OPTION: ("input_select_exact_option_selected",),
@@ -297,6 +312,7 @@ POLICY_EXPECTATIONS = {
     START_ADDON: ("elevated_admin", "high", "indirect"),
     STOP_ADDON: ("elevated_admin", "high", "indirect"),
     UPDATE_ADDON: ("elevated_admin", "high", "indirect"),
+    SET_ADDON_OPTIONS: ("elevated_admin", "high", "indirect"),
     RESTART_HOME_ASSISTANT: ("elevated_admin", "high", "indirect"),
     SET_INPUT_BOOLEAN_STATE: ("standard_admin", "low", "none"),
     SET_INPUT_SELECT_OPTION: ("standard_admin", "low", "none"),
@@ -310,6 +326,7 @@ RISK_LEVEL_EXPECTATIONS = {
     START_ADDON: "high",
     STOP_ADDON: "high",
     UPDATE_ADDON: "high",
+    SET_ADDON_OPTIONS: "high",
     RESTART_HOME_ASSISTANT: "high",
     SET_INPUT_BOOLEAN_STATE: "low",
     SET_INPUT_SELECT_OPTION: "low",
@@ -347,6 +364,7 @@ EVIDENCE_DEADLINE_SECONDS = {
     START_ADDON: 1_800,
     STOP_ADDON: 1_800,
     UPDATE_ADDON: 1_800,
+    SET_ADDON_OPTIONS: 600,
     RESTART_HOME_ASSISTANT: 1_800,
     SET_INPUT_BOOLEAN_STATE: 120,
     SET_INPUT_SELECT_OPTION: 120,
@@ -693,6 +711,12 @@ def provider_arguments(
         if not _SLUG.fullmatch(target_id):
             raise ValueError("add-on slug is invalid")
         return {"slug": target_id, "action": "update"}
+    if operation == SET_ADDON_OPTIONS:
+        # The planned values are bound by the plan hash and the baseline;
+        # the body is built at dispatch from a fresh read (O4).
+        if not _SLUG.fullmatch(target_id):
+            raise ValueError("add-on slug is invalid")
+        return {"slug": target_id, "action": "set_options"}
     if operation == RESTART_HOME_ASSISTANT:
         if target_id != "core":
             raise ValueError("Home Assistant target is invalid")
@@ -751,6 +775,7 @@ def operational_escalation_policy(
         RESTART_SELF_ADDON,
         *ADDON_STATE_OPERATIONS,
         UPDATE_ADDON,
+        SET_ADDON_OPTIONS,
     ):
         if not _SLUG.fullmatch(target_id):
             raise ValueError("add-on target is invalid")
@@ -1021,6 +1046,16 @@ def validate_prepared_operational_authority(
         or operation.authoritative_provider_slug
         != SUPERVISOR_ADDON_PROVIDER_SLUG
         or provider_evidence != _supervisor_addons.provider_evidence("update")
+        or operation.provider_identity_evidence_hash
+        != stable_hash(provider_evidence)
+    ):
+        raise ValueError("prepared direct provider evidence is invalid")
+    if expected_operation == SET_ADDON_OPTIONS and (
+        operation.provider_id != SUPERVISOR_ADDON_PROVIDER
+        or operation.authoritative_provider_slug
+        != SUPERVISOR_ADDON_PROVIDER_SLUG
+        or provider_evidence
+        != _supervisor_addons.provider_evidence("set_options")
         or operation.provider_identity_evidence_hash
         != stable_hash(provider_evidence)
     ):

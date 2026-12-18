@@ -193,6 +193,11 @@ OPERATIONAL_REGISTRATIONS = (
     ("start_installed_home_assistant_addon", "start_addon", "addon"),
     ("stop_installed_home_assistant_addon", "stop_addon", "addon"),
     ("update_installed_home_assistant_addon", "update_addon", "addon"),
+    (
+        "set_installed_home_assistant_addon_options",
+        "set_addon_options",
+        "addon",
+    ),
     ("restart_home_assistant_core", "restart_home_assistant", "home_assistant"),
 )
 

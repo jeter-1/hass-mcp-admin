@@ -1114,6 +1114,7 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
         ChangeOperation.START_ADDON: "start",
         ChangeOperation.STOP_ADDON: "stop",
         ChangeOperation.UPDATE_ADDON: "update",
+        ChangeOperation.SET_ADDON_OPTIONS: "set_options",
     }.get(plan.operation)
     if (
         supervisor_action is not None
@@ -2141,6 +2142,15 @@ class _EvidenceCapturingLifecycleGateway:
             )
         return result
 
+    async def dispatch_addon_options(self, slug, *, before_dispatch, **kwargs):
+        # HAMCP-809 (A2 h): one options POST; the add-on is not restarted.
+        return await self._dispatch(
+            lambda boundary: self.delegate.dispatch_addon_options(
+                slug, before_dispatch=boundary, **kwargs
+            ),
+            before_dispatch=before_dispatch,
+        )
+
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
         return await self._dispatch(
             lambda boundary: self.delegate.dispatch_home_assistant_restart(
@@ -2175,6 +2185,14 @@ class _EvidenceCapturingLifecycleGateway:
     async def verify_addon_update(self, slug, **kwargs):
         # HAMCP-809 (A2 d): four versions are the evidence; no readmission.
         result = await self.delegate.verify_addon_update(slug, **kwargs)
+        evidence = result.get("evidence") if isinstance(result, dict) else None
+        if isinstance(evidence, dict):
+            self.recorder(provider_readmission_observed=False)
+        return result
+
+    async def verify_addon_options(self, slug, **kwargs):
+        # HAMCP-809 (A2 h): the exact read-back is the evidence; no restart.
+        result = await self.delegate.verify_addon_options(slug, **kwargs)
         evidence = result.get("evidence") if isinstance(result, dict) else None
         if isinstance(evidence, dict):
             self.recorder(provider_readmission_observed=False)
@@ -3038,6 +3056,7 @@ class F3RuntimeIntegration:
                 ChangeOperation.START_ADDON,
                 ChangeOperation.STOP_ADDON,
                 ChangeOperation.UPDATE_ADDON,
+                ChangeOperation.SET_ADDON_OPTIONS,
                 ChangeOperation.RESTART_HOME_ASSISTANT,
                 ChangeOperation.SET_INPUT_BOOLEAN_STATE,
                 ChangeOperation.SET_INPUT_SELECT_OPTION,
@@ -3802,6 +3821,7 @@ class F3RuntimeIntegration:
             ChangeOperation.START_ADDON,
             ChangeOperation.STOP_ADDON,
             ChangeOperation.UPDATE_ADDON,
+            ChangeOperation.SET_ADDON_OPTIONS,
         ):
             self._merge_lock_mode(
                 values, f"addon:{plan.target_id}", LockMode.EXCLUSIVE
@@ -5807,6 +5827,27 @@ class F3RuntimeIntegration:
             # It never reuses an earlier plan: each request plans afresh.
             result = await self.service.create_input_select_rollback_plan(
                 source_plan
+            )
+            return {
+                **result,
+                "rollback_plan_resolution": ROLLBACK_RESOLUTION_FRESH,
+            }
+        if (
+            source_plan.contract_version == 3
+            and source_plan.operation == ChangeOperation.SET_ADDON_OPTIONS
+        ):
+            # HAMCP-809 (A1 O8): a separately approved return of the changed
+            # options, from the descriptor the verified read-back prepared.
+            # Each request plans afresh through the whole options path. F3
+            # never writes the plan's dispatch block, so the descriptor is
+            # the one this process's strategy kept (per-process digests).
+            result = await self.service.create_addon_options_rollback_plan(
+                source_plan,
+                f3_descriptor=(
+                    self.operational_adapter.addon_options_rollback_descriptor(
+                        source_plan.plan_id
+                    )
+                ),
             )
             return {
                 **result,

@@ -489,6 +489,7 @@ class CreationEventMappingTests(FixtureCase):
             ChangeOperation.START_ADDON,
             ChangeOperation.STOP_ADDON,
             ChangeOperation.UPDATE_ADDON,
+            ChangeOperation.SET_ADDON_OPTIONS,
             ChangeOperation.RESTART_HOME_ASSISTANT,
             ChangeOperation.SET_INPUT_BOOLEAN_STATE,
             ChangeOperation.SET_INPUT_SELECT_OPTION,

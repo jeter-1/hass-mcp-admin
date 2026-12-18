@@ -15,6 +15,7 @@ from ..governance.operational import (
 from ..governance.operational_lifecycle import (
     LifecycleGatewayError,
     OperationalLifecycleGateway,
+    options_state_matches,
 )
 from ..governance.helper_state import (
     HelperStateGateway,
@@ -49,6 +50,7 @@ from .operational_models import (
     START_ADDON,
     STOP_ADDON,
     UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
     ADDON_STATE_OPERATIONS,
     SUPERVISOR_ADDON_PROVIDER,
     TARGET_CLASSES,
@@ -1076,6 +1078,211 @@ class AddonUpdateOperationStrategy(OperationalStrategy):
         )
 
 
+#: Bounded per-process memory of options dispatches awaiting read-back and of
+#: prepared rollback descriptors. Both hold only per-process digests, which a
+#: restart invalidates anyway (A1 O7), so neither is persisted.
+MAX_OPTIONS_PROCESS_ENTRIES = 64
+
+
+class AddonOptionsOperationStrategy(OperationalStrategy):
+    """Set another add-on's shown options (HAMCP-809, A2 h; A1 O4, O6, O8).
+
+    Preflight re-reads exactly the state the plan bound; any change, or a
+    restart of this process, is stale. Dispatch is one boundary: a fresh
+    read, a second read just before the send, then at most one options POST
+    of the fresh options with only the planned values changed. Read-back
+    never sends again. The add-on is not restarted. A rollback descriptor
+    from a verified ok write is kept in this process only, for a separately
+    approved reverse plan.
+    """
+
+    operation = SET_ADDON_OPTIONS
+    capability = _capability(
+        SET_ADDON_OPTIONS,
+        argument_surface=(
+            "slug=exact_planned",
+            "action=set_options",
+            "changes=plan_bound",
+        ),
+        limitations=(
+            "body_is_fresh_options_with_planned_values",
+            "external_write_race_disclosed",
+            "addon_not_restarted",
+            "rollback_is_a_separate_plan",
+        ),
+    )
+
+    def __init__(self, gateway: OperationalLifecycleGateway, *, metrics):
+        super().__init__(metrics=metrics)
+        self.gateway = gateway
+        self._dispatched: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._rollback: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _remember(store: dict[str, Any], key: str, value: Any) -> None:
+        store.pop(key, None)
+        store[key] = value
+        while len(store) > MAX_OPTIONS_PROCESS_ENTRIES:
+            store.pop(next(iter(store)))
+
+    def rollback_descriptor(self, plan_id: str) -> dict[str, Any] | None:
+        """The descriptor a verified read-back prepared, in this process."""
+
+        descriptor = self._rollback.get(plan_id)
+        return None if descriptor is None else dict(descriptor)
+
+    async def preflight_evidence(self, prepared):
+        if prepared.provider_id != SUPERVISOR_ADDON_PROVIDER:
+            return False, "exact_contract_mismatch", ("provider_contract",), None
+        try:
+            fresh = await self.gateway.planning_evidence(
+                self.operation,
+                prepared.target.target_id,
+                provider=prepared.provider_id,
+            )
+        except LifecycleGatewayError as exc:
+            return False, exc.category, ("addon_options",), None
+        provider = fresh.get("provider")
+        baseline = fresh.get("baseline")
+        if not isinstance(provider, dict) or not _provider_matches(
+            prepared.provider_evidence,
+            provider,
+            SUPERVISOR_ADDON_PROVIDER_FIELDS,
+        ):
+            return False, "exact_contract_mismatch", ("provider_contract",), fresh
+        if not isinstance(baseline, dict):
+            return False, "invalid_provider_response", ("addon_options",), fresh
+        addon = baseline.get("addon")
+        target = baseline.get("target_identity")
+        planned = prepared.baseline
+        planned_addon = planned.get("addon")
+        planned_target = planned.get("target_identity")
+        if not isinstance(addon, dict) or not isinstance(target, dict):
+            return False, "invalid_provider_response", ("addon_identity",), fresh
+        if not isinstance(planned_addon, dict) or not isinstance(
+            planned_target, dict
+        ):
+            return False, "stale_baseline", ("addon_identity",), fresh
+        if any(
+            addon.get(field) != planned_addon.get(field)
+            for field in ("slug", "name", "version")
+        ) or any(
+            target.get(field) != planned_target.get(field)
+            for field in (
+                "requested_slug",
+                "resolved_slug",
+                "resolved_name",
+                "resolved_version",
+                "resolved_repository",
+                "identity_source",
+                "authoritative_self_match",
+                "authoritative_upstream_match",
+                "target_class",
+            )
+        ) or baseline.get("target_class") != "other_addon":
+            return False, "stale_baseline", ("addon_identity",), fresh
+        self.metrics.increment(self.operation, "identity_bindings")
+        self.metrics.increment(self.operation, "options_reads")
+        if (
+            baseline.get("process_instance_id")
+            != planned.get("process_instance_id")
+            or not options_state_matches(
+                planned.get("options"), baseline.get("options")
+            )
+        ):
+            return False, "stale_baseline", ("addon_options",), fresh
+        return True, "eligible", (), fresh
+
+    async def dispatch(self, prepared, *, before_dispatch):
+        # A refusal before the send raises with nothing sent; the gateway
+        # raises only before the POST, so a raise is never ambiguous.
+        result = await self.gateway.dispatch_addon_options(
+            prepared.target.target_id,
+            baseline=prepared.baseline,
+            before_dispatch=before_dispatch,
+            provider=prepared.provider_id,
+        )
+        outcome = result.outcome if result.outcome in {
+            "ok", "definitive", "ambiguous"
+        } else "ambiguous"
+        binding = result.binding if isinstance(result.binding, dict) else {}
+        self._remember(
+            self._dispatched,
+            prepared.child_execution_id,
+            (outcome, dict(binding)),
+        )
+        if outcome == "ambiguous":
+            return StrategyDispatch(
+                response_received=False,
+                response_evidence_hash=stable_hash({"outcome": outcome}),
+                diagnostic_code="provider_response_lost",
+            )
+        # ok and Supervisor's own refusal are both read back (O6): only the
+        # read-back says not_applied, applied or readback_mismatch.
+        return StrategyDispatch(
+            response_received=True,
+            response_evidence_hash=stable_hash(
+                {"outcome": outcome, "response": result.response}
+            ),
+            diagnostic_code=(
+                "provider_response_received"
+                if outcome == "ok"
+                else "provider_rejection_confirmed"
+            ),
+        )
+
+    async def observe(
+        self,
+        prepared,
+        *,
+        provider_response_received,
+        recovering,
+        evidence,
+    ):
+        del provider_response_received, recovering, evidence
+        # After a restart nothing was remembered: the read-back reports
+        # unknown_state, as the per-process digests require (O7).
+        outcome, binding = self._dispatched.get(
+            prepared.child_execution_id, ("ambiguous", None)
+        )
+        try:
+            result = await self.gateway.verify_addon_options(
+                prepared.target.target_id,
+                baseline=prepared.baseline,
+                outcome=outcome,
+                binding=binding,
+            )
+        except LifecycleGatewayError as exc:
+            return StrategyObservation(
+                status="pending",
+                mismatch_fields=("addon_readback",),
+                evidence_hash=stable_hash({"category": exc.category}),
+                diagnostic_codes=("addon_observation_unavailable",),
+                provider_reachable=False,
+                target_reachable=None,
+            )
+        self.metrics.increment(self.operation, "options_reads")
+        status, mismatch, evidence_hash = _bounded_result(result)
+        if status != "pending":
+            self._dispatched.pop(prepared.child_execution_id, None)
+            descriptor = (
+                result.get("evidence", {}).get("rollback_descriptor")
+                if isinstance(result, dict)
+                and isinstance(result.get("evidence"), dict)
+                else None
+            )
+            if outcome == "ok" and isinstance(descriptor, dict):
+                self._remember(self._rollback, prepared.plan_id, descriptor)
+        return StrategyObservation(
+            status=status,
+            mismatch_fields=mismatch,
+            evidence_hash=evidence_hash,
+            diagnostic_codes=(f"addon_options_{status}",),
+            provider_reachable=True,
+            target_reachable=True,
+        )
+
+
 class HomeAssistantRestartOperationStrategy(OperationalStrategy):
     operation = RESTART_HOME_ASSISTANT
     capability = _capability(
@@ -1689,6 +1896,7 @@ def default_strategies(
         AddonStartOperationStrategy(lifecycle_gateway, metrics=metrics),
         AddonStopOperationStrategy(lifecycle_gateway, metrics=metrics),
         AddonUpdateOperationStrategy(lifecycle_gateway, metrics=metrics),
+        AddonOptionsOperationStrategy(lifecycle_gateway, metrics=metrics),
         HomeAssistantRestartOperationStrategy(
             lifecycle_gateway, metrics=metrics
         ),

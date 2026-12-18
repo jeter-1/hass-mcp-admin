@@ -61,6 +61,7 @@ _F3_GOVERNED_CONFIGURATION_OPERATIONS = frozenset(
         ("start_installed_home_assistant_addon", "start_addon"),
         ("stop_installed_home_assistant_addon", "stop_addon"),
         ("update_installed_home_assistant_addon", "update_addon"),
+        ("set_installed_home_assistant_addon_options", "set_addon_options"),
         ("restart_home_assistant_core", "restart_home_assistant"),
     }
 )

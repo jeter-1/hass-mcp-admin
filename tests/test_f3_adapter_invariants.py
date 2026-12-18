@@ -126,6 +126,7 @@ class F3AdapterIsolationTests(unittest.TestCase):
                 "start_addon",
                 "stop_addon",
                 "update_addon",
+                "set_addon_options",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 # HAMCP-145: runtime-only, pending signed admission.

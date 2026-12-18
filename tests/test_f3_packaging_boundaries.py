@@ -130,6 +130,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp752_prompt_verification.py",  # HAMCP-752: f3 event bound and operational adapter id
     "tests/test_hamcp809_addon_state_f3.py",  # HAMCP-809: f3 operational models for add-on start/stop/self-restart
     "tests/test_hamcp809_addon_update_f3.py",  # HAMCP-809: f3 locks and operational models for add-on update
+    "tests/test_hamcp809_addon_options_f3.py",  # HAMCP-809: f3 locks, strategy and operational models for add-on options
 }
 
 

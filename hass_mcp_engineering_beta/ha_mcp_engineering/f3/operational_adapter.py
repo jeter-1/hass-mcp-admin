@@ -48,6 +48,7 @@ from .operational_models import (
     RESTART_HOME_ASSISTANT,
     HELPER_VALUE_OPERATIONS,
     SET_INPUT_BOOLEAN_STATE,
+    SET_ADDON_OPTIONS,
     SET_INPUT_SELECT_OPTION,
     SUPPORTED_OPERATIONS,
     TARGET_CLASSES,
@@ -260,6 +261,18 @@ class OperationalAdministrationAdapter:
             name: strategy.capability
             for name, strategy in sorted(self.strategies.items())
         }
+
+    def addon_options_rollback_descriptor(
+        self, plan_id: str
+    ) -> dict[str, Any] | None:
+        """HAMCP-809 (A1 O8): the descriptor a verified options write left.
+
+        Kept in this process only; ``None`` after a restart or when none was
+        prepared. It is not a plan: the caller plans the reverse afresh.
+        """
+
+        strategy = self._strategy(SET_ADDON_OPTIONS)
+        return strategy.rollback_descriptor(plan_id)
 
     def _strategy(self, operation: str) -> OperationalStrategy:
         try:

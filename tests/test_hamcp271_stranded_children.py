@@ -1304,6 +1304,7 @@ class FamilyEligibilityTests(_StrandedFamilyHarness):
                 "start_installed_home_assistant_addon",
                 "stop_installed_home_assistant_addon",
                 "update_installed_home_assistant_addon",
+                "set_installed_home_assistant_addon_options",
                 "restart_home_assistant_core",
             },
             excluded,

@@ -32,6 +32,7 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     STOP_ADDON,
     SUPPORTED_OPERATIONS,
     UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
     canonical_json,
     operational_prepared_authority_payload,
     recompute_operational_prepared_hash,
@@ -141,6 +142,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
                 "start_addon",
                 "stop_addon",
                 "update_addon",
+                "set_addon_options",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 "set_input_select_option",
@@ -216,6 +218,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                         START_ADDON,
                         STOP_ADDON,
                         UPDATE_ADDON,
+                        SET_ADDON_OPTIONS,
                     }:
                         # HAMCP-809 (D54, A2 c): the Supervisor add-on client
                         # only; no ha-mcp version binds it.
@@ -227,6 +230,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                                     START_ADDON: "start",
                                     STOP_ADDON: "stop",
                                     UPDATE_ADDON: "update",
+                                    SET_ADDON_OPTIONS: "set_options",
                                 }[operation]
                             ),
                         )
@@ -331,6 +335,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 START_ADDON: "supervisor_rest_addon_start",
                 STOP_ADDON: "supervisor_rest_addon_stop",
                 UPDATE_ADDON: "supervisor_rest_addon_update",
+                SET_ADDON_OPTIONS: "supervisor_rest_addon_set_options",
                 RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",
@@ -463,8 +468,8 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
     def test_capability_and_operation_sets_are_bijective(self):
         self.assertEqual(set(CAPABILITY_IDENTITIES), set(SUPPORTED_OPERATIONS))
         # +1 HAMCP-809 restart_engineering_addon_self; +2 add-on start, stop;
-        # +1 add-on update.
-        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 10)
+        # +1 add-on update; +1 add-on options (A2 g, h).
+        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 11)
 
 
 class OperationalObservabilityTests(unittest.TestCase):

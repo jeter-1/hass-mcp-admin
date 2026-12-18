@@ -128,6 +128,14 @@ MANUAL_RESTORE_TEXT = (
     "Rollback is manual: restore this add-on from its pre-update backup in "
     "Home Assistant's backup settings. Engineering never restores a backup."
 )
+# HAMCP-809 (A1 O13): Engineering has no signal for which add-ons Home
+# Assistant Core depends on, so every start, stop and options plan says so.
+CORE_DEPENDENCY_TEXT = (
+    "If Home Assistant Core depends on this add-on, for example as its "
+    "database, Core can lose that service while the add-on is stopped or "
+    "fails to start. Engineering does not detect which add-ons Core depends "
+    "on; check before approving."
+)
 _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
     {
         "addon_response_contract_mismatch",

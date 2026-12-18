@@ -38,6 +38,7 @@ from .operational_models import (
     SET_INPUT_SELECT_OPTION,
     ADDON_STATE_OPERATIONS,
     UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
     HELPER_VALUE_OPERATIONS,
     PreparedOperationalOperation,
     reload_lock_key,
@@ -327,6 +328,18 @@ class OperationalLockSetCalculator:
                     scopes=(LockScope.RESOURCE,),
                     mode=LockMode.EXCLUSIVE,
                     reason_codes=("installed_addon_update",),
+                )
+            )
+        elif operation.operation == SET_ADDON_OPTIONS:
+            # HAMCP-809 (A2 h, T15): the same exclusive add-on key, so no
+            # restart, start, stop or update runs between the fresh read and
+            # the options POST, and no second options write interleaves.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("installed_addon_set_options",),
                 )
             )
         elif operation.operation in HELPER_VALUE_OPERATIONS:
