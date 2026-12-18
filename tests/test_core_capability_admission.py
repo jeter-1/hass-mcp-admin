@@ -156,7 +156,7 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
     async def test_every_runtime_profile_is_admitted_on_capability_checks(self):
         await self.publish()
         health = await self.reconcile()
-        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
+        self.assertEqual(len(RUNTIME_PROFILES), 42)  # HAMCP-710: + template condition; HAMCP-695: + config entry read
         self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
         for capability in WRITE_PROFILES:
             with self.subTest(capability=capability):
@@ -531,15 +531,20 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
         added = "core.dashboard_configuration_operation"
         # HAMCP-710 added exactly one more; the 40 before it are byte-identical.
         condition = "core.template_condition"
+        # HAMCP-695 added exactly one more; the 41 before it are byte-identical.
+        entry_read = "core.config_entry_read"
         self.assertEqual(
-            digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {added, condition}]),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {added, condition, entry_read}]),
             "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
         self.assertEqual(
-            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != condition]),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {condition, entry_read}]),
             "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
         self.assertEqual(
-            digest_of(RUNTIME_PROFILES),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != entry_read]),
             "6c20c40665f6651e4e9f082b857af9e62fd485e2f89bc52b157d8ce38ba994f5")
+        self.assertEqual(
+            digest_of(RUNTIME_PROFILES),
+            "9ff66959b0cd02b56f3356f0f9752f3cc805f2c647c167d49d75b5fa39a9204e")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,
@@ -686,7 +691,7 @@ class FourOperationalWritesTests(AdmissionBase):
     def test_twenty_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
-        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
+        self.assertEqual(len(RUNTIME_PROFILES), 42)  # HAMCP-710: + template condition; HAMCP-695: + config entry read
         self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 20)
         self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)

@@ -707,10 +707,16 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(entry_id, json.dumps(plan))
         self.assertIn("reload_config_entry", json.dumps(plan))
         self.assertNotIn("Living room", json.dumps(plan))
+        # HAMCP-695 L-E3 (architect ruling P1): this service has no F3
+        # runtime, so a config-entry reload refuses at the HAMCP-165 dormant
+        # point, before the approval check, because it can never run here.
+        # The F3 approval check is pinned in
+        # tests/test_hamcp695_config_entry_read_lease.py (F3ApprovalPinTests).
         with self.assertRaises(GovernanceError) as raised:
             await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.PROVIDER_UNAVAILABLE)
         self.assertEqual(
-            raised.exception.code, ErrorCode.EXTERNAL_APPROVAL_REQUIRED
+            raised.exception.details["reason_code"], "core_authority_unavailable"
         )
         self.assertEqual(self.lifecycle.dispatch_count, 0)
 
