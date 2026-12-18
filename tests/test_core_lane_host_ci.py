@@ -795,13 +795,19 @@ class RadioLaneInCi(unittest.TestCase):
     egress probe, the D6a proof from all three containers and the cleanup of everything owned."""
 
     NETWORK = {"Driver": "bridge", "Internal": True}
+    # Left by an earlier lane in the same job; the radio lane has no upstream and no outside Core.
+    INHERITED = {"REAL_HA_URL": "http://192.0.2.9:8123", "REAL_HA_UPSTREAM_IMAGE": "synthetic.invalid/up:1",
+                 "REAL_HA_UPSTREAM_VERSION": "9.9.9", "REAL_HA_UPSTREAM_CONTAINER": "synthetic-upstream",
+                 "REAL_HA_UPSTREAM_PORT": "9583"}
+    CI_FIELDS = {"mode": "ci", "pull": "digest", "journal_sha256": None, "host_admission": None}
 
     def radio_run(self, probe=b"blocked: timeout", network=None, outcome=None, proof=None, verify=None,
-                  seed=True, fail_on=None, stuck=(), owned_stays=False):
+                  seed=True, fail_on=None, stuck=(), owned_stays=False, inherited=None):
         seen, self.commands, self.order, present = {}, [], [], set()
 
         async def exercise(*args, **kwargs):
-            seen.update(args=args, kwargs=kwargs, expected=os.environ["REAL_HA_EXPECTED_VERSION"])
+            seen.update(args=args, kwargs=kwargs, expected=os.environ["REAL_HA_EXPECTED_VERSION"],
+                        inherited={k for k in self.INHERITED if k in os.environ})
             if outcome is None:
                 raise Reached
             return outcome
@@ -843,19 +849,19 @@ class RadioLaneInCi(unittest.TestCase):
 
         argv = ["--mode", "ci", "--pull", "digest", "--source-archive", "a", "--run-dir", "r"]
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(os.environ, actions(GITHUB_ACTIONS="true"), clear=True), \
+                mock.patch.dict(os.environ, actions(GITHUB_ACTIONS="true", **(inherited or {})), clear=True), \
                 mock.patch.object(a1.LANE_HOST, "ci_context", return_value=(context(), SHA)), \
                 mock.patch.object(radio, "verify_stub", side_effect=step("verify_stub", {}, verify)), \
                 mock.patch.object(a1, "ci_inputs",
                                   side_effect=step("ci_inputs", ({}, {"contract_fingerprint": "f"}, {}))), \
-                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, SIDE_IMAGES[1])), \
+                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, SIDE_IMAGES[1])) as images, \
                 mock.patch.object(a1.LANE_HOST, "block_metadata") as metadata, \
                 mock.patch.object(a1.LANE_HOST, "ci_claim", return_value=Path(tmp)), \
-                mock.patch.object(a1.LANE_HOST, "ci_fields", return_value={}), \
+                mock.patch.object(a1.LANE_HOST, "ci_fields", return_value=dict(self.CI_FIELDS)) as fields, \
                 mock.patch.object(radio, "command", side_effect=command), \
                 mock.patch.object(radio, "inspect_owned", side_effect=inspect_owned), \
-                mock.patch.object(radio, "created_network"), \
-                mock.patch.object(radio, "address"), \
+                mock.patch.object(radio, "created_network") as created, \
+                mock.patch.object(radio, "address") as address, \
                 mock.patch.object(radio, "hand_over_core", return_value=("http://172.30.0.2:8123",
                                                                          {"subnet": "172.30.0.0/24"})), \
                 mock.patch.object(radio.host, "local_remove",
@@ -869,6 +875,8 @@ class RadioLaneInCi(unittest.TestCase):
             seen["owned_left"] = (Path(tmp) / radio.CORE).exists()
         seen["metadata"] = metadata.call_args_list
         seen["d6a"] = d6a.call_args_list
+        seen.update(images=images.call_args_list, fields=fields.call_args_list,
+                    created=created.call_args_list, address=address.call_args_list)
         seen["present"] = present
         return code, receipt, seen
 
@@ -896,11 +904,61 @@ class RadioLaneInCi(unittest.TestCase):
         self.assertIn("--internal", created)
         self.assertEqual(created[created.index("--driver") + 1], "bridge")
 
-    def test_a_network_that_does_not_read_back_internal_refuses_before_any_container(self):
-        code, receipt, seen = self.radio_run(network={"Driver": "bridge", "Internal": False})
-        self.assertEqual((code, receipt["failure_type"]), (1, "Refusal"))
-        self.assertNotIn("args", seen)
-        self.assertFalse([c for c in self.commands if c[:2] == ("docker", "run")])
+    def test_a_network_that_does_not_read_back_an_internal_bridge_refuses_before_any_container(self):
+        # R772-09 S13: the driver as well as the internal flag.
+        for network in ({"Driver": "bridge", "Internal": False}, {"Driver": "overlay", "Internal": True},
+                        {"Internal": True}):
+            with self.subTest(network=network):
+                code, receipt, seen = self.radio_run(network=network)
+                self.assertEqual((code, receipt["failure_type"]), (1, "Refusal"))
+                self.assertNotIn("args", seen)
+                self.assertEqual(seen["created"], [])
+                self.assertFalse([c for c in self.commands if c[:2] == ("docker", "run")])
+
+    def run_id(self):
+        created, = [c for c in self.commands if c[:3] == ("docker", "network", "create")]
+        label = created[created.index("--label") + 1]
+        self.assertTrue(label.startswith(a1.LABEL + "="))
+        return label.split("=", 1)[1]
+
+    def test_the_owned_network_and_both_stub_addresses_are_checked(self):
+        # R772-09 S01: each stub's address on the lane network, under this run's id and network id.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        _code, _receipt, seen = self.radio_run(outcome=outcome)
+        run_id = self.run_id()
+        self.assertEqual(seen["created"], [mock.call("0" * 64, run_id)])
+        self.assertEqual(seen["address"], [mock.call(radio.ZWAVE_STUB, run_id, "0" * 64),
+                                           mock.call(radio.ZIGATE_STUB, run_id, "0" * 64)])
+
+    def test_ci_takes_the_release_core_without_an_upstream_and_records_ci_fields(self):
+        # R772-09 S03 and S05: no upstream image is pulled or returned; the receipt carries CI's fields.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        code, receipt, seen = self.radio_run(outcome=outcome)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["images"], [mock.call(mock.ANY, upstream=False)])
+        self.assertEqual(len(seen["fields"]), 1)
+        self.assertEqual({k: receipt[k] for k in self.CI_FIELDS}, self.CI_FIELDS)
+
+    def test_an_inherited_outside_core_or_upstream_is_dropped_before_the_exercise(self):
+        # R772-09 S06 and S18: nothing from an earlier lane points the harness elsewhere.
+        _code, _receipt, seen = self.radio_run(inherited=self.INHERITED)
+        self.assertEqual(seen["inherited"], set())
+
+    def test_every_container_runs_without_a_pull_new_privileges_or_a_published_port(self):
+        # R772-09 S07-S10, S19, S20: all four runs; the seed and stubs as this user under python3 -I.
+        self.radio_run()
+        user = f"{os.getuid()}:{os.getgid()}"
+        for name in (radio.SEED, radio.ZWAVE_STUB, radio.ZIGATE_STUB, radio.CORE):
+            with self.subTest(name=name):
+                run, = self.runs(name)
+                self.assertEqual((run.count("--pull"), run[run.index("--pull") + 1]), (1, "never"))
+                self.assertEqual(run[run.index("--security-opt") + 1], "no-new-privileges")
+                self.assertFalse({"--publish", "-p", "--publish-all", "-P"} & set(run))
+                if name == radio.CORE:
+                    continue
+                self.assertEqual(run[run.index("--user") + 1], user)
+                self.assertEqual(run[run.index("--entrypoint") + 1], "python3")
+                self.assertEqual(run[run.index(CORE_IMAGE) + 1], "-I")
 
     def test_the_seed_has_no_network_and_each_stub_is_mounted_read_only(self):
         self.radio_run()
@@ -965,10 +1023,13 @@ class RadioLaneInCi(unittest.TestCase):
     def test_anything_owned_that_outlives_its_removal_withholds_the_receipt(self):
         # The cleanup's own absence check, per kind: a container, the network, the configuration.
         outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
-        for stuck, owned_stays in (((radio.CORE,), False), ((radio.ZIGATE_STUB,), False),
-                                   ((radio.NETWORK,), False), ((), True)):
+        # R772-09 S12a and S12b: every container name is checked, the seed's too (its run interrupted).
+        for stuck, owned_stays, fail_on in (((radio.CORE,), False, None), ((radio.ZWAVE_STUB,), False, None),
+                                            ((radio.ZIGATE_STUB,), False, None), ((radio.SEED,), False, radio.SEED),
+                                            ((radio.NETWORK,), False, None), ((), True, None)):
             with self.subTest(stuck=stuck, owned_stays=owned_stays):
-                code, receipt, seen = self.radio_run(outcome=outcome, stuck=stuck, owned_stays=owned_stays)
+                code, receipt, seen = self.radio_run(outcome=outcome, stuck=stuck, owned_stays=owned_stays,
+                                                     fail_on=fail_on)
                 self.assertEqual((code, receipt["result"]), (1, "WITHHELD"))
                 self.assertEqual((receipt["cleanup"]["clean"], receipt["cleanup"]["failure_type"]),
                                  (False, "AssertionError"))

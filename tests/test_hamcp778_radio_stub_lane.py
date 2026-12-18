@@ -738,7 +738,9 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.records = {"zwave": [record("initialize"), record("start_listening")],
                         "zigbee": [record("0x0010"), record("0x0009")]}
         self.zwave_window = ["controller.get_state"]
-        self.runtime = SimpleNamespace(route_status=lambda lease: {"available": self.available})
+        self.leases = []
+        self.runtime = SimpleNamespace(
+            route_status=lambda lease: self.leases.append(lease) or {"available": self.available})
 
         async def authority(configured, entry, capabilities, path):
             self.events.append("authority")
@@ -779,6 +781,8 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.authority_args, (self.configured, self.entry, self.entry["capabilities"],
                                                self.directory / "r1-registry.json"))
         self.assertEqual(self.closed, [self.runtime])
+        # R772-09 S15: the lease the health calls use, not another one.
+        self.assertEqual(self.leases, [acceptance.HEALTH_LEASE])
         self.assertEqual((result["result"], result["scenario"], result["canary_leaks"]), ("PASS", "radio_stub", 0))
         self.assertEqual(result["radio_health"], {"zwave": {"radio": "zwave"}, "zigbee": {"radio": "zigbee"}})
         self.assertEqual(result["stub_records"]["zwave"]["call_window"], ["controller.get_state"])
@@ -1172,16 +1176,17 @@ class ExerciseTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(harness, "wait_for_runtime_ready", ready),
                 patch("ha_mcp_engineering.clients.HomeAssistantRestClient", lambda configured: ("rest", configured)),
                 patch.object(lane, "CoreAdmin", Admin),
-                patch.object(lane, "inspect_owned", lambda kind, name, run_id: self.containers.get(name)),
+                patch.object(lane, "inspect_owned", lambda kind, name, run_id: (
+                    self.containers.get(name) if (kind, run_id) == ("container", RUN) else None)),
                 patch.object(lane.a1, "cached_image", lambda image: self.DIGEST if image == self.IMAGE else None),
                 patch.object(acceptance, "run", run)):
             stand_in.start()
             self.addCleanup(stand_in.stop)
         self.harness = harness
 
-    async def exercise(self, mode="local", ha_url=None):
+    async def exercise(self, mode="local", ha_url=None, **kwargs):
         return await lane.exercise(self.run_dir, {"entry": "synthetic"}, {"spec": "synthetic"}, self.IMAGE, RUN,
-                                   self.MEMORY, self.records, ha_url or self.URL, mode=mode)
+                                   self.MEMORY, self.records, ha_url or self.URL, mode=mode, **kwargs)
 
     async def test_the_pass_shape(self):
         result = await self.exercise()
@@ -1223,6 +1228,17 @@ class ExerciseTests(unittest.IsolatedAsyncioTestCase):
                     await self.exercise()
                 self.assertNotIn(("run", "local"), self.calls)
 
+    async def test_the_running_core_must_be_the_version_given_not_the_default(self):
+        # R772-09 S11: in CI the release's own version, which need not be the local journal's.
+        self.assertNotEqual(lane.a1.VERSION, "2026.12.2")
+        self.observed = {"version": "2026.12.2", "components": ["zwave_js", "zha"]}
+        result = await self.exercise(mode="ci", version="2026.12.2")
+        self.assertEqual((result["result"], self.calls[-1]), ("PASS", ("run", "ci")))
+        self.calls, self.observed = [], {"version": lane.a1.VERSION, "components": ["zwave_js", "zha"]}
+        with self.assertRaisesRegex(Refusal, "running_integration_set_mismatch"):
+            await self.exercise(mode="ci", version="2026.12.2")
+        self.assertNotIn(("run", "ci"), self.calls)
+
     async def test_each_running_container_must_be_the_image_and_memory(self):
         def changed(name, edit):
             data = copy.deepcopy(self.containers)
@@ -1263,7 +1279,7 @@ class LocalAdmissionTests(unittest.TestCase):
         (self.root / "outside").mkdir()
 
     def admit(self, run_dir=None, dirty=False, existing=(), moved=False):
-        self.commands, self.verified, self.waited = [], [], []
+        self.commands, self.verified, self.waited, self.cached = [], [], [], []
         heads = iter(("a" * 40, ("b" if moved else "a") * 40))
 
         def command(*args, check=True, **_kwargs):
@@ -1289,7 +1305,7 @@ class LocalAdmissionTests(unittest.TestCase):
                 patch.object(lane, "verify_stub", side_effect=lambda d, _s: self.verified.append(d) or {}), \
                 patch.object(lane.a1, "inputs", return_value=({}, {"contract_fingerprint": "f"}, {})), \
                 patch.object(lane.a1, "images", return_value=("core", "fixture")), \
-                patch.object(lane.a1, "cached_image"), \
+                patch.object(lane.a1, "cached_image", side_effect=self.cached.append), \
                 patch.object(lane.resources, "wait_for_admission", side_effect=wait), \
                 patch.object(lane, "uuid4", side_effect=Admitted):
             lane._main(argv)
@@ -1311,6 +1327,8 @@ class LocalAdmissionTests(unittest.TestCase):
                          [("git", "status"), ("git", "rev-parse"), ("git", "rev-parse")])
         self.assertEqual(self.waited, [self.run_dir / "resource-admission.json"])
         self.assertEqual(stat.S_IMODE(self.run_dir.stat().st_mode), 0o700)
+        # R772-09 S04: both local images are confirmed cached; nothing is pulled.
+        self.assertEqual(self.cached, ["core", "fixture"])
 
     def test_a_dirty_checkout_refuses_before_the_stubs_or_any_name(self):
         self.refused("clean_committed_checkout_required", dirty=True)
