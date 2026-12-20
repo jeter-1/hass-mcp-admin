@@ -16,6 +16,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import dataclasses
 import os
+import stat
 from pathlib import Path
 import sys
 import time
@@ -216,8 +217,9 @@ class InPlaceRewriteIndexTests(LegacyTaskHarness):
 
 
 class RecordStampTests(LegacyTaskHarness):
-    """agy r1 R774-03/04/06: what the stamp holds, when it is taken, and
-    what a re-read row updates."""
+    """agy r1 R774-03/04: what the stamp holds, when it is taken, and
+    what a re-read row updates. (R774-06, the ``save`` stamp, is
+    ``SaveStampTests``.)"""
 
     async def test_the_stamp_is_inode_size_mtime_and_ctime(self):
         task, _ = await self.legacy_task(terminal=True)
@@ -278,7 +280,11 @@ class RecordStampTests(LegacyTaskHarness):
         self.assertFalse(self.tasks._navigation_index_stale())
         self.assertEqual(self.nonterminal_ids(), [task.task_id])
 
-    async def test_a_health_collection_stamps_before_it_reads(self):
+    async def test_an_unpublished_health_collection_stamps_before_it_reads(
+        self,
+    ):
+        """The collection does not publish; the next call reads again."""
+
         task, preflight = await self.legacy_task(terminal=True)
         path = self.task_path(task)
 
@@ -392,6 +398,228 @@ class SaveStampTests(LegacyTaskHarness):
             self.fail_pre_dispatch(task)
 
         self.assertIsNone(self.tasks._entries[task.task_id].stamp)
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    @contextmanager
+    def after_the_replace(self, action):
+        """Run ``action`` once, between ``save``'s replace and its stamp."""
+
+        path_of = {}
+        replace = os.replace
+        fired: list[bool] = []
+
+        def replace_then_act(source, target, *args, **kwargs):
+            replace(source, target, *args, **kwargs)
+            if Path(target) == path_of.get("path") and not fired:
+                fired.append(True)
+                action(Path(target), os.stat(target))
+
+        with patch(
+            "ha_mcp_engineering.governance.task_storage.os.replace",
+            side_effect=replace_then_act,
+        ):
+            yield path_of
+        self.assertEqual(fired, [True])
+
+    async def assert_unstamped_and_seen(self, action, *, fstat_fails=False):
+        """agy r2 R774-11: each field of the written file's stat is checked.
+
+        ``action`` changes the file at the path after ``os.replace`` and
+        before the stamp; the stamp must then be ``None`` and the next call
+        must read the record again.
+        """
+
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        fstat = os.fstat
+        armed: list[bool] = []
+
+        def hook(stage: str) -> None:
+            if stage == "before_task_write" and fstat_fails:
+                armed.append(True)
+
+        def fstat_once(fd):
+            if armed:
+                armed.clear()
+                raise OSError("synthetic fstat failure")
+            return fstat(fd)
+
+        self.tasks._fault_hook = hook
+        self.addCleanup(setattr, self.tasks, "_fault_hook", None)
+        failures = self.tasks.write_failures
+        with self.after_the_replace(
+            lambda target, written: action(target, written, preflight)
+        ) as path_of, patch(
+            "ha_mcp_engineering.governance.task_storage.os.fstat",
+            side_effect=fstat_once,
+        ):
+            path_of["path"] = path
+            self.fail_pre_dispatch(task)
+
+        self.assertEqual(self.tasks.write_failures, failures)
+        self.assertTrue(self.tasks._entries[task.task_id].terminal)
+        self.assertIsNone(self.tasks._entries[task.task_id].stamp)
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    def padded(self, preflight: bytes, written: os.stat_result) -> bytes:
+        self.assertLessEqual(len(preflight), written.st_size)
+        return preflight.ljust(written.st_size)
+
+    async def test_a_same_size_same_mtime_replace_is_not_stamped(self):
+        """Only the inode differs (``S3``)."""
+
+        def replace(target, written, preflight):
+            other = target.with_name(target.name + ".other")
+            other.write_bytes(self.padded(preflight, written))
+            os.utime(other, ns=(written.st_atime_ns, written.st_mtime_ns))
+            os.replace(other, target)
+            after = os.stat(target)
+            self.assertNotEqual(after.st_ino, written.st_ino)
+            self.assertEqual(
+                (after.st_size, after.st_mtime_ns),
+                (written.st_size, written.st_mtime_ns),
+            )
+
+        await self.assert_unstamped_and_seen(replace)
+
+    async def test_a_resized_rewrite_with_the_old_mtime_is_not_stamped(self):
+        """Only the size differs (``S4``)."""
+
+        def rewrite(target, written, preflight):
+            self.assertNotEqual(len(preflight), written.st_size)
+            rewrite_in_place(target, preflight)
+            os.utime(target, ns=(written.st_atime_ns, written.st_mtime_ns))
+            after = os.stat(target)
+            self.assertEqual(
+                (after.st_ino, after.st_mtime_ns),
+                (written.st_ino, written.st_mtime_ns),
+            )
+
+        await self.assert_unstamped_and_seen(rewrite)
+
+    async def test_a_same_size_rewrite_with_a_new_mtime_is_not_stamped(self):
+        """Only the mtime differs (``S5``)."""
+
+        def rewrite(target, written, preflight):
+            rewrite_in_place(target, self.padded(preflight, written))
+            later = written.st_mtime_ns + 1_000_000_000
+            os.utime(target, ns=(later, later))
+            after = os.stat(target)
+            self.assertEqual(
+                (after.st_ino, after.st_size),
+                (written.st_ino, written.st_size),
+            )
+            self.assertNotEqual(after.st_mtime_ns, written.st_mtime_ns)
+
+        await self.assert_unstamped_and_seen(rewrite)
+
+    async def test_no_written_stat_means_no_stamp(self):
+        """``fstat`` fails: the save succeeds unstamped (``S6``, ``S12``)."""
+
+        def rewrite(target, written, preflight):
+            rewrite_in_place(target, preflight)
+
+        await self.assert_unstamped_and_seen(rewrite, fstat_fails=True)
+
+    async def test_a_failed_stat_after_the_replace_leaves_no_stamp(self):
+        """agy r2 R774-13 (``S10``): the write stands; only the stamp is lost.
+        """
+
+        task, _ = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        stat = os.stat
+        armed: list[bool] = []
+
+        def stat_fails_once(target, *args, **kwargs):
+            if armed and Path(target) == path:
+                armed.clear()
+                raise OSError("synthetic stat failure")
+            return stat(target, *args, **kwargs)
+
+        failures = self.tasks.write_failures
+        with self.after_the_replace(
+            lambda target, written: armed.append(True)
+        ) as path_of, patch(
+            "ha_mcp_engineering.governance.task_storage.os.stat",
+            side_effect=stat_fails_once,
+        ):
+            path_of["path"] = path
+            self.fail_pre_dispatch(task)
+
+        self.assertEqual(armed, [])
+        self.assertEqual(self.tasks.write_failures, failures)
+        entry = self.tasks._entries[task.task_id]
+        self.assertTrue(entry.terminal)
+        self.assertIsNone(entry.stamp)
+        self.assertEqual(
+            self.tasks.get(task.task_id).state,
+            ExecutionTaskState.FAILED_PRE_DISPATCH,
+        )
+
+    def same_size_same_mtime_rewrite(self, path: Path, data: bytes) -> None:
+        """Rewrite ``path`` keeping inode, size and mtime; only ctime moves.
+
+        Waiting for the filesystem clock to move is a precondition, not a
+        timing assertion.
+        """
+
+        before = os.stat(path)
+        self.assertLessEqual(len(data), before.st_size)
+        rewrite_in_place(path, data.ljust(before.st_size))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for _ in range(200):
+            if os.stat(path).st_ctime_ns != before.st_ctime_ns:
+                break
+            time.sleep(0.005)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = os.stat(path)
+        self.assertEqual(
+            (after.st_ino, after.st_size, after.st_mtime_ns),
+            (before.st_ino, before.st_size, before.st_mtime_ns),
+        )
+        self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+
+    async def test_a_ctime_only_rewrite_after_the_hook_is_seen(self):
+        """agy r2 R774-12 (``S2b``): the stamp is taken before the hook."""
+
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        self.after_replace(
+            lambda: self.same_size_same_mtime_rewrite(path, preflight)
+        )
+
+        self.fail_pre_dispatch(task)
+
+        self.assertEqual(self.nonterminal_ids(), [task.task_id])
+
+    async def test_a_ctime_only_rewrite_during_the_directory_sync_is_seen(
+        self,
+    ):
+        """agy r2 R774-12 (``S2a``): the stamp is taken before the sync."""
+
+        task, preflight = await self.legacy_task(terminal=False)
+        path = self.task_path(task)
+        fsync = os.fsync
+        armed: list[bool] = []
+        fired: list[bool] = []
+
+        def fsync_after_rewrite(fd):
+            if armed and stat.S_ISDIR(os.fstat(fd).st_mode):
+                armed.clear()
+                fired.append(True)
+                self.same_size_same_mtime_rewrite(path, preflight)
+            return fsync(fd)
+
+        with self.after_the_replace(
+            lambda target, written: armed.append(True)
+        ) as path_of, patch(
+            "ha_mcp_engineering.governance.task_storage.os.fsync",
+            side_effect=fsync_after_rewrite,
+        ):
+            path_of["path"] = path
+            self.fail_pre_dispatch(task)
+
+        self.assertEqual(fired, [True])
         self.assertEqual(self.nonterminal_ids(), [task.task_id])
 
     async def test_an_undisturbed_save_keeps_its_stamp(self):

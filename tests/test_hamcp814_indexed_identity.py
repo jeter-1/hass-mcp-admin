@@ -36,8 +36,12 @@ from ha_mcp_engineering.f3_runtime.dispatch_facts import (  # noqa: E402
     outcome_counts,
 )
 from ha_mcp_engineering.health import compact_health  # noqa: E402
+from ha_mcp_engineering.governance.entity_metadata import (  # noqa: E402
+    ENTITY_METADATA_NOT_DISPATCHED_OUTCOME,
+)
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     ExecutionTask,
+    ExecutionTaskState,
 )
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
@@ -262,40 +266,54 @@ class IndexedIdentityCountTests(LegacyTaskHarness):
         )
 
     async def test_unavailable_f3_counts_leave_the_legacy_counts(self):
-        """R774-09: the legacy counts are still reported, as read.
+        """R774-09, agy r2 R774-14: the legacy counts are still reported.
 
-        The F3 read is attempted and fails; the counts are the legacy
-        tasks' own, not null. (A legacy task this harness can create counts
-        under no outcome key, so the values are zero; the check is that
-        they are reported, with every key.)
+        A real in-place rewrite of the F3 parent (no ``indexed_tasks``
+        patch) makes the F3 read fail; the summary is warmed first so plan
+        ownership is already read. The legacy task is already-present, so
+        its count is 1, not 0: the legacy counts are reported as read, not
+        zeroed (``M25``).
         """
 
-        await self.f3_parent()
-        legacy, _ = await self.legacy_task(terminal=True)
+        parent = await self.f3_parent()
+        legacy, _ = await self.legacy_task(terminal=False)
+        self.service._record_task_event(
+            legacy,
+            "preflight_failed",
+            new_state=ExecutionTaskState.FAILED_PRE_DISPATCH,
+            changes={
+                "completed_at": self.service._timestamp(),
+                "terminal_outcome": ENTITY_METADATA_NOT_DISPATCHED_OUTCOME,
+            },
+            result_status="failure",
+        )
         expected = outcome_counts([
             legacy_dispatch_facts(self.tasks.get(legacy.task_id))
         ])
-        indexed = self.tasks.indexed_tasks
-        refused = []
+        self.assertEqual(expected["already_present_not_dispatched"], 1)
+        self.service.health_summary()
+        rewrite_in_place(
+            self.task_path(parent), self.task_path(legacy).read_bytes()
+        )
 
-        def f3_unreadable(*args, **kwargs):
-            if kwargs.get("f3"):
-                refused.append(True)
-                raise ExecutionTaskStorageError(IDENTITY_CHANGED)
-            return indexed(*args, **kwargs)
-
-        with patch.object(
-            self.tasks, "indexed_tasks", side_effect=f3_unreadable
-        ):
-            summary = self.service.health_summary()
+        summary = self.service.health_summary()
 
         execution = summary["execution_tasks"]
         self.assertEqual(
             execution["dispatch_outcome_count_basis"],
             "legacy_tasks_only_f3_unavailable",
         )
-        self.assertTrue(refused)
+        self.assertEqual(
+            summary["f3"]["dispatch_outcome_count_basis"],
+            "unavailable_task_storage_error",
+        )
         self.assertEqual(execution["dispatch_outcome_counts"], expected)
+        self.assertEqual(
+            execution["dispatch_outcome_counts"][
+                "already_present_not_dispatched"
+            ],
+            1,
+        )
         self.assertEqual(
             set(expected), set(OUTCOME_COUNT_KEYS.values())
         )
