@@ -191,5 +191,22 @@ class ExactClassTests(unittest.IsolatedAsyncioTestCase):
             await built.device_class(COVER)
 
 
+    async def test_a_non_string_state_class_is_unresolved_on_create(self):
+        # PR785-R1-02: a truthy non-string class is refused by the string
+        # check with its own category, not by the strip call failing.
+        for value in (7, ["smoke"]):
+            with self.subTest(value=value):
+                built, _rest, _websocket = gateway(
+                    scene.SceneCreateGateway, states={SENSOR: state(SENSOR, value)}
+                )
+                with self.assertRaises(scene.EntityMetadataProviderError) as caught:
+                    await built.device_class(SENSOR)
+                self.assertEqual(
+                    caught.exception.category, "scene_device_class_unresolved"
+                )
+                self.assertIn(
+                    "device_class_unresolved", await protection_reasons(built, [SENSOR])
+                )
+
 if __name__ == "__main__":
     unittest.main()
