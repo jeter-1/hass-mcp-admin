@@ -931,6 +931,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "OperationalGatewayError",
     "OperationalLifecycleProviderError",
     "OptionalBindingError",
+    "OptionsRefusal",  # HAMCP-809 (J-ERR, D105b)
     "PageFailure",
     "PageTooLarge",
     "PatchCompilationError",
@@ -969,9 +970,11 @@ CLIENT_ERROR_NAMES = frozenset({
     "StaticToolTargetRefused",
     "StatsCapExceeded",
     "StoreError",
+    "SupervisorAddonError",  # HAMCP-809 (J-ERR, D105b)
     "TaskHealthSnapshotSuperseded",
     "TimeBasisMismatch",
     "TimeZoneUnavailable",
+    "TransportFailure",  # HAMCP-809 (J-ERR, D105b)
     "UnrecordedLockAuthorityError",
     "UpstreamEndpointRefused",
     "UpstreamToolPolicyError",

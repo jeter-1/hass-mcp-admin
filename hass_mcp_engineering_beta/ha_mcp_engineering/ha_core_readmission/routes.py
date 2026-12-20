@@ -57,6 +57,11 @@ _F3_GOVERNED_CONFIGURATION_OPERATIONS = frozenset(
             "controlled_reload",
         ),
         ("restart_installed_home_assistant_addon", "restart_addon"),
+        ("restart_engineering_addon_self", "restart_self_addon"),
+        ("start_installed_home_assistant_addon", "start_addon"),
+        ("stop_installed_home_assistant_addon", "stop_addon"),
+        ("update_installed_home_assistant_addon", "update_addon"),
+        ("set_installed_home_assistant_addon_options", "set_addon_options"),
         ("restart_home_assistant_core", "restart_home_assistant"),
     }
 )
@@ -323,6 +328,10 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-730 (D10, after train 2): native list_config_entries filters by
     # domain or title and returns stored options opt-in (HAMCP-685/669, #718).
     "ha_get_integration",
+    # HAMCP-809 (2.19.0 A2): native ha_get_app reads Supervisor's add-on list
+    # directly (supervisor_api_only).  The legacy restart provider keeps its
+    # own upstream read-back for plans persisted before 2.19.0 (e8).
+    "ha_get_app",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -345,7 +354,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_get_app": ("core.basic_websocket_read",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
 
@@ -546,7 +554,8 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.state_service_discovery",
         CONFIG_ENTRY_READ_PROFILE,
     ),
-    "create_addon_restart_plan": ("core.basic_websocket_read",),
+    # HAMCP-809 (A2 e7): create_addon_restart_plan plans through Supervisor
+    # only; see CORE_INDEPENDENT_STATIC_TOOLS.
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",
         "core.configuration_validation",
@@ -647,6 +656,26 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "Returns text from the digest-pinned skill library shipped inside "
             "Engineering; it makes no Core API call, reads no other path and "
             "makes no upstream dispatch (HAMCP-640, D28).",
+        ),
+        "ha_get_app": CoreIndependence(
+            CORE_INDEPENDENT_SUPERVISOR_ONLY,
+            "Lists installed add-ons through GET /addons (and, on request, "
+            "bounded GET /addons/<slug>/stats, or for one named add-on GET "
+            "/addons/self/info and GET /addons/<slug>/info for its classified "
+            "options) with the add-on's Supervisor token and must stay "
+            "available while Core is down; it makes no Core API call and no "
+            "upstream dispatch (HAMCP-809).",
+        ),
+        "create_addon_restart_plan": CoreIndependence(
+            CORE_INDEPENDENT_SUPERVISOR_ONLY,
+            "Plans one add-on action from fixed Supervisor add-on reads "
+            "(self info, add-on info and, for options, the options "
+            "validation) so a plan can be made while Core is down; it "
+            "dispatches nothing, and applying the plan still needs the "
+            "owner's external approval and "
+            "apply_change_plan's own authority. Restart plans for the ha-mcp "
+            "add-on keep the legacy restart provider's planning read "
+            "(HAMCP-809 A2 e7, e8).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,

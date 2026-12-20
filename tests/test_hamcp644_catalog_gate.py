@@ -183,7 +183,7 @@ class FreshEvidenceGateway:
         self.home = dict(HOME if home is None else home)
         self.configuration = configuration
 
-    async def planning_evidence(self, operation, target):
+    async def planning_evidence(self, operation, target, **_kwargs):
         return {
             "provider": native_provider_evidence(operation),
             "baseline": {

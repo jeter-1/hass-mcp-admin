@@ -1,0 +1,80 @@
+{
+  "boundary": "Hash-bearing bytes are copied verbatim from the exact v2.4.2-beta.23 writer and must not be edited.  Current code reads them without rewriting them; shipped_view is the view the shipped code returned for each record, and shipped_reader_new_operations is the shipped reader's outcome for a copy of the created record carrying each HAMCP-809 operation value (never written here).",
+  "compatibility_model": "hamcp809-beta23-addon-plan-vocabulary-v1",
+  "generated_at": "2026-12-18T00:50:57Z",
+  "generator": "scripts/generate_hamcp809_beta23_addon_plan_fixture.py",
+  "generator_command": "python scripts/generate_hamcp809_beta23_addon_plan_fixture.py --source-root <exact-v2.4.2-beta.23-clone> --output-dir tests/fixtures --generated-at 2026-12-18T00:50:57Z",
+  "generator_sha256": "57db4a7f94726cf17c2ba1c3440ba300629218991a643237d27f47fdbac5917b",
+  "records": {
+    "applied_restart_addon": {
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "plans/operational-administration-v3/14b3f53bc3ea49498e88f513288dbeb9.json": "d74a972a2b1bccb4ccaa3c17a64ba58b60bfebc2bde92cc4e1649a55c98bd321"
+      },
+      "operation": "restart_addon",
+      "plan_hash": "956accab7e0c12883d5e10c2fc29851f46c5520f058d34d164a8aed91af50992",
+      "plan_id": "14b3f53bc3ea49498e88f513288dbeb9",
+      "provider_dispatch_count": 1,
+      "shipped_view": {
+        "approval_lifecycle": "approval_consumed",
+        "dispatch_attempt_count": 1,
+        "operation": "restart_addon",
+        "status": "applied",
+        "verification_status": "verified"
+      },
+      "target": "local_test_addon"
+    },
+    "approved_restart_addon": {
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "plans/operational-administration-v3/4750f96656904db2a86d87ca3cb7d7df.json": "f0201279b9a2d0e33be8d2afbaa02fbe85207f8fcc45faabd2313bcbc8c9ed99"
+      },
+      "operation": "restart_addon",
+      "plan_hash": "e260e217073e928dc2e908b64d400e1e43a8446e9a23445a87a62e311878bba2",
+      "plan_id": "4750f96656904db2a86d87ca3cb7d7df",
+      "provider_dispatch_count": 0,
+      "shipped_view": {
+        "approval_lifecycle": "approved",
+        "dispatch_attempt_count": 0,
+        "operation": "restart_addon",
+        "status": "approved",
+        "verification_status": "not_run"
+      },
+      "target": "local_test_addon"
+    },
+    "created_restart_addon": {
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "plans/operational-administration-v3/2cf67fcba4b44eb8a81bb73d68cad7d3.json": "5da0a4bfd053800e2b5aaf4558e87aff62cbe91c13a79a3a026b4ee682155d82"
+      },
+      "operation": "restart_addon",
+      "plan_hash": "6402fd64095fc5cae1fe431c45d36e6e50c4bbd58e25615f17709e07b8c72a66",
+      "plan_id": "2cf67fcba4b44eb8a81bb73d68cad7d3",
+      "provider_dispatch_count": 0,
+      "shipped_reader_new_operations": {
+        "restart_self_addon": "refused: ChangePlanStorageError: Governance record is corrupt",
+        "set_addon_options": "refused: ChangePlanStorageError: Governance record is corrupt",
+        "start_addon": "refused: ChangePlanStorageError: Governance record is corrupt",
+        "stop_addon": "refused: ChangePlanStorageError: Governance record is corrupt",
+        "update_addon": "refused: ChangePlanStorageError: Governance record is corrupt"
+      },
+      "shipped_view": {
+        "approval_lifecycle": "approval_not_requested",
+        "dispatch_attempt_count": 0,
+        "operation": "restart_addon",
+        "status": "awaiting_approval",
+        "verification_status": "not_run"
+      },
+      "target": "local_test_addon"
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "commit": "45958a3908d351b4dbba192bfdca3002a3c02483",
+    "models_source_sha256": "ed7c2079490b7293e7850bec442ed0b28be50558a5788e69cd1ee0c41c3e9baf",
+    "service_source_sha256": "c36155e5b2674d181491f26b012507e46f79209c18abe7c3ce5b17010336f7ad",
+    "storage_source_sha256": "c9d134cdc2d2b770df3c4dd030d4d48733b98de18cad73286f13c9bd78671026",
+    "tag": "v2.4.2-beta.23",
+    "writer": "tests.test_2_1a_beta2_operational_lifecycle.GovernedOperationalLifecycleTests on the exact source revision (create_addon_restart_plan, the external approval grant and apply)"
+  }
+}

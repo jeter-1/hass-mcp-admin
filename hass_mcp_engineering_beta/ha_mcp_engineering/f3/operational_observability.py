@@ -54,6 +54,13 @@ OPERATION_COUNTERS = {
             "readmission_observations",
         }
     ),
+    "restart_self_addon": frozenset(
+        {
+            "identity_bindings",
+            "reconnect_observations",
+            "readmission_observations",
+        }
+    ),
     "restart_home_assistant": frozenset(
         {
             "cheap_eligibility_checks",
@@ -64,6 +71,12 @@ OPERATION_COUNTERS = {
             "terminal_reconciliations",
         }
     ),
+    "start_addon": frozenset({"identity_bindings", "state_reads"}),
+    "stop_addon": frozenset({"identity_bindings", "state_reads"}),
+    "update_addon": frozenset(
+        {"identity_bindings", "version_reads", "pre_update_backups"}
+    ),
+    "set_addon_options": frozenset({"identity_bindings", "options_reads"}),
     "set_input_boolean_state": frozenset({"state_reads"}),
     "set_input_select_option": frozenset({"state_reads"}),
 }

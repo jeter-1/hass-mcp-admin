@@ -51,8 +51,19 @@ SEGMENT_KINDS = frozenset({"identifier", "entity_id", "timestamp"})
 # Every route an Engineering transport may request. A template is reviewed
 # source text here, so a computed string can never become a route.
 ROUTE_TEMPLATES = frozenset({
+    # HAMCP-809 (D103b): the native Supervisor add-on client's closed table.
+    # Each admits only its one reviewed method (``_route_methods``).
+    "/addons",
+    "/addons/{}/info",
+    "/addons/{}/options",
+    "/addons/{}/options/validate",
+    "/addons/{}/restart",
+    "/addons/{}/start",
+    "/addons/{}/stats",
+    "/addons/{}/stop",
     "/addons/self/info",
     "/addons/self/logs",
+    "/addons/self/restart",
     "/calendars/{}",
     "/config",
     "/config/automation/config/{}",
@@ -68,6 +79,8 @@ ROUTE_TEMPLATES = frozenset({
     "/services/notify/{}",
     "/states",
     "/states/{}",
+    "/store/addons/{}/update",
+    "/supervisor/info",
     "/template",
 })
 # Disposable-Core CI harness routes are not runtime routes: they live only
@@ -312,6 +325,30 @@ def _route_methods(route: Route) -> frozenset[str] | None:
     # exactly one config id (``_scene_delete_permitted``).
     if route.template == "/config/scene/config/{}":
         return frozenset({"GET", "POST", "DELETE"})
+    # HAMCP-809 (D103b): the native Supervisor add-on client's reads and
+    # single-send lifecycle POSTs, each with its one reviewed method. A slug
+    # fills exactly one segment. The self restart is its own literal
+    # template; the client refuses ``self`` on a slug route before building
+    # it (``providers/supervisor_addons.py``).
+    if (
+        route.template == "/addons"
+        or route.template == "/addons/{}/info"
+        or route.template == "/addons/{}/stats"
+        or route.template == "/supervisor/info"
+    ):
+        return frozenset({"GET"})
+    if (
+        route.template == "/addons/{}/start"
+        or route.template == "/addons/{}/stop"
+        or route.template == "/addons/{}/restart"
+        or route.template == "/store/addons/{}/update"
+        or route.template == "/addons/self/restart"
+        # A2 (g, h): the options write and its validation, governed by
+        # ``set_addon_options`` (``providers/addon_options.py``).
+        or route.template == "/addons/{}/options"
+        or route.template == "/addons/{}/options/validate"
+    ):
+        return frozenset({"POST"})
     return None
 
 
