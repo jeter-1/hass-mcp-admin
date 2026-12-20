@@ -92,10 +92,36 @@ inspection and original synthetic tests are not upstream TypeScript execution.
 The closed walker follows views, sections, supported stack/grid/conditional
 containers, button/tile cards, supported Entities rows, literal action targets,
 and supported condition entity selectors. It preserves original array indices
-and never recursively searches arbitrary strings, payloads or custom components.
+and never recursively searches arbitrary strings, payloads or cards nested inside
+custom cards.
 Conditional visibility does not suppress configured descendants. Unsupported
 components, strategies, badges, features, dynamic selectors and unreviewed
 semantics produce gaps while supported siblings remain visible.
+
+Custom (`custom:`) cards are read only in part (HAMCP-430/483). The walker reads
+a custom card's `entity`, its `entity_id` (string or list) and its `entities`
+list (strings or `entity` keys) as `custom_card_entity` references, and its
+explicit `tap_action`, `hold_action` and `double_tap_action` as
+`custom_card_action` controls, with the service and literal `target.entity_id`
+or `data.entity_id` targets. No default action is inferred. The card's
+`visibility` conditions are walked and its references are conditional, because
+the pinned frontend's `hui-card` wraps custom cards too and reads
+`config.visibility`. The reviewed shapes are pinned: for lovelace-mushroom
+v5.4.0, actions on a `custom:mushroom-*` card other than the chips card target
+its own entity, only the template card adds `icon_*` actions, and each chip of
+the chips card is read the same way, except that a conditional chip is a
+conditional gap; these shapes apply only when the bounded type names the card; for apexcharts-card v3.2.0,
+`series[].entity` is read, and a series without `entity` is a gap. Everything
+else on a custom card, nested cards included, stays a `custom_card_unparsed`
+gap carrying a bounded `card_type` (`custom:<slug>` or `other`), so references
+coverage remains `partial`. `docs/evidence/dashboard-analysis-source-review.json`
+key `hamcp430_custom_card_sources` records the pinned commits and lines.
+
+Core keeps no saved document for the auto-generated default dashboard
+(`lovelace`) until it is edited. In that state the analysis is complete with no
+cards and no items, and the header carries a fixed `saved_configuration` note
+instead of configuration hashes. Any other dashboard that Core reports as not
+found, and the default dashboard on any other failure, keeps its refusal.
 
 Button/tile defaults, distinct tile icon slots, six helper widgets, display row
 overrides, header-toggle membership and call-service rows follow the pinned

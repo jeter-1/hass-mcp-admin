@@ -365,8 +365,11 @@ class DashboardWalkTests(unittest.TestCase):
             {"type": "tile", "entity": "light.synthetic_ok"},
         ]}]}}))
         self.assertEqual(result["coverage"].completeness, "partial")
-        self.assertEqual(errors(result), {"dashboard_unsupported_component": 1})
-        self.assertEqual([item.target_entity_id for item in result["findings"]], ["light.synthetic_ok"])
+        # HAMCP-430 (C2-1): a custom card's entity key is read; the rest of
+        # the card stays a named gap and coverage stays partial.
+        self.assertEqual(errors(result), {"dashboard_custom_card_unparsed": 1})
+        self.assertEqual(sorted(item.target_entity_id for item in result["findings"]),
+                         ["light.synthetic_custom", "light.synthetic_ok"])
 
     def test_dashboard_strategy_is_partial(self):
         result = collect(FakeReader({"lovelace": {"strategy": {"type": "original-states"}}}))

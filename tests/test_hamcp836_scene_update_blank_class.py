@@ -162,12 +162,8 @@ class UpdateGatewayResolvedClassTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rest.sent, [("GET", f"/states/{SENSOR}")])
         self.assertIn("safety_sensor_smoke", await protection_reasons(built, [SENSOR]))
 
-    async def test_a_padded_class_is_returned_unchanged(self):
-        # Only a blank class is refused; a non-blank value is not rewritten.
-        built, _rest, _websocket = update_gateway(
-            registry_get={COVER: {"entity_id": COVER, "device_class": " garage"}},
-        )
-        self.assertEqual(await built.device_class(COVER), " garage")
+    # A padded non-blank class is unresolved too since HAMCP-847 (D112b);
+    # see tests/test_hamcp847_scene_padded_class.py.
 
     async def test_no_class_anywhere_is_still_none(self):
         # Unchanged: no class at all is None, and a classless cover stays
