@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import ExitStack
+import gc
 import json
 from pathlib import Path
 import sys
@@ -112,8 +113,12 @@ class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.harness = Harness()
+        # HAMCP-845: the harness never runs as a test, so it has no asyncio
+        # runner and its own doCleanups would drop every cleanup. Register
+        # them on this test (the 189 pattern): the parent opened by its setUp
+        # then ends in the context that opened it.
+        self.harness.addCleanup = self.addCleanup
         self.harness.setUp()
-        self.addCleanup(self.harness.doCleanups)
         await self.harness.asyncSetUp()
         self.addAsyncCleanup(self.harness.asyncTearDown)
 
@@ -147,6 +152,23 @@ class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
         default_now.pop("first_page_finding_ids")
         self.assertEqual(default, default_now)
 
+
+
+class HarnessCleanupTests(unittest.TestCase):
+    """HAMCP-845: the hand-run harness's cleanups run, in the right context."""
+
+    def test_the_harness_parent_ends_without_a_context_error(self):
+        unraisable = []
+        result = unittest.TestResult()
+        with patch.object(sys, "unraisablehook", unraisable.append):
+            outer = IdentityUnchangedTests("test_identity_values_equal_those_written_by_the_tip_code")
+            outer.run(result)
+            mount = outer.harness.mount
+            del outer
+            gc.collect()
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual([type(item.exc_value).__name__ for item in unraisable], [])
+        self.assertFalse(mount.exists())
 
 
 PRESENT_SERVICE = "light.turn_on"
