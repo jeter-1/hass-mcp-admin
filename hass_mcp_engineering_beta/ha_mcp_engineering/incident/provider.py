@@ -24,6 +24,7 @@ from ..dependency.global_sources import (
 )
 from ..errors import EntityNotFoundError
 from ..integrity.models import IntegrityEvidenceBundle, IntegritySourceCoverage
+from ..inventory_slices import keep_keys, sanitized_slices
 from ..integrity.rules import classify_integrity
 from ..observability import METRICS
 from ..providers import (
@@ -59,6 +60,9 @@ MAX_EVIDENCE_REFERENCES = 1_000
 MAX_SYSTEM_LOG_ENTRIES = 200
 MAX_INTEGRITY_FINDINGS = 200
 MAX_RELIABILITY_FINDINGS = 100
+# The keys incident correlation reads from each inventory row (HAMCP-818).
+_project_state = keep_keys(("entity_id", "state", "last_changed", "last_updated"))
+_project_registry = keep_keys(("entity_id", "platform", "disabled_by"))
 
 
 class DirectHaIncidentProvider(EngineeringEvidenceProvider):
@@ -481,11 +485,11 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
             value = await self.rest_client.request("GET", rest_path("/states"))
             if not isinstance(value, list):
                 raise TypeError("states inventory is invalid")
-            safe = sanitize_untrusted_data(value, known_secrets=(self.secret, self.ha_token), max_string=500)
-            if safe.failed_closed or not isinstance(safe.value, list):
-                raise TypeError("states inventory sanitation failed")
+            rows = await sanitized_slices(
+                value, _project_state, known_secrets=(self.secret, self.ha_token), max_string=500, label="states",
+            )
             output = {}
-            for item in safe.value:
+            for item in rows:
                 if not isinstance(item, dict):
                     continue
                 entity_id = str(item.get("entity_id") or "").lower()
@@ -502,11 +506,12 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
             value = await self.websocket_client.command({"type": "config/entity_registry/list"})
             if not isinstance(value, list):
                 raise TypeError("entity registry is invalid")
-            safe = sanitize_untrusted_data(value, known_secrets=(self.secret, self.ha_token), max_string=500)
-            if safe.failed_closed or not isinstance(safe.value, list):
-                raise TypeError("entity registry sanitation failed")
+            rows = await sanitized_slices(
+                value, _project_registry, known_secrets=(self.secret, self.ha_token), max_string=500,
+                label="entity registry",
+            )
             output = {}
-            for item in safe.value:
+            for item in rows:
                 if not isinstance(item, dict):
                     continue
                 entity_id = str(item.get("entity_id") or "").lower()

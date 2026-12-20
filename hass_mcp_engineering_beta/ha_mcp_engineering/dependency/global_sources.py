@@ -85,6 +85,8 @@ MEMBERSHIP_POLICY = (
 )
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z", re.ASCII)
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
+# HAMCP-807: a registry platform counts only as an integration domain slug.
+_PLATFORM = re.compile(r"[a-z0-9_]{1,64}\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -185,14 +187,16 @@ class _MembershipResult:
     coverage: SourceCoverageItem
     terminals: list[GlobalBoundedTerminal]
     documents: list[tuple[str, str]]
+    external_count: int = 0
 
 
 def _membership(
     source_type: str, sources: list[tuple[str, dict | None, str | None]],
     *, errors: Counter, inventory_bounded: bool, registry_complete: bool,
-    secret: str, started: float,
+    secret: str, started: float, external: frozenset[str] = frozenset(),
 ) -> _MembershipResult:
     relation = f"{source_type}_member"
+    external_count = 0
     findings: list[DependencyFinding] = []
     terminals: list[GlobalBoundedTerminal] = []
     documents: list[tuple[str, str]] = []
@@ -204,6 +208,12 @@ def _membership(
             continue
         members = attributes.get("entity_id")
         if not isinstance(members, list):
+            # HAMCP-807: an integration scene has no Home Assistant scene
+            # configuration and exposes no member list. It is counted, not
+            # failed, and no member is invented for it.
+            if "entity_id" not in attributes and entity in external:
+                external_count += 1
+                continue
             errors[f"{source_type}_members_not_exposed"] += 1
             continue
         examined += 1
@@ -260,6 +270,12 @@ def _membership(
         f"{source_type.capitalize()} evidence is {MEMBERSHIP_LABEL}.",
         *(f"{key}: {count}" for key, count in sorted(errors.items())),
     ]
+    if external_count:
+        warnings += [
+            f"{source_type}_external_configuration: {external_count}",
+            f"{external_count} {source_type}(s) have no Home Assistant {source_type} configuration "
+            "(an integration provides them); their members are not exposed, and none are reported.",
+        ]
     if inventory_bounded:
         warnings.append(
             f"The {source_type} inventory was bounded; the exact omitted {source_type} count is unknown."
@@ -273,7 +289,7 @@ def _membership(
         obligation_ledger_failed_item_count=0,
     )
     findings.sort(key=lambda item: item.evidence_id)
-    return _MembershipResult(findings, coverage, terminals, documents)
+    return _MembershipResult(findings, coverage, terminals, documents, external_count)
 
 
 def _bounded_selection(entities, limit: int) -> tuple[list[str], bool]:
@@ -298,6 +314,7 @@ def collect_membership_sources(
     scene_errors: Counter[str] = Counter()
     group_errors: Counter[str] = Counter()
     scene_candidates: set[str] = set()
+    scene_platforms: dict[str, set[str | None]] = {}
     group_candidates: set[str] = set()
     template_count = 0
 
@@ -322,16 +339,25 @@ def collect_membership_sources(
         if platform == "template":
             template_count += 1
         if isinstance(entity, str) and entity.startswith("scene."):
+            scene_platforms.setdefault(entity, set()).add(
+                platform if isinstance(platform, str) and _PLATFORM.match(platform) else None)
             if (safe := candidate(entity, scene_errors, "scene")) is not None:
                 scene_candidates.add(safe)
         elif platform == "group" or (isinstance(entity, str) and entity.startswith("group.")):
             if (safe := candidate(entity, group_errors, "group")) is not None:
                 group_candidates.add(safe)
 
+    # HAMCP-807: a scene is external only when the registry gives it exactly
+    # one platform and that platform is a domain slug other than
+    # "homeassistant" (the platform of UI and YAML scenes).
+    external_scenes = frozenset(
+        entity for entity, platforms in scene_platforms.items()
+        if len(platforms) == 1 and next(iter(platforms)) not in (None, "homeassistant")
+    )
     results = []
-    for source_type, candidates, errors, limit in (
-        ("scene", scene_candidates, scene_errors, MAX_SCENE_SOURCES),
-        ("group", group_candidates, group_errors, MAX_GROUP_SOURCES),
+    for source_type, candidates, errors, limit, external in (
+        ("scene", scene_candidates, scene_errors, MAX_SCENE_SOURCES, external_scenes),
+        ("group", group_candidates, group_errors, MAX_GROUP_SOURCES, frozenset()),
     ):
         selected, bounded = _bounded_selection(candidates, limit)
         sources = []
@@ -346,6 +372,7 @@ def collect_membership_sources(
         results.append(_membership(
             source_type, sources, errors=errors, inventory_bounded=bounded,
             registry_complete=registry_complete, secret=secret, started=started,
+            external=external,
         ))
     return results, template_count
 
@@ -799,6 +826,7 @@ async def collect_global_sources(
             [(item.source_type, item.completeness, item.failed_item_count) for item in coverage],
             dashboards["documents"], dashboards["errors"],
             [item.evidence_id for item in findings], template_count, yaml_sources.fingerprint,
+            [result.external_count for result in memberships],
         ]),
         dashboards["current"],
         {"scene_sources": sum(1 for _ in memberships[0].documents),
