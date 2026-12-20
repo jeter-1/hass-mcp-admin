@@ -15,7 +15,9 @@ prove:
   starve the rest;
 * when the budget truly runs out, the dashboards that fit are read and the
   rest are named ``not_attempted_budget``; the source is partial, never
-  complete, and the first warning carries "Dashboards read: N of M listed";
+  complete, and the first warning carries "Dashboards read: N of M listed;
+  F not read" (HAMCP-430: F counts every listed dashboard not read and not
+  limited; the line is unchanged when F is 0);
 * named paths are screened and bounded, the read order is fixed, and the
   diagnostic store never changes a plan's bindings, risk or policy;
 * (round 1) no read enters the reader at or after the phase deadline, even
@@ -157,7 +159,7 @@ class CollectorOutcomeTests(unittest.TestCase):
                                failures={OVERSIZED: "response_limit"})
         result = collect(reader)
         self.assertEqual(result["coverage"].completeness, "partial")
-        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 5 of 6 listed")
+        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 5 of 6 listed; 1 not read")
         self.assert_named(result, "read", [path for path in PATHS if path != OVERSIZED])
         self.assert_named(result, "too_large", [OVERSIZED])
         self.assertEqual(t227.errors(result), {"dashboard_default_not_listed": 1,
@@ -175,7 +177,7 @@ class CollectorOutcomeTests(unittest.TestCase):
         self.assert_named(result, "timed_out", hanging)
         self.assert_named(result, "read", sorted(PATHS)[g.DASHBOARD_READ_CONCURRENCY:])
         self.assertEqual(sorted(reader.cancelled), hanging)
-        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 2 of 6 listed")
+        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 2 of 6 listed; 4 not read")
         # The per-read bound, not the phase budget, stopped them.
         self.assertEqual(t227.errors(result), {"dashboard_default_not_listed": 1,
                                                "dashboard_read_timeout": len(hanging)})
@@ -189,7 +191,7 @@ class CollectorOutcomeTests(unittest.TestCase):
         result = collect(reader)
         self.assert_named(result, "timed_out", ["synthetic-map"])
         self.assert_named(result, "failed", ["synthetic-main", "synthetic-tablet"])
-        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 3 of 6 listed")
+        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 3 of 6 listed; 3 not read")
         self.assertEqual(result["profile"]["outcome_counts"],
                          {"read": 3, "timed_out": 1, "failed": 2})
 
@@ -204,7 +206,7 @@ class CollectorOutcomeTests(unittest.TestCase):
         self.assert_named(result, "read", fit)
         self.assert_named(result, "not_attempted_budget", sorted(PATHS)[3:])
         self.assertEqual(result["coverage"].completeness, "partial")
-        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 3 of 6 listed")
+        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 3 of 6 listed; 3 not read")
         self.assertEqual(t227.errors(result), {"dashboard_default_not_listed": 1,
                                                "dashboard_not_read": 3,
                                                "dashboard_scan_budget_exhausted": 1})
@@ -221,7 +223,7 @@ class CollectorOutcomeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, g.DASHBOARD_SCAN_SECONDS)
         self.assert_named(result, "timed_out", ["synthetic-acceptance", "synthetic-admin"])
         self.assert_named(result, "not_attempted_budget", sorted(PATHS)[2:])
-        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 0 of 6 listed")
+        self.assertEqual(result["coverage"].warnings[0], "Dashboards read: 0 of 6 listed; 6 not read")
         self.assertEqual(t227.errors(result), {"dashboard_default_not_listed": 1,
                                                "dashboard_not_read": 4,
                                                "dashboard_read_timeout": 2,
@@ -287,7 +289,7 @@ class CollectorOutcomeTests(unittest.TestCase):
         reader = t227.FakeReader({path: DOCUMENTS[PATHS[0]] for path in paths},
                                  failures={path: "upstream_unavailable" for path in paths})
         result = collect(reader)
-        self.assertEqual(result["coverage"].warnings[0], f"Dashboards read: 0 of {len(paths)} listed")
+        self.assertEqual(result["coverage"].warnings[0], f"Dashboards read: 0 of {len(paths)} listed; {len(paths)} not read")
         line = next(item for item in result["coverage"].warnings if item.startswith("Dashboards failed: "))
         self.assertEqual(line, "Dashboards failed: " + ", ".join(paths[:g.MAX_DASHBOARD_OUTCOME_PATHS])
                          + ", and 4 others")
@@ -321,7 +323,7 @@ class EnteringReader(t227.BudgetReader):
         return await super().read(path)
 
 
-def reconcile(test, result, *, read, denominator, omitted=0, bounded=False):
+def reconcile(test, result, *, read, denominator, omitted=0, bounded=False, unread=0):
     """The first line, the outcomes, the counts and the errors tell one story."""
 
     counts = result["profile"]["outcome_counts"]
@@ -330,6 +332,9 @@ def reconcile(test, result, *, read, denominator, omitted=0, bounded=False):
                 if bounded else f"Dashboards read: {read} of {denominator} listed")
     if omitted:
         expected += f"; {omitted} not attempted ({g.MAX_DEPENDENCY_DASHBOARDS}-read limit)"
+    if unread:
+        # HAMCP-430: each listed dashboard neither read nor limited is counted.
+        expected += f"; {unread} not read"
     test.assertEqual(first, expected)
     test.assertLessEqual(len(first), grd.MAX_REASON)
     test.assertEqual(len(result["outcomes"]), denominator)
@@ -377,7 +382,7 @@ class ReadStartDeadlineTests(unittest.TestCase):
         self.assertEqual(outcomes(result, "not_attempted_budget"), sorted(self.DOCUMENTS)[3:])
         self.assertEqual(t227.errors(result), {"dashboard_not_read": len(self.DOCUMENTS) - 3,
                                                "dashboard_scan_budget_exhausted": 1})
-        self.assertEqual(result["coverage"].warnings[0], f"Dashboards read: 3 of {len(self.DOCUMENTS)} listed")
+        self.assertEqual(result["coverage"].warnings[0], f"Dashboards read: 3 of {len(self.DOCUMENTS)} listed; 5 not read")
         # The allowance is the remainder when the read ran: 6.0 - 4.2 s for
         # the third, not the 3.0 s that was left when it was queued at t=0.
         timers = sorted(sleep.durations)
@@ -608,7 +613,7 @@ class InventoryAccountingTests(unittest.TestCase):
                                                "dashboard_not_read": 47,
                                                "dashboard_not_read_inventory_limit": 1,
                                                "dashboard_scan_budget_exhausted": 1})
-        reconcile(self, result, read=3, denominator=51, omitted=1)
+        reconcile(self, result, read=3, denominator=51, omitted=1, unread=47)
 
 
 class Contention:
@@ -681,7 +686,7 @@ class LiveScaleAnalysisTests(unittest.IsolatedAsyncioTestCase):
                 data = output.data
                 row = t227.coverage_row(data["source_coverage"], "dashboard")
                 self.assertEqual(row["completeness"], "partial")
-                self.assertEqual(row["warnings"][0], "Dashboards read: 5 of 6 listed")
+                self.assertEqual(row["warnings"][0], "Dashboards read: 5 of 6 listed; 1 not read")
                 self.assertIn(f"Dashboards too_large: {OVERSIZED}", row["warnings"])
                 found = [(item["source_type"], item["source_id"]) for item in data["findings"]]
                 if path == OVERSIZED:
@@ -712,7 +717,7 @@ class LiveScaleAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(block["status"], "read")
         self.assertEqual(block["completeness"]["dashboard"], "partial")
         # The one-line reason is the exact read count.
-        self.assertEqual(block["reasons"]["dashboard"], "Dashboards read: 5 of 6 listed")
+        self.assertEqual(block["reasons"]["dashboard"], "Dashboards read: 5 of 6 listed; 1 not read")
         self.assertEqual(child["by_source"], {"dashboard": 1})
         self.assertEqual([(item["type"], item["id"]) for item in child["items"]],
                          [("dashboard", "synthetic-main")])
@@ -773,9 +778,9 @@ class DisclosureNonInteractionTests(t270.PlanDisclosureTestCase):
                 self.assertEqual(observed["absent"][4]["status"], "unavailable")
                 self.assertEqual(observed["all_read"][4]["completeness"]["dashboard"], "complete")
                 self.assertEqual(observed["too_large"][4]["reasons"]["dashboard"],
-                                 "Dashboards read: 5 of 6 listed")
+                                 "Dashboards read: 5 of 6 listed; 1 not read")
                 self.assertEqual(observed["budget"][4]["reasons"]["dashboard"],
-                                 "Dashboards read: 3 of 6 listed")
+                                 "Dashboards read: 3 of 6 listed; 3 not read")
                 self.snapshot.global_sources = None
 
 

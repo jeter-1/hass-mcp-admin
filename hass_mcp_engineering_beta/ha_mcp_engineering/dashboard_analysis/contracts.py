@@ -50,6 +50,11 @@ PAGE_BYTES = 32 * 1024
 ENVELOPE_RESERVE = 4096
 PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
 ENTITY = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]+\Z")
+# HAMCP-430/483: Core keeps no saved document for the auto-generated default
+# dashboard. Only that dashboard reports complete with nothing saved.
+DEFAULT_PATH = "lovelace"
+NO_SAVED_CONFIGURATION = "no_saved_configuration"
+NOTHING_SAVED = "none; Home Assistant generates this dashboard from current entities"
 CURSOR = re.compile(r"[0-9a-f]{32}:[0-9]{1,4}:[0-9a-f]{64}\Z")
 REASONS = frozenset({"invalid_arguments", "invalid_cursor", "snapshot_expired",
     "capacity_busy", "authority_unavailable", "authority_drift", "access_denied",

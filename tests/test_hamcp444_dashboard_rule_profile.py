@@ -253,7 +253,9 @@ class ReportHeaderValidationTests(unittest.TestCase):
                          {"exact", "newest_reviewed_at_or_below", "none_reviewed"})
         self.assertEqual(models._HEADER_KEYS & {"frontend_profile_basis", "frontend_profile_core"},
                          {"frontend_profile_basis", "frontend_profile_core"})
-        self.assertEqual(len(models._HEADER_KEYS), 19)
+        # HAMCP-430 added saved_configuration (the nothing-saved default).
+        self.assertIn("saved_configuration", models._HEADER_KEYS)
+        self.assertEqual(len(models._HEADER_KEYS), 20)
 
     def test_the_header_stays_closed_against_unknown_keys(self):
         for key in ("frontend_profile", "frontend_profile_commit", "frontend_profile_version", "profile_basis"):

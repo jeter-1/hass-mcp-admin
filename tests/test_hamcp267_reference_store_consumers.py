@@ -467,11 +467,27 @@ class IncompleteSourceTests(Harness):
     async def test_unexposed_scene_members_are_partial(self):
         opaque = {"entity_id": "scene.synthetic_opaque", "state": "2026-01-01T00:00:00+00:00",
                   "attributes": {"friendly_name": "Synthetic opaque"}}
-        await self.setup_home(broken_home(extra_states=[opaque]))
+
+        def home_with(platform):
+            # HAMCP-807: the registry platform of the opaque scene decides it.
+            home = broken_home(extra_states=[opaque])
+            registry = home.registry
+            home.registry = lambda: [{**row, "platform": platform} if row["entity_id"] == opaque["entity_id"]
+                                     else row for row in registry()]
+            return home
+
+        # A UI or YAML scene that hides its members stays partial.
+        await self.setup_home(home_with("homeassistant"))
         outputs = await self.assert_incomplete(["scene"], integrity="partial", limitation="partial")
         self.assertTrue(any("scene_members_not_exposed: 1" in item
                             for item in rows(outputs["integrity"].data)["scene"]["warnings"]))
         self.assertEqual(rows(outputs["integrity"].data)["group"]["completeness"], "complete")
+        # The same scene on an integration platform is external, not failed.
+        await self.setup_home(home_with("synthetic_cloud"))
+        scene = rows((await self.integrity()).data)["scene"]
+        self.assertIn("scene_external_configuration: 1", scene["warnings"])
+        self.assertFalse([item for item in scene["warnings"] if "scene_members_not_exposed" in item])
+        self.assertEqual(scene["completeness"], "complete")
 
     async def test_incomplete_registry_marks_scenes_and_groups_partial(self):
         await self.setup_home()

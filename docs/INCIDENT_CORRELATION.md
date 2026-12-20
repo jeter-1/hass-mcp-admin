@@ -116,6 +116,19 @@ findings beyond the bounded 200 make that row `partial` with
 `integrity_finding_limit:` warning, and set `timeline_truncated`. The
 disclosure is repeated on every cursor page.
 
+The scope's direct dependency findings and dynamic references are bounded and
+disclosed the same way (HAMCP-819). At most 500 scoped direct findings are
+selected; with dependency context, at most 200 become `dependency_relationship`
+events. Findings beyond the bound that applies make the dependency row
+`partial` with `dependency_index_scoped_finding_limit_exceeded`, a counted
+warning naming kept against available first, and `items_withheld`; beyond the
+200 they also set `timeline_truncated`. For the integrity context, findings
+beyond the 500 add `configuration_integrity_scoped_finding_limit_exceeded`,
+and dynamic references beyond the bounded 100 add
+`configuration_integrity_dynamic_reference_limit_exceeded`, each with a
+counted warning; the row reports `partial`. These are limitations, not
+failures: `failed_items` is unchanged.
+
 The per-read bounds are disclosed the same way (HAMCP-508). Each one that
 cuts rows makes its row `partial`, counts the cut rows in `items_withheld`,
 adds a limitation, and puts a warning naming kept against available first:

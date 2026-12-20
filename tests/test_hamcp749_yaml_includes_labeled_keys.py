@@ -15,8 +15,9 @@ the merge follows Core's rule for the domain). Core 2026.12.2 (9bb855bb):
   starts with ``template`` and splits into more than one word.
 - A ``CONFIG_SCHEMA`` domain (sql, group, recorder, the helpers) validates its
   exact key only, so ``group <label>:`` is ignored by Core and by the reader.
-- Scene reads labeled keys in Core; the reader does not (HAMCP-765), and says
-  so with ``labeled_keys_not_read``.
+- Scene reads labeled keys in Core, and since HAMCP-765 the reader does too.
+  A domain the reader has no rule for still names its labeled keys with
+  ``labeled_keys_not_read``.
 
 The dependency index (``dependency/yaml_sources.py``) reads ``template`` and
 ``script`` only, as merged by the reader: no second parse of packages.
@@ -394,25 +395,54 @@ class ExactKeyDomains(MountCase):
 
 
 class OtherDomains(MountCase):
-    def test_a_labeled_scene_key_is_named_not_read(self) -> None:
+    # HAMCP-765: scene is in the table now, so its labeled keys are read; a
+    # domain with no rule keeps the named-not-read guard.
+    def test_a_labeled_key_of_a_domain_with_no_rule_is_named_not_read(self) -> None:
         result = self.read({"configuration.yaml": (
-            "scene:\n  - name: a\n    entities: {}\nscene manual:\n  - name: b\n    entities: {}\n"
-        )}, "scene")
+            "synthetic_integration:\n  - name: a\n    entities: {}\n"
+            "synthetic_integration manual:\n  - name: b\n    entities: {}\n"
+        )}, "synthetic_integration")
         self.assertEqual([item["name"] for item in result.value], ["a"])
         self.assert_partial(result, "labeled_keys_not_read")
 
+    def test_a_labeled_scene_key_is_read(self) -> None:
+        result = self.read({"configuration.yaml": (
+            "scene:\n  - name: a\n    entities: {}\nscene manual:\n  - name: b\n    entities: {}\n"
+        )}, "scene")
+        self.assertEqual([item["name"] for item in result.value], ["a", "b"])
+        self.assertEqual(result.limitations, ())
+        self.assert_complete(result)
+
     def test_a_labeled_key_inside_a_package_is_named_not_read(self) -> None:
+        result = self.read({"configuration.yaml": (
+            "homeassistant:\n  packages:\n    pkg:\n      synthetic_integration more:\n        - name: b\n"
+            "synthetic_integration:\n  - name: a\n"
+        )}, "synthetic_integration")
+        self.assert_partial(result, "labeled_keys_not_read")
+
+    def test_a_labeled_scene_key_inside_a_package_is_read(self) -> None:
         result = self.read({"configuration.yaml": (
             "homeassistant:\n  packages:\n    pkg:\n      scene more:\n        - name: b\n"
             "scene:\n  - name: a\n"
         )}, "scene")
-        self.assert_partial(result, "labeled_keys_not_read")
+        self.assertEqual([item["name"] for item in result.value], ["a", "b"])
+        self.assertNotIn("labeled_keys_not_read", result.limitations)
+        self.assert_complete(result)
 
-    def test_a_scene_without_labeled_keys_is_unchanged(self) -> None:
+    def test_a_scene_package_merge_is_core_s_list_merge(self) -> None:
         result = self.read({"configuration.yaml": (
             "homeassistant:\n  packages:\n    pkg:\n      scene:\n        - name: p\n"
             "scene:\n  - name: a\n"
         )}, "scene")
+        self.assertEqual([item["name"] for item in result.value], ["a", "p"])
+        self.assertEqual(result.limitations, ("package_merge_shape_inferred",))
+        self.assertFalse(result.partial, "scene's merge is Core's list merge")
+
+    def test_an_unknown_domain_merge_is_still_inferred(self) -> None:
+        result = self.read({"configuration.yaml": (
+            "homeassistant:\n  packages:\n    pkg:\n      synthetic_integration:\n        - name: p\n"
+            "synthetic_integration:\n  - name: a\n"
+        )}, "synthetic_integration")
         self.assertEqual([item["name"] for item in result.value], ["a", "p"])
         self.assertEqual(result.limitations, ("package_merge_shape_inferred",))
         self.assertTrue(result.partial, "an unknown domain's merge is still inferred")
@@ -505,10 +535,15 @@ class ProjectionsUnchanged(MountCase):
             "scene:\n  - name: a\n"
         )}, "scene"), set())
 
-    def test_a_scene_read_with_a_labeled_key_is_partial(self) -> None:
+    def test_a_scene_read_with_a_labeled_key_stays_whole(self) -> None:
         self.assertEqual(self.reasons({"configuration.yaml": (
             "scene:\n  - name: a\nscene manual:\n  - name: b\n"
-        )}, "scene"), {"configuration_files_partial"})
+        )}, "scene"), set())
+
+    def test_a_read_with_a_labeled_key_of_a_domain_with_no_rule_is_partial(self) -> None:
+        self.assertEqual(self.reasons({"configuration.yaml": (
+            "synthetic_integration:\n  - name: a\nsynthetic_integration manual:\n  - name: b\n"
+        )}, "synthetic_integration"), {"configuration_files_partial"})
 
 
 # ---------------------------------------------------------------------------
