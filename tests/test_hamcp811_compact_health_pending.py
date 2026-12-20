@@ -75,6 +75,7 @@ GOVERNANCE_KEYS = (
 F3_KEYS = (
     "status", "execution_ready", "readiness", "nonterminal_execution_count",
     "manual_review_count", "manual_review_count_basis", "corrupt_record_count",
+    "dispatch_outcome_count_basis",
 )
 CORE_AUTHORITY_KEYS = (
     "disposition", "configured", "initialized", "identity_agreement",
