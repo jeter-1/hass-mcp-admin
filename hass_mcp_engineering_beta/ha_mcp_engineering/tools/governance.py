@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 
@@ -98,7 +98,8 @@ IDENTIFIER_INPUTS: dict[str, tuple[str, ...]] = {
     "create_dashboard_metadata_plan": ("url_path",),
     # HAMCP-329: the optional action is screened like the other closed selectors.
     "create_scene_configuration_plan": ("config_id", "entity_id", "action"),
-    "create_addon_restart_plan": ("addon_slug",),
+    # HAMCP-809 (A2): the closed action selector is screened like the slug.
+    "create_addon_restart_plan": ("addon_slug", "action"),
     "create_home_assistant_restart_plan": (),
     "create_change_plan": ("operation", "automation_id"),
     "create_configuration_plan": (
@@ -375,6 +376,38 @@ async def create_helper_state_plan(
     )
 
 
+# HAMCP-809 (A2 d): the versions and relation an update plan echoes.
+class AddonVersionAcknowledgement(TypedDict):
+    """The installed_version, latest_version and version_relation read."""
+
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
+    installed_version: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+    latest_version: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+    version_relation: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+
+
+# HAMCP-809 (A1 O3): strict types keep a boolean from becoming a list index
+# or a number; the planner still checks every path and value.
+class AddonOptionsChange(TypedDict):
+    """One option path (keys and list indexes) and its new value."""
+
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
+    path: Annotated[list[StrictStr | StrictInt], Field(min_length=1, max_length=8)]
+    value: StrictStr | StrictBool | StrictInt | StrictFloat
+
+
+#: The response metadata operation for each planned action.
+ADDON_ACTION_OPERATIONS = {
+    "restart": "restart_addon",
+    "start": "start_addon",
+    "stop": "stop_addon",
+    "update": "update_addon",
+    "set_addon_options": "set_addon_options",
+}
+
+
 async def create_addon_restart_plan(
     addon_slug: Annotated[
         str,
@@ -385,27 +418,80 @@ async def create_addon_restart_plan(
         ),
     ],
     expiration_minutes: Annotated[int, Field(ge=5, le=1440)] = 120,
+    action: Literal["restart", "start", "stop", "update", "set_addon_options"] = "restart",
+    acknowledge_version_relation: AddonVersionAcknowledgement | None = None,
+    changes: Annotated[
+        list[AddonOptionsChange], Field(min_length=1, max_length=32)
+    ]
+    | None = None,
 ) -> str:
-    """Propose restarting one exact installed add-on without dispatching it.
+    """Propose one action on one exact installed add-on without dispatching it.
 
-    The provider argument is fixed to action=restart for the exact planned
-    slug. Start, stop, install, uninstall, update, options mutation, proxy
-    requests, and arbitrary arguments are unreachable.
+    action is restart (the default), start, stop, update or set_addon_options.
+    Each plan needs external administrator approval and apply_change_plan;
+    dispatch re-reads the add-on, refuses if it changed since planning,
+    sends once with no fallback, and verifies by read-back. Install,
+    uninstall, store reloads, proxy requests and arbitrary arguments are
+    unreachable.
+
+    Restart add-on (restart): restarts the add-on. Engineering's own add-on
+    ("self" or its slug) is restarted only through its own self-restart
+    operation.
+
+    Start add-on (start) and stop add-on (stop): start or stop another
+    add-on. Engineering's own add-on is never started or stopped.
+
+    Update add-on (update): updates another add-on. It requires
+    acknowledge_version_relation, exactly the installed_version,
+    latest_version and version_relation that ha_get_app reported, and
+    refuses if Supervisor now reports anything else. The latest version is
+    as of Supervisor's last store refresh; Engineering never reloads the
+    store. Engineering first creates its own Home Assistant backup as a
+    separate step and refuses when Home Assistant cannot make one. Rollback
+    is by hand from that backup.
+
+    Set add-on options (set_addon_options): writes new values for options of
+    another add-on that ha_get_app include_options shows as writable. It
+    requires changes, one {path, value} entry per option (at most 32).
+    Values that may be credentials are never shown or written, and other
+    options are kept exactly. The add-on is not restarted; the change takes
+    effect at its next start. Planning runs Supervisor's options validation,
+    which can send a five-character SHA-1 prefix of each password-typed
+    value to api.pwnedpasswords.com when Supervisor's password check is on;
+    Engineering makes no outbound call itself. rollback_change plans a
+    separately approved restore of the changed values.
+
+    Only update takes acknowledge_version_relation and only set_addon_options
+    takes changes; any other combination is refused before any request.
     """
     return await run_structured(
         "create_addon_restart_plan",
-        "Created a governed add-on restart proposal without dispatching it.",
+        "Created a governed add-on proposal without dispatching it.",
         _screened(
             "create_addon_restart_plan",
             locals(),
             lambda: GOVERNANCE.require().create_addon_restart_plan(
                 addon_slug=addon_slug,
+                action=action,
+                acknowledge_version_relation=(
+                    None
+                    if acknowledge_version_relation is None
+                    else dict(acknowledge_version_relation)
+                ),
+                changes=(
+                    None
+                    if changes is None
+                    else [
+                        {"path": list(change["path"]), "value": change["value"]}
+                        for change in changes
+                    ]
+                ),
                 expiration_minutes=expiration_minutes,
             ),
         ),
         metadata={
             "resource_type": "addon",
-            "operation": "restart_addon",
+            "operation": ADDON_ACTION_OPERATIONS.get(action, "restart_addon"),
         },
         response_limit=SETTINGS.response_size_limit,
     )

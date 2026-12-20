@@ -48,11 +48,13 @@ from .operational_models import (
     RESTART_HOME_ASSISTANT,
     HELPER_VALUE_OPERATIONS,
     SET_INPUT_BOOLEAN_STATE,
+    SET_ADDON_OPTIONS,
     SET_INPUT_SELECT_OPTION,
     SUPPORTED_OPERATIONS,
     TARGET_CLASSES,
     TARGET_TYPES,
     VERIFICATION_MODELS,
+    accepted_providers,
     provider_binding as _provider_binding_or_none,
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
@@ -260,6 +262,18 @@ class OperationalAdministrationAdapter:
             for name, strategy in sorted(self.strategies.items())
         }
 
+    def addon_options_rollback_descriptor(
+        self, plan_id: str
+    ) -> dict[str, Any] | None:
+        """HAMCP-809 (A1 O8): the descriptor a verified options write left.
+
+        Kept in this process only; ``None`` after a restart or when none was
+        prepared. It is not a plan: the caller plans the reverse afresh.
+        """
+
+        strategy = self._strategy(SET_ADDON_OPTIONS)
+        return strategy.rollback_descriptor(plan_id)
+
     def _strategy(self, operation: str) -> OperationalStrategy:
         try:
             strategy = self.strategies[operation]
@@ -360,7 +374,7 @@ class OperationalAdministrationAdapter:
             _enum_value(plan.risk.level),
         ):
             raise OperationalAdapterError("policy_snapshot_mismatch")
-        if operational.provider != strategy.capability.provider:
+        if operational.provider not in accepted_providers(operation):
             raise OperationalAdapterError("provider_identity_mismatch")
         if (
             ApprovalActionKind.SAFETY_CRITICAL_ACKNOWLEDGEMENT

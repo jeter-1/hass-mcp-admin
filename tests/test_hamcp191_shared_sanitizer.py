@@ -673,6 +673,10 @@ SANITIZER_SITES = {
     ("search/config_files.py", "read_blueprint_source", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
+    # HAMCP-809: the add-on options review screens each string value with the
+    # configured secrets; a value the screen would change is withheld from the
+    # plan view (O1 veto 4), never shown redacted.
+    ("providers/addon_options.py", "value_screened", "sanitize_untrusted_data"): (1, "governance"),
     # HAMCP-640: the native dashboard provider sanitizes the same three
     # outputs (the configuration, the dashboard metadata, a text field) that
     # the ha-mcp provider's normalizer did.

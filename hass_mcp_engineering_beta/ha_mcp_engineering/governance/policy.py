@@ -2009,13 +2009,46 @@ def _single_plan_policy(
                 ("controlled_reload_standard_policy",),
             ),
         )
-    if plan.operation == ChangeOperation.RESTART_ADDON:
+    if plan.operation in (
+        ChangeOperation.RESTART_ADDON,
+        ChangeOperation.RESTART_SELF_ADDON,
+    ):
         return (
             OperationPolicyClassification(
                 ApprovalPolicyClass.ELEVATED_ADMIN,
                 RiskDelta.HIGH,
                 PhysicalConsequence.INDIRECT,
                 ("addon_restart_elevated_policy",),
+            ),
+        )
+    if plan.operation in (
+        ChangeOperation.START_ADDON,
+        ChangeOperation.STOP_ADDON,
+    ):
+        return (
+            OperationPolicyClassification(
+                ApprovalPolicyClass.ELEVATED_ADMIN,
+                RiskDelta.HIGH,
+                PhysicalConsequence.INDIRECT,
+                ("addon_state_elevated_policy",),
+            ),
+        )
+    if plan.operation == ChangeOperation.UPDATE_ADDON:
+        return (
+            OperationPolicyClassification(
+                ApprovalPolicyClass.ELEVATED_ADMIN,
+                RiskDelta.HIGH,
+                PhysicalConsequence.INDIRECT,
+                ("addon_update_elevated_policy",),
+            ),
+        )
+    if plan.operation == ChangeOperation.SET_ADDON_OPTIONS:
+        return (
+            OperationPolicyClassification(
+                ApprovalPolicyClass.ELEVATED_ADMIN,
+                RiskDelta.HIGH,
+                PhysicalConsequence.INDIRECT,
+                ("addon_options_elevated_policy",),
             ),
         )
     if plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT:

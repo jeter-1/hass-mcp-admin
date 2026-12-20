@@ -179,7 +179,7 @@ Do not edit the generated block by hand.
 | History, recorder and statistics | [Recorder settings](#recorder-settings) | partial | 1 | 0 | RCG-078 |
 | History, recorder and statistics | [Long-term statistics](#statistics-long-term) | partial | 2 | 0 | RCG-079, RCG-080 |
 | History, recorder and statistics | [Energy dashboard preferences](#energy-prefs) | unavailable | 0 | 0 | RCG-081 |
-| Supervisor and system | [Add-ons](#addons) | partial | 2 | 1 | RCG-082, RCG-083, RCG-084 |
+| Supervisor and system | [Add-ons](#addons) | partial | 2 | 2 | RCG-082 |
 | Supervisor and system | [Backups](#backups) | partial | 1 | 1 | RCG-085, RCG-086 |
 | Supervisor and system | [System health](#system-health) | partial | 4 | 0 | RCG-087 |
 | Supervisor and system | [Security posture metadata](#security-metadata) | partial | 1 | 0 | RCG-094 |
@@ -860,13 +860,13 @@ Completeness: **partial**. Readable only through the host journal mount, bounded
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `get_incident_logs` | incident_logs host_journal (source 'supervisor') | incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER | native | partial | Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (needs manager role). | `host_journal.py` `SUPERVISOR_IDENTIFIER = "hassio_supervisor"`<br>`host_journal.py` `MOUNT_POINTS =`<br>`config.yaml` `journald: true` |
+| `get_incident_logs` | incident_logs host_journal (source 'supervisor') | incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER | native | partial | Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (no reviewed reader purpose; the manager role from HAMCP-809 does not add one). | `host_journal.py` `SUPERVISOR_IDENTIFIER = "hassio_supervisor"`<br>`host_journal.py` `MOUNT_POINTS =`<br>`config.yaml` `journald: true` |
 
 Write paths: none.
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-068 | Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats) | owner_decision | Requires raising hassio_role to manager (config.yaml) which also widens add-on, host and backup control surface; owner must decide, then add a read-only reader purpose with route allowlist. | - |
+| RCG-068 | Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats) | owner_decision | hassio_role is manager since HAMCP-809 (D94b, 2.19.0), which admits these routes; a read-only reader purpose with a route allowlist is still an owner decision. | - |
 | RCG-069 | Supervisor version/health beyond the hassio baseline keys | feature_work | Only baseline keys (supervisor_version, healthy, supported ...) arrive via ha_get_system_health; any more needs a new projection. | - |
 
 <a id="logs-addon"></a>
@@ -899,7 +899,7 @@ Write paths: none.
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
 | RCG-071 | Additional journal units / unit-name queries | feature_work | Extend HOST_MATCHES with reviewed units plus negative tests; open filters rejected today. | - |
-| RCG-072 | Supervisor host info/stats/services (/host/*) | owner_decision | Needs manager role; owner decision. | - |
+| RCG-072 | Supervisor host info/stats/services (/host/*) | owner_decision | Admitted by the manager role since HAMCP-809 (D94b, 2.19.0); a reviewed read-only reader is still an owner decision. | - |
 
 <a id="traces-automation"></a>
 #### Automation traces (`traces_automation`)
@@ -1027,22 +1027,21 @@ Write paths: none.
 <a id="addons"></a>
 #### Add-ons (`addons`)
 
-Completeness: **partial**. Inventory readable; only restart is writable and only on admitted upstream versions (deployed upstream version unknown from source).
+Completeness: **partial**. Inventory readable, with one named add-on's classified options on include_options (password-format and unclassified values withheld by path); restart, start, stop, update and set_addon_options of another add-on are governed native writes (HAMCP-809); the upstream restart path stays only on admitted upstream versions (deployed upstream version unknown from source).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `ha_get_app` | upstream_read_gateway | adapter token ha-mcp-8.6.0-platform-apps-v1 | upstream:ha_get_app 8.6.0 adapter platform-apps-v1 | partial | Installed-app inventory (slug, name, version, state, installed, update_available, repository, description), cap 100. Renamed from ha_get_addon at 8.4.1. | `upstream_platform_reads.py` `APP = "ha_get_app"`<br>`routes.py` `ha_get_app` |
+| `ha_get_app` | engineering (native Supervisor add-on client, GET /addons) | installed-app-inventory-read-v1; closed arguments slug, include_stats, include_options, offset, limit (1-100); without include_options the slug is filtered inside Engineering and never sent; include_options (needs slug and offset 0) sends that one slug only in GET /addons/<slug>/info | native; Core-independent (supervisor_api_only, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy installed_app_inventory_read_v1; the delegated read is retired (HAMCP-809) | partial | One GET /addons per call, no per-add-on info call unless include_options names one slug: slug, name, description, repository, state, installed, version (= installed_version), installed_version, latest_version, version_relation, and update_available only next to both versions. Options and every field outside the allowlist are withheld from the listing and named in fields_withheld (<=32 names plus an overflow count). include_options reads GET /addons/self/info and that add-on's GET /addons/<slug>/info once each; Engineering's own add-on and add-ons whose logs are withheld are refused before any options read; options_shown carries only values the reviewed classifier allows, options_withheld names each other path with its state, and password-format and unclassified values are never shown. offset/limit paging with next_offset; a page that exceeds the response bound is shortened and disclosed. include_stats reads GET /addons/<slug>/stats for at most 32 started add-ons on the page, at most 4 in flight (stats_withheld, stats_unavailable warnings). No store reload, so store_freshness is unknown. | `addons.py` `NAME = "ha_get_app"`<br>`supervisor_addons.py` `async def list_addons`<br>`routes.py` `"ha_get_app": CoreIndependence(` |
 | `internal:supervisor_self` | supervisor /addons/self/info | SupervisorSelfAddonIdentityResolver | native | partial | Own add-on identity only; used to refuse self-restart. | `supervisor_self.py` `class SupervisorSelfAddonIdentityResolver` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
+| `create_addon_restart_plan` | restart, start, stop, update, set_addon_options | governed plan, exact-hash external approval | native Supervisor add-on client (supervisor_addons) with the add-on's Supervisor token; no upstream dispatch, no fallback (HAMCP-809) | Another add-on only: Engineering's own add-on and the upstream ha-mcp add-on are refused before any request; Engineering restarts itself only through its self-restart operation, and an ha-mcp add-on restart stays on the reviewed ha-mcp provider; options of an add-on whose logs are withheld are refused. update backs up exactly that add-on first and sends its one update only after a protected backup holding the installed version is read back; set_addon_options sends one options POST built from a fresh read with only the planned values changed; each is read back and never resent. Rollback of an update is a manual restore of the named backup. | `governance.py` `ADDON_ACTION_OPERATIONS = {`<br>`operational_lifecycle.py` `async def dispatch_addon_update(`<br>`operational_lifecycle.py` `async def dispatch_addon_options(` |
 | `create_addon_restart_plan` | restart | governed plan, exact-hash external approval | upstream:ha_get_app+ha_manage_app (9.2.0), lifecycle disposition admitted for ha-mcp 9.2.0; 7.14.1-9.1.2 are retired rows that refuse as unknown versions | Restart only; self-restart refused; tool names come from each admitted release's reviewed contract row (HAMCP-401), never from the upstream renamed-tool redirect. | `governance.py` `create_addon_restart_plan":`<br>`operational_lifecycle.py` `ADDON_ACTION_TOOL =`<br>`operational_lifecycle.py` `self_addon_identity_resolver:` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
 | RCG-082 | Add-on restart on ha-mcp releases before 9.2.0: lifecycle was held there (tool renamed to ha_manage_app), and HAMCP-437 I2a retired those registry rows, so they refuse as unknown versions. 9.2.0 lifecycle is admitted with ha_manage_app and ha_get_app (HAMCP-401). | upstream_admission | Review the 8.x ha_manage_app surface and admit the lifecycle disposition per release; tool names are selected per admitted release. | HAMCP-401 |
-| RCG-083 | Add-on options/config reads | owner_decision | Options may carry secrets; owner decision plus redaction review. | - |
-| RCG-084 | Add-on start/stop/update/options writes | owner_decision | New write surface = security architecture change; explicit scope. | - |
 
 <a id="backups"></a>
 #### Backups (`backups`)
@@ -1118,14 +1117,14 @@ Completeness: **partial**. No update-integration reader: ha_manage_updates unrea
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `ha_get_app` | upstream_read_gateway | platform-apps-v1 | upstream:ha_get_app 8.6.0 platform-apps-v1 | partial | update_available per add-on only. | `upstream_platform_reads.py` `_APP =` |
+| `ha_get_app` | engineering (native Supervisor add-on client, GET /addons) | installed-app-inventory-read-v1 | native; supervisor_api_only; policy installed_app_inventory_read_v1 (HAMCP-809) | partial | Add-ons only: installed_version, latest_version, version_relation and update_available per add-on; latest_version is what Supervisor last saw (store_freshness unknown). | `addons.py` `STORE_FRESHNESS =` |
 
 Write paths: none.
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
 | RCG-089 | Core/OS/Supervisor/integration update inventory and release notes | upstream_admission | Adapter for ha_manage_updates read action or native update/info reader. | - |
-| RCG-090 | Installing updates | owner_decision | Write surface; not present. | - |
+| RCG-090 | Installing Core, OS, Supervisor and integration updates | owner_decision | Write surface; not present. An add-on update is the governed native write on the addons source (HAMCP-809). | - |
 
 <a id="home-assistant-restart-reload"></a>
 #### Home Assistant restart and reload (`home_assistant_restart_reload`)
@@ -1138,13 +1137,13 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the 2.17 add-on build. | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
+| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. An add-on restart (restart_addon) of another add-on is native on the addons source (HAMCP-809); the upstream ha-mcp add-on's restart stays on ha-mcp. | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
 | `create_reload_plan` | reload | governed plan; NATIVE_RELOAD_DOMAINS automation, script, input_boolean, input_number | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service <domain>.reload | Four domains only; one fixed reload service each, no service data. | `governance.py` `create_reload_plan":`<br>`native_operational.py` `NATIVE_RELOAD_DOMAINS = {` |
 | `create_config_entry_reload_plan` | reload | governed plan; exact config entry id; unknown, disabled and ignored entries refused | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry; HAMCP-695: the row and the F3 lease add core.config_entry_read for the config_entries/get_single; without F3 the apply refuses core_authority_unavailable before the approval check | One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source. | `governance.py` `create_config_entry_reload_plan":`<br>`native_operational.py` `CONFIG_ENTRY_RELOAD_SERVICE =` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-091 | Add-on restart at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart and reload are native) | upstream_admission | Native add-on restart arrives with the 2.17 add-on build; until then it stays on ha-mcp. | - |
+| RCG-091 | Restart of the upstream ha-mcp add-on at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart, reload and other add-ons' restart are native) | upstream_admission | The ha-mcp add-on's restart stays on the reviewed ha-mcp provider; other add-ons restart natively (HAMCP-809). | - |
 | RCG-092 | Other reload domains | feature_work | Extend NATIVE_RELOAD_DOMAINS with negative tests. | - |
 
 ### Tools that read no Home Assistant data source directly
@@ -1239,9 +1238,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 218 | `71f2766887f65c7f` |
+| tool_catalog | 219 | `eb48d101c15a5dcf` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 42 | `b4ea383e9df2d628` |
-| provider_registry | 303 | `ef39a2ac5cbed4d3` |
+| provider_registry | 305 | `7acefea9cd1b981b` |
 
 <!-- END GENERATED -->

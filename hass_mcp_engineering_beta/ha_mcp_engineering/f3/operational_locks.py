@@ -33,8 +33,12 @@ from .operational_models import (
     CREATE_FULL_BACKUP,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
+    ADDON_STATE_OPERATIONS,
+    UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
     HELPER_VALUE_OPERATIONS,
     PreparedOperationalOperation,
     reload_lock_key,
@@ -290,6 +294,54 @@ class OperationalLockSetCalculator:
                         reason_codes=("selected_upstream_provider_restart",),
                     )
                 )
+        elif operation.operation == RESTART_SELF_ADDON:
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("engineering_addon_self_restart",),
+                )
+            )
+        elif operation.operation in ADDON_STATE_OPERATIONS:
+            # HAMCP-809: the same exclusive add-on key as its restart, so no
+            # two of restart, start and stop run on one add-on at once.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=(
+                        f"installed_addon_"
+                        f"{ADDON_STATE_OPERATIONS[operation.operation]}",
+                    ),
+                )
+            )
+        elif operation.operation == UPDATE_ADDON:
+            # HAMCP-809 (A2 d): the same exclusive add-on key, so no restart,
+            # start or stop runs during the backup and update. Full-backup
+            # exclusion is the gateway's idle-inventory check plus Core's own
+            # one-backup-at-a-time refusal, not a lock key.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("installed_addon_update",),
+                )
+            )
+        elif operation.operation == SET_ADDON_OPTIONS:
+            # HAMCP-809 (A2 h, T15): the same exclusive add-on key, so no
+            # restart, start, stop or update runs between the fresh read and
+            # the options POST, and no second options write interleaves.
+            requests.append(
+                LockRequest(
+                    key=f"addon:{operation.target.target_id}",
+                    scopes=(LockScope.RESOURCE,),
+                    mode=LockMode.EXCLUSIVE,
+                    reason_codes=("installed_addon_set_addon_options",),
+                )
+            )
         elif operation.operation in HELPER_VALUE_OPERATIONS:
             if operation.operation == SET_INPUT_SELECT_OPTION:
                 # HAMCP-145: only the input_select reader's models have lock

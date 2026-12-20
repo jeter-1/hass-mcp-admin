@@ -799,11 +799,13 @@ class StaticBoundaryTests(unittest.TestCase):
         self.assertTrue({"self._journal_screen", "self._journal_views", "self._calibration_envelope",
                          "sanitize_log_lines"} <= called)
 
-    def test_config_enables_journald_and_keeps_the_homeassistant_role(self):
+    def test_config_enables_journald_and_holds_the_manager_role(self):
+        # HAMCP-809 (A2, D94b): 2.19 ships hassio_role manager for the governed
+        # add-on actions; admin, full access and privileged stay absent.
         lines = (ROOT / "hass_mcp_engineering_beta" / "config.yaml").read_text(encoding="utf-8").splitlines()
         self.assertIn("journald: true", lines)
-        self.assertIn("hassio_role: homeassistant", lines)
-        for absent in ("hassio_role: manager", "hassio_role: admin", "full_access: true", "privileged:"):
+        self.assertIn("hassio_role: manager", lines)
+        for absent in ("hassio_role: homeassistant", "hassio_role: admin", "full_access: true", "privileged:"):
             self.assertFalse(any(line.startswith(absent) for line in lines), absent)
 
     def test_the_image_library_pin_matches_the_build_inputs(self):

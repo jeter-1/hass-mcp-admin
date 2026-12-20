@@ -318,7 +318,10 @@ class KeptReadsAreUnaffected(unittest.IsolatedAsyncioTestCase):
         # three stay until 2.18.  Script dependency analysis reads stored scripts
         # natively (script_config.script_dependency_reader, HAMCP-592 Q-I), so the
         # gateway's own reader is gone with the retired route.
-        for name in ("ha_get_system_health", "ha_get_app", "ha_get_blueprint"):
+        # HAMCP-809: the delegated ha_get_app is retired in 2.19 (native, A2).
+        self.assertNotIn("ha_get_app", tools)
+        self.assertIn("ha_get_app", RETIRED_DELEGATED_READS)
+        for name in ("ha_get_system_health", "ha_get_blueprint"):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
                 self.assertNotIn(name, RETIRED_DELEGATED_READS)

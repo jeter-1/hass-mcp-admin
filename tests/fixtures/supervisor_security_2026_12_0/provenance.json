@@ -1,0 +1,107 @@
+{
+  "repository": "https://github.com/home-assistant/supervisor",
+  "release": "2026.12.0",
+  "commit": "8ee64eb99ba042c58a0321e11d3af9f88bce7599",
+  "method": "Python AST selects named node with decorators; exact source lines, textwrap.dedent only; no rewritten behavior",
+  "fragments": [
+    {
+      "path": "supervisor/apps/const.py",
+      "full_source_sha256": "aa7f2548aa08463fd00bc2acea5fbc3de79135cbfea7284cf6304e13d578dad7",
+      "name": "RE_SLUG",
+      "start_line": 104,
+      "end_line": 104,
+      "file": "RE_SLUG.txt",
+      "sha256": "08d814875dd7a2c84f48db9d599d398fd3bb4f8106366e7f06cc56212d0309a3"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "_V1_FRONTEND_PATHS",
+      "start_line": 36,
+      "end_line": 39,
+      "file": "_V1_FRONTEND_PATHS.txt",
+      "sha256": "da5c23a1e3b8a3ed0c88e25d46e7d57cfef2c6ef39c01b44622c7a03d7eee3fe"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "BLACKLIST",
+      "start_line": 51,
+      "end_line": 56,
+      "file": "BLACKLIST.txt",
+      "sha256": "9122b624027c7911cd2137077388524a18af131c3a894b41167f6dd9f95f84f2"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "OBSERVER_CHECK",
+      "start_line": 59,
+      "end_line": 63,
+      "file": "OBSERVER_CHECK.txt",
+      "sha256": "ad57de66ce00635e02783639761e511aa7db6558633a15bf9cfdc1a40d5f44ea"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "_AppSecurityPatterns",
+      "start_line": 87,
+      "end_line": 101,
+      "file": "_AppSecurityPatterns.txt",
+      "sha256": "7ab1dfc51eadfd1a967db9bc60caf0c60b4fd52c2f90f28d8020a030b5dd18ad"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "_V1_PATTERNS",
+      "start_line": 106,
+      "end_line": 185,
+      "file": "_V1_PATTERNS.txt",
+      "sha256": "a2b65074b5ffeeec512c4802e889d0de10abc9daac8a03add36d6114a65b7a22"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "recursive_unquote",
+      "start_line": 277,
+      "end_line": 285,
+      "file": "recursive_unquote.txt",
+      "sha256": "01b8c4df529511b171499dcad7e68438ede453482fceec3e90c68c6248bf5c66"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "token_validation",
+      "start_line": 330,
+      "end_line": 389,
+      "file": "token_validation.txt",
+      "sha256": "43cb6b9ed4b198c13e571dde3311d97a8d9a97580201c74d3367b3f5d75d092c"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "check_principal_access",
+      "start_line": 447,
+      "end_line": 493,
+      "file": "check_principal_access.txt",
+      "sha256": "04d6f41dc516e0bc46be32966139e259ba049d1ce07e042e18395e33f81228f9"
+    },
+    {
+      "path": "supervisor/api/middleware/security.py",
+      "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
+      "name": "_principal_for_token",
+      "start_line": 437,
+      "end_line": 445,
+      "file": "_principal_for_token.txt",
+      "sha256": "6fbbed776556c42054ee070f0b0c1f9ccfd35927b08bbc4646af25be07d5b7f2"
+    },
+    {
+      "path": "supervisor/api/utils.py",
+      "full_source_sha256": "65ddf3ce40c372543939a9c974edea64c4d7d2e6cc719f298b75c7319b0a740c",
+      "name": "extract_supervisor_token",
+      "start_line": 99,
+      "end_line": 112,
+      "file": "extract_supervisor_token.txt",
+      "sha256": "cad823e75d43acc486488893efa0217ac3db2db7a5d6f80e45e13afc9424e7bc"
+    }
+  ]
+}

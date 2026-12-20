@@ -175,6 +175,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "control_fan",
         "control_helper",
         "control_power",
+        "create_addon_restart_plan",  # HAMCP-809 (A2 e7): Supervisor-only planning
         "delete_automation",
         "get_audit_log",
         "get_blueprint",
@@ -184,6 +185,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "get_incident_logs",
         "get_trace_snapshot",
         "ha_config_get_yaml",  # HAMCP-642: mounted-source read, no Core authority
+        "ha_get_app",  # HAMCP-809: Supervisor-only add-on list, no Core authority
         "ha_get_skill_guide",  # HAMCP-640: bundled text, no Core authority
         "inspect_governance_record",  # HAMCP-253: governance-local read
         "list_capabilities",
