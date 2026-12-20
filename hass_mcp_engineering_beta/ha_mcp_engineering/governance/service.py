@@ -909,7 +909,7 @@ def _sanitize_configuration_caller_context(
 
     if not isinstance(context, dict):
         return {}
-    safe: dict[str, Any] = {}
+    screened: dict[Any, Any] = {}
     for key, value in context.items():
         detection = sanitize_untrusted_data(
             {key: value},
@@ -917,9 +917,11 @@ def _sanitize_configuration_caller_context(
         )
         if detection.failed_closed or detection.redaction_applied:
             continue
-        # Preserve the established bounded scalar-only caller-context contract.
-        safe.update(sanitize_context({key: value}, known_secrets))
-    return safe
+        screened[key] = value
+    # Preserve the established bounded scalar-only caller-context contract.
+    # One call over every kept entry, so keys that collide once truncated
+    # are withheld together (R-S1-6) rather than the last one overwriting.
+    return sanitize_context(screened, known_secrets)
 
 
 class _MeasuredDashboardReader:
