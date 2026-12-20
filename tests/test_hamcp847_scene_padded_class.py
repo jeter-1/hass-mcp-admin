@@ -40,8 +40,8 @@ PADS = (
     " {} ",
     "\t{}",
     "{}\n",
-    " {}",
-    "{} ",
+    "\u00a0{}",
+    "{}\u2003",
 )
 # One protected and one unprotected class per domain.
 CLASSES = {COVER: ("garage", "curtain"), SENSOR: ("smoke", "motion")}
