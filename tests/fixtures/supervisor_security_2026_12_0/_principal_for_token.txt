@@ -1,0 +1,9 @@
+def _principal_for_token(self, supervisor_token: str) -> CoreSysAttributes | None:
+    """Return the principal a Supervisor token was issued to."""
+    if supervisor_token == self.sys_homeassistant.supervisor_token:
+        return self.sys_homeassistant
+    if supervisor_token == self.sys_plugins.cli.supervisor_token:
+        return self.sys_host
+    if supervisor_token == self.sys_plugins.observer.supervisor_token:
+        return self.sys_plugins.observer
+    return self.sys_apps.from_token(supervisor_token)

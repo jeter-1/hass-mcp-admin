@@ -6,6 +6,7 @@ import json
 import math
 import re
 
+from ..bulk_executor import run_bulk
 from ..dashboard_analysis.contracts import lexical_within
 from ..errors import ErrorCode, GovernanceError
 from .models import FINGERPRINT_MODEL, FINGERPRINT_SERIALIZATION
@@ -290,7 +291,7 @@ def parse_inventory(raw, kind):
 
 async def worker(function, *args):
     """Drain owned bounded pure work on cancellation; no detached provider work."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    task = asyncio.create_task(run_bulk(function, *args))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

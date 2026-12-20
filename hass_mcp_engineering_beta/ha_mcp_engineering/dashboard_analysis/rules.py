@@ -13,6 +13,7 @@ Only fixed structural keys are visited. Raw values never leave the worker.
 import re
 from types import MappingProxyType
 
+from ..sanitization import sanitize_untrusted_data
 from . import contracts as c
 from .provider import safe_entity
 
@@ -34,6 +35,17 @@ HELPER_TYPES = {"input_boolean": "toggle-entity", "input_number": "input-number-
 ACTIONS = frozenset({"none", "more-info", "toggle", "perform-action", "call-service",
                      "navigate", "url", "assist", "fire-dom-event"})
 SLOTS = ("tap_action", "hold_action", "double_tap_action")
+# HAMCP-430: custom cards. Pinned card shapes and source lines are in the
+# evidence key hamcp430_custom_card_sources. Every custom card keeps one
+# custom_card_unparsed gap: what is read here is a lower bound.
+CUSTOM_PREFIX = "custom:"
+_CUSTOM_SLUG = re.compile(r"[a-z0-9_-]{1,64}")
+# Mushroom v5.4.0 cards and chips hand their own config, entity included, to
+# the frontend action handler, so toggle and more-info target that entity.
+MUSHROOM_PREFIX = "custom:mushroom-"
+MUSHROOM_TEMPLATE = "custom:mushroom-template-card"  # also icon_ actions
+MUSHROOM_CHIPS = "custom:mushroom-chips-card"  # chips[]
+APEXCHARTS = "custom:apexcharts-card"  # series[].entity (v3.2.0)
 
 
 _RELEASE = re.compile(r"([0-9]{4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)\Z")
@@ -69,6 +81,15 @@ def frontend_profile_basis(core_version):
 def frontend_profile(core_version):
     """(frontend commit, default rules applicable) for an observed Core release."""
     return frontend_profile_basis(core_version)[:2]
+
+
+def custom_card_type(value, known_secrets=()):
+    """A bounded custom card type, or "other"; never a raw or secret-bearing value."""
+    if (type(value) is not str or not value.startswith(CUSTOM_PREFIX)
+            or not _CUSTOM_SLUG.fullmatch(value[len(CUSTOM_PREFIX):])):
+        return "other"
+    cleaned = sanitize_untrusted_data(value, known_secrets=known_secrets, max_string=256)
+    return value if cleaned.value == value and not cleaned.failed_closed else "other"
 
 
 def truthy(value):
@@ -416,6 +437,90 @@ class Scanner:
                           provenance="inferred_builtin_default", confirmation="absent", conditional=True,
                           target_references=members, target_expansion="unknown")
 
+    def custom(self, obj, pointer, depth, conditional):
+        # Only the generic keys, explicit actions and the pinned shapes are
+        # read. No default action is inferred and nested cards are not walked.
+        # The reviewed shapes are chosen only by the bounded type; a type
+        # reported as "other" gets no card-specific semantics.
+        card_type = custom_card_type(obj["type"], self.secrets)
+        if "visibility" in obj:
+            conditional = True
+            self.array(obj["visibility"], pointer + "/visibility", depth + 1, self.conditions, True)
+        if "visible" in obj or obj.get("disabled") is True:
+            conditional = True
+        self.partial = True
+        self.emit("coverage_gap", pointer, "coverage", reason="custom_card_unparsed",
+                  card_type=card_type, conditional=conditional)
+        entity = self.custom_keys(obj, pointer, depth, conditional)
+        # The chips card holds only its chips; each chip handles its own actions.
+        mushroom = card_type.startswith(MUSHROOM_PREFIX) and card_type != MUSHROOM_CHIPS
+        self.custom_actions(obj, pointer, depth, entity if mushroom else None,
+                            conditional, ("", "icon_") if card_type == MUSHROOM_TEMPLATE else ("",))
+        if card_type == MUSHROOM_CHIPS and "chips" in obj:
+            self.array(obj["chips"], pointer + "/chips", depth + 1, self.chip, conditional)
+        elif card_type == APEXCHARTS and "series" in obj:
+            self.array(obj["series"], pointer + "/series", depth + 1, self.series, conditional)
+
+    def custom_keys(self, obj, pointer, depth, conditional):
+        entity = None
+        if "entity" in obj:
+            entity = self.entity(obj["entity"], pointer + "/entity", depth + 1,
+                                 rule="custom_card_entity", conditional=conditional)
+        if "entity_id" in obj:
+            if type(obj["entity_id"]) is list:
+                self.array(obj["entity_id"], pointer + "/entity_id", depth + 1, self.custom_entity, conditional)
+            else:
+                self.custom_entity(obj["entity_id"], pointer + "/entity_id", depth + 1, conditional)
+        if "entities" in obj:
+            self.array(obj["entities"], pointer + "/entities", depth + 1, self.custom_member, conditional)
+        return entity
+
+    def custom_entity(self, value, pointer, depth, conditional):
+        self.entity(value, pointer, depth, rule="custom_card_entity", conditional=conditional)
+
+    def custom_member(self, value, pointer, depth, conditional):
+        if type(value) is str:
+            self.custom_entity(value, pointer, depth, conditional)
+        elif type(value) is dict and "entity" in value:
+            self.custom_entity(value["entity"], pointer + "/entity", depth + 1, conditional)
+        elif self.visit(pointer, depth):
+            self.gap(pointer, conditional=conditional)
+
+    def custom_actions(self, obj, pointer, depth, parent, conditional, prefixes):
+        for prefix in prefixes:
+            for slot in SLOTS:
+                key = prefix + slot
+                if self.stopped:
+                    return
+                if key in obj:
+                    self.action(obj[key], pointer + "/" + key, depth + 1, parent, conditional, key,
+                                rule="custom_card_action")
+
+    def chip(self, obj, pointer, depth, conditional):
+        if not self.visit(pointer, depth):
+            return
+        if type(obj) is not dict:
+            self.gap(pointer, "malformed_selector", conditional=conditional)
+            return
+        if obj.get("type") == "conditional":
+            # Its chip shows only while its conditions hold; neither is walked.
+            self.gap(pointer, conditional=True)
+            return
+        entity = self.custom_keys(obj, pointer, depth, conditional)
+        self.custom_actions(obj, pointer, depth, entity, conditional, ("",))
+
+    def series(self, obj, pointer, depth, conditional):
+        if not self.visit(pointer, depth):
+            return
+        if type(obj) is not dict:
+            self.gap(pointer, "malformed_selector", conditional=conditional)
+            return
+        if "entity" not in obj:
+            # A rangeArea series may name only its edges; those are not read.
+            self.gap(pointer, conditional=conditional)
+            return
+        self.custom_entity(obj["entity"], pointer + "/entity", depth + 1, conditional)
+
     def node(self, obj, pointer, depth, conditional=False, *, kind="card"):
         if not self.visit(pointer, depth):
             return
@@ -424,6 +529,9 @@ class Scanner:
             return
         if "strategy" in obj:
             self.gap(pointer, conditional=conditional)
+            return
+        if kind == "card" and type(obj.get("type")) is str and obj["type"].startswith(CUSTOM_PREFIX):
+            self.custom(obj, pointer, depth, conditional)
             return
         if kind == "card" and (type(obj.get("type")) is not str or obj["type"] not in {
                 "grid", "vertical-stack", "horizontal-stack", "conditional", "entities", "button", "tile"}):

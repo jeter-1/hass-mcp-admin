@@ -57,7 +57,9 @@ SERVER_MODULE, SERVER_ATTRIBUTE = "ha_mcp_engineering.tools.registry", "_SERVER"
 CORE_MODULE, CORE_ATTRIBUTE = "ha_mcp_engineering.ha_core_readmission.runtime", "CORE_READMISSION"
 CORE_LATCH = "_boot_exception_spent"
 CORE_CARRIED = ("_admitted", "_recovery_active", "_recovery_required", "_flap_count",
-                "_backoff_level", "_retired_at", "_last_restored_at", "_last_restored_monotonic")
+                "_backoff_level", "_retired_at", "_last_restored_at", "_last_restored_monotonic",
+                # HAMCP-798: the last retirement's close cause and time.
+                "_last_retirement_close_cause", "_last_retirement_at")
 # HAMCP-363: lane origins a test registers with the CI-harness send check
 # (scripts/harness_send.py). A later test must not inherit an allowed origin.
 HARNESS_SEND_MODULE, HARNESS_SEND_ATTRIBUTE = "harness_send", "_lane_origins"

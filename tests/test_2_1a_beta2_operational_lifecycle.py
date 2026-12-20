@@ -232,6 +232,7 @@ class FakeLifecycleGateway:
         self.native = NativeOperationalProvider(None)
         self.dispatch_count = 0
         self.planning_count = 0
+        self.provider_hints: list[str | None] = []
         self.verification_count = 0
         self.validation_status = "valid"
         self.verification_status = "verified"
@@ -269,8 +270,9 @@ class FakeLifecycleGateway:
             "fallback_count": 0,
         }
 
-    async def planning_evidence(self, operation, target):
+    async def planning_evidence(self, operation, target, *, provider=None):
         self.planning_count += 1
+        self.provider_hints.append(provider)
         if self.mode == "unavailable":
             raise LifecycleGatewayError("provider_unavailable")
         if self.mode == "permission_failure":
@@ -359,7 +361,8 @@ class FakeLifecycleGateway:
     async def dispatch_reload(self, _target, *, before_dispatch):
         return await self._dispatch(before_dispatch)
 
-    async def dispatch_addon_restart(self, _slug, *, before_dispatch):
+    async def dispatch_addon_restart(self, _slug, *, before_dispatch, provider=None):
+        self.provider_hints.append(provider)
         return await self._dispatch(before_dispatch)
 
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
@@ -707,10 +710,16 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(entry_id, json.dumps(plan))
         self.assertIn("reload_config_entry", json.dumps(plan))
         self.assertNotIn("Living room", json.dumps(plan))
+        # HAMCP-695 L-E3 (architect ruling P1): this service has no F3
+        # runtime, so a config-entry reload refuses at the HAMCP-165 dormant
+        # point, before the approval check, because it can never run here.
+        # The F3 approval check is pinned in
+        # tests/test_hamcp695_config_entry_read_lease.py (F3ApprovalPinTests).
         with self.assertRaises(GovernanceError) as raised:
             await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.PROVIDER_UNAVAILABLE)
         self.assertEqual(
-            raised.exception.code, ErrorCode.EXTERNAL_APPROVAL_REQUIRED
+            raised.exception.details["reason_code"], "core_authority_unavailable"
         )
         self.assertEqual(self.lifecycle.dispatch_count, 0)
 
@@ -2044,11 +2053,24 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(operation=operation):
                 created = await self.create_for(operation, target)
                 plan = await self.grant(created)
+                hints_before = len(self.lifecycle.provider_hints)
                 result = await self.service.apply(
                     plan["plan_id"], plan["plan_hash"]
                 )
                 self.assertEqual(result["status"], "applied")
                 persisted = self.repository.get(plan["plan_id"])
+                if operation == "restart_addon":
+                    # HAMCP-809: an ha-mcp-provider plan names its provider at
+                    # apply preflight and at dispatch, so it is never re-routed
+                    # to the native Supervisor provider.
+                    self.assertEqual(
+                        persisted.operational.provider,
+                        "upstream_operational_lifecycle",
+                    )
+                    self.assertEqual(
+                        self.lifecycle.provider_hints[hints_before:],
+                        ["upstream_operational_lifecycle"] * 2,
+                    )
                 self.assertEqual(
                     persisted.operational.dispatch["attempt_count"], 1
                 )
@@ -2664,7 +2686,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.plan_hash(restored), original_hash)
         plan = await self.grant(created)
 
-        async def corrected_planning_evidence(_operation, target):
+        async def corrected_planning_evidence(_operation, target, **_kwargs):
             addon = deepcopy(self.lifecycle.addon)
             addon["slug"] = target
             return {
@@ -2723,7 +2745,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.plan_hash(restored), original_hash)
         plan = await self.grant(created)
 
-        async def corrected_planning_evidence(_operation, target):
+        async def corrected_planning_evidence(_operation, target, **_kwargs):
             binding = upstream_addon_identity(target)
             return {
                 "provider": provider_evidence("restart_addon"),
@@ -2773,7 +2795,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
     ):
         binding = upstream_addon_identity()
 
-        async def planning_evidence(_operation, target):
+        async def planning_evidence(_operation, target, **_kwargs):
             current = deepcopy(binding)
             return {
                 "provider": provider_evidence("restart_addon"),
@@ -5139,7 +5161,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
 
     def test_public_tool_schemas_are_bounded_and_catalog_is_51(self):
         tools = registered_tools(get_registered_server())
-        self.assertEqual(len(tools), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(len(tools), 116)  # HAMCP-809: + native ha_get_app (A2); HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         reload_schema = tools["create_reload_plan"].parameters
         self.assertEqual(
             reload_schema["properties"]["reload_target"]["enum"],
@@ -5151,10 +5173,15 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         addon_schema = tools["create_addon_restart_plan"].parameters
+        # HAMCP-809: + the reviewed action selector and its two optional inputs.
+        from tests.hamcp809_descriptor_changes import HAMCP809_ADDED_INPUTS
+        added = HAMCP809_ADDED_INPUTS["create_addon_restart_plan"]
         self.assertEqual(
             set(addon_schema["properties"]),
-            {"addon_slug", "expiration_minutes"},
+            {"addon_slug", "expiration_minutes", *added},
         )
+        for name, schema in added.items():
+            self.assertEqual(addon_schema["properties"][name], schema)
         restart_schema = tools[
             "create_home_assistant_restart_plan"
         ].parameters

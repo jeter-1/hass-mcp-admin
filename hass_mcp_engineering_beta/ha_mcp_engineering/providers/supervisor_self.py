@@ -147,12 +147,7 @@ class SupervisorSelfAddonIdentityResolver:
         payload: object = None
         malformed = False
         try:
-            payload = json.loads(
-                body.decode("utf-8"),
-                object_pairs_hook=_reject_duplicate_members,
-                parse_constant=_reject_nonfinite,
-                parse_float=_parse_finite_float,
-            )
+            payload = strict_json_loads(body)
         except (
             TypeError,
             ValueError,
@@ -210,6 +205,20 @@ class SupervisorSelfAddonIdentityResolver:
                         break
                     body.extend(chunk)
                 return response.status, bytes(body)
+
+
+def strict_json_loads(body: bytes) -> object:
+    """Parse UTF-8 JSON, refusing duplicate members and non-finite numbers.
+
+    HAMCP-809: shared with the native Supervisor add-on client.
+    """
+
+    return json.loads(
+        body.decode("utf-8"),
+        object_pairs_hook=_reject_duplicate_members,
+        parse_constant=_reject_nonfinite,
+        parse_float=_parse_finite_float,
+    )
 
 
 def _safe_text(value: object) -> str | None:

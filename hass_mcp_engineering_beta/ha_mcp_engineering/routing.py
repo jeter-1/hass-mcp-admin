@@ -263,6 +263,52 @@ def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
     return audit
 
 
+def _integrity_audit_parameters(parameters):
+    """The ``configuration_integrity_analysis`` audit row.
+
+    Raw signed cursors and finding evidence never enter audit. HAMCP-764 adds
+    the HAMCP-748 inputs, each only when passed and only in a validated form:
+    ``counts_only`` as a bool, ``group_by`` as a supported value (or ``""``),
+    ``severities`` filtered to the supported severities in their declared
+    order. Any other value is recorded as ``"unsupported"`` and never copied.
+    """
+
+    from .integrity.models import SEVERITIES
+    from .integrity.service import GROUP_BY_VALUES
+
+    audit = {
+        key: parameters[key]
+        for key in (
+            "source_types",
+            "finding_types",
+            "include_orphan_candidates",
+            "detail_level",
+            "limit",
+            "refresh_index",
+        )
+        if key in parameters
+    }
+    audit["cursor_present"] = bool(parameters.get("cursor"))
+    if "counts_only" in parameters:
+        counts_only = parameters["counts_only"]
+        audit["counts_only"] = (
+            counts_only if isinstance(counts_only, bool) else "unsupported"
+        )
+    if "group_by" in parameters:
+        group_by = parameters["group_by"]
+        audit["group_by"] = (
+            group_by if group_by in ("", *GROUP_BY_VALUES) else "unsupported"
+        )
+    if "severities" in parameters:
+        severities = parameters["severities"]
+        audit["severities"] = (
+            [severity for severity in SEVERITIES if severity in severities]
+            if isinstance(severities, (list, tuple))
+            else "unsupported"
+        )
+    return audit
+
+
 def _dashboard_config_audit_parameters(parameters):
     """The ``get_dashboard_config`` audit row; HAMCP-594 adds the slice.
 
@@ -1729,22 +1775,7 @@ class AuthenticatedMcpGateway:
                         if key in parameters
                     }
                 elif tool_name == "configuration_integrity_analysis":
-                    # Raw signed cursors and finding evidence never enter audit.
-                    audit_parameters = {
-                        key: parameters[key]
-                        for key in (
-                            "source_types",
-                            "finding_types",
-                            "include_orphan_candidates",
-                            "detail_level",
-                            "limit",
-                            "refresh_index",
-                        )
-                        if key in parameters
-                    }
-                    audit_parameters["cursor_present"] = bool(
-                        parameters.get("cursor")
-                    )
+                    audit_parameters = _integrity_audit_parameters(parameters)
                 elif tool_name == "incident_correlation":
                     # Record bounded intent and counts, never raw cursors or
                     # entity lists, evidence, traces, history, or log text.

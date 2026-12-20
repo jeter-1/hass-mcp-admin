@@ -32,8 +32,8 @@ entity is analyzed normally because stale references may remain.
 | Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; admitted internal `ha_config_get_script` for counted stored fallbacks; exact registry identity |
 | Scenes and groups (HAMCP-227) | complete or partial | Loaded membership from the `entity_id` attribute of the states already read; no extra request; `direct_ha_api` |
 | Dashboards (HAMCP-227) | complete, partial or unavailable | Reviewed `list_dashboards` and analysis read path plus the dashboard walker; `upstream_dashboard`; no fallback |
-| Template source (HAMCP-264) | complete, partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
-| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
+| Template source (HAMCP-264) | complete, partial or unavailable | `template:` as Core loads it (`configuration.yaml`, in-mount includes, packages and labeled `template <label>:` keys; HAMCP-749), through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
+| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` as Core loads it (`configuration.yaml`, `scripts.yaml` and other in-mount includes, packages and labeled `script <label>:` keys; HAMCP-749), same reader; merged into the script row, where a loaded-script analysis of the same script wins (HAMCP-802/806, below) |
 | Static YAML/packages/custom integrations | outside coverage | No arbitrary filesystem or `.storage` scan |
 
 Direct inventory and automation evidence is labeled `direct_ha_api`. Script
@@ -60,6 +60,26 @@ package-defined scripts. Empty discovery and
 zero matches do not establish global absence. Provider errors, truncation,
 sanitization and unreadable neighbors remain explicit gaps. Failure counts include
 source-level gap events and per-document failures, not unique failed script counts.
+
+HAMCP-802/806: the script row states what the YAML reader read through the
+YAML row's own scope or unavailable line; no fixed line restates it. A partial
+script envelope maps to closed source-level keys
+(`script_include_not_followed`, `script_value_truncated`,
+`script_yaml_package_merge_conflict`, `script_yaml_path_through_list`,
+`script_yaml_section_not_mergeable`, `script_yaml_redacted_fields`,
+`script_yaml_file_not_read`, `script_yaml_read_partial_other`) with the warning
+that `script_yaml_*` gaps are source-level, not attributed to any script. A
+dynamic (template) reference is counted once per location: a script the
+loaded analysis already covered is not counted again from YAML, and the row
+warns "N dynamic reference(s) at N location(s), K distinct template(s)", where
+K is the number of distinct bounded-excerpt digests (an upper bound; no
+template text is kept). A missing script envelope keeps its
+`script_read_<cause>` key. A withheld or unread YAML row lends no provider,
+count or summary. Known limit: a script whose loaded and YAML copies have the
+same location count borrows the YAML digests, so an edit that changed only
+template text can understate K. Configuration integrity's script row adds
+"items_examined counts references (exact N, dynamic M) from D script
+document(s)".
 
 The phase admits at most 1,000 candidates, at most eight concurrent reads (also
 limited by configured dependency concurrency), and 60 seconds within the existing
@@ -536,6 +556,35 @@ one background refresh runs. A failed refresh preserves that generation only
 until hard expiry. Hard-expired or configuration-invalidated evidence is not
 returned as authoritative. The new generation is published atomically and
 makes generation-bound cursors stale.
+
+Since HAMCP-801/804, a background refresh whose dashboard phase read nothing
+does not replace a generation that answered at least one dashboard (read, or
+the default dashboard with no saved configuration). "Read nothing" means the
+admitted dashboard reader's list failed, its collection raised, or it listed
+dashboards and answered none. No admitted reader is configuration and
+publishes. The withheld refresh is a refresh failure with category
+`dashboards_unread`; the previous generation stays served
+(`refresh_failed_stale_available`), and no background rebuild starts for 60
+seconds after it. Other refresh failures keep the immediate retry; a lapsed
+build authority or changed Core semantics fails as that, before this guard,
+and never counts as unread dashboards. Current dashboard evidence whose
+reader authority is no longer current answers nothing and holds no refresh.
+First builds, explicit refreshes, hard-expired, invalidated and fenced
+builds always publish, also when they join a background refresh already
+running, and so does a background refresh once the current generation is no
+longer usable.
+Health reports `withheld_refresh_count` and `last_withheld_refresh`
+(`reason`, `dashboards_listed`, `dashboards_read`, `current_dashboards_read`,
+`dashboard_phase` `read_nothing`, `list_failed` or `collection_failed`, and
+`withheld_at`), plus `bulk_executor` counts (`max_workers`, `in_flight`,
+`submitted_total`) for the four-thread pool that bulk parses, decodes and
+reads use instead of the loop's default executor. `last_build_profile.phases`
+gives each source phase (`script_diagnostics`, `yaml_sources`, `dashboards`,
+`global_sources`) a start offset, elapsed time and outcome (`completed`,
+`not_configured`, `failed`); the dashboard profile adds its budget, read
+budget, concurrency, `budget_exhausted`, `elapsed_ms`, `listed`,
+`inventory_read` and `reader` (`admitted`, `none`, `failed`), and the YAML
+profile counts `options_reads_abandoned`.
 
 Automation inventory, configuration bodies, blueprint source bytes, event selectors,
 template sources, AST work, abstract values, retained identities, and public evidence

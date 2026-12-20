@@ -55,6 +55,8 @@ RECOVERY_KEYS = {
     "last_failure_detail", "last_failure_at", "retired_at", "last_attempt_at",
     "next_recovery_attempt_at", "retry_delay_seconds", "confirmations",
     "confirmations_required", "last_restored_at",
+    # HAMCP-798: the last retirement's close cause and time.
+    "last_retirement_close_cause", "last_retirement_at",
 }
 WARNING_EVENTS = {
     "core_authority_retired", "core_authority_verification_failed",
@@ -98,8 +100,8 @@ def _events(records, event):
 # HAMCP-290: the retired delegated read is never a Core catalog withdrawal or
 # restoration. HAMCP-437: the reviewed 9.2.0 policy blocks it as unsupported,
 # so it is never matched and never recorded beside the 28 Core withholdings.
-CORE_WITHHELD_920 = 4  # HAMCP-730: 18 -> 4, the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 are listed, not withdrawn; HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
-CORE_WITHHELD_LISTED_920 = 27  # HAMCP-730: 4 withdrawn + 23 listed as delegated_read_retired; HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
+CORE_WITHHELD_920 = 3  # HAMCP-809: 4 -> 3, ha_get_app retired in 2.19 (A2) is listed, not withdrawn; HAMCP-730: 18 -> 4, the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 are listed, not withdrawn; HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
+CORE_WITHHELD_LISTED_920 = 27  # HAMCP-809: 3 withdrawn + 24 listed; HAMCP-730: 4 withdrawn + 23 listed as delegated_read_retired; HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
 
 
 def assert_retired_reads_blocked(case, gateway):
@@ -275,7 +277,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertIn(recovery["recovery_state"], CORE_RECOVERY_STATES)
         self.assertLess(len(json.dumps(recovery)), 4096)
         for key in ("last_failure_at", "retired_at", "last_attempt_at",
-                    "next_recovery_attempt_at", "last_restored_at"):
+                    "next_recovery_attempt_at", "last_restored_at",
+                    "last_retirement_at"):
             if recovery[key] is not None:
                 self.assertIsNotNone(datetime.fromisoformat(recovery[key]).tzinfo, key)
         return recovery

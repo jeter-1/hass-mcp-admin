@@ -94,6 +94,8 @@ CREATE_FIELDS = frozenset({"id", "name", "icon", "entities"})
 REGISTRY_LIST_COMMAND = "config/entity_registry/list"
 REGISTRY_GET_COMMAND = "config/entity_registry/get"
 ALLOWED_COMMANDS = frozenset({REGISTRY_LIST_COMMAND, REGISTRY_GET_COMMAND})
+# HAMCP-693: the create gateway's profile declares no registry get.
+CREATE_ALLOWED_COMMANDS = frozenset({REGISTRY_LIST_COMMAND})
 WRITE_METHOD = "POST"
 # Never sent by this boundary: activation, dynamic scenes, deletion, reload.
 NEVER_SENT = (
@@ -805,7 +807,14 @@ class SceneConfigurationGateway:
         return unknown
 
     async def device_class(self, entity_id: str) -> str | None:
-        """The effective device class used by the protection classification."""
+        """The effective device class used by the protection classification.
+
+        HAMCP-836: an empty or whitespace-only class from either read is no
+        class, so it raises and the member is ``device_class_unresolved``
+        (protected), as on the create gateway (PR777-R1-02).  HAMCP-847: so
+        does a class with leading or trailing whitespace; it is refused, not
+        trimmed, because the protected sets match exactly.
+        """
 
         from .entity_metadata import effective_device_class
 
@@ -813,11 +822,17 @@ class SceneConfigurationGateway:
         if detail is not None:
             value = effective_device_class(detail)
             if value is not None:
+                if not value or value != value.strip():
+                    raise EntityMetadataProviderError("scene_device_class_unresolved")
                 return value
         state = await self.read_entity_state(entity_id)
         attributes = state.get("attributes") if state is not None else None
         value = attributes.get("device_class") if isinstance(attributes, dict) else None
-        return value if isinstance(value, str) else None
+        if not isinstance(value, str):
+            return None
+        if not value or value != value.strip():
+            raise EntityMetadataProviderError("scene_device_class_unresolved")
+        return value
 
     async def consumer_evidence(self, entity_id: str) -> dict[str, Any] | None:
         """Automations and scripts that reference the scene, from the index.
@@ -999,6 +1014,32 @@ class SceneCreateGateway(SceneConfigurationGateway):
     @staticmethod
     def command_errors(command: Any) -> list[str]:
         return create_command_errors(command)
+
+    async def _command(self, command: dict[str, Any]) -> Any:
+        # HAMCP-693: core.scene_create_delete_operation declares the registry
+        # list only, so ``config/entity_registry/get`` is refused before I/O.
+        if command.get("type") not in CREATE_ALLOWED_COMMANDS:
+            raise SceneConfigurationContractError(
+                "scene_configuration_command_outside_vocabulary"
+            )
+        return await super()._command(command)
+
+    async def device_class(self, entity_id: str) -> str | None:
+        """HAMCP-693 (L-E4 C): the class from the declared state read only.
+
+        No state, or a state without a class, raises, so the member is
+        ``device_class_unresolved`` (protected).  An empty or whitespace-only
+        class is no class (PR777-R1-02), and a class with leading or trailing
+        whitespace is refused, not trimmed (HAMCP-847).  A class only the
+        registry holds is therefore not used here, unlike the update gateway.
+        """
+
+        state = await self.read_entity_state(entity_id)
+        attributes = state.get("attributes") if state is not None else None
+        value = attributes.get("device_class") if isinstance(attributes, dict) else None
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise EntityMetadataProviderError("scene_device_class_unresolved")
+        return value
 
     async def target_absent_reason(self, config_id: str) -> str | None:
         """``None`` when the id is free: config 404 and no ``scene.*`` entry."""

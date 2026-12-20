@@ -181,6 +181,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "ha_config_get_yaml": ProviderCapability.CONFIGURATION_DEFINITIONS,
     # HAMCP-640 (D28): the best-practices guide is a native read of the shipped skill library.
     "ha_get_skill_guide": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-809: the installed add-on inventory is a native Supervisor read.
+    "ha_get_app": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -494,7 +496,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_system_health": {
         "policy_id": "system_health_read_v2", "access": "read", "orchestrator": "engineering",
-        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer; with include_radios=true only (HAMCP-747), thread/list_datasets, otbr/info and one thread/discover_routers mDNS browse window (clients/websocket.py read_thread_routers: 4 s, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, always closed), admin only in Core, LAN identifiers as per-response x<k>/b<k> references, active_dataset_tlvs, url, instance names, addresses and host names never copied",
+        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer; with include_radios=true only (HAMCP-747), thread/list_datasets, otbr/info and one thread/discover_routers mDNS browse window (clients/websocket.py read_thread_routers: 4 s, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, always closed), admin only in Core, LAN identifiers as per-response x<k>/b<k> references, active_dataset_tlvs, url, instance names, addresses and host names never copied; radio=matter adds one matter/network_topology read with refresh false (clients/websocket.py read_matter_topology: own connection, 8 MiB frame, 30 s, always closed) and, with detail=nodes only (HAMCP-601), matter/node_diagnostics for the nodes of one page, at most radio_health.MATTER_PAGE_NODES; radio=zwave or radio=zigbee adds one config_entries/get read, sent once for both (HAMCP-675), then zwave_js/network_status for one loaded zwave_js entry (read_zwave_network_status: own connection, 4 MiB frame, 30 s; an entry id not found sends nothing) or zha/devices (read_zha_devices: own connection, 8 MiB frame, 30 s); matter/network_topology, zwave_js/network_status and zha/devices admin only in Core; every radio command is named here (HAMCP-800)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_overview": {
@@ -515,6 +517,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "ha_get_skill_guide": {
         "policy_id": "skill_guide_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "the digest-pinned best-practices skill library shipped inside Engineering (skill list, file list or one shipped file by exact name); no path is built from an argument; no Home Assistant call, network read or upstream dispatch (HAMCP-640, D28)",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "ha_get_app": {
+        "policy_id": "installed_app_inventory_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /addons only, with the add-on's Supervisor token; GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight; positive field allowlist; options are read only with include_options for one named slug at offset 0 (GET /addons/self/info and GET /addons/<slug>/info once each; Engineering's own add-on and add-ons whose logs are withheld are refused first; only classified values are shown, password-format and unclassified values are withheld by path); no store reload, no Core call and no upstream dispatch (HAMCP-809)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

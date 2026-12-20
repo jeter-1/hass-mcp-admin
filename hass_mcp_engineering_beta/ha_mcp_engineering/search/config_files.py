@@ -169,7 +169,6 @@ the source's license notice:
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 import fnmatch
 import logging
@@ -191,6 +190,7 @@ from yaml.events import (
 )
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
+from ..bulk_executor import run_bulk
 from ..logging_config import log_event
 from .yaml_redaction import (
     MAX_DEPTH,
@@ -2361,6 +2361,12 @@ _CORE_DOMAIN_RULES = {
     "script": ("platform", "dict"),
     "sensor": ("platform", "list"),
     "binary_sensor": ("platform", "list"),
+    # HAMCP-765: scene/__init__.py (blob 4ebdf85a) async_setup :81 runs
+    # EntityComponent.async_setup :87, which reads the keys through
+    # config.py (blob d99cfb5a) config_per_platform :996-1019 (helpers
+    # entity_component.py, blob 87eeff9e, :145); its PLATFORM_SCHEMA :54-62
+    # makes the package merge a list.
+    "scene": ("platform", "list"),
     "sql": ("exact", "list"),
     "zone": ("exact", "list"),
     **dict.fromkeys((
@@ -2892,7 +2898,7 @@ async def read_native_yaml_path(
     argument check happens here; each caller fixes its own path rule first.
     """
 
-    result = await asyncio.to_thread(
+    result = await run_bulk(
         read_yaml_path, yaml_path=yaml_path, known_secrets=known_secrets,
         bases=bases, clock=clock,
     )
@@ -2902,7 +2908,7 @@ async def read_native_yaml_path(
         return _failed(code, "source_failed"), "failed_or_cancelled", files
     try:
         # Sealing 1,000 file names takes about 135 ms; it stays off the loop.
-        data = await asyncio.to_thread(native_yaml_envelope, result, yaml_path, known_secrets)
+        data = await run_bulk(native_yaml_envelope, result, yaml_path, known_secrets)
     except NativeEnvelopeFailed:
         return _failed("yaml_read_failed", "sanitization_failed"), "failed_or_cancelled", files
     outcome = {

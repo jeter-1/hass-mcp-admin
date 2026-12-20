@@ -258,7 +258,7 @@ class RuntimeGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_dispatches_still_record_at_the_boundary(self):
         class Delegate:
-            async def dispatch_addon_restart(self, slug, *, before_dispatch):
+            async def dispatch_addon_restart(self, slug, *, before_dispatch, **_kwargs):
                 await before_dispatch()
                 raise HomeAssistantUnavailableError()
 

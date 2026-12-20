@@ -239,7 +239,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(default.contract_fingerprint, explicit.contract_fingerprint)
         self.assertNotEqual(default.contract_fingerprint, declared.contract_fingerprint)
         others = [p for p in CORE_RUNTIME_CAPABILITY_PROFILES if p.capability_id != PROFILE]
-        self.assertEqual(len(others), 40)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
+        self.assertEqual(len(others), 41)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition; HAMCP-695: + config entry read
 
     def test_tool_is_registered_read_only_and_policy_bound_under_its_own_name(self):
         self.assertIn(TOOL, ENGINEERING_STATIC_TOOL_NAMES)
@@ -1515,9 +1515,10 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                     # not a policy row, so none is a matched read to withhold; the
                     # other nine are. HAMCP-730: with the 14 retired in 2.17 (the 11 gap-row
                     # reads, ha_eval_template, ha_get_overview and ha_get_integration), 23.
+                    # HAMCP-809: with ha_get_app retired in 2.19 (A2), 24.
                     retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
                     withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 23)
+                    self.assertEqual(len(withheld), 24)
                     self.assertEqual(health["core_withheld_read_count"], len(withheld))
                     self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
                                      withheld)

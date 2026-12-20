@@ -37,6 +37,7 @@ from ha_mcp_engineering.f3.operational_models import (
     RELOAD_PROVIDER_TARGETS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SUPPORTED_OPERATIONS,
     OperationalPreparationRequest,
@@ -53,6 +54,7 @@ from ha_mcp_engineering.f3_configuration.locks import (
     unconstrained_helper_dependency_lock_key,
 )
 from ha_mcp_engineering.governance.models import ApprovalState
+from ha_mcp_engineering.providers import supervisor_addons
 from ha_mcp_engineering.governance.helper_dependency import (
     HELPER_DEPENDENCY_RISK_MODEL,
     INPUT_BOOLEAN_DEPENDENCY_MODEL,
@@ -266,6 +268,44 @@ class OperationalPreparedAuthorityIntegrityTests(
                 prepared
             ),
         )
+
+    async def test_self_restart_authority_holds_only_the_self_route_evidence(
+        self,
+    ):
+        # HAMCP-809 (D54): a prepared self restart is bound to the
+        # caller-relative Supervisor route. Swapping in the by-slug restart
+        # evidence, even with every hash recomputed, is refused.
+        context = make_context(self.root, RESTART_SELF_ADDON)
+        prepared = await prepare_context(context)
+        validate_prepared_operational_authority(prepared)
+        self.assertEqual(
+            json.loads(prepared.provider_evidence_json),
+            supervisor_addons.provider_evidence("self_restart"),
+        )
+        by_slug = canonical_json(supervisor_addons.provider_evidence("restart"))
+        cases = {
+            "by_slug_evidence": replace(
+                prepared,
+                provider_evidence_json=by_slug,
+                provider_identity_evidence_hash=stable_hash(
+                    json.loads(by_slug)
+                ),
+            ),
+            "provider_slug": replace(
+                prepared, authoritative_provider_slug=PROVIDER_SLUG
+            ),
+            "evidence_hash": replace(
+                prepared, provider_identity_evidence_hash="f" * 64
+            ),
+        }
+        for name, tampered in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaisesRegex(
+                    ValueError, "prepared direct provider evidence is invalid"
+                ):
+                    validate_prepared_operational_authority(
+                        self._rehash(tampered)
+                    )
 
     async def test_stale_hash_tamper_matrix_rejects_before_claim_or_approval(self):
         mutations = {
@@ -749,6 +789,24 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             canonical.reason_codes,
             ("selected_upstream_provider_restart",),
         )
+
+    async def test_self_restart_holds_its_own_addon_lock_exclusively(self):
+        # HAMCP-809 (D54): a second plan on the Engineering add-on waits for
+        # the first; the self restart needs no ha-mcp provider lock.
+        context = make_context(self.root, RESTART_SELF_ADDON)
+        prepared = await prepare_context(context)
+        requests = {
+            item.key: item for item in context.adapter.lock_requests(prepared)
+        }
+        request = requests[f"addon:{prepared.target.target_id}"]
+        self.assertEqual(request.mode.value, "exclusive")
+        self.assertEqual(
+            tuple(scope.value for scope in request.scopes), ("resource",)
+        )
+        self.assertEqual(
+            request.reason_codes, ("engineering_addon_self_restart",)
+        )
+        self.assertNotIn(HA_MCP_PROVIDER_LOCK_KEY, requests)
 
     async def test_installed_provider_restart_conflicts_with_dashboard_provider_lock(self):
         context = make_context(

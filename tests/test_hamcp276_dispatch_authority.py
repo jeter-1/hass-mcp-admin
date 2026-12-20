@@ -681,7 +681,9 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
         health = self.runtime.registry.health()
         self.assertEqual(health["activated_capability_count"], len(self.entries))
         # HAMCP-346: + the six storage-collection helper settings updates.
-        self.assertEqual(len(self.entries), 35)
+        # HAMCP-809: + the Engineering add-on self-restart, start, stop,
+        # update and options (shared adapter).
+        self.assertEqual(len(self.entries), 40)
         # 22 configuration adapters (HAMCP-329/298 adds scene create and the
         # three created-object deletes), one shared operational adapter, one
         # dashboard adapter.  HAMCP-346: + six update-only helper adapters.
@@ -696,6 +698,19 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
                 self.assertNotIn("core.unsupported_f3_operation", requirements)
                 self.assertLessEqual(requirements, COMPILED)
             required |= requirements
+        # HAMCP-695: the controlled reload of an exact config entry adds the
+        # entry read; the synthetic (domain-shaped) target above adds none.
+        reload = next(f3_identity(entry) for entry in self.entries
+                      if (entry.capability_id, f3_identity(entry).operation)
+                      == ("reload_home_assistant_configuration_domain",
+                          "controlled_reload"))
+        reload.target = SimpleNamespace(target_type="config_entry",
+                                        target_id="01SYNTHETICENTRY0000000000")
+        entry_requirements = set(f3_requirements(reload))
+        self.assertLessEqual(entry_requirements, COMPILED)
+        self.assertIn("core.config_entry_read", entry_requirements)
+        self.assertNotIn("core.config_entry_read", required)
+        required |= entry_requirements
         self.assertEqual(COMPILED - required, set(NOT_F3))
         self.assertEqual(required | set(NOT_F3), set(COMPILED))
         # Every runtime-only write profile that gates an F3 entry is activated.

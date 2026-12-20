@@ -36,14 +36,17 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+import threading
 import time
 from typing import Any, Callable
 
+from ..bulk_executor import run_bulk
 from ..recorder_settings.projection import gateway_envelope
 from ..native_reads.options_reader import OptionsRead
 from ..search.config_files import NATIVE_YAML_PROVIDER
 from .extraction import (
     MAX_SERVICE_REFERENCES,
+    _bounded,
     extract_document_with_obligations,
     extract_service_references,
     extract_target_steps,
@@ -112,9 +115,22 @@ UNAVAILABLE_WARNINGS = {
         "YAML reader authority changed; cached YAML evidence is withheld."
     ),
 }
+# HAMCP-806(a): the closed source-level keys a script envelope maps to. A
+# package name, include path or limitation text never becomes a key.
+SCRIPT_ENVELOPE_GAPS = (
+    "script_include_not_followed", "script_value_truncated",
+    "script_yaml_package_merge_conflict", "script_yaml_path_through_list",
+    "script_yaml_section_not_mergeable", "script_yaml_redacted_fields",
+    "script_yaml_file_not_read", "script_yaml_read_partial_other",
+)
+SCRIPT_SOURCE_LEVEL_WARNING = "script_yaml_* gaps are source-level, not attributed to any script."
+# HAMCP-806(b): the bound on a dynamic location's template text before it is digested.
+DYNAMIC_EXCERPT_LIMIT = 240
 _SCRIPT_KEY = re.compile(r"[a-z0-9_]{1,128}\Z", re.ASCII)
 _LABEL = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
 _REFERENCE_TEXT = re.compile(r"\s*!(?:secret|env_var)\b", re.IGNORECASE)
+_PATH_STEP = re.compile(r"\.([^.\[\]]+)|\[(\d+)\]")
+_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -135,6 +151,11 @@ class YamlSources:
     # HAMCP-619: the device, area, floor and label targets those documents call.
     target_steps: tuple[TargetStep, ...] = field(default=(), compare=False, repr=False)
     target_gaps: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+    # HAMCP-806(b): (script key, dynamic location count, sorted digests) per
+    # analysed YAML script. Counts and digests only: no text, no path. It
+    # enters no fingerprint and no profile.
+    script_dynamic: tuple[tuple[str, int, tuple[str, ...]], ...] = field(
+        default=(), compare=False, repr=False)
 
 
 def _digest(value: Any) -> str:
@@ -175,6 +196,88 @@ def _envelope_gaps(envelope: dict, path: str, gaps: Counter) -> None:
             gaps[f"{path}_value_truncated"] += 1
     if envelope["completeness"] != "complete" and not gaps:
         gaps[f"{path}_read_partial"] += 1
+
+
+def _script_envelope_gaps(envelope: dict, gaps: Counter) -> None:
+    """HAMCP-806(a): a script envelope's partial causes as closed source-level keys.
+
+    Only a partial envelope has a gap: a complete merge's informational
+    limitations (an inferred package shape, a duplicate object id Core skips)
+    are not causes. Unknown or unmatched causes are ``_read_partial_other``.
+    """
+
+    if envelope["completeness"] == "complete":
+        return
+    found: Counter = Counter()
+    for item in envelope["limitations"]:
+        if not isinstance(item, str):
+            continue
+        if item.startswith(("include_not_followed", "include_not_read")):
+            found["script_include_not_followed"] += 1
+        elif item.startswith(("value_truncated:", "value_depth_limited:", "strings_truncated:")):
+            found["script_value_truncated"] += 1
+        elif item.startswith("package_merge_") and item != "package_merge_shape_inferred":
+            found["script_yaml_package_merge_conflict"] += 1
+        elif item == "path_through_list_unsupported":
+            found["script_yaml_path_through_list"] += 1
+        elif item == "script_section_not_mergeable":
+            found["script_yaml_section_not_mergeable"] += 1
+        elif item not in ("package_merge_shape_inferred", "script_duplicate_object_id_skipped"):
+            found["script_yaml_read_partial_other"] += 1
+    redaction = envelope.get("redaction")
+    if isinstance(redaction, dict) and isinstance(redaction.get("redacted_field_count"), int) \
+            and redaction["redacted_field_count"] > 0:
+        found["script_yaml_redacted_fields"] += 1
+    not_read = envelope.get("not_read")
+    if (isinstance(not_read, list) and {"outside_mount", "unreadable"} & set(not_read)
+            and not found["script_include_not_followed"]):
+        found["script_yaml_file_not_read"] += 1
+    if not +found:
+        found["script_yaml_read_partial_other"] += 1
+    gaps.update(found)
+
+
+def _at_path(config: Any, path: str) -> Any:
+    """The value at an extraction ``config_path`` (``$.a[0].b``), else ``_MISSING``."""
+
+    if not path.startswith("$"):
+        return _MISSING
+    value, position = config, 1
+    while position < len(path):
+        match = _PATH_STEP.match(path, position)
+        if match is None:
+            return _MISSING
+        key, index = match.groups()
+        if key is not None:
+            if type(value) is not dict or key not in value:
+                return _MISSING
+            value = value[key]
+        else:
+            if type(value) is not list or int(index) >= len(value):
+                return _MISSING
+            value = value[int(index)]
+        position = match.end()
+    return value
+
+
+def _dynamic_entry(source_id: str, config: dict, unresolved: Any,
+                   secret: str) -> tuple[str, int, tuple[str, ...]]:
+    """HAMCP-806(b): one script's dynamic location count and template digests.
+
+    A location's digest is of its bounded template text. A location whose text
+    is not shown whole (no string at its path, cut, redacted or screened) gets
+    a digest of its own location, so distinct templates are an upper bound.
+    """
+
+    digests = []
+    for item in unresolved:
+        path = str(item.config_path)
+        value = _at_path(config, path)
+        text = value if isinstance(value, str) else None
+        shown = _bounded(text, DYNAMIC_EXCERPT_LIMIT, secret) if text is not None else None
+        key = ["template", text] if shown is not None and shown == text else ["location", source_id, path]
+        digests.append(_digest(key))
+    return source_id, len(digests), tuple(sorted(digests))
 
 
 def unavailable_rows(
@@ -339,20 +442,42 @@ def _script_documents(value: Any, gaps: Counter) -> list[tuple[str, dict]]:
     return documents
 
 
-async def _read_options(options_reader: Callable[[], Any], timeout: float) -> OptionsRead:
+async def _read_options(options_reader: Callable[[], Any], timeout: float,
+                        abandoned: Counter | None = None) -> OptionsRead:
     """The stored config-entry options read (HAMCP-580): blocking, so in a worker
     thread, as ``search.engine._read_options``. It never raises; a timeout, an
     exception or a result of another type is a failed read with a closed cause.
     A spent deadline is a timeout that never starts the read; the early return
-    keeps that from resting on ``wait_for`` internals."""
+    keeps that from resting on ``wait_for`` internals.
+
+    A timeout cannot stop a read that already started: its thread keeps a bulk
+    slot until the read returns. Each one is counted in ``abandoned`` (HAMCP-801
+    S2), so the profile discloses it; a read still queued is cancelled, not
+    counted. A worker that claims the job after the timeout never starts the
+    read (R1-07)."""
 
     if timeout <= 0:
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
+    state_lock = threading.Lock()
+    state = {"started": False, "timed_out": False}
+
+    def call() -> Any:
+        with state_lock:
+            if state["timed_out"]:
+                return None
+            state["started"] = True
+        return options_reader()
+
     try:
-        result = await asyncio.wait_for(asyncio.to_thread(options_reader), timeout)
+        result = await asyncio.wait_for(run_bulk(call), timeout)
     except asyncio.CancelledError:
         raise
     except asyncio.TimeoutError:
+        with state_lock:
+            state["timed_out"] = True
+            started = state["started"]
+        if abandoned is not None and started:
+            abandoned["options_reads_abandoned"] += 1
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
         return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
@@ -384,6 +509,7 @@ async def collect_yaml_sources(
     reads = 0
     read_time = 0.0
     lost_authority = False
+    abandoned: Counter = Counter()
 
     def is_current() -> bool:
         try:
@@ -442,7 +568,7 @@ async def collect_yaml_sources(
             template_gaps["ui_template_helpers_not_read"] += ui_helpers
         else:
             options_read = await _read_options(
-                options_reader, min(YAML_READ_SECONDS, deadline - clock()))
+                options_reader, min(YAML_READ_SECONDS, deadline - clock()), abandoned)
             helpers, invalid = registry_helpers(registry)
             if invalid:
                 template_gaps["ui_template_helper_entry_id_invalid"] += invalid
@@ -465,7 +591,7 @@ async def collect_yaml_sources(
                     withhold_references(template_env["value"], withheld[TEMPLATE_PATH]), "", template_gaps,
                 ))
         if script_env is not None:
-            _envelope_gaps(script_env, SCRIPT_PATH, script_gaps)
+            _script_envelope_gaps(script_env, script_gaps)
             if script_env["found"]:
                 script_docs.extend(_script_documents(withhold_references(script_env["value"], withheld[SCRIPT_PATH]), script_gaps))
 
@@ -478,6 +604,7 @@ async def collect_yaml_sources(
         service_documents: Counter = Counter()
         target_steps: list[TargetStep] = []
         target_gaps: Counter = Counter()
+        script_unresolved: dict[str, Any] = {}
 
         def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
                     name: str | None, gaps: Counter, platform: str | None = None) -> None:
@@ -512,6 +639,8 @@ async def collect_yaml_sources(
             if source_type != "script" or isinstance(config.get("sequence"), list):
                 service_documents[source_type] += 1
             documents.append((source_type, source_id, _digest(config)))
+            if source_type == "script":
+                script_unresolved[source_id] = unresolved
             if unresolved:
                 gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
             failures = sorted({str(item.reason_code) for item in obligations
@@ -538,6 +667,7 @@ async def collect_yaml_sources(
             analyse("template", source_id, config, entity, name, template_gaps, platform)
         seen: set[str] = set()
         script_ids: list[str] = []
+        script_dynamic = []
         unique_scripts = []
         for key, config in script_docs:
             if key in seen:
@@ -553,15 +683,17 @@ async def collect_yaml_sources(
             alias = config.get("alias") if isinstance(config.get("alias"), str) else None
             analyse("script", key, config, entity, alias, script_gaps)
             script_ids.append(key)
+            script_dynamic.append(_dynamic_entry(key, config, script_unresolved.get(key, ()), secret))
         if findings_bounded:
             for source_type, gaps in (("template", template_gaps), ("script", script_gaps)):
                 gaps["yaml_finding_limit_exceeded"] += 1
                 terminals.append((source_type, "dependency_provider", None, "yaml_finding_limit_exceeded"))
         return (findings, terminals, documents, service_refs, service_gaps,
-                service_documents, script_ids, len(template_sources), target_steps, target_gaps)
+                service_documents, script_ids, len(template_sources), target_steps, target_gaps,
+                script_dynamic)
 
     (findings, terminals, documents, service_refs, service_gaps, service_documents,
-     script_ids, template_count, target_steps, target_gaps) = await asyncio.to_thread(
+     script_ids, template_count, target_steps, target_gaps, script_dynamic) = await run_bulk(
         analyse_all, template_env, script_env)
     del template_env, script_env
     if not registry_complete:
@@ -600,12 +732,14 @@ async def collect_yaml_sources(
 
     template_row = row("template", template_failure, template_gaps,
                        _template_registry_warnings(ui_helpers, template_rows))
-    script_row = row("script", script_failure, script_gaps, [])
+    script_row = row("script", script_failure, script_gaps, [
+        SCRIPT_SOURCE_LEVEL_WARNING] if any(key.startswith("script_yaml_") for key in script_gaps) else [])
     if template_failure is not None:
         findings = [item for item in findings if item.source_type != "template"]
     if script_failure is not None:
         findings = [item for item in findings if item.source_type != "script"]
         script_ids = []
+        script_dynamic = []
     return YamlSources(
         tuple(findings), template_row, script_row,
         _digest([sorted(documents), [item.evidence_id for item in findings],
@@ -617,7 +751,9 @@ async def collect_yaml_sources(
          "template_sources": min(template_count, MAX_YAML_TEMPLATE_SOURCES),
          "script_sources": len(script_ids), "ui_template_helpers": ui_helpers,
          "ui_template_helpers_read": len(ui_documents),
+         "options_reads_abandoned": abandoned["options_reads_abandoned"],
          "references_withheld": sum(item["references_withheld"] for item in withheld.values())},
         ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
         tuple(target_steps), dict(target_gaps),
+        tuple(script_dynamic),
     )

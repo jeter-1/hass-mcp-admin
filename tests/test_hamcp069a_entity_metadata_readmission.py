@@ -175,6 +175,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "control_fan",
         "control_helper",
         "control_power",
+        "create_addon_restart_plan",  # HAMCP-809 (A2 e7): Supervisor-only planning
         "delete_automation",
         "get_audit_log",
         "get_blueprint",
@@ -184,6 +185,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "get_incident_logs",
         "get_trace_snapshot",
         "ha_config_get_yaml",  # HAMCP-642: mounted-source read, no Core authority
+        "ha_get_app",  # HAMCP-809: Supervisor-only add-on list, no Core authority
         "ha_get_skill_guide",  # HAMCP-640: bundled text, no Core authority
         "inspect_governance_record",  # HAMCP-253: governance-local read
         "list_capabilities",
@@ -236,7 +238,7 @@ class DormantProfileTests(unittest.TestCase):
         # 22 through 069A, plus the two dormant 069B profiles, the dormant
         # 165 label profile and the dormant HAMCP-155 deletion profile.
         # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071 seq 16
-        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 41)  # + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
+        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 42)  # + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition; HAMCP-695: + config entry read
         (profile,) = CORE_ENTITY_METADATA_PROFILES
         mapping = profile.to_mapping()
         self.assertEqual(
@@ -419,7 +421,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_signed_reference_admits_the_exact_profile(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         requirements = static_tool_requirements("create_entity_metadata_plan", ARGUMENTS)
         # The mutation-capable profile never issues a target-less lease.
         self.assertIsNone(self.core.acquire(requirements))
@@ -503,7 +505,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
             if item["capability_id"] != ENTITY_METADATA
         ]
         health = await self.publish(entry)
-        self.assertEqual(health["compatible_count"], 22)  # HAMCP-710: + template condition (capability checks)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition; HAMCP-695: + config entry read (capability checks)
         self.assertIsNotNone(self.core.acquire((PLANNING,)))
         self.assertIsNone(
             self.core.acquire(static_tool_requirements("create_entity_metadata_plan", {}))

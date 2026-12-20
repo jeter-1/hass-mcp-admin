@@ -79,7 +79,6 @@ The ported code carries the source's license notice:
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 import json
 import math
@@ -88,6 +87,7 @@ from typing import Any, Callable, Mapping
 
 from types import MappingProxyType
 
+from ..bulk_executor import run_bulk
 from ..native_reads.options_reader import OptionsRead
 from . import config_files, configs, entities
 from . import core_contracts as c
@@ -363,7 +363,7 @@ async def _read_files(config_reader: Callable[[], Any] | None) -> Any:
     if config_reader is None:
         return None
     try:
-        result = await asyncio.to_thread(config_reader)
+        result = await run_bulk(config_reader)
     except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
         return _failed_files("internal")
     if type(result) is not config_files.ConfigFilesResult:
@@ -384,7 +384,7 @@ async def _read_options(options_reader: Callable[[], Any] | None) -> Any:
     if options_reader is None:
         return None
     try:
-        result = await asyncio.to_thread(options_reader)
+        result = await run_bulk(options_reader)
     except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
         return _FAILED_OPTIONS
     if type(result) is not OptionsRead:

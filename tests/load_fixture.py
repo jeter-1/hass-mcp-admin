@@ -101,6 +101,10 @@ class Composition:
     pending_large_deletes: int = 10
     approved_unapplied: int = 20
     pending: int = 40
+    # HAMCP-809 (A2 LOAD RULE): the house's installed add-ons and how many are
+    # started. They are Supervisor inventory only and write no plan or task.
+    addons: int = 40
+    started_addons: int = 25
 
     @property
     def plans(self) -> int:
@@ -144,6 +148,28 @@ CI_HOUSE = Composition(
     approved_unapplied=4,
     pending=8,
 )
+
+
+# HAMCP-809 (A2 LOAD RULE): the large house beside HOUSE's 40 (25 started).
+LARGE_HOUSE_ADDONS = Composition(addons=200, started_addons=120)
+
+
+def house_addons(composition: Composition = HOUSE) -> list[dict[str, Any]]:
+    """The composition's synthetic Supervisor ``/addons`` list items."""
+
+    return [
+        {
+            "slug": f"local_synthetic_{index:03d}",
+            "name": f"Synthetic add-on {index:03d}",
+            "description": "Synthetic add-on",
+            "repository": "local",
+            "state": "started" if index < composition.started_addons else "stopped",
+            "version": "1.0.0",
+            "version_latest": "1.1.0" if index % 5 == 0 else "1.0.0",
+            "update_available": index % 5 == 0,
+        }
+        for index in range(composition.addons)
+    ]
 
 
 def large_automation(target_id: str, actions: int = LARGE_DELETE_ACTIONS) -> dict[str, Any]:
