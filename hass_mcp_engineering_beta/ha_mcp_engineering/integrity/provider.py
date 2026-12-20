@@ -914,7 +914,8 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 for reference in dynamic_references
             )
             examined = exact + dynamic
-            if source_type == "script" and selected:
+            # A row with no script source read keeps its one HAMCP-707 sentence.
+            if source_type == "script" and selected and completeness != "not_supported":
                 warnings.insert(0, SCRIPT_EXAMINED_WARNING.format(
                     exact=exact, dynamic=dynamic, documents=script_documents))
             output.append(
