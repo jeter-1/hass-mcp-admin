@@ -55,6 +55,8 @@ RECOVERY_KEYS = {
     "last_failure_detail", "last_failure_at", "retired_at", "last_attempt_at",
     "next_recovery_attempt_at", "retry_delay_seconds", "confirmations",
     "confirmations_required", "last_restored_at",
+    # HAMCP-798: the last retirement's close cause and time.
+    "last_retirement_close_cause", "last_retirement_at",
 }
 WARNING_EVENTS = {
     "core_authority_retired", "core_authority_verification_failed",
