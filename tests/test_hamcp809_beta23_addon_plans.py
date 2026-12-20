@@ -192,4 +192,3 @@ class Beta23AddonPlanTests(unittest.IsolatedAsyncioTestCase):
         record = self.load("created_restart_addon")
         self.assertIsNotNone(self.repository.read_for_inspection(record["plan_id"]))
         self.assertTrue(self.record_path(record).exists())
-
