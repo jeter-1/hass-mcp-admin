@@ -8546,6 +8546,7 @@ class F3RuntimeIntegration:
                 self.children.list() if collected is None else collected["materialized"]
             )),
             "manual_review_count": child["manual_review_count"],
+            "manual_review_count_basis": "f3_materialized_children",
             "dispatch_outcome_counts": dispatch_outcomes,
             "dispatch_outcome_count_basis": (
                 "f3_parent_aggregate_phase" if dispatch_outcomes is not None
