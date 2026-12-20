@@ -2361,6 +2361,12 @@ _CORE_DOMAIN_RULES = {
     "script": ("platform", "dict"),
     "sensor": ("platform", "list"),
     "binary_sensor": ("platform", "list"),
+    # HAMCP-765: scene/__init__.py (blob 4ebdf85a) async_setup :81 runs
+    # EntityComponent.async_setup :87, which reads the keys through
+    # config.py (blob d99cfb5a) config_per_platform :996-1019 (helpers
+    # entity_component.py, blob 87eeff9e, :145); its PLATFORM_SCHEMA :54-62
+    # makes the package merge a list.
+    "scene": ("platform", "list"),
     "sql": ("exact", "list"),
     "zone": ("exact", "list"),
     **dict.fromkeys((
