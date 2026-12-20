@@ -810,11 +810,19 @@ class DurableLockStore:
         *,
         retained_keys: Iterable[str],
         reason_code: str,
+        require_expired_non_hold: Callable[[], datetime] | None = None,
     ) -> tuple[LockToken, ...]:
         """Atomically retain exact unresolved targets and release dependencies.
 
         Conflict holds never expire.  The unchanged fencing generations bind
         every later reconciliation decision to the exact acquired lock set.
+
+        ``require_expired_non_hold`` (a clock) is for a caller that rebuilt the
+        owner from stored rows rather than holding the lease: inside the
+        transaction, if any of the task's rows that is not yet a conflict hold
+        has a lease later than the clock, nothing changes, no event is
+        emitted, and ``()`` is returned. A renewal committed before this
+        transaction therefore wins; one committed after it is fenced.
         """
 
         reason = bounded_codes((reason_code,))[0]
@@ -834,6 +842,16 @@ class DurableLockStore:
                 if len(matches) != 1 or not self._same_owner(matches[0], handle.owner):
                     raise LockOwnershipError("conflict-hold promotion was fenced")
                 selected.append(matches[0])
+            if require_expired_non_hold is not None:
+                # Sampled after waiting for the transaction and reading storage.
+                instant = require_expired_non_hold()
+                if any(
+                    item.task_id == handle.owner.task_id
+                    and not item.conflict_hold
+                    and self._record_active(item, instant)
+                    for item in records
+                ):
+                    return (), False
             self._inject("during_selective_hold_promotion")
             held: list[LockToken] = []
             for token, record in zip(handle.tokens, selected, strict=True):
@@ -850,6 +868,8 @@ class DurableLockStore:
             return tuple(held), True
 
         held = self._transact(mutate)
+        if not held:
+            return held
         self.event_sink(
             {
                 "event_type": "conflict_hold_created",

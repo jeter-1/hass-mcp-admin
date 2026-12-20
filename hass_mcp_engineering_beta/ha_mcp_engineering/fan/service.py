@@ -849,7 +849,9 @@ class FanService:
         if (record.terminal and record.normalized_outcome == "manual_review_required"
                 and self._task_lease_live(task_id, self.locks.records())):
             return self.receipt(task_id)
-        self.locks.reconcile_terminal_hold(record)
+        # HAMCP-834: the rows' owner is rebuilt from the record, so the
+        # leases are checked again inside the promotion's transaction.
+        self.locks.reconcile_terminal_hold(record, require_expired_non_hold=self.now)
         if not record.terminal and parse_timestamp(record.claim_expires_at, field_name="claim_expires_at") > self.now():
             return self.receipt(task_id)
         executor = self.executor()
@@ -937,13 +939,16 @@ class FanService:
                 # row is released. Only this task's rows are named. No event
                 # is appended; a failed promotion is counted and retried by
                 # the next sweep. HAMCP-834: not while any of the rows' leases
-                # is live; a later sweep promotes once they have expired.
+                # is live; a later sweep promotes once they have expired. The
+                # promotion checks the leases again inside its transaction, so
+                # a renewal committed after this read is not overridden.
                 if self._task_lease_live(path.stem, owned):
                     continue
                 for handle in row_handles(path.stem, owned):
                     try:
                         self.locks.promote_to_conflict_hold(
-                            handle, reason_code="manual_review_unresolved_dispatch")
+                            handle, reason_code="manual_review_unresolved_dispatch",
+                            require_expired_non_hold=self.now)
                     except Exception:
                         self.recovery_failures += 1
                 continue

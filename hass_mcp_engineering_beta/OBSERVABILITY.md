@@ -1494,7 +1494,9 @@ configuration), a recovery pass at the recovery bound that cannot read the
 lock store to check for a live lock lease now waits instead of settling. The
 pass yields its claim with `recovery_waiting_for_lock_lease`, the same code as
 a readable live lease, and the task stays in recovery holding all its lock
-rows. Waiting at the bound appends no events. A long wait shows only as
+rows. That code is the executor's internal result: the task's receipt does
+not carry it and shows only that the task is still in recovery. Waiting at
+the bound appends no events. A long wait shows only as
 repeated waiting; there is no separate signal for an unreadable lock store
 at the bound. Below the bound an unreadable lock store is still counted in
 `recovery_failures`, as before.
@@ -1502,7 +1504,10 @@ at the bound. Below the bound an unreadable lock store is still counted in
 The 30-second sweep and `reconcile` no longer promote a terminal
 `manual_review_required` task's lock rows while any of those rows' leases is
 live; the next sweep after the leases expire promotes them (entity row kept as
-the conflict hold, shared rows released). A pass that settles with its own lock
+the conflict hold, shared rows released). The promotion checks those leases
+again inside its own lock-store transaction, so a renewal by the rows' owner
+that commits after the sweep or `reconcile` read the rows still keeps them; a
+renewal that commits after the promotion is refused. A pass that settles with its own lock
 handle still promotes its rows at once. If that pass's own promotion fails,
 its rows keep its lease after it ends, so the sweep holds them (the shared
 `home_assistant:core` row included) up to one lease (30 seconds) longer before
