@@ -164,10 +164,12 @@ class HarnessCleanupTests(unittest.TestCase):
             outer = IdentityUnchangedTests("test_identity_values_equal_those_written_by_the_tip_code")
             outer.run(result)
             mount = outer.harness.mount
+            left_behind = mount.exists()
             del outer
             gc.collect()
         self.assertEqual(result.errors + result.failures, [])
         self.assertEqual([type(item.exc_value).__name__ for item in unraisable], [])
+        self.assertFalse(left_behind)
         self.assertFalse(mount.exists())
 
 
