@@ -9,13 +9,14 @@ These tests prove:
   not a failed item, so the row is complete when nothing else is wrong;
 * its members are never invented: no finding, member document or terminal;
 * a ``homeassistant``-platform scene, a scene absent from the registry, a
-  scene with an empty, non-text or conflicting registry platform, and a scene
-  with a malformed member value all stay partial (``scene_members_not_exposed``);
+  scene whose registry platform is not a domain slug or conflicts with another
+  row (including a row with no usable platform), and a scene with a malformed
+  member value all stay partial (``scene_members_not_exposed``);
 * a scene that exposes its members (a runtime ``scene.create`` scene or an
   integration scene) keeps its loaded membership;
 * an external scene with no state, or an incomplete registry, stays partial;
-* the platform name never appears in the output, and the build makes no
-  extra request.
+* the platform name never appears in the output, the external count moves
+  the global sources fingerprint, and the build makes no extra request.
 
 Every value is synthetic. No live dependency is used.
 """
@@ -130,21 +131,34 @@ class ExternalSceneTests(unittest.TestCase):
         self.assertFalse([line for line in scene.coverage.warnings if "external" in line])
 
     def test_an_unusable_registry_platform_stays_partial(self):
-        for platform in ("", None, 7, ["synthetic_cloud"]):
+        for platform in ("", None, 7, ["synthetic_cloud"], " ", "   ", "\t\n", "HomeAssistant",
+                         " homeassistant ", "bad platform!", "synthetic-cloud", "x" * 65):
             with self.subTest(platform=platform):
                 scene = collect([cloud_scene()], [registry_row("scene.synthetic_cloud_evening", platform)])["scene"]
                 self.assertEqual(scene.coverage.completeness, "partial")
                 self.assertIn("scene_members_not_exposed: 1", scene.coverage.warnings)
 
+    def test_a_domain_slug_platform_is_external(self):
+        for platform in ("7synthetic_cloud", "x" * 64):
+            with self.subTest(platform=platform):
+                scene = collect([cloud_scene()], [registry_row("scene.synthetic_cloud_evening", platform)])["scene"]
+                self.assert_external_only(scene)
+
     def test_conflicting_registry_platforms_stay_partial(self):
-        for second in ("homeassistant", "synthetic_other_cloud"):
-            with self.subTest(second=second):
-                scene = collect([cloud_scene()], [
-                    registry_row("scene.synthetic_cloud_evening", CLOUD),
-                    registry_row("scene.synthetic_cloud_evening", second),
-                ])["scene"]
-                self.assertEqual(scene.coverage.completeness, "partial")
-                self.assertIn("scene_members_not_exposed: 1", scene.coverage.warnings)
+        omitted = {"entity_id": "scene.synthetic_cloud_evening"}
+        for second in (registry_row("scene.synthetic_cloud_evening", "homeassistant"),
+                       registry_row("scene.synthetic_cloud_evening", "synthetic_other_cloud"),
+                       registry_row("scene.synthetic_cloud_evening", None),
+                       registry_row("scene.synthetic_cloud_evening", 7),
+                       registry_row("scene.synthetic_cloud_evening", ""),
+                       registry_row("scene.synthetic_cloud_evening", "bad platform!"),
+                       omitted):
+            for rows in ([registry_row("scene.synthetic_cloud_evening", CLOUD), second],
+                         [second, registry_row("scene.synthetic_cloud_evening", CLOUD)]):
+                with self.subTest(rows=rows):
+                    scene = collect([cloud_scene()], rows)["scene"]
+                    self.assertEqual(scene.coverage.completeness, "partial")
+                    self.assertIn("scene_members_not_exposed: 1", scene.coverage.warnings)
 
     def test_a_malformed_member_value_is_not_external(self):
         # A member value that is present but not a list is malformed, not absent.
@@ -207,6 +221,18 @@ class ExternalSceneBuildTests(unittest.IsolatedAsyncioTestCase):
                          plain.global_sources.profile["scene_sources"])
         self.assertEqual(home.rest_counts, baseline.rest_counts)
         self.assertEqual(home.ws_counts, baseline.ws_counts)
+
+    async def test_the_external_count_moves_the_global_sources_fingerprint(self):
+        prints = []
+        for count in range(3):
+            entities = [f"scene.synthetic_cloud_{i}" for i in range(count)]
+            home = PlatformHome({e: CLOUD for e in entities}, extra_states=[cloud_scene(e) for e in entities])
+            _, snapshot, _, _ = await build(home)
+            row = snapshot.global_sources.coverage_for("scene")
+            self.assertEqual(row.completeness, "complete")
+            self.assertEqual(bool(count), f"scene_external_configuration: {count}" in row.warnings)
+            prints.append(snapshot.global_sources.fingerprint)
+        self.assertEqual(len(set(prints)), 3)
 
     async def test_the_build_keeps_an_absent_or_home_assistant_bare_scene_partial(self):
         for platform in (None, "homeassistant"):

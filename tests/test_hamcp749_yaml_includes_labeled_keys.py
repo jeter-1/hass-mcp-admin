@@ -15,8 +15,9 @@ the merge follows Core's rule for the domain). Core 2026.12.2 (9bb855bb):
   starts with ``template`` and splits into more than one word.
 - A ``CONFIG_SCHEMA`` domain (sql, group, recorder, the helpers) validates its
   exact key only, so ``group <label>:`` is ignored by Core and by the reader.
-- Scene reads labeled keys in Core; the reader does not (HAMCP-765), and says
-  so with ``labeled_keys_not_read``.
+- Scene reads labeled keys in Core, and since HAMCP-765 the reader does too.
+  A domain the reader has no rule for still names its labeled keys with
+  ``labeled_keys_not_read``.
 
 The dependency index (``dependency/yaml_sources.py``) reads ``template`` and
 ``script`` only, as merged by the reader: no second parse of packages.

@@ -83,6 +83,8 @@ MEMBERSHIP_POLICY = (
 )
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z", re.ASCII)
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
+# HAMCP-807: a registry platform counts only as an integration domain slug.
+_PLATFORM = re.compile(r"[a-z0-9_]{1,64}\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,7 @@ class _MembershipResult:
     coverage: SourceCoverageItem
     terminals: list[GlobalBoundedTerminal]
     documents: list[tuple[str, str]]
+    external_count: int = 0
 
 
 def _membership(
@@ -278,7 +281,7 @@ def _membership(
         obligation_ledger_failed_item_count=0,
     )
     findings.sort(key=lambda item: item.evidence_id)
-    return _MembershipResult(findings, coverage, terminals, documents)
+    return _MembershipResult(findings, coverage, terminals, documents, external_count)
 
 
 def _bounded_selection(entities, limit: int) -> tuple[list[str], bool]:
@@ -328,7 +331,8 @@ def collect_membership_sources(
         if platform == "template":
             template_count += 1
         if isinstance(entity, str) and entity.startswith("scene."):
-            scene_platforms.setdefault(entity, set()).add(platform if isinstance(platform, str) else None)
+            scene_platforms.setdefault(entity, set()).add(
+                platform if isinstance(platform, str) and _PLATFORM.match(platform) else None)
             if (safe := candidate(entity, scene_errors, "scene")) is not None:
                 scene_candidates.add(safe)
         elif platform == "group" or (isinstance(entity, str) and entity.startswith("group.")):
@@ -336,11 +340,11 @@ def collect_membership_sources(
                 group_candidates.add(safe)
 
     # HAMCP-807: a scene is external only when the registry gives it exactly
-    # one platform and that platform is a non-empty name other than
+    # one platform and that platform is a domain slug other than
     # "homeassistant" (the platform of UI and YAML scenes).
     external_scenes = frozenset(
         entity for entity, platforms in scene_platforms.items()
-        if len(platforms) == 1 and next(iter(platforms)) not in (None, "", "homeassistant")
+        if len(platforms) == 1 and next(iter(platforms)) not in (None, "homeassistant")
     )
     results = []
     for source_type, candidates, errors, limit, external in (
@@ -788,6 +792,7 @@ async def collect_global_sources(
             [(item.source_type, item.completeness, item.failed_item_count) for item in coverage],
             dashboards["documents"], dashboards["errors"],
             [item.evidence_id for item in findings], template_count, yaml_sources.fingerprint,
+            [result.external_count for result in memberships],
         ]),
         dashboards["current"],
         {"scene_sources": sum(1 for _ in memberships[0].documents),

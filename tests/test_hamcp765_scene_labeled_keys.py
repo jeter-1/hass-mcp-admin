@@ -9,7 +9,8 @@ list. These tests prove:
 * ``scene``, ``scene <label>`` and package parts (labeled or not) are read in
   Core's order, a single mapping counts as one item and an empty key is
   skipped, with no ``labeled_keys_not_read`` and no partial cause;
-* a key whose domain is not ``scene`` (``scenes``, ``scene_extra``) is not read;
+* a key whose domain is not ``scene`` (``scenes``, ``scene_extra``) is not
+  read, and an include under it is not followed;
 * the native projection of such a read has no partial reason;
 * ``get_scene_config`` finds a scene defined under a labeled key, at the
   root or in a package, through the real native reader over a mount;
@@ -80,6 +81,20 @@ class SceneKeysAsCore(MountCase):
         )}, "scene")
         self.assertEqual(names(result), ["a"])
         self.assertNotIn(config_files.LABELED_KEYS_NOT_READ, result.limitations)
+        self.assert_complete(result)
+
+    def test_an_include_under_a_key_of_another_domain_is_not_followed(self) -> None:
+        # The key filter alone must keep these files closed, not only the value filter.
+        result = self.read({
+            "configuration.yaml": (
+                "scene:\n  - name: a\nscenes: !include other.yaml\n"
+                "scene_extra: !include ../outside.yaml\n"
+            ),
+            "other.yaml": "- name: x\n",
+        }, "scene")
+        self.assertEqual(names(result), ["a"])
+        self.assertEqual(result.files_read, ("configuration.yaml",))
+        self.assertEqual(result.not_read, ())
         self.assert_complete(result)
 
     def test_the_projection_of_a_labeled_read_has_no_partial_reason(self) -> None:
