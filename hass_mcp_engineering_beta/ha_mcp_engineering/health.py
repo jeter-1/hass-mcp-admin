@@ -307,6 +307,9 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "active_apply_operations", "failed_apply_count",
                 "rollback_pending_count", "projection_failure_count",
                 "manual_review_warning",
+                # HAMCP-811: why governance is pending, and for how long.
+                "status", "pending_reason", "pending_fields",
+                "historical_validation",
             )
         },
         "f3": {
@@ -314,9 +317,13 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
             for key in (
                 "status", "execution_ready", "readiness",
                 "nonterminal_execution_count", "manual_review_count",
-                "corrupt_record_count",
+                "manual_review_count_basis", "corrupt_record_count",
+                "dispatch_outcome_count_basis",
             )
         },
+        # HAMCP-813: every task record in manual review (F3 parents and
+        # legacy tasks); F3's own count is its materialized children.
+        "execution_tasks": {"storage": {"manual_review_count": True}},
     },
 }
 

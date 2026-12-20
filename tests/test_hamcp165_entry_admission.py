@@ -25,6 +25,7 @@ from ha_mcp_engineering.f3_runtime.runtime import (
     UNSIGNED_PROFILE_CORE_AUTHORITY_UNAVAILABLE as NO_CORE,
     UNSIGNED_PROFILE_PENDING_ADMISSION as PENDING,
 )
+from ha_mcp_engineering.governance.models import ChangeOperation
 from ha_mcp_engineering.ha_core_readmission.routes import (
     AVAILABILITY_PROFILE,
     EXPOSURE_PROFILE,
@@ -164,6 +165,9 @@ class LabelEntryAdmissionTests(EntryRefusalMixin, ServiceTestCase):
         )
         plan = SimpleNamespace(
             contract_version=2,
+            # HAMCP-695: the no-F3 refusal reads the plan operation and target.
+            operation=ChangeOperation.CONFIGURATION_PLAN,
+            target_id="automation.synthetic_165",
             operations=[
                 SimpleNamespace(
                     action="update", resource_type="automation", helper_type=None

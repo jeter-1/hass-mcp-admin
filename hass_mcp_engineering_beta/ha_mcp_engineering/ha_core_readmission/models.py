@@ -79,6 +79,7 @@ class CoreCapabilityClass(str, Enum):
     LABEL_REGISTRY_OPERATION = "label_registry_operation"
     CONFIGURATION_DELETE_OPERATION = "configuration_delete_operation"
     CONFIG_ENTRY_HELPER_OPTIONS_OPERATION = "config_entry_helper_options_operation"
+    CONFIG_ENTRY_READ = "config_entry_read"
     TYPED_INPUT_SELECT_OPTION_OPERATION = "typed_input_select_option_operation"
     SCRIPT_TRACE_READ = "script_trace_read"
     DASHBOARD_METADATA_OPERATION = "dashboard_metadata_operation"
@@ -149,6 +150,8 @@ class CoreCapabilityClass(str, Enum):
             CoreCapabilityClass.CREATED_HELPER_DELETE_OPERATION,
             CoreCapabilityClass.THREAD_MATTER_TOPOLOGY_READ,
             CoreCapabilityClass.STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION,
+            # HAMCP-695 (L-E2 F): admitted by its semantic fingerprint.
+            CoreCapabilityClass.CONFIG_ENTRY_READ,
         }
 
 

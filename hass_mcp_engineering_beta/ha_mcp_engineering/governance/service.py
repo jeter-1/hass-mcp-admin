@@ -909,7 +909,7 @@ def _sanitize_configuration_caller_context(
 
     if not isinstance(context, dict):
         return {}
-    safe: dict[str, Any] = {}
+    screened: dict[Any, Any] = {}
     for key, value in context.items():
         detection = sanitize_untrusted_data(
             {key: value},
@@ -917,9 +917,11 @@ def _sanitize_configuration_caller_context(
         )
         if detection.failed_closed or detection.redaction_applied:
             continue
-        # Preserve the established bounded scalar-only caller-context contract.
-        safe.update(sanitize_context({key: value}, known_secrets))
-    return safe
+        screened[key] = value
+    # Preserve the established bounded scalar-only caller-context contract.
+    # One call over every kept entry, so keys that collide once truncated
+    # are withheld together (R-S1-6) rather than the last one overwriting.
+    return sanitize_context(screened, known_secrets)
 
 
 class _MeasuredDashboardReader:
@@ -17150,8 +17152,19 @@ class ChangeGovernanceService:
         Label and HAMCP-069B availability/exposure plans need current Core
         admission that only the F3 runtime checks.  Without that route the
         apply refuses before any plan event, task, or Home Assistant request.
+
+        HAMCP-695 (L-E3 C, P1): a config-entry reload joins them.  Only the
+        F3 lease declares its ``config_entries/get_single``, so it refuses
+        here, before the approval check; a domain reload is unchanged.
         """
 
+        details = {
+            "reason": "core_authority_unavailable",
+            "reason_code": "core_authority_unavailable",
+            "required_action": "active_f3_execution_required",
+            "execution_state_persisted": False,
+            "provider_dispatch_occurred": False,
+        }
         dormant = sorted(
             {
                 operation.resource_type
@@ -17162,15 +17175,12 @@ class ChangeGovernanceService:
         if dormant:
             raise GovernanceError(
                 ErrorCode.PROVIDER_UNAVAILABLE,
-                details={
-                    "reason": "core_authority_unavailable",
-                    "reason_code": "core_authority_unavailable",
-                    "resource_types": dormant,
-                    "required_action": "active_f3_execution_required",
-                    "execution_state_persisted": False,
-                    "provider_dispatch_occurred": False,
-                },
+                details={**details, "resource_types": dormant},
             )
+        if plan.operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+            plan.target_id
+        ):
+            raise GovernanceError(ErrorCode.PROVIDER_UNAVAILABLE, details=details)
 
     def _reject_apply(
         self,
@@ -19866,9 +19876,12 @@ class ChangeGovernanceService:
                     for key, value in execution["dispatch_outcome_counts"].items()
                 }
         execution["dispatch_outcome_count_basis"] = (
-            "parent_aggregate_phase"
-            if self.f3_runtime is not None
-            else "legacy_tasks_only"
+            "legacy_tasks_only"
+            if self.f3_runtime is None
+            else "parent_aggregate_phase"
+            if isinstance(f3_outcomes, dict)
+            # HAMCP-814 (ruling e2): F3 counts unavailable, legacy only.
+            else "legacy_tasks_only_f3_unavailable"
         )
         summary["approval_notifications"] = (
             self.approval_notifications.health_snapshot()

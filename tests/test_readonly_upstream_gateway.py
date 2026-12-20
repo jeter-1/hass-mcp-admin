@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 
+from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     build_capability_catalog,
     build_server_metadata,
@@ -5779,6 +5780,8 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "ha_mcp_engineering.application.get_registered_server",
             return_value=server,
         ):
+            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+            self.addCleanup(BULK_EXECUTOR.start)
             await asyncio.wait_for(_serve(configured), timeout=1)
 
         self.assertEqual(started_ports, {configured.port, configured.ingress_port})
