@@ -638,8 +638,10 @@ SANITIZER_SITES = {
     ("incident_logs/service.py", "IncidentLogService._finish", "sanitize_untrusted_data"): (2, "logs"),
     ("integration_inspection/projection.py", "Projector._project_steps.scalar", "sanitize_untrusted_data"): (1, "identifier"),
     ("integration_inspection/projection.py", "Projector.identifier", "sanitize_untrusted_data"): (1, "identifier"),
-    ("integrity/provider.py", "DirectHaIntegrityProvider._current_states", "sanitize_untrusted_data"): (1, "analysis"),
-    ("integrity/provider.py", "DirectHaIntegrityProvider._entity_registry", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-805 (E3): both inventory reads sanitize through one sliced
+    # ``_sanitized_inventory`` with the same secrets and bound; it replaced
+    # the ``_current_states`` and ``_entity_registry`` sites.
+    ("integrity/provider.py", "DirectHaIntegrityProvider._sanitized_inventory", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-267 and HAMCP-482: one nested ``admit`` sanitizes every collected
     # reference (snapshot, partition, script and template) with the same keys,
     # secrets, bound and registry; it replaced the three HAMCP-267 sites.

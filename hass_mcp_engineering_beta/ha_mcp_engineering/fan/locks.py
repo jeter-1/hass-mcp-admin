@@ -11,16 +11,16 @@ class FanLockStore(DurableLockStore):
         super().__init__(root)
         self.declaration = declaration
 
-    def promote_to_conflict_hold(self, handle, *, reason_code):
+    def promote_to_conflict_hold(self, handle, *, reason_code, require_expired_non_hold=None):
         prepared = self.declaration(handle.owner.task_id)
         if prepared is None or handle.owner.operation_id != prepared.operation:
             raise LockOwnershipError("fan hold declaration is unavailable")
         return self.promote_selective_conflict_hold(
             handle, retained_keys=("entity:" + prepared.request.entity_id,),
-            reason_code=reason_code,
+            reason_code=reason_code, require_expired_non_hold=require_expired_non_hold,
         )
 
-    def reconcile_terminal_hold(self, record):
+    def reconcile_terminal_hold(self, record, *, require_expired_non_hold=None):
         """Retry only fenced local settlement after an interrupted promotion.
 
         Never release a target or acquire another owner's keys. A failed atomic
@@ -56,6 +56,7 @@ class FanLockStore(DurableLockStore):
                        min(item.acquired_at for item in owned),
                        min(item.lease_expires_at for item in owned), FAN_LOCK_TIMING),
             reason_code="manual_review_unresolved_dispatch",
+            require_expired_non_hold=require_expired_non_hold,
         )
 
     def hold_settled(self, record, owned):

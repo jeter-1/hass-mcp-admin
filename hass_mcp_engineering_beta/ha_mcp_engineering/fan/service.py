@@ -846,7 +846,10 @@ class FanService:
             # adapter or provider path is entered for a released hold.
             self._finish_hold_release(task_id)
             return self.receipt(task_id)
-        self.locks.reconcile_terminal_hold(record)
+        # HAMCP-834: the rows' owner is rebuilt from the record, so the
+        # promotion changes nothing while any of the task's non-hold leases
+        # is live. The check runs inside the promotion's transaction.
+        self.locks.reconcile_terminal_hold(record, require_expired_non_hold=self.now)
         if not record.terminal and parse_timestamp(record.claim_expires_at, field_name="claim_expires_at") > self.now():
             return self.receipt(task_id)
         executor = self.executor()
@@ -919,11 +922,16 @@ class FanService:
                 # entity row stays as the conflict hold and every dependency
                 # row is released. Only this task's rows are named. No event
                 # is appended; a failed promotion is counted and retried by
-                # the next sweep.
+                # the next sweep. HAMCP-834: not while any of the task's
+                # non-hold leases is live; the promotion checks them inside
+                # its transaction (so a renewal committed after this read is
+                # kept) and changes nothing. A later sweep promotes once they
+                # have expired.
                 for handle in row_handles(path.stem, owned):
                     try:
                         self.locks.promote_to_conflict_hold(
-                            handle, reason_code="manual_review_unresolved_dispatch")
+                            handle, reason_code="manual_review_unresolved_dispatch",
+                            require_expired_non_hold=self.now)
                     except Exception:
                         self.recovery_failures += 1
                 continue

@@ -208,6 +208,10 @@ PINS: dict[str, dict[str, int]] = {
 # pinned rather than bounded).
 WATCHED_PINS = ("apply (new task save)",)
 
+# HAMCP-805 (E3): paths measured on the dependency model, after the store
+# paths, in this order.
+DEPENDENCY_PATHS = ("index_build", "configuration_integrity_analysis")
+
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
 # Empty at D0; each D PR moves its own path here from PINS.
 BOUNDS: dict[str, int] = {
@@ -222,6 +226,11 @@ BOUNDS: dict[str, int] = {
     "list_execution_tasks state": 0,
     "list_execution_tasks terminal_outcome": 0,
     "list_execution_tasks plan_id": 0,
+    # HAMCP-805 (E3): the dependency index build and the integrity read on
+    # the house-scale dependency model (tests.hamcp805_dependency_house).
+    # Neither reads the plan or task store, so k is 0 and the count bound
+    # holds at any size; the probe's hard bound is the loop block.
+    **{name: 0 for name in DEPENDENCY_PATHS},
 }
 
 
@@ -552,6 +561,7 @@ MEASURED = (
     "apply (new task save)",
     "30 s pass 1",
     "30 s pass 2",
+    *DEPENDENCY_PATHS,
 )
 
 
