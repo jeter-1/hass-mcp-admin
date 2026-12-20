@@ -734,6 +734,33 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.retired(), [])
 
+    async def test_semantic_evidence_requires_the_planning_capability(self):
+        # agy r3 L1: only a committed planning authority gets evidence. Every
+        # other authority is refused without a lease failure or retirement.
+        core = await self.admit(core_tests._MutableSource(core_tests._core_2026_9_snapshot()))
+        core._published_registry_token = "synthetic-token-a"
+        with patch.object(core, "_release_registry",
+                          self.registry(lambda _version: "synthetic-token-a")):
+            for capabilities in (
+                CAPABILITY,
+                ("core.template_semantics",),
+                ("core.dependency_helper_planning", "core.template_semantics"),
+            ):
+                with self.subTest(capabilities=capabilities):
+                    authority = core.acquire(capabilities)
+                    self.assertIsNotNone(authority)
+                    commits = core.consume(authority)
+                    self.assertTrue(commits)
+                    failures = core.health_snapshot()["counters"]["lease_failures"]
+                    self.assertIsNone(core.dependency_semantic_evidence(authority, commits))
+                    self.assertEqual(
+                        core.health_snapshot()["counters"]["lease_failures"], failures
+                    )
+                    core.finish(commits)
+            authority, commits = await self.committed_planning(core)
+            self.assertIsNotNone(core.dependency_semantic_evidence(authority, commits))
+        self.assertEqual(self.retired(), [])
+
     async def test_a_registry_move_at_the_evidence_check_is_audited_outside_the_lock(self):
         # agy r2 (r1 F5, second window): the registry moves after the locked
         # authority check, when the new evidence is checked. The evidence is
