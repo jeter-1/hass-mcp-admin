@@ -482,11 +482,14 @@ def yaml_script_row(scripts, global_sources) -> SourceCoverageItem | None:
     evidence, so the YAML reader's count for it is not a second gap. One
     warning gives the references (one per location) and an upper bound on
     the distinct templates: a loaded location with no matching YAML digests
-    counts as a template of its own.
+    counts as a template of its own. A withheld or unread YAML row lends no
+    provider, count or summary, only its single unavailable line.
     """
     yaml_row = global_sources.coverage_for("script") if global_sources is not None else None
     if yaml_row is None or yaml_row.provider == "none":
         return yaml_row
+    if yaml_row.completeness == "unavailable":
+        return replace(yaml_row, provider="none", failed_item_count=0, warnings=yaml_row.warnings[:1])
     analysed = {key for key, _ in scripts.source_providers} if scripts is not None else set()
     yaml = {key: (count, digests) for key, count, digests in global_sources.script_dynamic}
     excluded = sum(count for key, (count, _) in yaml.items() if key in analysed)

@@ -330,6 +330,91 @@ class DynamicCountTests(Rows):
             self.assertFalse(field_.repr)
 
 
+class Item:
+    """An extraction dynamic reference, reduced to the one field read."""
+
+    def __init__(self, config_path):
+        self.config_path = config_path
+
+
+class DynamicDigestGuardTests(Rows):
+    """agy r1 PR787-R1-02/03/04: the digest screen, withheld authority, drift."""
+
+    # Over the 240-character excerpt bound, so never shown whole.
+    LONG = "{{ states('input_text.synthetic_target')" + " ~ ''" * 60 + " }}"
+    SCREENED = {
+        "known_secret": "{{ states('input_text.synthetic_target') ~ '" + SECRET + "' }}",
+        "bearer": "{{ 'Bearer synthetic-token-value' ~ states('input_text.synthetic_target') }}",
+    }
+
+    async def assert_per_location(self, template):
+        yaml = {"synthetic_both": dyn_script("synthetic_both", template)}
+        ha = t482.home(scripts=[script("synthetic_both", dyn_script("synthetic_both", template))])
+        await self.setup_home(ha, documents={"script": yaml})
+        entry = dict((key, digests) for key, _, digests in self.index.snapshot.global_sources.script_dynamic)
+        digests = entry["synthetic_both"]
+        self.assertEqual(len(digests), 2)
+        self.assertEqual(len(set(digests)), 2)
+        self.assertNotIn(ys._digest(["template", template]), digests)
+        dependency = await self.dependency_row()
+        self.assertIn(summary(2, 2), dependency["warnings"])
+        self.assertIn(summary(2, 2), (await self.integrity_row())["warnings"])
+
+    async def test_a_template_over_the_bound_is_digested_per_location(self):
+        self.assertGreater(len(self.LONG), ys.DYNAMIC_EXCERPT_LIMIT)
+        await self.assert_per_location(self.LONG)
+
+    def test_a_screened_template_is_digested_per_location(self):
+        # The YAML reader already withholds these before extraction; the
+        # excerpt screen is the second line, so it is exercised directly.
+        paths = ("$.sequence[0].target.entity_id", "$.sequence[1].target.entity_id")
+        for name, template in self.SCREENED.items():
+            with self.subTest(name):
+                config = {"sequence": [{"target": {"entity_id": template}}] * 2}
+                _, count, digests = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
+                self.assertEqual(count, 2)
+                self.assertEqual(sorted(digests),
+                                 sorted(ys._digest(["location", "synthetic_both", p]) for p in paths))
+                self.assertNotIn(ys._digest(["template", template]), digests)
+
+    def test_a_path_without_a_string_is_digested_per_location(self):
+        config = {"sequence": [{"target": {"entity_id": ["x"]}}, {"target": {}}]}
+        paths = ("$.sequence[0].target.entity_id", "$.sequence[1].target.entity_id",
+                 "$.sequence[5].target", "sequence[0]")
+        key, count, digests = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
+        self.assertEqual((key, count), ("synthetic_both", 4))
+        self.assertEqual(sorted(digests), sorted(ys._digest(["location", "synthetic_both", p]) for p in paths))
+        self.assertNotIn(ys._digest(["template", None]), digests)
+
+    async def test_withheld_yaml_authority_lends_no_count_provider_or_summary(self):
+        await self.both()
+        snapshot = self.index.snapshot
+        self.index.snapshot = replace(snapshot, global_sources=replace(
+            snapshot.global_sources, yaml_authority_current=lambda: False))
+        withheld = ys.UNAVAILABLE_WARNINGS["provider_authority_changed"]
+        dependency, integrity = await self.dependency_row(), await self.integrity_row()
+        for name, row in (("dependency", dependency), ("integrity", integrity)):
+            with self.subTest(name):
+                failed = row["failed_item_count" if name == "dependency" else "failed_items"]
+                self.assertEqual(failed, 0)
+                self.assertFalse([line for line in row["warnings"] if "distinct template(s)" in line])
+                self.assertEqual(row["warnings"].count(withheld), 1)
+                self.assertNotIn("mounted_configuration", row["provider"])
+                self.assertFalse([line for line in row["warnings"]
+                                  if line.startswith("script_dynamic_reference_unresolved")])
+
+    async def test_a_loaded_and_yaml_count_drift_is_an_upper_bound(self):
+        # Loaded has two dynamic locations; the YAML copy of the same script
+        # has none, or one: no YAML digest is borrowed for a different count.
+        one = {"alias": "synthetic_both", "sequence": [
+            {"action": "light.turn_on", "target": {"entity_id": TPL}}]}
+        for name, yaml in (("none", SCRIPTS["synthetic_plain"]), ("one", one)):
+            with self.subTest(name):
+                dependency, integrity = await self.both(yaml={"synthetic_both": yaml})
+                self.assertIn(summary(2, 2), dependency["warnings"])
+                self.assertIn(summary(2, 2), integrity["warnings"])
+
+
 class ExaminedLineTests(Rows):
     """HAMCP-806(c), C1-3."""
 

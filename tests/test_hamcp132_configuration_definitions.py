@@ -1062,9 +1062,8 @@ class PackagesAndIncludeTests(Base):
 
     async def test_package_states(self):
         cases = {
-            # HAMCP-766: the reader merges package parts into each definition
-            # path, so packages read in full no longer warn.
-            "present": ({"packages": {"energy": "!include packages/energy.yaml"}}, "present", None),
+            "present": ({"packages": {"energy": "!include packages/energy.yaml"}}, "present",
+                        "definitions_in_packages_not_read"),
             "include": ("!include_dir_named packages", "unreadable", "packages_not_determined"),
             "empty": ({}, "absent", None),
         }
@@ -2250,10 +2249,7 @@ class DiagnosisEvidenceTests(Base):
         cases = {
             "failed": (owner_yaml(sql=HomeAssistantTimeoutError()), "source_failed:configuration_yaml:sql"),
             "partial": (owner_yaml(kwargs={"sensor": partial}), "source_partial:configuration_yaml:sensor"),
-            # HAMCP-766: present packages block absence only through a
-            # definition path the reader could not read in full.
-            "packages": (owner_yaml(packages={"energy": "!include packages/energy.yaml"}, kwargs={
-                "sensor": {"completeness": "partial", "limitations": ["package_merge_duplicate_key:energy"]}}),
+            "packages": (owner_yaml(packages={"energy": "!include packages/energy.yaml"}),
                          "definitions_in_packages_not_read"),
             "packages_unknown": (owner_yaml(packages="!include_dir_named packages"), "packages_not_determined"),
             "whole_path_include": (owner_yaml(group="!include groups.yaml"), "include_not_followed:group"),

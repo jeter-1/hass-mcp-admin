@@ -63,7 +63,7 @@ source-level gap events and per-document failures, not unique failed script coun
 
 HAMCP-802/806: the script row states what the YAML reader read through the
 YAML row's own scope or unavailable line; no fixed line restates it. A partial
-or missing script envelope maps to closed source-level keys
+script envelope maps to closed source-level keys
 (`script_include_not_followed`, `script_value_truncated`,
 `script_yaml_package_merge_conflict`, `script_yaml_path_through_list`,
 `script_yaml_section_not_mergeable`, `script_yaml_redacted_fields`,
@@ -73,7 +73,11 @@ dynamic (template) reference is counted once per location: a script the
 loaded analysis already covered is not counted again from YAML, and the row
 warns "N dynamic reference(s) at N location(s), K distinct template(s)", where
 K is the number of distinct bounded-excerpt digests (an upper bound; no
-template text is kept). Configuration integrity's script row adds
+template text is kept). A missing script envelope keeps its
+`script_read_<cause>` key. A withheld or unread YAML row lends no provider,
+count or summary. Known limit: a script whose loaded and YAML copies have the
+same location count borrows the YAML digests, so an edit that changed only
+template text can understate K. Configuration integrity's script row adds
 "items_examined counts references (exact N, dynamic M) from D script
 document(s)".
 

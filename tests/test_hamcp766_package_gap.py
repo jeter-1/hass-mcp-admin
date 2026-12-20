@@ -164,8 +164,8 @@ class NativeReaderTests(yaml920.Harness):
                        "          column: x\n", {}),
             "include": ("homeassistant:\n  packages:\n    pkg_synthetic_one: !include pkg_one.yaml\n",
                         {"pkg_one.yaml": self.PACKAGE_SQL}),
-            "dir_named": ("homeassistant:\n  packages: !include_dir_named packages\n",
-                          {"packages/pkg_synthetic_one.yaml": self.PACKAGE_SQL}),
+            "dir_named": ("homeassistant:\n  packages: !include_dir_named package_dir\n",
+                          {"package_dir/pkg_synthetic_one.yaml": self.PACKAGE_SQL}),
         }
         for name, (text, files) in cases.items():
             with self.subTest(name):
@@ -194,6 +194,74 @@ class NativeReaderTests(yaml920.Harness):
                 self.assertIn(GAP, report["omissions"])
                 self.assertFalse(report["complete"])
                 self.assertNotIn(PACKAGE, json.dumps(report))
+
+    # agy r1 PR787-R1-01: Core resolves !secret and !env_var before it merges
+    # packages; the reader does not, and leaves every definition path complete.
+    REFERENCE_NAMES = ("synthetic_pkgs_ref", "SYNTHETIC_PKGS_REF", "synthetic_pkg_ref", "synthetic_pkg_key_ref")
+    REFERENCE_CASES = {
+        "secret_container": "homeassistant:\n  packages: !secret synthetic_pkgs_ref\n",
+        "env_container": "homeassistant:\n  packages: !env_var SYNTHETIC_PKGS_REF\n",
+        "secret_package": "homeassistant:\n  packages:\n    pkg_synthetic_one: !secret synthetic_pkg_ref\n",
+        "env_package": "homeassistant:\n  packages:\n    pkg_synthetic_one: !env_var SYNTHETIC_PKGS_REF\n",
+        "secret_package_key": ("homeassistant:\n  packages:\n    !secret synthetic_pkg_key_ref:\n"
+                               "      sql:\n        - name: Synthetic Package Query\n"
+                               "          query: SELECT 1;\n          column: x\n"),
+        "included_secret_package": ("homeassistant:\n  packages:\n    pkg_synthetic_one: !include pkg_one.yaml\n",
+                                    {"pkg_one.yaml": "!secret synthetic_pkg_ref\n"}),
+        "empty_package": "homeassistant:\n  packages:\n    pkg_synthetic_one:\n",
+    }
+
+    async def test_a_package_behind_a_reference_keeps_the_gap(self):
+        for name, case in self.REFERENCE_CASES.items():
+            text, files = case if type(case) is tuple else (case, {})
+            with self.subTest(name):
+                report = await self.report(self.mount(text, files), ("sql", "utility_meter"))
+                self.assertEqual(report["packages"], "present")
+                self.assertIn(GAP, report["omissions"])
+                self.assertFalse(report["complete"])
+                text_ = json.dumps(report)
+                for secret_name in (PACKAGE, *self.REFERENCE_NAMES):
+                    self.assertNotIn(secret_name, text_)
+
+    async def test_a_ghost_entity_behind_a_reference_is_undetermined(self):
+        for name in ("secret_container", "env_container", "secret_package", "secret_package_key"):
+            with self.subTest(name):
+                reader = self.mount(self.REFERENCE_CASES[name])
+                core, calls, values = t132.SyntheticCore(), [], t132.owner_core()
+                service = ConfigurationDefinitionsService(
+                    t132.SyntheticRest(values, calls), t132.SyntheticWebSocket(values, calls), core,
+                    yaml_reader_factory=lambda: reader, clock=lambda: t132.NOW)
+                telemetry, token = begin_request()
+                telemetry.caller_id = "synthetic_authenticated_caller"
+                telemetry.core_dispatch_authorizer = lambda: core.available
+                try:
+                    report = await service.report(("sensor.ghost",), ())
+                finally:
+                    end_request(token)
+                self.assertFalse(report["complete"])
+                entity = next(item for item in report["entities"] if item["entity_id"] == "sensor.ghost")
+                self.assertEqual(entity["diagnosis"]["classification"], "undetermined")
+                self.assertIn(GAP, entity["diagnosis"]["reasons"])
+
+    async def test_a_packages_node_not_read_as_a_mapping_keeps_the_gap(self):
+        # The pinned reader returns this node as null (include_not_read) for a
+        # directory named ``packages``, while each definition path merges it.
+        # Unverified packages are not read in full, so the gap stays.
+        text = "homeassistant:\n  packages: !include_dir_named packages\n"
+        report = await self.report(self.mount(text, {"packages/pkg_synthetic_one.yaml": self.PACKAGE_SQL}),
+                                   ("sql",))
+        self.assertEqual(report["packages"], "present")
+        self.assertIn(GAP, report["omissions"])
+        self.assertFalse(report["complete"])
+
+    async def test_an_unrelated_secret_inside_a_read_package_is_not_a_cause(self):
+        text = ("homeassistant:\n  packages:\n    pkg_synthetic_one:\n      sql:\n"
+                "        - name: Synthetic Package Query\n          query: !secret synthetic_query_ref\n"
+                "          column: x\n")
+        report = await self.report(self.mount(text), ("sql",))
+        self.assertEqual(report["packages"], "present")
+        self.assertNotIn(GAP, report["omissions"])
+        self.assertNotIn("synthetic_query_ref", json.dumps(report))
 
 
 if __name__ == "__main__":
