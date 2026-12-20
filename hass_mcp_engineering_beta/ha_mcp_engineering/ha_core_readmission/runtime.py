@@ -152,8 +152,9 @@ _PROBE_CLOSE_CAUSES = {
 }
 
 
-class _RegistryMovedDuringEvidence(Exception):
-    """Internal: the registry moved inside the semantic-evidence lock."""
+# Internal: the registry moved inside the semantic-evidence lock. A sentinel,
+# not an exception class, so no new name reaches client error replies.
+_REGISTRY_MOVED_DURING_EVIDENCE = object()
 
 
 def _close_cause(value: Any) -> str:
@@ -2232,12 +2233,12 @@ class CoreRuntime:
         """
 
         self._sync_registry_authority()
-        try:
-            return self._bound_semantic_evidence(authority, commits)
-        except _RegistryMovedDuringEvidence:
+        evidence = self._bound_semantic_evidence(authority, commits)
+        if evidence is _REGISTRY_MOVED_DURING_EVIDENCE:
             # The lock is released: retire, log and audit outside it.
             self._sync_registry_authority()
             return None
+        return evidence
 
     def _bound_semantic_evidence(
         self, authority: CoreRouteAuthority, commits: tuple[CoreDispatchCommit, ...]
@@ -2253,7 +2254,7 @@ class CoreRuntime:
                 # Refused and counted as before; the caller retires the moved
                 # authority once the lock is released (HAMCP-798).
                 self._counters["lease_failures"] += 1
-                raise _RegistryMovedDuringEvidence
+                return _REGISTRY_MOVED_DURING_EVIDENCE
             if not self._revalidate_locked(authority, commits):
                 return None
             generation = self._coordinator.current_generation
