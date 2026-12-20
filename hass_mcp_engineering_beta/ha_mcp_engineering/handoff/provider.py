@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -39,6 +40,15 @@ from .models import HandoffEvidenceBundle, HandoffEvidenceReference, HandoffItem
 
 MAX_ITEMS = 500
 MAX_EVIDENCE = 500
+# HAMCP-819 (AM5): the static dependency items a handoff keeps for its scope. A
+# direct finding this bound leaves out is counted and disclosed.
+MAX_HANDOFF_DEPENDENCY_FINDINGS = 200
+SCOPED_FINDING_LIMIT_ID = "scoped_finding_limit_exceeded"
+# HAMCP-855: dependency evidence that failed after its row was written.
+DEPENDENCY_ITEM_FAILURE_ID = "dependency_index_item_projection_failed"
+DEPENDENCY_ITEM_FAILURE_WARNING = (
+    "Some scoped dependency evidence could not be read after the index loaded; it is left out."
+)
 MAX_CONCURRENT_HA_REQUESTS = 5
 # HAMCP-736: newest governance plans a handoff lists without requested ids.
 _NEWEST_PLAN_LIMIT = 20
@@ -223,6 +233,8 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         index_snapshot = None
         partition = None
         partition_omitted = 0
+        scoped_omitted = 0
+        index_row = None
         rebuilt = False
         lookup_ms = 0.0
         if index_requested:
@@ -244,25 +256,37 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                 partition_selected, partition_total = scoped_partition_findings(partition, focus_entities)
                 partition_emitted = partition_selected[:PARTITION_EMISSION_LIMIT]
                 partition_omitted = partition_total - len(partition_emitted)
-                completeness = "partial" if failed or unsupported or partition_rows or partition_omitted else "complete"
+                focus_set, automation_set = set(focus_entities), set(automation_ids)
+                scoped_all = [
+                    finding for finding in index_snapshot.findings
+                    if finding.target_entity_id in focus_set
+                    or finding.source_id in automation_set
+                ]
+                scoped = scoped_all[:MAX_HANDOFF_DEPENDENCY_FINDINGS]
+                scoped_omitted = len(scoped_all) - len(scoped)
+                completeness = "partial" if failed or unsupported or partition_rows or partition_omitted or scoped_omitted else "complete"
                 limitations = (["dependency_index_unsupported_source_types"] if unsupported else []) + partition_limitations(partition, "dependency_index")
                 dependency_warnings = [str(w)[:240] for row in [*requested_rows, *partition_rows] for w in row.warnings]
                 if partition_omitted:
                     limitations.append(f"dependency_index_{PARTITION_REFERENCE_LIMIT_ID}")
                     dependency_warnings.insert(0, partition_omission_warning(partition_omitted, len(partition_emitted)))
+                if scoped_omitted:
+                    # HAMCP-819: first, so the ten-warning bound never hides it.
+                    scoped_limit = f"dependency_index_{SCOPED_FINDING_LIMIT_ID}"
+                    limitations.append(scoped_limit)
+                    dependency_warnings.insert(0, (
+                        f"{scoped_limit}: {scoped_omitted} of {len(scoped_all)} scoped direct dependency "
+                        f"finding(s) withheld beyond the bounded {MAX_HANDOFF_DEPENDENCY_FINDINGS}; "
+                        f"{len(scoped)} kept."))
                 requested_rows = [*requested_rows, *partition_rows]
-                coverage.append(IncidentSourceCoverage(
+                index_row = IncidentSourceCoverage(
                     "dependency_index", "engineering", "dependency_analysis", completeness,
                     True, True, len(index_snapshot.findings) + (len(partition.findings) if partition is not None else 0), failed,
-                    dependency_warnings[:10],
+                    dependency_warnings,
                     lookup_ms, not rebuilt, "item_read_failure" if failed else None,
-                    True, limitations,
-                ))
-                scoped = [
-                    finding for finding in index_snapshot.findings
-                    if finding.target_entity_id in set(focus_entities)
-                    or finding.source_id in set(automation_ids)
-                ][:200]
+                    True, limitations, items_withheld=scoped_omitted,
+                )
+                coverage.append(index_row)
                 for finding in scoped:
                     summary = f"{finding.source_type} {finding.source_id} has an exact dependency on {finding.target_entity_id}."
                     ref = _reference(evidence, "dependency_index", finding.source_id, summary, coverage_status=completeness)
@@ -277,10 +301,21 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                         continue
                     summary = f"{dynamic.source_type} {dynamic.source_id} contains a dynamic entity selection that cannot be resolved statically."
                     ref = _reference(evidence, "dependency_index", dynamic.source_id, summary, confidence="low", coverage_status=completeness)
-                    items.append(_item("open_questions", "limitation", "Unresolved dynamic entity selection", summary, "open", "medium", confidence="low", automations=(dynamic.source_id,), refs=(ref,), limitations=("dynamic_reference_target_unresolved",), manual=True, key=(dynamic.source_id, dynamic.configuration_path)))
+                    items.append(_item("open_questions", "limitation", "Unresolved dynamic entity selection", summary, "open", "medium", confidence="low", automations=(dynamic.source_id,), refs=(ref,), limitations=("dynamic_reference_target_unresolved",), manual=True, key=(dynamic.source_id, dynamic.config_path)))
             except Exception:
                 METRICS.record_provider_result("engineering", "failed", dispatched=True)
-                coverage.append(_failed("dependency_index", "engineering", "dependency_analysis", upstream=True))
+                if index_row is None:
+                    coverage.append(_failed("dependency_index", "engineering", "dependency_analysis", upstream=True))
+                else:
+                    # HAMCP-855: a failed row beside this usable one is merged
+                    # away, so the failure is recorded on the row itself.
+                    coverage[coverage.index(index_row)] = replace(
+                        index_row, completeness="partial",
+                        failed_items=index_row.failed_items + 1,
+                        failure_category="item_read_failure",
+                        warnings=[DEPENDENCY_ITEM_FAILURE_WARNING, *index_row.warnings],
+                        coverage_limitations=[*index_row.coverage_limitations, DEPENDENCY_ITEM_FAILURE_ID],
+                    )
         else:
             coverage.append(_not_requested("dependency_index", "dependency_analysis"))
 
@@ -346,7 +381,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
 
         items = _dedupe_order(items)
         # HAMCP-267 F1: partition items left out at their bound also truncate.
-        item_truncated = len(items) > MAX_ITEMS or bool(partition_omitted)
+        item_truncated = len(items) > MAX_ITEMS or bool(partition_omitted or scoped_omitted)
         items = items[:MAX_ITEMS]
         if len(evidence) > MAX_EVIDENCE:
             allowed = {ref for item in items for ref in (*item.supporting_evidence_reference_ids, *item.contradicting_evidence_reference_ids)}
@@ -721,7 +756,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     contradicting=tuple(contradictory), limitations=tuple(hypothesis.get("coverage_limitations", [])[:10]),
                     manual=True, key=hypothesis.get("hypothesis_id"),
                 ))
-            coverage = [IncidentSourceCoverage("incident_correlation", "engineering", "incident_correlation", "partial" if result.partial else "complete", True, query["handoff_type"] == "incident", len(items), 0, list(result.warnings)[:10], 0.0, True, None, False, ["incident_context_partial"] if result.partial else [])]
+            coverage = [IncidentSourceCoverage("incident_correlation", "engineering", "incident_correlation", "partial" if result.partial else "complete", True, query["handoff_type"] == "incident", len(items), 0, list(result.warnings), 0.0, True, None, False, ["incident_context_partial"] if result.partial else [])]
             wanted = {"entity_registry", "entity_history", "logbook", "automation_traces", "system_log"}
             for row in result.data.get("source_coverage_matrix", []):
                 if not isinstance(row, dict) or row.get("source_type") not in wanted:

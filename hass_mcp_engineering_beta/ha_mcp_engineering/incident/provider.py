@@ -60,6 +60,13 @@ MAX_EVIDENCE_REFERENCES = 1_000
 MAX_SYSTEM_LOG_ENTRIES = 200
 MAX_INTEGRITY_FINDINGS = 200
 MAX_RELIABILITY_FINDINGS = 100
+# HAMCP-819 (AM5): the bounds on a scope's direct dependency findings. A finding
+# one of them leaves out is counted and disclosed, never silently dropped.
+MAX_SCOPED_DEPENDENCY_FINDINGS = 500
+MAX_DEPENDENCY_RELATIONSHIP_EVENTS = 200
+MAX_INTEGRITY_DYNAMIC_REFERENCES = 100
+SCOPED_FINDING_LIMIT_ID = "scoped_finding_limit_exceeded"
+DYNAMIC_REFERENCE_LIMIT_ID = "dynamic_reference_limit_exceeded"
 # The keys incident correlation reads from each inventory row (HAMCP-818).
 _project_state = keep_keys(("entity_id", "state", "last_changed", "last_updated"))
 _project_registry = keep_keys(("entity_id", "platform", "disabled_by"))
@@ -340,9 +347,24 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
                     partition_omitted=(partition_total - len(partition_emitted), len(partition_emitted)),
                 )
                 coverage.append(index_coverage)
-                scoped_findings = _scoped_dependency_findings(snapshot, entity_ids, automation_id)
+                scoped_findings, scoped_total = _scoped_dependency_findings(snapshot, entity_ids, automation_id)
+                # HAMCP-819: as for the partition, the row discloses every scoped
+                # direct finding left out at the event bound, or at the selection
+                # bound when only the integrity context reads them.
+                scoped_emitted = (
+                    scoped_findings[:MAX_DEPENDENCY_RELATIONSHIP_EVENTS]
+                    if query.get("include_dependency_context") else scoped_findings
+                )
+                _note_bound(
+                    index_coverage, "scoped direct dependency finding(s)",
+                    f"dependency_index_{SCOPED_FINDING_LIMIT_ID}",
+                    available=scoped_total, withheld=scoped_total - len(scoped_emitted),
+                    bound=(MAX_DEPENDENCY_RELATIONSHIP_EVENTS if query.get("include_dependency_context")
+                           else MAX_SCOPED_DEPENDENCY_FINDINGS),
+                )
                 if query.get("include_dependency_context"):
-                    for item in scoped_findings[:200]:
+                    relationships_omitted += scoped_total - len(scoped_emitted)
+                    for item in scoped_emitted:
                         events.append(event(evidence, source_type="dependency_index", source_object=item.source_id,
                             event_type="dependency_relationship", summary=f"{item.source_type} {item.source_id} has an exact dependency on {item.target_entity_id}.",
                             entity_id=item.target_entity_id, automation_id=automation_id if item.source_id == automation_id else None,
@@ -368,7 +390,7 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
         integrity_findings: list[dict[str, Any]] = []
         integrity_findings_omitted = 0
         if query.get("include_integrity_context") and snapshot is not None:
-            integrity_findings, integrity_findings_omitted = self._integrity_context(
+            integrity_findings, integrity_findings_omitted, scoped_read, dynamic_read = self._integrity_context(
                 snapshot,
                 partition_selected,
                 states,
@@ -401,11 +423,22 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
                     f"integrity_finding_limit: {integrity_findings_omitted} scoped integrity finding(s) "
                     f"omitted beyond the bounded {MAX_INTEGRITY_FINDINGS} kept."))
                 integrity_limitations.append("configuration_integrity_finding_limit_exceeded")
-            coverage.append(IncidentSourceCoverage("configuration_integrity", "engineering", "configuration_integrity_analysis",
+            integrity_row = IncidentSourceCoverage("configuration_integrity", "engineering", "configuration_integrity_analysis",
                 "partial" if incomplete or references_omitted or integrity_findings_omitted else "complete",
                 True, False, len(integrity_findings), 0,
                 integrity_warnings, 0.0, True, None, False,
-                integrity_limitations))
+                integrity_limitations)
+            # HAMCP-819: a scoped direct finding or dynamic reference left out
+            # at its bound was not assessed.
+            for noun, limit_id, (available, kept), bound in (
+                ("scoped direct dependency finding(s)", SCOPED_FINDING_LIMIT_ID, scoped_read,
+                 MAX_SCOPED_DEPENDENCY_FINDINGS),
+                ("dynamic reference(s)", DYNAMIC_REFERENCE_LIMIT_ID, dynamic_read,
+                 MAX_INTEGRITY_DYNAMIC_REFERENCES),
+            ):
+                _note_bound(integrity_row, noun, f"configuration_integrity_{limit_id}",
+                            available=available, withheld=available - kept, bound=bound)
+            coverage.append(integrity_row)
         else:
             coverage.append(_not_requested("configuration_integrity", "configuration_integrity_analysis"))
 
@@ -606,8 +639,9 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
         states_available,
         registry_available,
     ):
-        scoped = _scoped_dependency_findings(snapshot, entity_ids, automation_id)
-        dynamic = [asdict(item) for item in snapshot.dynamic_references if automation_id and item.source_id == automation_id][:100]
+        scoped, scoped_total = _scoped_dependency_findings(snapshot, entity_ids, automation_id)
+        scoped_dynamic = [item for item in snapshot.dynamic_references if automation_id and item.source_id == automation_id]
+        dynamic = [asdict(item) for item in scoped_dynamic[:MAX_INTEGRITY_DYNAMIC_REFERENCES]]
         # HAMCP-267: a group's or scene's state is not consumer enablement.
         partition_references = [
             {**asdict(item), "source_state": None}
@@ -633,6 +667,8 @@ class DirectHaIncidentProvider(EngineeringEvidenceProvider):
         return (
             [item.public() for item in findings[:MAX_INTEGRITY_FINDINGS]],
             max(0, len(findings) - MAX_INTEGRITY_FINDINGS),
+            (scoped_total, len(scoped)),
+            (len(scoped_dynamic), len(dynamic)),
         )
 
 
@@ -842,7 +878,7 @@ def _index_coverage(snapshot, rebuilt, lookup_ms, partition=None, *, partition_o
     if omitted:
         # HAMCP-267 F1: first, so the ten-warning bound never hides it.
         warnings.insert(0, partition_omission_warning(omitted, kept))
-    warnings = warnings[:10]
+    # PR792-R1-M1: public() keeps ten and counts the rest in warnings_omitted.
     return IncidentSourceCoverage(
         "dependency_index", "engineering", "dependency_analysis",
         normalized.completeness, True, True, examined,
@@ -852,8 +888,10 @@ def _index_coverage(snapshot, rebuilt, lookup_ms, partition=None, *, partition_o
 
 
 def _scoped_dependency_findings(snapshot, entity_ids, automation_id):
+    """The scope's direct findings within the selection bound, and their total."""
     scope = set(entity_ids)
-    return [item for item in snapshot.findings if item.target_entity_id in scope or (automation_id and item.source_id == automation_id)][:500]
+    scoped = [item for item in snapshot.findings if item.target_entity_id in scope or (automation_id and item.source_id == automation_id)]
+    return scoped[:MAX_SCOPED_DEPENDENCY_FINDINGS], len(scoped)
 
 
 def _contains_exact(text: str, token: str) -> bool:
