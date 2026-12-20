@@ -53,6 +53,7 @@ MAX_MEMBERS_PER_SOURCE = 256
 MAX_MEMBERSHIP_FINDINGS = 10_000
 MAX_DEPENDENCY_DASHBOARDS = 50
 MAX_DASHBOARD_FINDINGS = 10_000
+MAX_CUSTOM_CARD_TYPES = 10
 DASHBOARD_SCAN_SECONDS = 6.0
 # HAMCP-277: one read may take at most this long (and never past the phase
 # deadline), so a slow dashboard cannot hold a worker for the whole phase.
@@ -439,6 +440,20 @@ async def _within(
     return "done", seconds, result
 
 
+def _custom_card_warning(types: Counter, secret: str) -> str:
+    """HAMCP-430: custom cards read only in part, counted by bounded card type."""
+    named: Counter[str] = Counter()
+    for card_type, count in types.items():
+        clean = isinstance(card_type, str) and screen(card_type, (secret,) if secret else ()) is None
+        named[card_type if clean else "other"] += count
+    ranked = sorted(named.items(), key=lambda pair: (-pair[1], pair[0]))
+    shown, others = ranked[:MAX_CUSTOM_CARD_TYPES], len(ranked) - MAX_CUSTOM_CARD_TYPES
+    return ("Custom cards: references were read only from their entity keys, explicit actions "
+            "and reviewed shapes; unparsed parts by card type: "
+            + ", ".join(f"{name} {count}" for name, count in shown)
+            + (f", and {others} other type{'s' if others != 1 else ''}" if others > 0 else ""))
+
+
 def _outcome_warning(outcome: str, paths: list[str], secret: str) -> str:
     shown = [path for path in paths if screen(path, (secret,) if secret else ()) is None]
     shown = shown[:MAX_DASHBOARD_OUTCOME_PATHS]
@@ -465,6 +480,7 @@ async def collect_dashboard_sources(
     started = clock()
     deadline = started + DASHBOARD_SCAN_SECONDS
     errors: Counter[str] = Counter()
+    custom_types: Counter[str] = Counter()
     terminals: list[GlobalBoundedTerminal] = []
     findings: list[DependencyFinding] = []
     documents: list[tuple[str, str]] = []
@@ -576,6 +592,7 @@ async def collect_dashboard_sources(
                 documents.append((path, str(document.get("projection_hash") or "")))
                 for reason, count in document.get("gaps", {}).items():
                     errors[f"dashboard_{reason}"] += count
+                custom_types.update(document.get("custom_types", {}))
                 if document.get("processing_truncated"):
                     errors["dashboard_projection_limit_exceeded"] += 1
                     terminals.append(GlobalBoundedTerminal(
@@ -688,12 +705,20 @@ async def collect_dashboard_sources(
             first += f"; {len(omitted)} not attempted ({MAX_DEPENDENCY_DASHBOARDS}-read limit)"
         if NO_SAVED_CONFIGURATION in by_outcome:
             first += "; 1 with no saved configuration (the auto-generated default)"
+        # HAMCP-430: every listed dashboard not read, not limited and not the
+        # nothing-saved default; each is named by outcome below.
+        unread = sum(1 for outcome in outcomes.values()
+                     if outcome not in ("read", NO_SAVED_CONFIGURATION, "not_attempted_limit"))
+        if unread:
+            first += f"; {unread} not read"
         warnings.append(first)
     elif list_failure is not None:
         warnings.append(f"Dashboard list failed ({list_failure}); no dashboard was read.")
     warnings.extend(f"{key}: {count}" for key, count in sorted(errors.items()))
     warnings.extend(_outcome_warning(outcome, by_outcome[outcome], secret)
                     for outcome in DASHBOARD_OUTCOMES[1:] if outcome in by_outcome)
+    if custom_types:
+        warnings.append(_custom_card_warning(custom_types, secret))
     if errors.get("dashboard_default_not_listed"):
         warnings.append(
             "The default dashboard (lovelace) was not in the reviewed dashboard list and was not read."
