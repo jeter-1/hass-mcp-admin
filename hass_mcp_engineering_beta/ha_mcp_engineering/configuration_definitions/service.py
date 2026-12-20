@@ -21,6 +21,7 @@ from ..observability import METRICS
 from ..recorder_settings.projection import _is_reference, gateway_envelope, packages_status
 from ..request_context import current_caller_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
+from ..search.yaml_redaction import _REFERENCE_LIKE
 from . import contracts as c
 from . import credentials, diagnosis
 from .matching import Matcher
@@ -279,8 +280,9 @@ class ConfigurationDefinitionsService:
                          "packages_unreadable" if package_state == "unreadable" else None))
         # HAMCP-766: the reader merges every package part into the definition
         # path Core merges it into, so present packages leave a gap only when
-        # a requested definition path was not read in full, or a package was
-        # not read as a mapping (agy r1 PR787-R1-01).
+        # a requested definition path was not read in full, or a package or
+        # its key was not read as a mapping and a name (agy PR787-R1-01, r1
+        # and r2).
         package_gap = None if package_state == "absent" else "packages_not_determined"
         if package_state == "present":
             package_gap = "definitions_in_packages_not_read" if not packages_read or any(
@@ -562,15 +564,19 @@ def _packages_read(packages: dict) -> bool:
     """Whether every package was read as a mapping the reader could merge.
 
     Core resolves ``!secret`` and ``!env_var`` before it merges packages; the
-    reader does not, so a packages node or a package behind a reference, a
-    reader marker or an unread include (null) can hold a definition no
-    definition path shows. A node behind a reference holds a name, not a
-    package mapping. Only the node's shape is read; no name is kept.
+    reader does not, so a packages node, a package or a package key behind a
+    reference, a reader marker or an unread include (null) can hold a
+    definition no definition path shows. A node behind a reference holds a
+    name, not a package mapping, and the reader skips a key behind one without
+    marking the read partial. An empty read shows no package that was read;
+    a complete empty node is absent and never reaches here. Only the node's
+    shape is read; no name is kept.
     """
 
     value = packages["value"]
-    return type(value) is dict and all(
-        type(item) is dict and not _is_reference(item) for item in value.values())
+    return type(value) is dict and bool(value) and all(
+        type(key) is str and not _REFERENCE_LIKE.match(key)
+        and type(item) is dict and not _is_reference(item) for key, item in value.items())
 
 
 def _overflow(rows: list, sanitized_rows: Any, excess: int) -> int:

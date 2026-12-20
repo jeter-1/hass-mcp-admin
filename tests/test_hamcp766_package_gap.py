@@ -39,6 +39,7 @@ CONFLICT = {"completeness": "partial",
 SELECTS = {"template": "template", "sql": "sql", "group": "group", "utility_meter": "utility_meter",
            "sensor": "filter", "binary_sensor": "threshold"}
 PACKAGE_VALUE = {PACKAGE: {"sql": [{"name": "Synthetic Package Query", "query": "SELECT 1;", "column": "x"}]}}
+ENV_NAME = "SYNTHETIC_PACKAGE_NAME"
 
 
 class SyntheticEnvelopeTests(t132.Base):
@@ -90,6 +91,17 @@ class SyntheticEnvelopeTests(t132.Base):
         report = await self.run_report(values, integrations=("filter",))
         self.assertNotIn("sql", self.env.reader.paths)
         self.assert_complete(report)
+
+    async def test_a_partial_empty_packages_read_keeps_the_gap(self):
+        # agy r2 PR787-R1-01 (2): a partial ``{}`` is present, not absent, and
+        # shows no package that was read.
+        kwargs = {**dict.fromkeys(DEFINITION_PATHS, MERGED), "homeassistant.packages": {"completeness": "partial"}}
+        report = await self.run_report(t132.owner_yaml(packages={}, kwargs=kwargs), entity_ids=("sensor.ghost",))
+        self.assertEqual(report["packages"], "present")
+        self.assert_partial(report, GAP)
+        diagnosis_ = self.entities(report)["sensor.ghost"]["diagnosis"]
+        self.assertEqual(diagnosis_["classification"], "undetermined")
+        self.assertIn(GAP, diagnosis_["reasons"])
 
     async def test_undetermined_packages_are_unchanged(self):
         for packages in ("!include_dir_named packages", "!include packages.yaml"):
@@ -195,9 +207,14 @@ class NativeReaderTests(yaml920.Harness):
                 self.assertFalse(report["complete"])
                 self.assertNotIn(PACKAGE, json.dumps(report))
 
-    # agy r1 PR787-R1-01: Core resolves !secret and !env_var before it merges
+    # agy PR787-R1-01: Core resolves !secret and !env_var before it merges
     # packages; the reader does not, and leaves every definition path complete.
-    REFERENCE_NAMES = ("synthetic_pkgs_ref", "SYNTHETIC_PKGS_REF", "synthetic_pkg_ref", "synthetic_pkg_key_ref")
+    # The !env_var key forms (r2) use a name with no credential word, so the
+    # reader keeps the key text.
+    REFERENCE_NAMES = ("synthetic_pkgs_ref", "SYNTHETIC_PKGS_REF", "synthetic_pkg_ref", "synthetic_pkg_key_ref",
+                       ENV_NAME, "synthetic_fallback_pkg")
+    ENV_KEY_SQL = (f"!env_var {ENV_NAME}:\n  sql:\n    - name: Synthetic Package Query\n"
+                   "      query: SELECT 1;\n      column: x\n")
     REFERENCE_CASES = {
         "secret_container": "homeassistant:\n  packages: !secret synthetic_pkgs_ref\n",
         "env_container": "homeassistant:\n  packages: !env_var SYNTHETIC_PKGS_REF\n",
@@ -209,6 +226,16 @@ class NativeReaderTests(yaml920.Harness):
         "included_secret_package": ("homeassistant:\n  packages:\n    pkg_synthetic_one: !include pkg_one.yaml\n",
                                     {"pkg_one.yaml": "!secret synthetic_pkg_ref\n"}),
         "empty_package": "homeassistant:\n  packages:\n    pkg_synthetic_one:\n",
+        "env_package_key": (f"homeassistant:\n  packages:\n    !env_var {ENV_NAME}:\n      sql:\n"
+                            "        - name: Synthetic Package Query\n          query: SELECT 1;\n"
+                            "          column: x\n"),
+        "env_package_key_default": (f"homeassistant:\n  packages:\n    !env_var {ENV_NAME} synthetic_fallback_pkg:\n"
+                                    "      sql:\n        - name: Synthetic Package Query\n"
+                                    "          query: SELECT 1;\n          column: x\n"),
+        "included_env_package_key": ("homeassistant:\n  packages: !include pkgs.yaml\n",
+                                     {"pkgs.yaml": ENV_KEY_SQL}),
+        "merged_dir_env_package_key": ("homeassistant:\n  packages: !include_dir_merge_named package_dir\n",
+                                       {"package_dir/synthetic_one.yaml": ENV_KEY_SQL}),
     }
 
     async def test_a_package_behind_a_reference_keeps_the_gap(self):
@@ -224,9 +251,12 @@ class NativeReaderTests(yaml920.Harness):
                     self.assertNotIn(secret_name, text_)
 
     async def test_a_ghost_entity_behind_a_reference_is_undetermined(self):
-        for name in ("secret_container", "env_container", "secret_package", "secret_package_key"):
+        for name in ("secret_container", "env_container", "secret_package", "secret_package_key",
+                     "env_package_key", "env_package_key_default", "included_env_package_key",
+                     "merged_dir_env_package_key"):
             with self.subTest(name):
-                reader = self.mount(self.REFERENCE_CASES[name])
+                case = self.REFERENCE_CASES[name]
+                reader = self.mount(*(case if type(case) is tuple else (case,)))
                 core, calls, values = t132.SyntheticCore(), [], t132.owner_core()
                 service = ConfigurationDefinitionsService(
                     t132.SyntheticRest(values, calls), t132.SyntheticWebSocket(values, calls), core,
@@ -242,6 +272,7 @@ class NativeReaderTests(yaml920.Harness):
                 entity = next(item for item in report["entities"] if item["entity_id"] == "sensor.ghost")
                 self.assertEqual(entity["diagnosis"]["classification"], "undetermined")
                 self.assertIn(GAP, entity["diagnosis"]["reasons"])
+                self.assertNotIn(ENV_NAME, json.dumps(report))
 
     async def test_a_packages_node_not_read_as_a_mapping_keeps_the_gap(self):
         # The pinned reader returns this node as null (include_not_read) for a
