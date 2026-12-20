@@ -564,11 +564,12 @@ def _packages_read(packages: dict) -> bool:
     Core resolves ``!secret`` and ``!env_var`` before it merges packages; the
     reader does not, so a packages node or a package behind a reference, a
     reader marker or an unread include (null) can hold a definition no
-    definition path shows. Only the node's shape is read; no name is kept.
+    definition path shows. A node behind a reference holds a name, not a
+    package mapping. Only the node's shape is read; no name is kept.
     """
 
     value = packages["value"]
-    return type(value) is dict and not _is_reference(value) and all(
+    return type(value) is dict and all(
         type(item) is dict and not _is_reference(item) for item in value.values())
 
 
