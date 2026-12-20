@@ -82,6 +82,7 @@ HELPER_OPTIONS = "core.config_entry_helper_options_operation"
 DASHBOARD_METADATA = "core.dashboard_metadata_operation"  # HAMCP-106
 DASHBOARD_CONFIGURATION = "core.dashboard_configuration_operation"  # HAMCP-641
 TEMPLATE_CONDITION = "core.template_condition"  # HAMCP-710
+CONFIG_ENTRY_READ = "core.config_entry_read"  # HAMCP-695
 SCENE_CONFIGURATION = "core.scene_configuration_operation"  # HAMCP-071 seq 16
 HELPER_VALUE = "core.typed_helper_value_operation"  # HAMCP-311 (signed-only)
 MARKETPLACE = "core.marketplace_read"  # HAMCP-290 (dormant, no sequence names it)
@@ -169,6 +170,14 @@ EXPECTED_LIVE_WITHHELD = [
         "disposition": "unavailable",
         "reason_code": MISSING,
         "affected_tools": ["create_helper_options_plan"],
+    },
+    # HAMCP-695: the config entry read, admitted on capability checks; this
+    # signed-reference regime excludes it, so no sequence admits it here.
+    {
+        "capability_id": CONFIG_ENTRY_READ,
+        "disposition": "unavailable",
+        "reason_code": MISSING,
+        "affected_tools": ["create_config_entry_reload_plan"],
     },
     # HAMCP-329/298: dormant created-helper delete; no static tool maps it.
     {
@@ -308,11 +317,13 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_assistant_exposure",  # HAMCP-683
+        "list_automations",  # HAMCP-692: GET /api/states
         "list_dead_entities",  # HAMCP-645
         "list_groups",  # HAMCP-591
         "list_scenes",  # HAMCP-445
         "list_todo_lists",  # HAMCP-591
         "list_zones",  # HAMCP-591
+        "search_entities",  # HAMCP-691: GET /api/states
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
@@ -347,6 +358,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "list_todo_lists",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],
+    "core.config_entry_read": ["create_config_entry_reload_plan"],  # HAMCP-695
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
     "core.configuration_validation": [
         "check_config",
@@ -588,8 +600,9 @@ class LiveCaseTests(_LiveCase):
                 # +1 HAMCP-346 dormant storage-collection helper settings updates
                 # +1 HAMCP-641 native dashboard configuration save (no sequence names it)
                 # +1 HAMCP-710 template condition test (likewise)
-                "unavailable_count": 15,
-                "withheld_count": 15,
+                # +1 HAMCP-695 config entry read (likewise)
+                "unavailable_count": 16,
+                "withheld_count": 16,
             },
         )
         self.assertEqual(projection["withheld_capabilities"], EXPECTED_LIVE_WITHHELD)
@@ -612,6 +625,7 @@ class LiveCaseTests(_LiveCase):
             HELPER_VALUE, MARKETPLACE, DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
             STORAGE_HELPER,  # HAMCP-346
             TEMPLATE_CONDITION,  # HAMCP-710
+            CONFIG_ENTRY_READ,  # HAMCP-695
         ):
             self.assertIsNone(self.core.acquire((capability,)))
 
@@ -632,16 +646,17 @@ class LiveCaseTests(_LiveCase):
         self.assertEqual(projection["compatible_count"], 31)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
-        # HAMCP-710: + the template condition test.
-        self.assertEqual(projection["withheld_count"], 10)  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["unavailable_count"], 10)  # HAMCP-231: + thread/matter topology
+        # HAMCP-710: + the template condition test.  HAMCP-695: + the config
+        # entry read.
+        self.assertEqual(projection["withheld_count"], 11)  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["unavailable_count"], 11)  # HAMCP-231: + thread/matter topology
         self.assertEqual(
             projection["withheld_capabilities"],
             [item for item in EXPECTED_LIVE_WITHHELD
              if item["capability_id"] in (
                  SCENE_CONFIGURATION, HELPER_VALUE, MARKETPLACE, SECURITY_METADATA,
                  DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY, STORAGE_HELPER,
-                 TEMPLATE_CONDITION)],
+                 TEMPLATE_CONDITION, CONFIG_ENTRY_READ)],
         )
         self.assertIs(projection["withheld_capabilities_truncated"], False)
         self.assertEqual(
@@ -656,6 +671,7 @@ class LiveCaseTests(_LiveCase):
         self.assertIsNone(self.core.acquire((TOPOLOGY,)))  # HAMCP-231
         self.assertIsNone(self.core.acquire((STORAGE_HELPER,)))  # HAMCP-346
         self.assertIsNone(self.core.acquire((TEMPLATE_CONDITION,)))  # HAMCP-710
+        self.assertIsNone(self.core.acquire((CONFIG_ENTRY_READ,)))  # HAMCP-695
 
     async def test_after_sequence_16_the_list_is_empty_and_compatible_is_31(self):
         # HAMCP-071 seq 16: the synthetic sequence-16 entry names every
@@ -673,14 +689,16 @@ class LiveCaseTests(_LiveCase):
         self.assertEqual(projection["compatible_count"], 32)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
-        # HAMCP-710: + the template condition test.
-        self.assertEqual(projection["compatible_count"] + 9, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["withheld_count"], 9)  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["unavailable_count"], 9)  # HAMCP-231: + thread/matter topology
+        # HAMCP-710: + the template condition test.  HAMCP-695: + the config
+        # entry read.
+        self.assertEqual(projection["compatible_count"] + 10, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["withheld_count"], 10)  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["unavailable_count"], 10)  # HAMCP-231: + thread/matter topology
         expected = [item for item in EXPECTED_LIVE_WITHHELD
                     if item["capability_id"] in (HELPER_VALUE, MARKETPLACE, SECURITY_METADATA,
                                                  DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
-                                                 STORAGE_HELPER, TEMPLATE_CONDITION)]
+                                                 STORAGE_HELPER, TEMPLATE_CONDITION,
+                                                 CONFIG_ENTRY_READ)]
         self.assertEqual(projection["withheld_capabilities"], expected)
         self.assertIs(projection["withheld_capabilities_truncated"], False)
         self.assertEqual((await self.public_block())["withheld_capabilities"], expected)
@@ -691,6 +709,7 @@ class LiveCaseTests(_LiveCase):
         self.assertIsNone(self.core.acquire((TOPOLOGY,)))  # HAMCP-231
         self.assertIsNone(self.core.acquire((STORAGE_HELPER,)))  # HAMCP-346
         self.assertIsNone(self.core.acquire((TEMPLATE_CONDITION,)))  # HAMCP-710
+        self.assertIsNone(self.core.acquire((CONFIG_ENTRY_READ,)))  # HAMCP-695
 
     async def test_projection_adds_no_core_call_and_persists_nothing(self):
         await self.admit(signed_sequence_14_entry())

@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
+import ast
 import re
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,9 @@ PINNED_RUNS = (
     "thread_matter_topology_contract_acceptance",
     "thread_matter_topology_a2_acceptance",
     "device_configuration_contract_acceptance",
+    # HAMCP-778, under the architect's R1 ruling: the radio stub lane builds its runtime through
+    # A2's disposable_authority, so the CoreRuntime() scan below does not see it.
+    "radio_stub_acceptance",
 )
 PINNING_TOKENS = ("signed_reference_regime", "signed_reference_lane", "configure_with_test_authority")
 
@@ -72,6 +77,28 @@ class PinnedRunTests(unittest.TestCase):
                 with self.subTest(script=path.name):
                     self.assertTrue(any(token in text for token in PINNING_TOKENS), path.name)
         self.assertGreaterEqual(len(builders), 15, builders)
+
+    @staticmethod
+    def borrowers(directory):
+        """Scripts that build a runtime through another lane's builder: an import of disposable_authority."""
+        found = set()
+        for path in sorted(Path(directory).glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            if any(isinstance(node, ast.ImportFrom) and any(alias.name == "disposable_authority" for alias in node.names)
+                   for node in ast.walk(tree)):
+                found.add(path.stem)
+        return found
+
+    def test_every_lane_that_borrows_a_runtime_builder_is_pinned(self):
+        # HAMCP-778, under the architect's R1 ruling: the list grew, so an unnamed borrower is still caught.
+        self.assertEqual(self.borrowers(ROOT / "scripts") - set(PINNED_RUNS), set())
+        self.assertIn("radio_stub_acceptance", self.borrowers(ROOT / "scripts"))
+
+    def test_an_unnamed_borrower_is_caught(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "unnamed_contract_acceptance.py").write_text(
+                "from thread_matter_topology_a2_acceptance import disposable_authority\n", encoding="utf-8")
+            self.assertEqual(self.borrowers(directory) - set(PINNED_RUNS), {"unnamed_contract_acceptance"})
 
 
 if __name__ == "__main__":

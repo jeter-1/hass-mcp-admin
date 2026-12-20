@@ -698,6 +698,19 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
                 self.assertNotIn("core.unsupported_f3_operation", requirements)
                 self.assertLessEqual(requirements, COMPILED)
             required |= requirements
+        # HAMCP-695: the controlled reload of an exact config entry adds the
+        # entry read; the synthetic (domain-shaped) target above adds none.
+        reload = next(f3_identity(entry) for entry in self.entries
+                      if (entry.capability_id, f3_identity(entry).operation)
+                      == ("reload_home_assistant_configuration_domain",
+                          "controlled_reload"))
+        reload.target = SimpleNamespace(target_type="config_entry",
+                                        target_id="01SYNTHETICENTRY0000000000")
+        entry_requirements = set(f3_requirements(reload))
+        self.assertLessEqual(entry_requirements, COMPILED)
+        self.assertIn("core.config_entry_read", entry_requirements)
+        self.assertNotIn("core.config_entry_read", required)
+        required |= entry_requirements
         self.assertEqual(COMPILED - required, set(NOT_F3))
         self.assertEqual(required | set(NOT_F3), set(COMPILED))
         # Every runtime-only write profile that gates an F3 entry is activated.

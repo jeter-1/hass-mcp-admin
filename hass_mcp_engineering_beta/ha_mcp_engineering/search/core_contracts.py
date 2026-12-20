@@ -462,8 +462,10 @@ READS = MappingProxyType({
                  "zwave_network_status", argument=CONFIG_ENTRY_ID),
     )
 })
-# HAMCP-747: the reads ``get_system_health`` adds, in dispatch order, only
-# with ``include_radios=true``.
+# HAMCP-747: the Thread reads ``get_system_health`` adds with
+# ``include_radios=true``, in dispatch order. The Matter, Z-Wave and Zigbee
+# reads are in ``native_reads.service.RADIO_READS`` and ``MATTER_NODE_READS``
+# (HAMCP-800); this tuple names the Thread ones only.
 RADIO_READS = ("thread_datasets", "otbr_info", "thread_routers")
 
 

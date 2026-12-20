@@ -25,8 +25,10 @@ D1_WRITE_LEASES = {
     "create_reload_plan": (
         "core.configuration_validation", "core.state_service_discovery",
     ),
+    # HAMCP-695: the row names the exact entry's config_entries/get_single.
     "create_config_entry_reload_plan": (
-        "core.configuration_validation", "core.state_service_discovery",
+        "core.config_entry_read", "core.configuration_validation",
+        "core.state_service_discovery",
     ),
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read", "core.configuration_validation",
