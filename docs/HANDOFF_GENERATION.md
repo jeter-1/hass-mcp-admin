@@ -180,8 +180,8 @@ written still yields a `failed` row.
 
 The dependency and `incident_correlation` rows keep at most 10 warnings, and
 `warnings_omitted` counts the rest; for `incident_correlation` that is the rest
-of the at most 20 warnings the incident result returns. The rows copied from the incident
-analysis (`entity_registry`, `entity_history`, `logbook`, `automation_traces`,
+of the warnings the incident result returns (at most 20, plus its pagination and
+truncation notices). The rows copied from the incident analysis (`entity_registry`, `entity_history`, `logbook`, `automation_traces`,
 `system_log`) carry the at most 10 warnings and limitations that analysis
 showed; its omitted counts are not carried over.
 
