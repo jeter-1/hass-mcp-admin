@@ -283,9 +283,12 @@ def dependency_paths() -> dict[str, Any]:
                 raise AssertionError(f"the incident {name} inventory was not read")
 
     async def handoff_state_inventory() -> None:
-        # HAMCP-818: no automation id, so only the /states inventory is read.
-        _configs, coverage = await handoff._automation_configs([])
-        if coverage.completeness != "complete":
+        # HAMCP-818: one model automation, resolved through the /states
+        # inventory (its stored config has no entity_id), so a fast path that
+        # skipped or emptied the inventory fails here (PR789-R1-03).
+        configs, coverage = await handoff._automation_configs(["synthetic_a0000"])
+        resolved = (configs.get("synthetic_a0000") or {}).get("entity_id")
+        if coverage.completeness != "complete" or resolved != "automation.synthetic_a0000":
             raise AssertionError("the handoff state inventory was not read")
 
     return {

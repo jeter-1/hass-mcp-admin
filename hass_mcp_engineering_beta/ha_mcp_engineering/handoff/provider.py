@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -751,9 +752,10 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
 
 def _project_automation_state(state):
     # The automation lookup reads only entity_id and attributes.id (HAMCP-818).
+    # A non-mapping attributes value is never read, so it is dropped.
     row = {"entity_id": state["entity_id"]} if "entity_id" in state else {}
     attributes = state.get("attributes")
-    if isinstance(attributes, dict):
+    if isinstance(attributes, Mapping):
         row["attributes"] = {"id": attributes["id"]} if "id" in attributes else {}
     return row
 

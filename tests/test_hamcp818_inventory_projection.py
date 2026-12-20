@@ -31,6 +31,7 @@ Synthetic fixtures only; offline. No Home Assistant entry point is reached.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -88,6 +89,25 @@ class RaisingRepr:
 
     def __repr__(self):
         raise RuntimeError("synthetic unrenderable value")
+
+
+class ReadOnlyRow(Mapping):
+    """A mapping row that is not a dict (the sanitizer accepts any Mapping)."""
+
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __repr__(self):
+        return f"ReadOnlyRow({self._data!r})"
 
 
 class RaisingKey:
@@ -389,7 +409,7 @@ def automation_state_rows(count):
         if hazard == 1:
             entity_id = f"sensor.synthetic_{i:05d}"          # not an automation
         elif hazard == 2:
-            attributes = "not a mapping"
+            attributes = f"not a mapping {UNREAD_MARKER}"
         elif hazard == 3:
             attributes = None
         elif hazard == 4:
@@ -409,7 +429,7 @@ def automation_state_rows(count):
         elif hazard == 11:
             attributes["id"] = ""
         elif hazard == 12:
-            attributes = [("id", "synthetic_list")]
+            attributes = [("id", "synthetic_list"), ("unread", UNREAD_MARKER)]
         rows.append({
             "entity_id": entity_id, "state": "on", "attributes": attributes,
             "last_changed": "2026-12-20T12:00:00+00:00",
@@ -555,6 +575,24 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
                 if count > 1:
                     self.assertEqual(output[0]["a"].endswith(" 0"), True)
 
+    async def test_a_read_only_mapping_row_is_projected(self):
+        # PR789-R1-02: any Mapping row is projected, not only a dict.
+        module = slices_module()
+        rows = [ReadOnlyRow({"a": "kept", "b": UNREAD_MARKER}), {"a": "kept", "b": UNREAD_MARKER}]
+        seen = []
+        real = module.sanitize_untrusted_data
+
+        def spy(value, **kwargs):
+            seen.append(dumps(value))
+            return real(value, **kwargs)
+
+        with patch.object(module, "sanitize_untrusted_data", spy):
+            output = await module.sanitized_slices(
+                rows, module.keep_keys(("a",)), known_secrets=(SECRET,), max_string=500, label="synthetic",
+            )
+        self.assertEqual(output, [{"a": "kept"}, {"a": "kept"}])
+        self.assertNotIn(UNREAD_MARKER, "".join(seen))
+
     async def test_a_fail_closed_slice_raises_with_the_label(self):
         module = slices_module()
         for position in (0, SLICE_ROWS - 1, SLICE_ROWS, 2 * SLICE_ROWS + 5):
@@ -661,8 +699,10 @@ class IncidentDifferentialTests(unittest.IsolatedAsyncioTestCase):
 class HandoffDifferentialTests(unittest.IsolatedAsyncioTestCase):
     """The handoff's configs and coverage equal the base read.
 
-    Mutants: a projection that drops ``attributes.id`` or ``entity_id``, or
-    keeps ``attributes`` when it is not a mapping; fails here."""
+    Mutants: a projection that drops ``attributes.id`` or ``entity_id``
+    fails here. One that keeps a non-mapping ``attributes`` value does not
+    change these outputs (they carry only matched ids); it fails SliceTests,
+    UnreadSecretTests and FailClosedTests instead (PR789-R1-01)."""
 
     async def check(self, rows, ids):
         base = await read_configs(deepcopy(rows), ids, base=True)
@@ -693,6 +733,45 @@ class HandoffDifferentialTests(unittest.IsolatedAsyncioTestCase):
         for count in (0, 1, SLICE_ROWS - 1, SLICE_ROWS, SLICE_ROWS + 1, 2 * SLICE_ROWS + 1):
             with self.subTest(count=count):
                 await self.check(automation_state_rows(count), automation_ids(count))
+
+    async def test_a_read_only_mapping_row_resolves_as_before(self):
+        # PR789-R1-02: the sanitizer accepts any Mapping, so the base resolved
+        # a read-only mapping row (and attributes); the projection must too,
+        # and must strip its unread keys like a dict's.
+        module = slices_module()
+        ids = automation_ids(SLICE_ROWS + 10)
+        clean = automation_state_rows(SLICE_ROWS + 10)
+
+        def make(label):
+            rows = deepcopy(clean)
+            position = next(i for i, row in enumerate(rows)
+                            if isinstance(row, dict) and isinstance(row.get("attributes"), dict)
+                            and row["attributes"].get("id") == ids[13])
+            row = rows[position]
+            if label in ("attributes", "both"):
+                row["attributes"] = ReadOnlyRow(row["attributes"])
+            if label in ("row", "both"):
+                rows[position] = ReadOnlyRow(row)
+            return rows
+
+        for label in ("row", "attributes", "both"):
+            with self.subTest(read_only=label):
+                seen = []
+                real = module.sanitize_untrusted_data
+
+                def spy(value, **kwargs):
+                    seen.append(dumps(value))
+                    return real(value, **kwargs)
+
+                base = await read_configs(make(label), ids, base=True)
+                with patch.object(module, "sanitize_untrusted_data", spy):
+                    new = await read_configs(make(label), ids)
+                self.assertEqual(dumps(base[0]), dumps(new[0]))
+                self.assertEqual(asdict(base[1]), asdict(new[1]))
+                self.assertEqual(new[0][ids[13]]["entity_id"], "automation.synthetic_00013")
+                self.assertTrue(seen)
+                for text in seen:
+                    self.assertNotIn(UNREAD_MARKER, text)
 
     async def test_an_invalid_state_inventory_still_marks_the_read_partial(self):
         ids = automation_ids(10)
@@ -796,17 +875,22 @@ class FailClosedTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_fail_closed_unread_value_no_longer_fails_handoff(self):
         ids = automation_ids(SLICE_ROWS + 10)
         clean = automation_state_rows(SLICE_ROWS + 10)
-        for label in ("attribute value", "attribute key", "top-level value"):
+        for label in ("attribute value", "attribute key", "top-level value", "non-mapping attributes"):
             with self.subTest(hazard=label):
                 rows = deepcopy(clean)
                 row = rows[SLICE_ROWS + 6]
                 self.assertIsInstance(row["attributes"], dict)
+                if label == "non-mapping attributes":
+                    # PR789-R1-01: no attributes.id to read, so nothing is kept.
+                    self.assertNotIn(row["attributes"]["id"], ids)
                 if label == "attribute value":
                     row["attributes"]["bad"] = RaisingRepr()
                 elif label == "attribute key":
                     row["attributes"][RaisingKey()] = "x"
-                else:
+                elif label == "top-level value":
                     row["context"] = RaisingRepr()
+                else:
+                    row["attributes"] = RaisingRepr()
                 base_configs, base_coverage = await read_configs(rows, ids, base=True)
                 self.assertIn("Automation entity-ID resolution could not read the bounded state inventory.",
                               base_coverage.warnings)                                  # old
@@ -989,7 +1073,7 @@ class SliceTests(unittest.IsolatedAsyncioTestCase):
     with one cooperative hop between slices.
 
     Mutants: the hop dropped (counts fail); an off-by-one slice (sizes fail);
-    projection skipped (key sets fail)."""
+    projection skipped, or a non-mapping ``attributes`` kept (key sets fail)."""
 
     async def run_site(self, site, count):
         module = slices_module()
@@ -1003,6 +1087,9 @@ class SliceTests(unittest.IsolatedAsyncioTestCase):
                     keys.append(set(item))
                     if isinstance(item.get("attributes"), dict):
                         keys.append({f"attributes.{key}" for key in item["attributes"]})
+                    elif "attributes" in item:
+                        # PR789-R1-01: projected attributes are a mapping or absent.
+                        keys.append({"attributes (not a mapping)"})
             return real(value, **kwargs)
 
         hops = HopCounter()
