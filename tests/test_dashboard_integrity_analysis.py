@@ -325,7 +325,10 @@ class FrontendRuleTests(unittest.TestCase):
             {"type": "button", "entity": "{{ secret }}"}])
         encoded = json.dumps(result)
         self.assertIn("light.a", encoded)
-        self.assertNotIn("light.hidden", encoded)
+        # HAMCP-430 (C2-1): the custom card's own entity key is read; the
+        # card nested inside it is not walked.
+        self.assertIn('"light.hidden"', encoded)
+        self.assertNotIn("light.hidden2", encoded)
         self.assertNotIn("secret", encoded)
         self.assertEqual(result["coverage"]["references"], "partial")
 
@@ -368,10 +371,14 @@ class FrontendRuleTests(unittest.TestCase):
         self.run_scan([{'type': 'entities', 'entities': [{}]},
                        {'type': 'conditional'}, {'type': 'grid'}])
 
-    def test_opaque_custom_visibility_is_not_a_standard_child(self):
+    def test_opaque_custom_visibility_is_walked_and_the_card_stays_partial(self):
+        # HAMCP-430: hui-card applies visibility to every card, custom ones
+        # included, so the condition entity is read, as conditional.
         result = self.run_scan([{'type': 'custom:opaque', 'visibility': [
             {'condition': 'state', 'entity': 'sensor.hidden', 'state': 'on'}]}])
-        self.assertEqual(result['counts']['reference_occurrences'], 0)
+        self.assertEqual(result['counts']['reference_occurrences'], 1)
+        (reference,) = [x for x in result['items'] if x['kind'] == 'entity_reference']
+        self.assertEqual((reference['entity_id'], reference['conditional']), ('sensor.hidden', True))
         self.assertEqual(result['coverage']['references'], 'partial')
 
     def test_header_has_one_occurrence_per_original_selector_and_no_duplicate_ids(self):
