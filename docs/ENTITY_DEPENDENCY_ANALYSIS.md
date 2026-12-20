@@ -160,7 +160,12 @@ the beta.55 acceptance, section 1.3).
   without a member list, a registry-only scene or stateless group helper,
   an incomplete registry, a withheld member or identity, and the bounds
   (1,000 scenes, 1,000 groups, 256 members each, 10,000 findings) are
-  partial with counted reasons.
+  partial with counted reasons. Since HAMCP-807, a scene an integration
+  provides (no `entity_id` attribute; exactly one registry platform, a
+  domain slug other than `homeassistant`) is counted as the warning
+  `scene_external_configuration: N` and is not partial; no member is
+  reported for it. A registry-absent scene, or one on `homeassistant` or
+  with conflicting platforms, stays partial (`scene_members_not_exposed`).
 - **Dashboards.** One reviewed `list_dashboards` request, then one reviewed
   analysis read per dashboard (at most 50, 4 concurrent, in sorted
   `url_path` order, 6 s budget). Since 2.4.1-beta.62 (HAMCP-277) the
