@@ -78,11 +78,14 @@ NEW = (SCENE_CREATE_DELETE_PROFILE, CREATED_HELPER_DELETE_PROFILE)
 # is pinned in tests/test_hamcp641_native_dashboard_save.py.
 # HAMCP-710: the template condition test likewise; its fingerprint is pinned
 # in tests/test_hamcp710_template_arguments.py.
+# HAMCP-695: the config entry read likewise; the digest of every runtime
+# profile in tests/test_core_capability_admission.py pins its full mapping.
 ADDED_AFTER_PIN = (
     "core.thread_matter_topology_read",
     "core.storage_collection_helper_configuration_operation",
     "core.dashboard_configuration_operation",
     "core.template_condition",
+    "core.config_entry_read",
 )
 SIGNED_REGISTRY = ROOT / "upstream-trust" / "ha-core-release-registry.json"
 TARGET_CORE = "2026.11.0"
