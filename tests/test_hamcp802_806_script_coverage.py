@@ -33,7 +33,7 @@ import test_hamcp482_integrity_scripts_templates as t482  # noqa: E402
 from ha_mcp_engineering.dependency import global_sources as gs  # noqa: E402
 from ha_mcp_engineering.dependency import yaml_sources as ys  # noqa: E402
 from ha_mcp_engineering.dependency.script_sources import _GAPS as SCRIPT_GAPS  # noqa: E402
-from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService  # noqa: E402
+from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService, yaml_script_row  # noqa: E402
 from tests.hamcp212_fixtures import script  # noqa: E402
 from tests.test_hamcp227_global_sources import SECRET  # noqa: E402
 from tests.test_hamcp264_yaml_dependency_sources import YamlGatewayCase  # noqa: E402
@@ -307,6 +307,19 @@ class DynamicCountTests(Rows):
         self.assertEqual(withheld.script_dynamic, ())
         dashboard_only = replace(diagnostics, authority_current=lambda: False).visible()
         self.assertEqual(dashboard_only.script_dynamic, diagnostics.script_dynamic)
+
+    async def test_withheld_yaml_rows_carry_one_unavailable_line(self):
+        # agy r2 R2-M10: visible() is what cuts a withheld YAML row to its one
+        # unavailable line; yaml_script_row's own [:1] is a second, defensive cut.
+        await self.both()
+        diagnostics = self.index.snapshot.global_sources
+        self.assertTrue(diagnostics.coverage_for("script").warnings)
+        withheld = replace(diagnostics, yaml_authority_current=lambda: False).visible()
+        line = ys.UNAVAILABLE_WARNINGS["provider_authority_changed"]
+        for source_type in gs.YAML_SOURCE_TYPES:
+            with self.subTest(source_type):
+                self.assertEqual(withheld.coverage_for(source_type).warnings, [line])
+        self.assertEqual(yaml_script_row(None, withheld).warnings, [line])
 
     async def test_the_field_changes_no_fingerprint_or_profile(self):
         await self.both()
