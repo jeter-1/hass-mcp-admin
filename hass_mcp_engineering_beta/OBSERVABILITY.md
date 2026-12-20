@@ -1486,3 +1486,24 @@ dashboard Core holds no configuration for) is refused as
 `upstream_dashboard_no_saved_configuration` ("Home Assistant has no saved
 configuration for this dashboard (it may be auto-generated)."), which is not
 retryable.
+
+## 2.19.0 typed-write recovery at the bound (HAMCP-834)
+
+For the four typed write families (fan, power, helper value, device
+configuration), a recovery pass at the recovery bound that cannot read the
+lock store to check for a live lock lease now waits instead of settling. The
+pass yields its claim with `recovery_waiting_for_lock_lease`, the same code as
+a readable live lease, and the task stays in recovery holding all its lock
+rows. Waiting at the bound appends no events. A long wait shows only as
+repeated waiting; there is no separate signal for an unreadable lock store
+at the bound. Below the bound an unreadable lock store is still counted in
+`recovery_failures`, as before.
+
+The 30-second sweep and `reconcile` no longer promote a terminal
+`manual_review_required` task's lock rows while any of those rows' leases is
+live; the next sweep after the leases expire promotes them (entity row kept as
+the conflict hold, shared rows released). A pass that settles with its own lock
+handle still promotes its rows at once. If that pass's own promotion fails,
+its rows keep its lease after it ends, so the sweep holds them (the shared
+`home_assistant:core` row included) up to one lease (30 seconds) longer before
+it promotes them; before 2.19.0 the next sweep promoted them at once.
