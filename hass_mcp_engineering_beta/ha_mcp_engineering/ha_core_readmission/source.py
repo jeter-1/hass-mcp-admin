@@ -472,7 +472,7 @@ class AiohttpCoreSnapshotSource:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Exception text is never evidence; only its class is named.
+            # Exception text is never evidence; any failure is a transport error.
             return "transport_error"
 
     async def _rest_json(

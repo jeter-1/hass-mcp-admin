@@ -376,11 +376,27 @@ All constants live in `ha_core_readmission/runtime.py`.
     - `recovery_state`, `consecutive_failures`, `confirmations` and
       `confirmations_required`
   - No exception text, URLs, tokens or session identifiers are logged.
+- **Retirement audit record (HAMCP-798).** Each `core_authority_retired`
+  log record is matched by one `core_authority_retired` audit record (model
+  `ha-core-authority-retirement-audit-v1`, `result_status` `withheld`),
+  written after the lock is released. Its `analysis_summary` holds exactly
+  `model`, `reason`, `close_cause`, `generation`, `admitted`,
+  `recovery_state` and `at`. A sink failure counts in `audit_write_failures`.
+  `close_cause` is closed: `server_closed` (a close frame, or a clean close),
+  `transport_error` (close code 1006, a protocol error or any watcher
+  exception), `heartbeat_timeout` (aiohttp's client heartbeat, which the
+  watcher does not set, so it does not occur today; a peer "No PONG" close
+  shows as `transport_error` or `server_closed`), `auth_failed` (an
+  observation `authentication_failed`, on the publication path or an
+  incomplete lifecycle observation) and `other` (any other frame, a version
+  or registry change, incompatibility, or an unknown value). A watcher that
+  never attaches is not retiring published authority, so its handshake
+  refusal is never a retirement cause.
 
   | Event | Level | Emitted when |
   |---|---|---|
   | `core_authority_verification_failed` | WARNING | a verification fails, including early refusals and incompatibility (`reason`, `detail`, `phase`) |
-  | `core_authority_retired` | WARNING | a generation is retired (`reason`, `detail`, `generation`, `admitted`) |
+  | `core_authority_retired` | WARNING | a generation is retired (`reason`, `detail`, `generation`, `admitted`, `close_cause`; HAMCP-798) |
   | `core_authority_capabilities_withdrawn` | WARNING | a new generation admits fewer capabilities than the one it replaces (`withdrawn_count`, `admitted_count`) |
   | `core_catalog_tools_withdrawn` / `core_catalog_tools_restored` | WARNING | the gateway changes the Core-withheld tool set (`count`) |
   | `core_authority_recovery_attempt` | WARNING | a recovery verification starts |
@@ -414,6 +430,8 @@ All constants live in `ha_core_readmission/runtime.py`.
     `retry_delay_seconds`
   - `confirmations`, `confirmations_required`
   - `last_restored_at`
+  - `last_retirement_close_cause`, `last_retirement_at` (HAMCP-798; carried
+    across `configure()` like `retired_at`)
 
   All existing counters stay. Five new counters are added:
   `recovery_attempts`, `recovery_confirmations` (accepted background

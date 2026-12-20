@@ -2769,3 +2769,35 @@ rollback target.
 - **Pre-change plans.** A dashboard plan made through the ha-mcp setter is
   refused by name (`dashboard_plan_predates_native_save`) at approval and
   apply, before any read or send.
+
+## Core authority retirement audit (HAMCP-798)
+
+The 2.19.0 slice adds no permission, role, route, provider, fallback, write
+path, input, tool, Core command or subscription. It makes a Core authority
+retirement diagnosable.
+
+- **Additive audit event.** Every retirement (the connection, publication and
+  material paths) writes one `core_authority_retired` audit record (model
+  `ha-core-authority-retirement-audit-v1`, `result_status` `withheld`). Its
+  `analysis_summary` holds exactly `model`, the existing closed `reason`,
+  `close_cause`, `generation`, `admitted`, `recovery_state` and an ISO `at`.
+  There is no `detail` and no free text. The record is written after the
+  runtime lock is released; a sink failure is counted in
+  `audit_write_failures` and never raised. Reconciles that retire nothing
+  write no record. Readers that match the two existing event names ignore it.
+- **Closed close cause.** `close_cause` is one of `server_closed`,
+  `transport_error`, `heartbeat_timeout`, `auth_failed` and `other`. The
+  lifecycle watcher maps how its one `receive()` ended; the runtime
+  re-validates every value and maps anything else to `other`. No exception
+  text reaches the log, the audit record or health.
+- **Reachability, disclosed.** The watcher sets no client heartbeat, so
+  `heartbeat_timeout` does not occur today; a peer heartbeat close ("No PONG")
+  arrives as `transport_error` (close code 1006) or `server_closed`. Adding a
+  heartbeat would be a new retirement trigger and is out of scope.
+  `auth_failed` comes only from an observation `authentication_failed` (an
+  incomplete lifecycle observation or the publication path); a watcher that
+  never attaches is not retiring published authority, so its handshake
+  refusal is never a retirement cause.
+- **Health.** `home_assistant_core_authority.recovery` gains
+  `last_retirement_close_cause` and `last_retirement_at`, in full and compact
+  health. Both are carried across `configure()` like `retired_at`.
