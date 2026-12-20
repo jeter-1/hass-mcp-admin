@@ -326,6 +326,21 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
                     "other",
                 )
 
+    def test_the_audit_record_validates_its_own_close_cause(self):
+        # Defence in depth: the record builder re-validates even a context
+        # that did not come through the retirement record.
+        for value in ("SYNTHETIC-UNKNOWN-CAUSE", None, 7, MARKER):
+            with self.subTest(value=value):
+                record = CoreRuntime._retirement_audit_event({
+                    "reason": "core_connection_changed", "close_cause": value,
+                    "generation": 1, "admitted": "yes", "detail": MARKER,
+                    "recovery_state": "retrying", "at": "2026-12-01T00:00:00+00:00",
+                })
+                summary = record["analysis_summary"]
+                self.assertEqual(summary["close_cause"], "other")
+                self.assertIs(summary["admitted"], False)
+                self.assertNotIn(MARKER, repr(record))
+
     async def test_a_watcher_exception_leaves_no_text_anywhere(self):
         source = _WatchedSource(core_tests._core_2026_9_snapshot())
         core = await self.admit(source)
@@ -430,6 +445,24 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(retired), 1)
         self.assert_record(retired[0], reason="core_observed_version_changed",
                            close_cause="other")
+
+    async def test_a_published_but_unadmitted_generation_records_admitted_false(self):
+        # No capability evidence: generation 1 is published with every
+        # capability withheld, so retiring it retires no admitted authority.
+        snapshot = core_tests._core_2026_9_snapshot()
+        snapshot["capability_evidence"] = []
+        core = CoreRuntime()
+        self.runtimes.append(core)
+        core.configure(object(), source=core_tests._MutableSource(snapshot),
+                       audit_sink=self.sink)
+        await core.reconcile_once("startup")
+        self.assertTrue(core.initialized)
+        self.assertIsNone(core.acquire(CAPABILITY))
+        core.request_reconciliation(connection_changed=True, close_cause="server_closed")
+        retired = self.retired()
+        self.assertEqual(len(retired), 1)
+        self.assert_record(retired[0], reason="core_connection_changed",
+                           close_cause="server_closed", admitted=False)
 
     # -- no record without a retirement --
 
