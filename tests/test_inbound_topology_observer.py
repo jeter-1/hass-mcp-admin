@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
+from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering import inbound_topology_observer as observer
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.logging_config import uvicorn_log_config  # noqa: E402
@@ -509,6 +510,8 @@ class PrivateArmTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(application, "create_approval_application",
                              side_effect=RuntimeError("synthetic-composition")):
             with self.assertRaises(RuntimeError):
+                # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+                self.addCleanup(BULK_EXECUTOR.start)
                 await application._serve(beta_settings(str(Path(self.temp.name) / "audit.jsonl")))
         self.assertTrue(session.closed)
         self.assertIsNone(session.root_fd)
@@ -530,6 +533,8 @@ class PrivateArmTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(application, "create_approval_application", return_value=AsyncMock()), \
                 patch.object(application.asyncio, "create_task", side_effect=refuse_task):
             with self.assertRaises(RuntimeError):
+                # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+                self.addCleanup(BULK_EXECUTOR.start)
                 await application._serve(beta_settings(str(Path(self.temp.name) / "audit.jsonl")))
         self.assertTrue(session.closed)
         self.assertIsNone(session.root_fd)
