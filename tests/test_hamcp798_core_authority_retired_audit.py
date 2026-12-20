@@ -438,6 +438,20 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         for text in texts:
             self.assertNotIn(MARKER, text)
 
+    async def test_an_unhashable_reason_or_close_cause_is_other(self):
+        # agy r2 L1: an unhashable value is refused by type before the set
+        # lookup, so it cannot raise in the record builder mid-retirement.
+        source = core_tests._MutableSource(core_tests._core_2026_9_snapshot())
+        core = await self.admit(source)
+        core.request_reconciliation(
+            connection_changed=True, reason=[MARKER], close_cause={MARKER: 1}
+        )
+        (record,) = self.retired()
+        self.assert_record(record, reason="other", close_cause="other")
+        self.assertEqual(
+            core.health_projection()["recovery"]["last_retirement_close_cause"], "other"
+        )
+
     # -- a raising probe (the production collector path, r1 F1) --
 
     def test_the_probe_close_cause_map_is_closed_and_conservative(self):
@@ -692,6 +706,56 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             core.health_snapshot()["counters"]["lease_failures"], failures + 1
         )
+        self.assertIsNone(core.acquire(CAPABILITY))
+
+    async def committed_planning(self, core):
+        planning = ("core.dependency_helper_planning",)
+        authority = core.acquire(planning)
+        self.assertIsNotNone(authority)
+        commits = core.consume(authority)
+        self.assertTrue(commits)
+        return authority, commits
+
+    async def test_semantic_evidence_requires_the_committed_authority(self):
+        # agy r2 F1: the locked authority check in the evidence window. The
+        # registry does not move, so only that check can refuse.
+        core = await self.admit(core_tests._MutableSource(core_tests._core_2026_9_snapshot()))
+        core._published_registry_token = "synthetic-token-a"
+        with patch.object(core, "_release_registry",
+                          self.registry(lambda _version: "synthetic-token-a")):
+            authority, commits = await self.committed_planning(core)
+            evidence = core.dependency_semantic_evidence(authority, commits)
+            self.assertIsNotNone(evidence)
+            self.assertTrue(evidence.matches(authority.core_version))
+            failures = core.health_snapshot()["counters"]["lease_failures"]
+            self.assertIsNone(core.dependency_semantic_evidence(authority, ()))
+            self.assertEqual(
+                core.health_snapshot()["counters"]["lease_failures"], failures + 1
+            )
+        self.assertEqual(self.retired(), [])
+
+    async def test_a_registry_move_at_the_evidence_check_is_audited_outside_the_lock(self):
+        # agy r2 (r1 F5, second window): the registry moves after the locked
+        # authority check, when the new evidence is checked. The evidence is
+        # refused; the retirement is logged and audited outside the lock.
+        core = await self.admit(core_tests._MutableSource(core_tests._core_2026_9_snapshot()))
+        core._published_registry_token = "synthetic-token-a"
+        tokens = ["synthetic-token-a"]
+        with patch.object(core, "_release_registry", self.registry(
+            lambda _version: tokens[0] if tokens else "synthetic-token-b"
+        )):
+            authority, commits = await self.committed_planning(core)
+            # The entry check and the locked check see the published token;
+            # every later read is moved.
+            tokens[:] = ["synthetic-token-a", "synthetic-token-a"]
+            core._release_registry.selection_token = (
+                lambda _version: tokens.pop() if tokens else "synthetic-token-b"
+            )
+            self.assertIsNone(core.dependency_semantic_evidence(authority, commits))
+        (record,) = self.retired()
+        self.assert_record(record, reason="core_registry_authority_changed",
+                           close_cause="other")
+        self.assertEqual(set(self.lock_held_in_sink), {False})
         self.assertIsNone(core.acquire(CAPABILITY))
 
     # -- no record without a retirement --

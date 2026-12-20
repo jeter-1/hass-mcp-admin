@@ -2293,7 +2293,9 @@ class CoreRuntime:
 
             evidence = ReviewedCoreSemantics(
                 observation.version, material, current)
-            return evidence if evidence.matches(observation.version) else None
+        # Checked after the lock is released: ``current`` syncs the registry,
+        # which may retire, log and audit (HAMCP-798).
+        return evidence if evidence.matches(observation.version) else None
 
     def finish(self, commits: tuple[CoreDispatchCommit, ...] | None) -> bool:
         return bool(commits and self._coordinator.finish_commits(commits))

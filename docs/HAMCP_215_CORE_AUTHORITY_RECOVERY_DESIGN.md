@@ -396,6 +396,11 @@ All constants live in `ha_core_readmission/runtime.py`.
     `core_probe_connection_failed`, `core_probe_timeout` and
     `core_probe_websocket_reconnect_exhausted` are `transport_error`; any
     other detail is `other`.
+  - Dependency semantic evidence: a registry move found in the locked
+    authority check is refused and counted as a lease failure; one found
+    when the new evidence is checked refuses it. Both checks that can
+    retire run after the runtime lock is released, so the record is
+    written outside it.
   - A watcher that never attaches retires a generation only when one is
     published and no version move retired it first: with the release
     registry disabled, a published but unadmitted generation is retired with
