@@ -37,6 +37,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from ..bulk_executor import run_bulk
 from .. import paging
 from ..errors import (
     AuthorizationError,
@@ -528,7 +529,7 @@ class CoreDashboardProvider:
                     "yaml_cause": "filename_missing",
                 },
             )
-        result = await asyncio.to_thread(
+        result = await run_bulk(
             self._yaml_reader, filename=filename, known_secrets=self._known_secrets
         )
         if result.outcome == "source_failed" or not result.found:

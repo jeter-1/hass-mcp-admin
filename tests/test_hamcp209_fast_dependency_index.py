@@ -3312,6 +3312,129 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state["execution_ready"])
 
 
+
+# HAMCP-804 S4 (G8): the build profile names each scan phase and the
+# dashboard budget, so a slow or starved build shows where its time went.
+# Presence, order and type only: no wall-clock values are asserted here.
+SCAN_PHASES = ("script_diagnostics", "yaml_sources", "dashboards", "global_sources")
+PHASE_OUTCOMES = {"completed", "not_configured", "failed"}
+DASHBOARD_BUDGET_KEYS = ("budget_seconds", "read_budget_seconds", "concurrency",
+                         "budget_exhausted", "elapsed_ms")
+
+
+class ScanPhaseProfileTests(unittest.IsolatedAsyncioTestCase):
+    def assert_phases(self, profile):
+        phases = profile["phases"]
+        self.assertEqual([item["phase"] for item in phases], list(SCAN_PHASES))
+        previous = 0.0
+        for item in phases:
+            with self.subTest(phase=item["phase"]):
+                self.assertEqual(set(item), {"phase", "start_offset_ms", "elapsed_ms", "outcome"})
+                for key in ("start_offset_ms", "elapsed_ms"):
+                    self.assertIsInstance(item[key], (int, float))
+                    self.assertNotIsInstance(item[key], bool)
+                    self.assertGreaterEqual(item[key], 0)
+                # Phases run in sequence, so each starts no earlier than the last.
+                self.assertGreaterEqual(item["start_offset_ms"], previous)
+                previous = item["start_offset_ms"]
+                self.assertIn(item["outcome"], PHASE_OUTCOMES)
+        return {item["phase"]: item["outcome"] for item in phases}
+
+    def assert_dashboard_budget(self, profile):
+        from ha_mcp_engineering.dependency import global_sources as g
+
+        dashboard = profile["global_sources"]["dashboard"]
+        self.assertLessEqual(set(DASHBOARD_BUDGET_KEYS), set(dashboard))
+        self.assertEqual(
+            (dashboard["budget_seconds"], dashboard["read_budget_seconds"], dashboard["concurrency"]),
+            (g.DASHBOARD_SCAN_SECONDS, g.DASHBOARD_READ_SECONDS, g.DASHBOARD_READ_CONCURRENCY),
+        )
+        self.assertIsInstance(dashboard["budget_exhausted"], bool)
+        self.assertIsInstance(dashboard["elapsed_ms"], (int, float))
+        self.assertNotIsInstance(dashboard["elapsed_ms"], bool)
+        # The S3 publish guard decides from these (architect Q-E1b).
+        self.assertIsInstance(dashboard["listed"], int)
+        self.assertIsInstance(dashboard["inventory_read"], bool)
+        self.assertIn(dashboard["reader"], {"admitted", "none", "failed"})
+        return dashboard
+
+    async def test_scan_profile_names_each_phase_in_order(self):
+        ha = SyntheticHomeAssistant(representative_automations())
+        with patch(BLUEPRINT_READER, side_effect=read_blueprint):
+            scan = await provider_for(ha).scan()
+        outcomes = self.assert_phases(scan.profile)
+        # No script or dashboard reader is wired in this harness.
+        self.assertEqual(outcomes["script_diagnostics"], "not_configured")
+        self.assertEqual(outcomes["dashboards"], "not_configured")
+        self.assertEqual(outcomes["global_sources"], "completed")
+
+    async def test_a_yaml_phase_without_a_usable_reader_reports_failed(self):
+        # R1-08. Mutant: only a missing reader maps away from "completed".
+        from ha_mcp_engineering.dependency import yaml_sources as y
+
+        real = y.collect_yaml_sources
+        for reason in ("yaml_reader_purpose_mismatch", "provider_authority_changed"):
+            async def collect(*args, reason=reason, **kwargs):
+                sources = await real(*args, **kwargs)
+                sources.profile["reason"] = reason
+                return sources
+
+            ha = SyntheticHomeAssistant(representative_automations())
+            with self.subTest(reason=reason), patch(BLUEPRINT_READER, side_effect=read_blueprint), \
+                    patch.object(y, "collect_yaml_sources", collect):
+                scan = await provider_for(ha).scan()
+                self.assertEqual(self.assert_phases(scan.profile)["yaml_sources"], "failed")
+
+    async def test_health_last_build_profile_carries_phases_and_budget(self):
+        ha = SyntheticHomeAssistant(representative_automations())
+        index = DependencyIndex(provider_for(ha))
+        with patch(BLUEPRINT_READER, side_effect=read_blueprint):
+            await index.get(refresh=True)
+        profile = index.health()["last_build_profile"]
+        self.assert_phases(profile)
+        dashboard = self.assert_dashboard_budget(profile)
+        self.assertFalse(dashboard["budget_exhausted"])
+        self.assertEqual((dashboard["reader"], dashboard["inventory_read"], dashboard["listed"]),
+                         ("none", False, 0))
+
+    async def test_a_read_dashboard_phase_reports_completed_with_its_budget(self):
+        # Imported here: that module imports this one at load time.
+        from tests.test_hamcp227_global_sources import DEFAULT_DASHBOARD, FakeReader, Home, build
+
+        reader = FakeReader({"lovelace": DEFAULT_DASHBOARD, "synthetic-two": DEFAULT_DASHBOARD})
+        _, snapshot, _, _ = await build(Home(), reader)
+        outcomes = self.assert_phases(snapshot.build_profile)
+        self.assertEqual(outcomes["dashboards"], "completed")
+        dashboard = self.assert_dashboard_budget(snapshot.build_profile)
+        self.assertEqual(dashboard["successful_documents"], 2)
+        self.assertFalse(dashboard["budget_exhausted"])
+        self.assertEqual((dashboard["reader"], dashboard["inventory_read"], dashboard["listed"]),
+                         ("admitted", True, 2))
+
+    async def test_a_dashboard_phase_that_raises_reports_failed(self):
+        from ha_mcp_engineering.dependency import global_sources as g
+        from tests.test_hamcp227_global_sources import FakeReader, Home, build
+
+        real = g.collect_dashboard_sources
+        raised = []
+
+        async def collect(reader, **kwargs):
+            # Only the admitted reader's read fails; the no-reader rows still build.
+            if reader is None:
+                return await real(reader, **kwargs)
+            raised.append(reader)
+            raise RuntimeError("synthetic dashboard failure")
+
+        with patch.object(g, "collect_dashboard_sources", collect):
+            _, snapshot, _, _ = await build(Home(), FakeReader({}))
+        self.assertEqual(len(raised), 1)
+        outcomes = self.assert_phases(snapshot.build_profile)
+        self.assertEqual(outcomes["dashboards"], "failed")
+        # Not silently the no-reader row: the S3 guard withholds on this.
+        dashboard = self.assert_dashboard_budget(snapshot.build_profile)
+        self.assertEqual((dashboard["reader"], dashboard["inventory_read"]), ("failed", False))
+
+
 if __name__ == "__main__":
     unittest.main()
 

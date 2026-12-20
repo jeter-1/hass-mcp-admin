@@ -22,6 +22,11 @@ on the final release head, so this is a release gate. A path bounded in
   over-target paths are reported); or
 - reads more than its ``PAGE_LIMIT + k`` records, or scans a whole history.
 
+HAMCP-805 (E3) adds two paths on a house-scale synthetic dependency model
+(``tests.hamcp805_dependency_house``): ``index_build`` and
+``configuration_integrity_analysis``. They read no plan or task store, so
+their count bound always holds and the hard bound is their gate.
+
 The block and counts of paths still pinned there are reported only; a D PR
 takes on both bounds for a path when it moves the path into ``BOUNDS``. A
 pinned path in ``WATCHED_PINS`` also reports whether its full-house counts
@@ -65,6 +70,7 @@ from tests.load_fixture import (  # noqa: E402
 )
 from tests.test_hamcp738_load_counts import (  # noqa: E402
     BOUNDS,
+    DEPENDENCY_PATHS,
     MEASURED,
     PAGE_BUDGET,
     PAGE_LIMIT,
@@ -207,11 +213,59 @@ async def measure_paths(
         for index in range(2):
             house.tick(30)
             await measure(f"30 s pass {index + 1}", lambda: house.recovery_pass("periodic"))
+        integrity = dependency_paths()
+        for name in DEPENDENCY_PATHS:
+            await measure(name, integrity[name])
     finally:
         await house.service.aclose_projection_rebuild()
         await client.aclose()
         house.close()
     return blocks, counts
+
+
+def dependency_paths() -> dict[str, Any]:
+    """HAMCP-805 (E3): the dependency paths on the house-scale model.
+
+    ``index_build`` is a cold build (``index.get(refresh=True)``);
+    ``configuration_integrity_analysis`` is the warm read that follows it,
+    with every source type, as the tool's default call makes it. Both run
+    the real provider, index and service against the synthetic model; the
+    model's own copies of each response are inside the measured block, so
+    the block is an upper bound for the provider's share.
+    """
+
+    from tests.hamcp209_fixtures import SyntheticRest, SyntheticWebSocket
+    from tests.hamcp805_dependency_house import DependencyHouse
+
+    from ha_mcp_engineering.dependency.index import DependencyIndex
+    from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
+    from ha_mcp_engineering.integrity.provider import DirectHaIntegrityProvider
+    from ha_mcp_engineering.integrity.service import (
+        ConfigurationIntegrityAnalysisService,
+    )
+
+    secret = "synthetic-hamcp805-probe-secret"
+    model = DependencyHouse()
+    rest, websocket = SyntheticRest(model), SyntheticWebSocket(model)
+    index = DependencyIndex(DirectHaDependencyProvider(rest, websocket, secret=secret))
+    service = ConfigurationIntegrityAnalysisService(
+        DirectHaIntegrityProvider(index, rest, websocket, secret=secret, ha_token=secret)
+    )
+
+    async def build() -> None:
+        await index.get(refresh=True)
+
+    async def analyze() -> None:
+        result = await service.analyze()
+        # PR783-R1-06: a failed inventory read becomes a coverage row, not an
+        # error, so without this check the probe could time a fast failed path.
+        rows = {row["source_type"]: row for row in result.data["source_coverage_matrix"]}
+        for name in ("current_states", "entity_registry"):
+            row = rows.get(name) or {}
+            if row.get("completeness") != "complete" or not row.get("items_examined"):
+                raise AssertionError(f"the {name} inventory was not read: {row}")
+
+    return {"index_build": build, "configuration_integrity_analysis": analyze}
 
 
 def probe_failures(paths: dict[str, Any]) -> list[str]:

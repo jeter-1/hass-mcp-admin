@@ -1,5 +1,32 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.19.0 compact health: pending governance and manual-review counts (HAMCP-811, HAMCP-813)
+
+`get_server_health(detail="compact")` now keeps why governance is pending.
+While the startup historical validation runs (HAMCP-097), compact governance
+carries `status: "pending"`, `pending_reason`, `pending_fields` and the whole
+`historical_validation` object (state, counts and `waited_ms`; no paths or
+record content). Every pending field it keeps is `null`, as in full. A
+complete summary has no `status`, `pending_reason` or `pending_fields`, so
+compact has none either; `historical_validation` is always kept.
+
+Two counts are named `manual_review_count`. They count different records:
+
+- `governance.f3.manual_review_count`, labelled by
+  `governance.f3.manual_review_count_basis: "f3_materialized_children"`:
+  materialized F3 child executions whose outcome is
+  `manual_review_required`.
+- `governance.execution_tasks.storage.manual_review_count`: every
+  execution-task record in `manual_review_required`, F3 parents and legacy
+  tasks alike.
+
+One F3 apply that ends in manual review can therefore add one to each. Only
+the F3 count has a basis field; it is in full and compact, and compact also
+keeps the storage count, whose path names what it counts. No counter
+was added and no value changed. Compact remains a projection of full: every
+value it carries is full's value at the same path. The tool description is
+unchanged.
+
 ## 2.19.0 task-index rewrites and F3 dispatch-outcome basis (HAMCP-792, HAMCP-814)
 
 The execution-task navigation index now notices a task record rewritten in
@@ -1535,3 +1562,31 @@ dashboard Core holds no configuration for) is refused as
 `upstream_dashboard_no_saved_configuration` ("Home Assistant has no saved
 configuration for this dashboard (it may be auto-generated)."), which is not
 retryable.
+
+## 2.19.0 typed-write recovery at the bound (HAMCP-834)
+
+For the four typed write families (fan, power, helper value, device
+configuration), a recovery pass at the recovery bound that cannot read the
+lock store to check for a live lock lease now waits instead of settling. The
+pass yields its claim with `recovery_waiting_for_lock_lease`, the same code as
+a readable live lease, and the task stays in recovery holding all its lock
+rows. That code is the executor's internal result: the task's receipt does
+not carry it and shows only that the task is still in recovery. Waiting at
+the bound appends no events. A long wait shows only as
+repeated waiting; there is no separate signal for an unreadable lock store
+at the bound. Below the bound an unreadable lock store is still counted in
+`recovery_failures`, as before.
+
+The 30-second sweep and `reconcile` no longer promote a terminal
+`manual_review_required` task's lock rows while any of the task's rows that is
+not yet the conflict hold has a live lease; the next sweep after the leases
+expire promotes them (entity row kept as the conflict hold, shared rows
+released). The lease check runs inside the promotion's own lock-store
+transaction, so a renewal by the rows' owner that commits after the sweep or
+`reconcile` read the rows still keeps them; a renewal that commits after the
+promotion is refused. A skipped promotion appends no event and is not counted
+in `recovery_failures`. A pass that settles with its own lock
+handle still promotes its rows at once. If that pass's own promotion fails,
+its rows keep its lease after it ends, so the sweep holds them (the shared
+`home_assistant:core` row included) up to one lease (30 seconds) longer before
+it promotes them; before 2.19.0 the next sweep promoted them at once.

@@ -7,6 +7,7 @@ import math
 import re
 from itertools import accumulate
 
+from ..bulk_executor import run_bulk
 from ..clients.ha_mcp_endpoint import OPERATOR_MESSAGES as _ENDPOINT_OPERATOR_MESSAGES
 from ..errors import ErrorCode, GovernanceError
 
@@ -272,7 +273,7 @@ def parse_inventory(raw, kind, *, maximum=INVENTORY_BYTES, depth=INVENTORY_DEPTH
 
 async def worker(function, *args, **kwargs):
     """Drain finite detached work before releasing its capacity on cancellation."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    task = asyncio.create_task(run_bulk(function, *args, **kwargs))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

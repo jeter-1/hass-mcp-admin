@@ -1557,9 +1557,12 @@ class ContainmentContract:
         await self.settle_without_a_handle(process, task_id)
         self.assertEqual(other.lock_rows(held.task_id), theirs)
 
-    @virtual
-    async def test_an_unreadable_lock_store_does_not_hold_off_the_bound_settlement(self):
-        process, task_id = await self.awaiting_recovery()
+    # HAMCP-834 (D108b): the bound's lease check fails closed. A lock store
+    # the check cannot read counts as a live lease: the bound pass yields its
+    # claim and waits; nothing is settled, promoted or released.
+
+    def unreadable_lease_check(self, process):
+        """The lock store raises to the bound's lease check only."""
         store, records, raised = process.service.locks, process.service.locks.records, []
 
         def unreadable_to_the_lease_check():
@@ -1567,9 +1570,359 @@ class ContainmentContract:
                 raised.append(True)
                 raise LockStorageError("synthetic lock store failure")
             return records()
-        with patch.object(store, "records", unreadable_to_the_lease_check):
-            await self.settle_without_a_handle(process, task_id)
+        return patch.object(store, "records", unreadable_to_the_lease_check), raised
+
+    def result_codes(self):
+        """The extra codes of every executor result, in order."""
+        seen, result = [], SharedOperationExecutor._result
+
+        def spy(record, **kwargs):
+            seen.append(tuple(kwargs.get("extra_codes", ())))
+            return result(record, **kwargs)
+        return patch.object(SharedOperationExecutor, "_result", staticmethod(spy)), seen
+
+    def assert_waiting(self, process, task_id, *, rows, failures, events=None, sent=(0, 0)):
+        """Not settled, claim yielded, every row kept, nothing counted or sent."""
+        record = process.record(task_id)
+        self.assertFalse(record.terminal)
+        self.assertNotIn(BOUND_REASON, all_codes(record))
+        self.assertEqual(parse_timestamp(record.claim_expires_at, field_name="claim_expires_at"),
+                         process.now())
+        if events is not None:
+            self.assertEqual(record.events, events)
+        self.assertEqual(process.lock_rows(task_id), rows)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual((process.writes(), process.dispatches, record.dispatch_count), (*sent, 1))
+
+    @virtual
+    async def test_an_unreadable_lock_store_holds_off_the_bound_settlement(self):
+        process, task_id = await self.awaiting_recovery()
+        rows, failures = process.lock_rows(task_id), process.service.recovery_failures
+        unreadable, raised = self.unreadable_lease_check(process)
+        spied, seen = self.result_codes()
+        with unreadable, spied, \
+                patch.object(SharedOperationExecutor, "_recovery_handle", lambda executor, **kwargs: None), \
+                patch(BOUND_REACHED, lambda record: True):
+            await process.service.recover_once()
         self.assertEqual(raised, [True])
+        self.assertIn(("recovery_waiting_for_lock_lease",), seen)
+        self.assert_waiting(process, task_id, rows=rows, failures=failures)
+
+    @virtual
+    async def test_an_unreadable_lock_store_under_a_live_lease_keeps_every_row(self):
+        # The case HAMCP-834 closes: the dispatching pass's lease is live, a
+        # bound pass finds no handle and cannot read the store. It waits: no
+        # settlement is written whose rows the next sweep would promote.
+        process, request = await self.observing_live_task()
+        task_id = request.task_id
+        held, failures = process.lock_rows(task_id), process.service.recovery_failures
+        unreadable, raised = self.unreadable_lease_check(process)
+        with unreadable, patch(BOUND_REACHED, lambda record: True):
+            for _ in range(2):
+                await process.service.recover_once()
+        self.assertEqual(raised, [True, True])
+        self.assert_waiting(process, task_id, rows=held, failures=failures, sent=(1, 1))
+        await asyncio.sleep(31)  # virtual time: the dispatching pass's lease has expired
+        with patch(BOUND_REACHED, lambda record: True):
+            await process.service.recover_once()
+        self.assert_bound_settlement(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches), (1, 1))
+
+    async def first_wait_at_the_bound(self):
+        """Real sweeps to the recovery bound, where the lease check cannot read the store.
+
+        At the bound the lock takeover finds nothing. Returns the process, the
+        task, the stack that keeps the store unreadable, and the raise log.
+        """
+        from ha_mcp_engineering.f3.persistence import recovery_bound_reached
+        request = await self.crash_after_dispatch_intent()
+        await asyncio.sleep(5)
+        process = self.process()
+        process.slow_reads(60.0)
+        takeover = SharedOperationExecutor._recovery_handle
+
+        def none_at_the_bound(executor, **kwargs):
+            if recovery_bound_reached(kwargs["record"]):
+                return None
+            return takeover(executor, **kwargs)
+        handle = patch.object(SharedOperationExecutor, "_recovery_handle", none_at_the_bound)
+        handle.start()
+        self.addCleanup(handle.stop)
+        unreadable, raised = self.unreadable_lease_check(process)
+        stack = contextlib.ExitStack()
+        stack.enter_context(unreadable)
+        self.addCleanup(stack.close)
+        stop = self.loop.time() + 1500
+        while True:
+            await process.service.recover_once()
+            if raised:
+                break
+            self.assertLess(self.loop.time(), stop, "the recovery bound was not reached")
+            await asyncio.sleep(SWEEP_SECONDS)
+        record = process.record(request.task_id)
+        self.assertTrue(recovery_bound_reached(record))
+        self.assertEqual(counted_claims(record.events), CLAIM_BOUND)
+        return process, request.task_id, stack, raised
+
+    @virtual
+    async def test_a_lock_store_unreadable_at_the_bound_waits_and_appends_nothing(self):
+        process, task_id, _, raised = await self.first_wait_at_the_bound()
+        events, rows = process.record(task_id).events, process.lock_rows(task_id)
+        failures = process.service.recovery_failures
+        self.assert_waiting(process, task_id, rows=rows, failures=failures, events=events)
+        for sweep in (1, 2, 3):
+            await asyncio.sleep(SWEEP_SECONDS)
+            await process.service.recover_once()
+            self.assertEqual(len(raised), 1 + sweep)
+            self.assert_waiting(process, task_id, rows=rows, failures=failures, events=events)
+
+    @virtual
+    async def test_the_waiting_bound_task_settles_once_the_store_is_readable(self):
+        process, task_id, unreadable, _ = await self.first_wait_at_the_bound()
+        unreadable.close()
+        await asyncio.sleep(SWEEP_SECONDS)
+        rows = process.lock_rows(task_id)
+        await process.service.recover_once()
+        record = process.record(task_id)
+        self.assertEqual((record.terminal, record.normalized_outcome,
+                          record.evidence.get("manual_review_reason_code"), record.dispatch_count),
+                         (True, "manual_review_required", BOUND_REASON, 1))
+        self.assertEqual(process.lock_rows(task_id), rows)
+        await asyncio.sleep(SWEEP_SECONDS)
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches), (0, 0))
+
+    # HAMCP-834: a terminal manual-review record whose rows another owner
+    # still holds under a live lease (the record the earlier lease check
+    # could write) is not promoted by the sweep or by reconcile until that
+    # lease has expired. The settling pass's own promotion is unchanged.
+
+    async def unpromoted_settlement_under_a_live_lease(self):
+        """A handle-less bound settlement written while the dispatching pass's lease is live."""
+        process, request = await self.observing_live_task()
+        task_id = request.task_id
+        held = process.lock_rows(task_id)
+        with patch(BOUND_REACHED, lambda record: True), \
+                patch.object(SharedOperationExecutor, "_recovery_lease_live",
+                             lambda executor, task_id: False):
+            await process.service.recover_once()
+        record = process.record(task_id)
+        self.assertEqual((record.terminal, record.normalized_outcome,
+                          record.evidence.get("manual_review_reason_code")),
+                         (True, "manual_review_required", BOUND_REASON))
+        self.assertEqual(process.lock_rows(task_id), held)
+        self.assertIn("home_assistant:core", [row[0] for row in held])
+        self.assertEqual(len(held), LOCK_ROWS[process.family])
+        self.assertTrue(all(parse_timestamp(row.lease_expires_at, field_name="lease_expires_at")
+                            > process.now()
+                            for row in process.service.locks.records() if row.task_id == task_id))
+        return process, task_id, held
+
+    @virtual
+    async def test_the_sweep_does_not_promote_rows_under_a_live_lease(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        failures, store = process.service.recovery_failures, tree_digest(self.root)
+        await process.service.recover_once()
+        self.assertEqual(process.lock_rows(task_id), held)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual(tree_digest(self.root), store)
+        await asyncio.sleep(31)  # virtual time: the lease has expired
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_reconcile_does_not_promote_rows_under_a_live_lease(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        failures, store = process.service.recovery_failures, tree_digest(self.root)
+        await process.service.reconcile(task_id)
+        self.assertEqual(process.lock_rows(task_id), held)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual(tree_digest(self.root), store)
+        await asyncio.sleep(31)  # virtual time: the lease has expired
+        await process.service.reconcile(task_id)
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_one_live_row_holds_off_the_promotion(self):
+        # Every row the promotion would release or keep must have expired.
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        earlier, past = (timestamp(process.now() - timedelta(seconds=seconds)) for seconds in (2, 1))
+
+        def expire_core(state):
+            state["records"] = [
+                LockRecord.from_dict({**item.to_dict(), "acquired_at": earlier,
+                                      "last_renewed_at": earlier, "lease_expires_at": past})
+                if item.task_id == task_id and item.key == "home_assistant:core" else item
+                for item in state["records"]]
+            return None, True
+        process.service.locks._transact(expire_core)
+        self.assertEqual(process.lock_rows(task_id), held)
+        await process.service.recover_once()
+        await process.service.reconcile(task_id)
+        self.assertEqual(process.lock_rows(task_id), held)
+
+    @virtual
+    async def test_a_held_row_with_a_live_lease_does_not_hold_off_the_rest(self):
+        # Only rows that are not yet a conflict hold count as a live lease: a
+        # hold keeps the lease time it was acquired with (promotion does not
+        # change it), so an entity hold whose time is still ahead must not
+        # stop the task's expired dependency rows from being released.
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        earlier, past = (timestamp(process.now() - timedelta(seconds=seconds)) for seconds in (2, 1))
+
+        def hold_entity_expire_rest(state):
+            records = []
+            for item in state["records"]:
+                if item.task_id == task_id and item.key.startswith("entity:"):
+                    item = LockRecord.from_dict({**item.to_dict(), "conflict_hold": True})
+                elif item.task_id == task_id:
+                    item = LockRecord.from_dict({**item.to_dict(), "acquired_at": earlier,
+                                                 "last_renewed_at": earlier,
+                                                 "lease_expires_at": past})
+                records.append(item)
+            state["records"] = records
+            return None, True
+        process.service.locks._transact(hold_entity_expire_rest)
+        rows = [row for row in process.service.locks.records() if row.task_id == task_id]
+        self.assertEqual([row.key for row in rows if row.conflict_hold],
+                         [row[0] for row in held if row[0].startswith("entity:")])
+        self.assertTrue(all(parse_timestamp(row.lease_expires_at, field_name="lease_expires_at")
+                            > process.now() for row in rows if row.conflict_hold))
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_the_settling_pass_promotes_its_own_live_rows_at_once(self):
+        # The pass that took the lock handle promotes its own rows at once,
+        # under its own live lease; the HAMCP-834 wait is not applied to it.
+        process, task_id = await self.awaiting_recovery()
+        locks, live = process.service.locks, []
+        promote = locks.promote_to_conflict_hold
+
+        def spy(handle, **kwargs):
+            live.append(parse_timestamp(handle.lease_expires_at, field_name="lease_expires_at")
+                        > process.now())
+            return promote(handle, **kwargs)
+        with patch.object(locks, "promote_to_conflict_hold", spy), \
+                patch(BOUND_REACHED, lambda record: True):
+            await process.service.recover_once()
+        self.assertEqual(live, [True])
+        self.assert_bound_settlement(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches), (0, 0))
+
+    # HAMCP-834 (Codex r1, R1): the sweep and reconcile read the rows, then
+    # promote them by the rows' own owner. A renewal by that owner (its time
+    # sampled before the old lease ran out) that commits between the read and
+    # the promotion makes the rows live again; the promotion checks the
+    # leases again inside its own transaction and changes nothing. A renewal
+    # that commits after the promotion is refused.
+
+    def renewal_after_the_first_read(self, process, task_id):
+        """Commit the rows' owner's renewal right after the first read of the lock rows."""
+        locks = process.service.locks
+        read, renewed = locks.records, []
+        handle = lock_handle(process, task_id)
+        sampled = (parse_timestamp(handle.lease_expires_at, field_name="lease_expires_at")
+                   - timedelta(seconds=1))
+
+        def records():
+            rows = read()
+            if not renewed:
+                renewed.append(locks.renew(handle, now=sampled))
+            return rows
+        return patch.object(locks, "records", records), renewed
+
+    def lock_events(self, process):
+        """HAMCP-834 (Codex r2, R3): capture the lock store's own event sink."""
+        locks = process.service.locks
+        emit, events = locks.event_sink, []
+
+        def sink(event):
+            events.append(event)
+            emit(event)
+        return patch.object(locks, "event_sink", sink), events
+
+    def holds_created(self, events, task_id):
+        return [event for event in events if event["event_type"] == "conflict_hold_created"
+                and event["task_id"] == task_id]
+
+    def assert_rows_live(self, process, task_id):
+        rows = [row for row in process.service.locks.records() if row.task_id == task_id]
+        self.assertTrue(rows)
+        self.assertTrue(all(parse_timestamp(row.lease_expires_at, field_name="lease_expires_at")
+                            > process.now() for row in rows))
+
+    @virtual
+    async def test_a_renewal_after_the_sweep_read_holds_off_the_promotion(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        await asyncio.sleep(31)  # virtual time: the lease the sweep reads has expired
+        failures, events = process.service.recovery_failures, process.record(task_id).events
+        renewal, renewed = self.renewal_after_the_first_read(process, task_id)
+        capture, lock_events = self.lock_events(process)
+        with capture:
+            with renewal:
+                await process.service.recover_once()
+            self.assertEqual(len(renewed), 1)
+            self.assertEqual(process.lock_rows(task_id), held)
+            self.assert_rows_live(process, task_id)
+            self.assertEqual(process.service.recovery_failures, failures)
+            self.assertEqual(process.record(task_id).events, events)
+            self.assertEqual(self.holds_created(lock_events, task_id), [])
+            await asyncio.sleep(31)  # virtual time: the renewed lease has expired
+            await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(len(self.holds_created(lock_events, task_id)), 1)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_a_renewal_after_the_reconcile_read_holds_off_the_promotion(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        await asyncio.sleep(31)  # virtual time: the lease reconcile reads has expired
+        failures, events = process.service.recovery_failures, process.record(task_id).events
+        renewal, renewed = self.renewal_after_the_first_read(process, task_id)
+        capture, lock_events = self.lock_events(process)
+        with capture:
+            with renewal:
+                await process.service.reconcile(task_id)
+            self.assertEqual(len(renewed), 1)
+            self.assertEqual(process.lock_rows(task_id), held)
+            self.assert_rows_live(process, task_id)
+            self.assertEqual(process.service.recovery_failures, failures)
+            self.assertEqual(process.record(task_id).events, events)
+            self.assertEqual(self.holds_created(lock_events, task_id), [])
+            self.assertEqual((process.writes(), process.dispatches,
+                              process.record(task_id).dispatch_count), (1, 1, 1))
+            await asyncio.sleep(31)  # virtual time: the renewed lease has expired
+            await process.service.reconcile(task_id)
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(len(self.holds_created(lock_events, task_id)), 1)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_a_renewal_after_the_promotion_is_refused(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        handle = lock_handle(process, task_id)
+        sampled = (parse_timestamp(handle.lease_expires_at, field_name="lease_expires_at")
+                   - timedelta(seconds=1))
+        await asyncio.sleep(31)  # virtual time: the lease has expired
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        with self.assertRaises(LockOwnershipError):
+            process.service.locks.renew(handle, now=sampled)
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
 
     # Architect ruling A (2026-11-12): a bound settlement that found no lock
     # handle leaves the terminal manual-review task holding all its rows,

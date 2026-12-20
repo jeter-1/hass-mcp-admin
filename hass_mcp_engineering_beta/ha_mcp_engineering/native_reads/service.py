@@ -25,6 +25,7 @@ import json
 import time
 from typing import Any, Callable, Iterable
 
+from ..bulk_executor import run_bulk
 from .. import paging
 from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
@@ -628,7 +629,7 @@ async def _read_entry_options(options_reader, session) -> OptionsRead | None:
     ``None`` when the read failed."""
 
     try:
-        result = await asyncio.to_thread(options_reader)
+        result = await run_bulk(options_reader)
     except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
         result = None
     read = type(result) is OptionsRead and result.status == "read"
@@ -1329,7 +1330,7 @@ async def _read_matter(session, known_secrets: tuple, *, position, codec, monoto
     started = monotonic()
     result = await session.matter_topology()
     read_at = session.sources[-1]["observed_at"]
-    graph = await asyncio.to_thread(radio_health.prepare_matter, result)
+    graph = await run_bulk(radio_health.prepare_matter, result)
     window: list = []
     diagnostics: dict = {}
     deadline = False
@@ -1369,11 +1370,11 @@ async def _read_entry_radio(session, radio: str, choice, known_secrets: tuple, *
         return radio_health.unread_section(radio, choice, read_at=read_at), None, None
     if radio == "zwave":
         result = await session.zwave_network_status(choice.entry_id)
-        read = radio_health.failed_read(result) or await asyncio.to_thread(radio_health.prepare_zwave, result)
+        read = radio_health.failed_read(result) or await run_bulk(radio_health.prepare_zwave, result)
     else:
         result = await session.zha_network_devices()
         read = (radio_health.failed_read(result)
-                or await asyncio.to_thread(radio_health.prepare_zigbee, result, nodes))
+                or await run_bulk(radio_health.prepare_zigbee, result, nodes))
     read_at = session.sources[-1]["observed_at"]
     window = page = None
     if position is not None and read.status == "ok":
