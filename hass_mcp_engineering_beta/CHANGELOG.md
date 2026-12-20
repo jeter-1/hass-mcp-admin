@@ -60,7 +60,8 @@ this entry with its Evidence, release CI, catalog and rollback.
   separately approved restore. `ha_get_app` is a native Supervisor read
   with `include_options`, `offset` and `limit`. The add-on runs with
   `hassio_role: manager` (D94b). Five new stored operation values, which
-  beta.23 refuses. The A1 options design (#770) is pending.
+  beta.23 refuses. The A1 options design lands with it (#770, design
+  only).
 - Sanitizer subset: a mapping whose keys collide after redaction is
   withheld whole in the strict sanitizer and the stored-plan re-scan
   (HAMCP-790 in part, 794, 761 in part, #776).
@@ -68,7 +69,7 @@ this entry with its Evidence, release CI, catalog and rollback.
   HAMCP-845 (#780).
 - Known limitations: see the release notes. Moved to 2.20: W1 (HAMCP-808),
   G1 (HAMCP-662), F1 (HAMCP-789, 797, 777, 829), HAMCP-779 and the rest of
-  HAMCP-761.
+  HAMCP-761, and T1 (HAMCP-784, 785, 827; D121b).
 - Rollback: pending; stated by the final release pull request.
 
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)

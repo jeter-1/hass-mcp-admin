@@ -19,15 +19,17 @@ Per-release records: [release index](RELEASES.md).
 The version is materialized at the base of `release/2.19.0` (`main` at
 14469502; HAMCP-816, #766). These notes describe `release/2.19.0` at
 6ae176f1, the merge of #782. Each item
-listed under Items has landed there; each item marked **pending** has not,
+listed under Items has landed there, except A1 (#770, design only), which
+merges first in the same train; each item marked **pending** has not,
 and these notes make no claim about its behavior. Nothing is published or
 deployed: the installed version stays 2.4.2-beta.23 until the release pull
 request merges and is published, and deploying it is a separate decision.
 The repository tracker for these notes is HAMCP-817.
 
-Still pending at 6ae176f1: the add-on options design (A1, #770, draft,
-HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785. The add-on
-management build (A2, #782) has landed.
+The add-on management build (A2, #782) has landed. The add-on options
+design (A1, HAMCP-809, #770) lands in the same train as these notes,
+merged first; it is design only. The test-only rows HAMCP-784, HAMCP-785
+and HAMCP-827 moved to 2.20 (D121b).
 
 ## Before you upgrade
 
@@ -126,6 +128,7 @@ management build (A2, #782) has landed.
 | HAMCP-308, HAMCP-764 | C4: bounds disclosure; integrity audit fields | #791 (61795840) |
 | HAMCP-819, HAMCP-855 | Scoped finding caps disclosed; dynamic entity selection open questions restored | #792 (0f40078b) |
 | HAMCP-809 | A2: governed add-on start, stop, update and options; native `ha_get_app`; manager role | #782 (6ae176f1) |
+| HAMCP-809 | A1: add-on options design, section 7 of `HAMCP_649_ADDON_INVENTORY_MANAGEMENT_DESIGN.md` (design only, no runtime change) | #770 (in this train, merged first) |
 
 Not in 2.19 (owner decisions, each with its own row):
 - W1, the durable trace-watch design (HAMCP-808), moved to 2.20 (D99b).
@@ -136,6 +139,12 @@ Not in 2.19 (owner decisions, each with its own row):
   rest of HAMCP-761, moved to 2.20 (D99b).
 - F1: HAMCP-789 and HAMCP-797 (D106b) and HAMCP-777 with HAMCP-829
   (D109b), moved to 2.20, design first (see Known limitations).
+- T1: the wall-clock assert cleanup in the CI unit suite (HAMCP-784 for
+  asserts from before 2.18, HAMCP-827 for those added in 2.18) and the
+  dependency YAML loop-block probe (HAMCP-785), moved to 2.20 (D121b).
+  Until then the CI unit suite keeps those wall-clock bounds and can still
+  flake on a slow runner; HAMCP-845 (#780) fixed two of the flakes in
+  2.19.
 
 ## What changed
 
@@ -410,8 +419,8 @@ Load and integrity:
   loop for several seconds on a large house, which can repeat a
   2026-12-16-style Core authority retirement. E3 (#783) addresses it by
   projecting and slicing the inventories (see What changed). The dependency
-  YAML path is not yet in the loop-block probe (HAMCP-785, **pending**; no
-  pull request yet).
+  YAML path is not yet in the loop-block probe (HAMCP-785, moved to 2.20;
+  D121b).
 - **Inventory withholding narrowed to the keys a read uses (D115b).** E3
   (#783) landed: a value that fails closed in a key the integrity read never
   uses no longer withholds the whole current-state or registry inventory,

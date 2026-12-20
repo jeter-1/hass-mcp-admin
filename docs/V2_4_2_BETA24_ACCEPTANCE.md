@@ -58,14 +58,14 @@ accepted.
 | W1 | HAMCP-808 | Durable trace-watch design (design only) | moved to 2.20 (D99b); plan outcome 3 not met |
 | W2 | HAMCP-781 | Trace-watch poller supervision | landed: #773 (9239e06a) |
 | A0 | HAMCP-668 | Capability provider matrix headroom | landed: #768 (63354c15) |
-| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | A2 landed: #782 (6ae176f1); A1 pending: #770 (draft) |
+| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | A2 landed: #782 (6ae176f1); A1 (design only) lands with #770 in this train, #770 first |
 | R1 | HAMCP-778, HAMCP-800 | Z-Wave and Zigbee readers on real Core through stubs | landed: #772 (9484d56c) |
 | G1 | HAMCP-662 | Config-flow schema reads | moved to 2.20 (D99b) |
 | V1-V3 | HAMCP-811, HAMCP-812, HAMCP-813, HAMCP-814, HAMCP-792 | Review-found fixes and test gaps | landed: V1 HAMCP-811 and HAMCP-813 #771 (5bd6b620); V2 HAMCP-812 #767 (501a6d7e, test only); V3 HAMCP-792 and HAMCP-814 #774 (30f69465) |
 | S1 | HAMCP-779, HAMCP-790, HAMCP-761, HAMCP-794 | Sanitizer | subset landed: #776 (5780c749), HAMCP-794, HAMCP-790 in part, HAMCP-761 key-truncation class only; HAMCP-779 and the rest of HAMCP-761 moved to 2.20 (D99b) |
 | F1 | HAMCP-789, HAMCP-797, HAMCP-777 | F3 correctness | moved to 2.20: HAMCP-789 and HAMCP-797 (D106b), HAMCP-777 (D109b) |
 | L1 | HAMCP-691 to HAMCP-695 | Lease gaps | landed: #777 (0433ce46) |
-| T1 | HAMCP-784, HAMCP-785, HAMCP-782 | Test-only | HAMCP-782 landed: #769 (c3991407); HAMCP-784 and HAMCP-785 pending |
+| T1 | HAMCP-784, HAMCP-785, HAMCP-827, HAMCP-782 | Test-only | HAMCP-782 landed: #769 (c3991407); HAMCP-784, HAMCP-785 and HAMCP-827 moved to 2.20 (D121b) |
 | - | HAMCP-822 | Core dispatch gate pins (test only) | landed: #775 (001859d2) |
 | - | HAMCP-834 | Recovery lease check fails closed at the bound | landed: #779 (92dd9b69) |
 | - | HAMCP-845 | Test harness and cursor-clock fixes (test only) | landed: #780 (c2d07a03) |
@@ -75,7 +75,8 @@ accepted.
 | - | HAMCP-855 | Handoff dynamic entity selection open questions restored | landed: #792 (0f40078b) |
 | - | HAMCP-817 | Release documentation | pending: this documentation pull request |
 
-States are as of `release/2.19.0` at 6ae176f1. The release notes state
+States are as of `release/2.19.0` at 6ae176f1, with #770 (A1) merged
+first in the same train as this pull request. The release notes state
 each landed item's changes and the known limitations.
 
 ## 1. Source and offline acceptance
