@@ -75,11 +75,20 @@ def _write_record(root: Path, plan_id: str, **changes) -> None:
     )
 
 
+CURSOR_INSTANT = 1_800_000_000.0
+
+
 class _Store(unittest.IsolatedAsyncioTestCase):
     PLANS = 30
 
     async def asyncSetUp(self) -> None:
         self.clock = _freeze_clock(self)
+        # HAMCP-845: a page's cursor carries an expiry from the cursor codec's
+        # wall clock, so two pages built across a second boundary differ.
+        # Every page here is issued at one instant.
+        cursors = patch.object(service_module.PLAN_LIST_CURSORS, "_clock", lambda: CURSOR_INSTANT)
+        cursors.start()
+        self.addCleanup(cursors.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "plans"
