@@ -25,7 +25,9 @@ on the final release head, so this is a release gate. A path bounded in
 HAMCP-805 (E3) adds two paths on a house-scale synthetic dependency model
 (``tests.hamcp805_dependency_house``): ``index_build`` and
 ``configuration_integrity_analysis``. They read no plan or task store, so
-their count bound always holds and the hard bound is their gate.
+their count bound always holds and the hard bound is their gate. HAMCP-818
+adds ``incident_inventories`` and ``handoff_state_inventory`` on the same
+model, with the same bounds.
 
 The block and counts of paths still pinned there are reported only; a D PR
 takes on both bounds for a path when it moves the path into ``BOUNDS``. A
@@ -239,6 +241,8 @@ def dependency_paths() -> dict[str, Any]:
 
     from ha_mcp_engineering.dependency.index import DependencyIndex
     from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
+    from ha_mcp_engineering.handoff.provider import EngineeringHandoffProvider
+    from ha_mcp_engineering.incident.provider import DirectHaIncidentProvider
     from ha_mcp_engineering.integrity.provider import DirectHaIntegrityProvider
     from ha_mcp_engineering.integrity.service import (
         ConfigurationIntegrityAnalysisService,
@@ -265,7 +269,31 @@ def dependency_paths() -> dict[str, Any]:
             if row.get("completeness") != "complete" or not row.get("items_examined"):
                 raise AssertionError(f"the {name} inventory was not read: {row}")
 
-    return {"index_build": build, "configuration_integrity_analysis": analyze}
+    incident = DirectHaIncidentProvider(index, rest, websocket, None, secret=secret, ha_token=secret)
+    handoff = EngineeringHandoffProvider(
+        governance=None, incident=None, dependency_index=None, rest_client=rest,
+        health=None, secret=secret, ha_token=secret,
+    )
+
+    async def incident_inventories() -> None:
+        # HAMCP-818: both whole-house reads incident correlation makes.
+        for name, read in (("states", incident._states), ("registry", incident._registry)):
+            rows, coverage = await read()
+            if coverage.completeness != "complete" or not rows:
+                raise AssertionError(f"the incident {name} inventory was not read")
+
+    async def handoff_state_inventory() -> None:
+        # HAMCP-818: no automation id, so only the /states inventory is read.
+        _configs, coverage = await handoff._automation_configs([])
+        if coverage.completeness != "complete":
+            raise AssertionError("the handoff state inventory was not read")
+
+    return {
+        "index_build": build,
+        "configuration_integrity_analysis": analyze,
+        "incident_inventories": incident_inventories,
+        "handoff_state_inventory": handoff_state_inventory,
+    }
 
 
 def probe_failures(paths: dict[str, Any]) -> list[str]:
