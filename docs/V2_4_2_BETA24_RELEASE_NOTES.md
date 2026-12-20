@@ -56,7 +56,10 @@ HAMCP-818, HAMCP-847 (#785), and the test-only rows HAMCP-784 and HAMCP-785.
   therefore protected, so a create plan with a classless binary_sensor is
   now elevated.
 - **A dependency dashboard collection that raises now reports reader
-  `failed`** (#778), no longer the no-reader row.
+  `failed`** (#778). The dashboard coverage row is still the no-reader row;
+  the dashboard profile, `last_build_profile.global_sources.dashboard.reader`,
+  now says `failed` instead of `none`, and the `dashboards` phase records
+  `failed`.
 - **Stored formats.** The final release pull request states which plan and
   task store files beta.24 adds or changes, and whether rolling back to
   beta.23 over them is safe (see Rollback).
@@ -140,7 +143,9 @@ Not in 2.19 (owner decisions, each with its own row):
 - A task record rewritten in place is now seen by the F3 active-legacy-task
   conflict check. When a task file no longer holds the task its index row
   names, an F3 apply is refused before dispatch (`preflight_rejected`,
-  diagnostic `execution_task_storage_error`), and nothing is written.
+  diagnostic `execution_task_storage_error`). Nothing is written for that
+  child; on a later child of a multi-operation plan, children already
+  completed stay written.
   Compact health now includes `governance.f3.dispatch_outcome_count_basis`
   (#774).
 
@@ -174,13 +179,13 @@ The health fields and events are listed, with their source lines, in
 ### Radio proof and test pins (HAMCP-778, 800, 668, 812, 822, 782, 845)
 
 - The Z-Wave and Zigbee stub lane runs on real Core in CI: Core 2026.12.2
-  and 2026.11.3 (#772). The zwave firmware query
-  `controller.get_available_firmware_updates` gets `unknown_command` from
-  the stub, which Core tolerates. The `get_system_health` policy scope now
+  and 2026.11.3 (#772). As #772 reports from that CI lane, the zwave
+  firmware query `controller.get_available_firmware_updates` gets
+  `unknown_command` from the stub, which Core tolerates. The `get_system_health` policy scope now
   names every radio command.
 - Test-only pins: the retained-task re-apply guard (#767), the Core dispatch
-  gate (#775), every lane revalidate site, with 81 mutants killed (#769),
-  and two harness fixes (#780). `provider_matrix` rows are held to 4,000
+  gate (#775), every lane revalidate site (15 sites in 14 lane scripts;
+  #769 reports 81 of 81 mutants killed), and two harness fixes (#780). `provider_matrix` rows are held to 4,000
   compact characters by test, so a page always fits (#768).
 
 ## Known limitations
@@ -273,8 +278,8 @@ Trace watches:
   `OBSERVABILITY.md`; the code change is HAMCP-831.
 
 Scenes and device classes:
-- **Padded device classes (HAMCP-847, #785, **pending**; HAMCP-849, 2.20;
-  D112b).** A non-blank cover or binary_sensor `device_class` with leading
+- **Padded device classes** (HAMCP-847, #785, **pending**; HAMCP-849, 2.20;
+  D112b). A non-blank cover or binary_sensor `device_class` with leading
   or trailing whitespace, such as `" garage"`, is matched exactly, so a
   padded protected class is not recognised as protected. D112b fixes this
   only in the two scene gateways (scene create and update), in HAMCP-847,
@@ -287,7 +292,7 @@ Scenes and device classes:
   class as `None`, which is not protected for a binary_sensor; create takes
   no class as unresolved, which is protected. A registry `device_class` of
   `""` alone means "no override".
-- **Scene labeled keys (HAMCP-765, C3, **pending**).** As in beta.23,
+- **Scene labeled keys** (HAMCP-765, C3, **pending**). As in beta.23,
   `scene <label>:` keys are not read by the integrity and dependency YAML
   readers. When C3 lands they are read as Core reads them.
 
@@ -336,8 +341,9 @@ Carried from beta.23:
 - Lifted or changed by a landed item: the dashboards-on-rebuild timeouts
   (HAMCP-801, #778), Core authority retirements missing from the audit log
   (HAMCP-798, #784), task files edited on disk (HAMCP-792, #774), the
-  `secret_paths` key collision (HAMCP-790, in part, #776, see above) and the
-  `get_system_health` policy text (HAMCP-800, #772).
+  mapping-key collision in the strict sanitizer and the stored-plan re-scan
+  (HAMCP-790, in part, #776; `secret_paths.redact_tree` itself is unchanged,
+  see above) and the `get_system_health` policy text (HAMCP-800, #772).
 - **Pending:** the stale script warning (HAMCP-802, C1) and scene labeled
   keys (HAMCP-765, C3).
 - Not changed by a landed 2.19 item; their rows target 2.20: plan creation

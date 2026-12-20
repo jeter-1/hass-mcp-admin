@@ -23,8 +23,11 @@ Fields from items that have not landed are added when they land.
   `withheld_refresh_count`, `last_withheld_refresh` and `bulk_executor`
   (`dependency/index.py:974-978`); the YAML source profile under
   `last_build_profile.global_sources.yaml` adds `options_reads_abandoned`
-  (`dependency/yaml_sources.py:645`). A raising dashboard collection now
-  reports reader `failed`.
+  (`dependency/yaml_sources.py:645`). When the admitted dashboard reader
+  raises, `last_build_profile.global_sources.dashboard.reader` is `failed`
+  (`dependency/provider.py:2362`; otherwise `admitted` or `none`,
+  `dependency/global_sources.py:712`); the coverage row is still the
+  no-reader row (`dependency/provider.py:2361`).
 - **`home_assistant_core_authority.recovery` (HAMCP-798, #784).** Adds
   `last_retirement_close_cause` and `last_retirement_at`
   (`ha_core_readmission/runtime.py:2384-2385`).
@@ -33,9 +36,11 @@ Fields from items that have not landed are added when they land.
   (`ha_core_readmission/runtime.py:134-135`, built at `:1499-1514`), with a
   closed `close_cause`: `server_closed`, `transport_error`,
   `heartbeat_timeout`, `auth_failed` or `other`. `heartbeat_timeout` does not
-  occur with today's watcher. Before 2.19 the name appeared only as a
-  trace-watch skip reason (see "Trace watch connection, skips and
-  eviction" below), which is unchanged.
+  occur with today's watcher. Before 2.19 the name was already the Core
+  authority recovery WARNING log event (`ha_core_readmission/runtime.py:1454`),
+  not an audit record; in this file it appeared only as a trace-watch skip
+  reason (see "Trace watch connection, skips and eviction" below). Both are
+  unchanged.
 
 ## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
 

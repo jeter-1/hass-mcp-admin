@@ -41,7 +41,7 @@ this entry with its Evidence, release CI, catalog and rollback.
 - Test only: HAMCP-812 (#767), HAMCP-782 (#769), HAMCP-822 (#775),
   HAMCP-845 (#780).
 - Known limitations: see the release notes. Moved to 2.20: W1 (HAMCP-808),
-  G1 (HAMCP-662), F1 (HAMCP-789, 797, 777), HAMCP-779 and the rest of
+  G1 (HAMCP-662), F1 (HAMCP-789, 797, 777, 829), HAMCP-779 and the rest of
   HAMCP-761.
 - Rollback: pending; stated by the final release pull request.
 
