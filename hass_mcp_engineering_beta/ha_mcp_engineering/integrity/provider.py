@@ -23,7 +23,7 @@ from ..dependency.index import (
 )
 from ..dependency.models import SOURCE_TYPES
 from ..dependency.script_sources import _GAPS as SCRIPT_GAPS
-from ..dependency.service import partition_findings
+from ..dependency.service import partition_findings, yaml_script_row
 from ..providers import (
     EngineeringEvidenceProvider,
     EvidenceRequest,
@@ -63,6 +63,11 @@ NO_SCRIPT_DIAGNOSTIC_WARNING = (
 SERVICE_CHECK_SOURCE_TYPES = ("automation", "script", "template")
 # HAMCP-580 R1-01: template service coverage is checked only when every template
 # entity's script fields were walked; each of these gaps names one that was not.
+# HAMCP-806(c): what the script row's ``items_examined`` counts.
+SCRIPT_EXAMINED_WARNING = (
+    "items_examined counts references (exact {exact}, dynamic {dynamic}) "
+    "from {documents} script document(s)"
+)
 TEMPLATE_UNWALKED_GAPS = (
     "service_reference_template_platform_unknown",
     "service_reference_template_blueprint_not_walked",
@@ -451,6 +456,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 partition=visible_globals,
                 partition_dropped=partition_dropped,
                 script_row=script_row,
+                script_documents=_script_documents(visible_scripts, visible_globals),
             )
         )
 
@@ -814,6 +820,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         partition=None,
         partition_dropped=None,
         script_row=None,
+        script_documents=0,
     ):
         by_source = {item.source_type: item for item in source_items}
         if partition is not None:
@@ -898,13 +905,19 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 warnings.append(
                     f"{sanitation_failed} {source_type} evidence record(s) failed closed during sanitization."
                 )
-            examined = sum(
+            exact = sum(
                 _effective_source_type(reference) == source_type
                 for reference in exact_references
-            ) + sum(
+            )
+            dynamic = sum(
                 str(reference.get("source_type")) == source_type
                 for reference in dynamic_references
             )
+            examined = exact + dynamic
+            # A row with no script source read keeps its one HAMCP-707 sentence.
+            if source_type == "script" and selected and completeness != "not_supported":
+                warnings.insert(0, SCRIPT_EXAMINED_WARNING.format(
+                    exact=exact, dynamic=dynamic, documents=script_documents))
             output.append(
                 IntegritySourceCoverage(
                     source_type,
@@ -1061,9 +1074,8 @@ def _script_coverage(scripts, global_sources, yaml_scripts, dropped):
     """
 
     diagnostic = scripts.coverage if scripts is not None else None
-    yaml_row = (
-        global_sources.coverage_for("script") if global_sources is not None else None
-    )
+    # HAMCP-806(b): a dynamic location the diagnostic analysed is counted once.
+    yaml_row = yaml_script_row(scripts, global_sources)
     if diagnostic is None and yaml_row is None:
         return None
     readable = ("complete", "partial")
@@ -1107,6 +1119,14 @@ def _script_coverage(scripts, global_sources, yaml_scripts, dropped):
             *gaps[len(SCRIPT_GAPS):],
         ],
     )
+
+
+def _script_documents(scripts, global_sources) -> int:
+    """HAMCP-806(c): the script documents read, a script read by both once."""
+
+    loaded = {key for key, _ in scripts.source_providers} if scripts is not None else set()
+    yaml = {key for key, _, _ in global_sources.script_dynamic} if global_sources is not None else set()
+    return len(loaded | yaml)
 
 
 def _effective_source_type(item: dict[str, Any]) -> str:

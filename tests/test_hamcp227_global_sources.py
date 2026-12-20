@@ -324,8 +324,11 @@ class MembershipSourceTests(unittest.TestCase):
         none, _ = yaml_sources.unavailable_rows("yaml_reader_not_admitted")
         self.assertEqual(none.warnings, [yaml_sources.UNAVAILABLE_WARNINGS["yaml_reader_not_admitted"]])
 
-    def test_script_enumeration_is_reported_as_deferred(self):
-        self.assertTrue(any("HAMCP-264" in gap and "script enumeration" in gap.lower() for gap in SCRIPT_GAPS))
+    def test_script_gaps_do_not_restate_the_yaml_read(self):
+        # HAMCP-802: the YAML script row's own scope or unavailable line says
+        # what was read; the retired "inline packages only" line is gone.
+        self.assertFalse([gap for gap in SCRIPT_GAPS
+                          if "HAMCP-264" in gap or "not followed" in gap or "inline packages" in gap])
 
 
 class DashboardWalkTests(unittest.TestCase):

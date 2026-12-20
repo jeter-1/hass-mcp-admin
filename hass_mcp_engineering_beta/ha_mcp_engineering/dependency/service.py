@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import base64
 import hashlib
@@ -41,6 +42,11 @@ class AnalysisOutput:
 
 # HAMCP-607: the longest body-derived path seen on a real house is 124 bytes.
 MAX_EXIT_VALUE_BYTES = 512
+# HAMCP-806(b): one warning for the merged script row's dynamic references.
+DYNAMIC_SUMMARY_WARNING = (
+    "{count} dynamic reference(s) at {count} location(s), {templates} distinct template(s)"
+)
+YAML_DYNAMIC_GAP = "script_dynamic_reference_unresolved"
 
 
 class EntityDependencyAnalysisService:
@@ -438,7 +444,7 @@ def merged_coverage(coverage, scripts=None, global_sources=None) -> tuple[Source
     analysis output shows the diagnostic partitions' real completeness.
     """
     output = []
-    yaml_scripts = global_sources.coverage_for("script") if global_sources is not None else None
+    yaml_scripts = yaml_script_row(scripts, global_sources)
     for item in coverage:
         if scripts is not None and item.source_type == "script":
             output.append(_with_yaml_scripts(scripts.coverage, yaml_scripts))
@@ -467,6 +473,44 @@ def partition_findings(global_sources, scripts=None) -> tuple[DependencyFinding,
         if item.source_type != "script"
         or (item.source_id not in analysed and item.evidence_id not in seen)
     )
+
+
+def yaml_script_row(scripts, global_sources) -> SourceCoverageItem | None:
+    """HAMCP-806(b): the YAML script row with each dynamic location counted once.
+
+    A script the diagnostic analysed has its dynamic references there as
+    evidence, so the YAML reader's count for it is not a second gap. One
+    warning gives the references (one per location) and an upper bound on
+    the distinct templates: a loaded location with no matching YAML digests
+    counts as a template of its own. A withheld or unread YAML row lends no
+    provider, count or summary, only its single unavailable line.
+    """
+    yaml_row = global_sources.coverage_for("script") if global_sources is not None else None
+    if yaml_row is None or yaml_row.provider == "none":
+        return yaml_row
+    if yaml_row.completeness == "unavailable":
+        return replace(yaml_row, provider="none", failed_item_count=0, warnings=yaml_row.warnings[:1])
+    analysed = {key for key, _ in scripts.source_providers} if scripts is not None else set()
+    yaml = {key: (count, digests) for key, count, digests in global_sources.script_dynamic}
+    excluded = sum(count for key, (count, _) in yaml.items() if key in analysed)
+    yaml_only = sum(count for key, (count, _) in yaml.items() if key not in analysed)
+    templates = {digest for key, (_, digests) in yaml.items() if key not in analysed for digest in digests}
+    loaded = scripts.dynamic_references if scripts is not None else ()
+    unmatched = 0
+    for key, count in Counter(item.source_id for item in loaded).items():
+        yaml_count, digests = yaml.get(key, (None, ()))
+        if yaml_count == count:
+            templates.update(digests)
+        else:
+            unmatched += count
+    total = len(loaded) + yaml_only
+    warnings = [DYNAMIC_SUMMARY_WARNING.format(count=total, templates=len(templates) + unmatched)] if total else []
+    for line in yaml_row.warnings:
+        if not line.startswith(f"{YAML_DYNAMIC_GAP}: "):
+            warnings.append(line)
+        elif (remaining := int(line.split(": ", 1)[1]) - excluded) > 0:
+            warnings.append(f"{YAML_DYNAMIC_GAP}: {remaining}")
+    return replace(yaml_row, failed_item_count=max(0, yaml_row.failed_item_count - excluded), warnings=warnings)
 
 
 def _with_yaml_scripts(row: SourceCoverageItem, yaml_row: SourceCoverageItem | None) -> SourceCoverageItem:
