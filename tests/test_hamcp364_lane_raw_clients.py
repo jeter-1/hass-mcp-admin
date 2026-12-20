@@ -12,7 +12,9 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -2158,6 +2160,11 @@ class HarnessRequest(HarnessCase):
 # A LAN-style private address, as a Home Assistant on a household network would have.
 LAN_CORE = "http://192.168.1.10:8123"
 A2_RUNNER = "core_thread_matter_topology_a2_local.py"
+# HAMCP-778, architect ruling 2026-12-17 (R1 option A): the radio stub runner is
+# admitted exactly where the A2 runner is, and no other runner is.
+RADIO_RUNNER = "core_radio_stub_lane_local.py"
+HAND_OVER_RUNNERS = (A2_RUNNER, RADIO_RUNNER)
+A2_ACCEPTANCE = "thread_matter_topology_a2_acceptance.py"
 
 
 class HarnessHandOver(HarnessCase):
@@ -2304,10 +2311,10 @@ class HarnessHandOver(HarnessCase):
                          r"http://((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}):8123")
         self.assertEqual(module._LANE_CORE.flags & ~32, 0)
 
-    def named_in(self, name):
+    def named_in(self, name, scripts=SCRIPTS):
         """The scripts whose code names ``name``: as a name, an attribute, a definition, an import or a string."""
         found = set()
-        for path in sorted(SCRIPTS.glob("*.py")):
+        for path in sorted(scripts.glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 names = (
                     [node.id] if isinstance(node, ast.Name) else [node.attr] if isinstance(node, ast.Attribute)
@@ -2321,12 +2328,36 @@ class HarnessHandOver(HarnessCase):
                     found.add(path.name)
         return found
 
-    def test_only_the_a2_runner_hands_a_core_over(self):
+    def assert_only_the_named_runners_reach_the_core(self, scripts=SCRIPTS):
         # By what each script's code names; a sentence in a docstring is not a use.
-        self.assertEqual(self.named_in("use_internal_lane_core"), {HARNESS_PATH.name, A2_RUNNER})
-        self.assertEqual(self.named_in("_lane_core"), {HARNESS_PATH.name})
-        self.assertEqual(self.named_in("_LANE_CORE"), {HARNESS_PATH.name})
-        tree = ast.parse((SCRIPTS / A2_RUNNER).read_text(encoding="utf-8"))
+        self.assertEqual(self.named_in("use_internal_lane_core", scripts), {HARNESS_PATH.name, *HAND_OVER_RUNNERS})
+        self.assertEqual(self.named_in("accepted_lane_core", scripts),
+                         {HARNESS_PATH.name, *HAND_OVER_RUNNERS, A2_ACCEPTANCE})
+        self.assertEqual(self.named_in("_lane_core", scripts), {HARNESS_PATH.name})
+        self.assertEqual(self.named_in("_LANE_CORE", scripts), {HARNESS_PATH.name})
+
+    def test_a_fourth_runner_that_reaches_the_core_is_refused(self):
+        # HAMCP-778 ruling: admitting the radio runner admits no one else.
+        for name in ("use_internal_lane_core", "accepted_lane_core", "_lane_core"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                scripts = Path(tmp)
+                for script in (HARNESS_PATH.name, *HAND_OVER_RUNNERS, A2_ACCEPTANCE):
+                    shutil.copyfile(SCRIPTS / script, scripts / script)
+                self.assert_only_the_named_runners_reach_the_core(scripts)
+                (scripts / "core_unnamed_lane_local.py").write_text(
+                    f"import real_ha_contract_tests as harness\nharness.{name}\n", encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    self.assert_only_the_named_runners_reach_the_core(scripts)
+
+    def test_only_the_a2_and_radio_runners_hand_a_core_over(self):
+        self.assert_only_the_named_runners_reach_the_core()
+        for runner in HAND_OVER_RUNNERS:
+            with self.subTest(runner=runner):
+                self.assert_hands_over_after_inspecting(runner)
+        self.assert_only_the_harness_binds_the_core()
+
+    def assert_hands_over_after_inspecting(self, runner):
+        tree = ast.parse((SCRIPTS / runner).read_text(encoding="utf-8"))
         owners = [function.name for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
                   for node in ast.walk(function)
                   if isinstance(node, ast.Attribute) and node.attr == "use_internal_lane_core"]
@@ -2343,6 +2374,8 @@ class HarnessHandOver(HarnessCase):
         calls = [ast.unparse(node) for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "hand_over_core"]
         self.assertEqual(calls, ["hand_over_core(network_id, run_id)"])
+
+    def assert_only_the_harness_binds_the_core(self):
         # In the harness, only the module body and the hand-over function name the Core.
         harness_tree = ast.parse(HARNESS_PATH.read_text(encoding="utf-8"))
         writers = []
@@ -2357,8 +2390,9 @@ class HarnessHandOver(HarnessCase):
         self.assertEqual(writers, [("module", ("HA_URL",)), ("module", ("CLIENT_ID",)), ("module", ("_lane_core",)),
                                    ("use_internal_lane_core", ("CLIENT_ID", "HA_URL", "_lane_core"))])
 
-    def test_the_accepted_core_is_read_only_by_the_a2_lanes_own_clients(self):
-        # What the harness accepted can be read, never set, and only the A2 lane's two clients read it.
+    def test_the_accepted_core_is_read_only_by_the_named_lanes_own_clients(self):
+        # What the harness accepted can be read, never set, and only the A2 lane's two clients
+        # and the radio stub lane's admin client (HAMCP-778 ruling) read it.
         self.assertIsNone(harness.accepted_lane_core())
         harness.use_internal_lane_core(BRIDGE_CORE, BRIDGE_SUBNET)
         self.assertEqual(harness.accepted_lane_core(), BRIDGE_CORE)
@@ -2372,10 +2406,10 @@ class HarnessHandOver(HarnessCase):
         # The harness itself never calls it: its own send-time check reads the record directly.
         self.assertEqual([node for node in ast.walk(tree) if isinstance(node, ast.Call)
                           and getattr(node.func, "id", getattr(node.func, "attr", "")) == "accepted_lane_core"], [])
-        acceptance = "thread_matter_topology_a2_acceptance.py"
-        self.assertEqual(self.named_in("accepted_lane_core"), {HARNESS_PATH.name, A2_RUNNER, acceptance})
+        acceptance = A2_ACCEPTANCE
+        self.assertEqual(self.named_in("accepted_lane_core"), {HARNESS_PATH.name, *HAND_OVER_RUNNERS, acceptance})
         readers = {}
-        for name in (A2_RUNNER, acceptance):
+        for name in (*HAND_OVER_RUNNERS, acceptance):
             script = ast.parse((SCRIPTS / name).read_text(encoding="utf-8"))
             for owner in script.body:
                 read = [ast.unparse(node) for node in ast.walk(owner)
@@ -2383,6 +2417,7 @@ class HarnessHandOver(HarnessCase):
                 if read:
                     readers[name, getattr(owner, "name", type(owner).__name__)] = read
         self.assertEqual(readers, {(A2_RUNNER, "CoreAdmin"): ["harness.accepted_lane_core"] * 3,
+                                   (RADIO_RUNNER, "CoreAdmin"): ["harness.accepted_lane_core"] * 2,
                                    (acceptance, "AcceptedCore"): ["harness.accepted_lane_core"]})
 
 

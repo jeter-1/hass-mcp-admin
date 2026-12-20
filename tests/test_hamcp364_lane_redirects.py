@@ -31,6 +31,7 @@ from aiohttp import web
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "hass_mcp_engineering_beta")]
 import configuration_delete_contract_acceptance as config_delete  # noqa: E402
+import core_radio_stub_lane_local as radio_runner  # noqa: E402
 import core_thread_matter_topology_a2_local as a2_runner  # noqa: E402
 import created_object_contract_acceptance as created  # noqa: E402
 import device_configuration_contract_acceptance as device  # noqa: E402
@@ -503,6 +504,137 @@ class A2Admin(Wired):
             with self.subTest(target=target), opened:
                 with self.assertRaises(Exception) as raised:
                     await self.admin._call("GET", target, "/api/config")
+                self.assert_target_refused(raised)
+        self.assertEqual(sessions, [])
+
+
+class RadioAdmin(Wired):
+    """The radio stub runner's REST client: the accepted Core only; a 3xx is a refusal.
+
+    HAMCP-778, under the architect's ruling for R1: the radio lane is registered
+    where A2 is. Its client has no stub origin; Core alone reaches the stubs."""
+
+    ENTRY, FLOW = "/api/config/config_entries/entry", "/api/config/config_entries/flow"
+    REFUSED_TARGET = "lane_admin_target_refused"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.hand_over()
+        self.admin = radio_runner.CoreAdmin(BRIDGE_CORE, TOKEN)
+
+    def requests(self):
+        """Every request the client sends: the send, then the method, path, host, port and bearer it arrives with."""
+        core = (BRIDGE, MAIN_PORT, "Bearer " + TOKEN)
+        admin = self.admin
+        return (
+            (lambda: admin.core("GET", self.ENTRY), "GET", self.ENTRY, *core),
+            (lambda: admin.core("POST", self.FLOW, {"handler": "zwave_js"}), "POST", self.FLOW, *core),
+            (lambda: admin.core("POST", self.FLOW + "/synthetic", {"url": radio_runner.ZWAVE_URL}),
+             "POST", self.FLOW + "/synthetic", *core),
+            (lambda: admin.core("POST", self.FLOW, {"handler": "zha"}), "POST", self.FLOW, *core),
+            (lambda: admin.core("GET", "/api/config"), "GET", "/api/config", *core),
+        )
+
+    def assert_target_refused(self, raised):
+        self.assertIs(type(raised.exception), radio_runner.Refusal)
+        self.assertEqual(raised.exception.args, (self.REFUSED_TARGET,))
+        self.assertEqual((self.wire.connects, self.wire.lookups, self.stub.requests), ([], [], []))
+
+    def test_the_table_is_every_request_the_client_makes(self):
+        tree = ast.parse((SCRIPTS / "core_radio_stub_lane_local.py").read_text(encoding="utf-8"))
+        admin, = (node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CoreAdmin")
+        sends = sorted(ast.unparse(call) for call in calls(admin) if named(call) == "self.core")
+        self.assertEqual(sends, sorted([
+            "self.core('GET', '/api/config/config_entries/entry')",
+            "self.core('POST', '/api/config/config_entries/flow', {'handler': 'zwave_js'})",
+            "self.core('POST', f\"/api/config/config_entries/flow/{flow['flow_id']}\", {'url': ZWAVE_URL})",
+            "self.core('POST', '/api/config/config_entries/flow', {'handler': 'zha'})",
+            "self.core('POST', f\"/api/config/config_entries/flow/{flow['flow_id']}\", answer)"]))
+        # The runner's one other send: the version read, through the same client.
+        sent = sorted(ast.unparse(call) for call in calls(tree) if named(call) == "admin.core")
+        self.assertEqual(sent, ["admin.core('GET', '/api/config')"])
+        self.assertEqual(len(self.requests()), 5)
+
+    async def test_each_request_answered_with_a_redirect_is_refused(self):
+        for send, method, path, host, port, _bearer in self.requests():
+            for status in (302, *FOLLOWED, *HANDED_BACK):
+                for location in (AWAY[0], AWAY[2], SAME_HOST):
+                    with self.subTest(method=method, path=path, status=status, location=location):
+                        self.redirect(status, location)
+                        with self.assertRaises(Exception) as raised:
+                            await send()
+                        self.assert_refused(raised, port, host)
+                        self.assertEqual(self.stub.requests, [(method, path)])
+
+    async def test_without_the_status_check_a_redirect_would_be_taken_for_the_answer(self):
+        # The control: the request itself declines the redirect, so it stays on the one
+        # connection, and without the lane's check the 3xx body would be returned as the answer.
+        for send, method, path, host, port, _bearer in self.requests():
+            with self.subTest(method=method, path=path):
+                self.redirect(302, AWAY[0])
+                with patch.object(subject, "refuse_redirect", lambda status: None):
+                    answer = await send()
+                self.assertEqual(answer, [{"step": "user", "done": False}])
+                self.assertEqual((self.wire.connects, self.wire.off_host), ([(host, port)], []))
+                self.assertEqual(self.stub.requests, [(method, path)])
+
+    async def test_other_answers_are_returned_and_the_token_goes_to_the_core(self):
+        for send, method, path, host, port, bearer in self.requests():
+            with self.subTest(method=method, path=path):
+                self.stub.then()
+                self.wire.connects.clear()
+                self.assertEqual(await send(), self.stub.body)
+                self.assertEqual((self.stub.requests, self.stub.bearers), ([(method, path)], [bearer]))
+                self.assertEqual((self.wire.connects, self.wire.off_host), ([(host, port)], []))
+
+    def test_only_the_accepted_core_builds_the_client(self):
+        self.stub.then()
+        self.wire.connects.clear()
+        for core in (MAIN_CORE, LOCAL_CORE, f"http://{ELSEWHERE}:{MAIN_PORT}", f"http://{BRIDGE_STUB}:{MAIN_PORT}",
+                     BRIDGE_CORE + "/", BRIDGE_CORE + "/api", BRIDGE_CORE.replace("http", "https"), "", None,
+                     BRIDGE_CORE.encode()):
+            with self.subTest(core=core), self.assertRaises(Exception) as raised:
+                radio_runner.CoreAdmin(core, TOKEN)
+            self.assert_target_refused(raised)
+
+    def test_no_client_is_built_before_a_core_is_handed_over(self):
+        self.stub.then()
+        self.wire.connects.clear()
+        with patch.object(harness, "_lane_core", None), self.assertRaises(Exception) as raised:
+            radio_runner.CoreAdmin(BRIDGE_CORE, TOKEN)
+        self.assert_target_refused(raised)
+
+    async def test_a_target_changed_after_the_client_was_built_is_refused_before_a_session(self):
+        sessions = []
+        opened = patch.object(subject, "lane_session", lambda **kwargs: sessions.append(kwargs))
+        for value in (f"http://{ELSEWHERE}:{MAIN_PORT}", MAIN_CORE, BRIDGE_STUB_ORIGIN, None, BRIDGE_CORE.encode()):
+            with self.subTest(value=value):
+                admin = radio_runner.CoreAdmin(BRIDGE_CORE, TOKEN)
+                admin.ha_url = value
+                self.stub.then()
+                self.wire.connects.clear()
+                with opened, self.assertRaises(Exception) as raised:
+                    await admin.core("GET", "/api/config")
+                self.assert_target_refused(raised)
+                self.assertEqual(sessions, [])
+        # Nor does the request follow the harness to another Core: the two must agree.
+        admin = radio_runner.CoreAdmin(BRIDGE_CORE, TOKEN)
+        with patch.object(harness, "_lane_core", "http://172.30.0.9:8123"), opened:
+            with self.assertRaises(Exception) as raised:
+                await admin.core("GET", "/api/config")
+        self.assert_target_refused(raised)
+        self.assertEqual(sessions, [])
+
+    async def test_a_path_that_is_not_rooted_is_refused_before_a_session(self):
+        sessions = []
+        opened = patch.object(subject, "lane_session", lambda **kwargs: sessions.append(kwargs))
+        self.stub.then()
+        self.wire.connects.clear()
+        for path in ("api/config", "", f"@{ELSEWHERE}/api/config", f".{ELSEWHERE}/api", ":9/api/config",
+                     f"{ELSEWHERE}/api/config", None, b"/api/config", ("/api/config",)):
+            with self.subTest(path=path), opened:
+                with self.assertRaises(Exception) as raised:
+                    await self.admin.core("GET", path)
                 self.assert_target_refused(raised)
         self.assertEqual(sessions, [])
 
@@ -987,6 +1119,10 @@ class Inventory(unittest.TestCase):
         "thread_matter_topology_a2_acceptance.py": (0, 0),
         "core_thread_matter_topology_local.py": (0, 0),
         "core_thread_matter_topology_a2_local.py": (1, 0),
+        # HAMCP-778, under the architect's R1 ruling: the radio stub runner's REST client, a
+        # session per request as A2's; its acceptance reads health through A1's client.
+        "core_radio_stub_lane_local.py": (1, 0),
+        "radio_stub_acceptance.py": (0, 0),
         # The device-configuration lane: its raw websocket, its raw REST client and its stub
         # client, a session each. Its runner opens none.
         "device_configuration_contract_acceptance.py": (3, 1),
@@ -996,6 +1132,7 @@ class Inventory(unittest.TestCase):
     REQUESTS = {
         "real_ha_contract_tests.py": ["session.get", "session.get", "session.request"],
         "core_thread_matter_topology_a2_local.py": ["session.request"],
+        "core_radio_stub_lane_local.py": ["session.request"],  # HAMCP-778
         "device_configuration_contract_acceptance.py": ["session.request", "session.request"],
     }
     # The names of the shared helper, and what builds a session or a redirect trace without it.
@@ -1048,6 +1185,33 @@ class Inventory(unittest.TestCase):
                              | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
                                 and node.id in self.OWN})
                 self.assertEqual(own, ["ClientSession"] if name == "real_ha_contract_tests.py" else [])
+
+    def users(self):
+        """Every script that imports from the shared helper, by AST; the helper itself excluded."""
+        found = []
+        for path in sorted(SCRIPTS.glob("*.py")):
+            if path.name == "lane_session.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            if any(isinstance(node, ast.ImportFrom) and node.module == "lane_session" for node in ast.walk(tree)):
+                found.append(path.name)
+        return found
+
+    def test_every_script_that_imports_the_helper_is_listed_here(self):
+        # HAMCP-778, under the architect's R1 ruling: the list grew by the radio runner, so a
+        # runner that is not named is still caught, not admitted by having been written.
+        self.assertEqual(sorted(set(self.users()) - set(self.SCRIPTS)), [])
+
+    def test_an_unnamed_runner_that_imports_the_helper_is_caught(self):
+        with tempfile.TemporaryDirectory() as directory:
+            unnamed = Path(directory) / "core_unnamed_lane_local.py"
+            unnamed.write_text("from lane_session import lane_session\n", encoding="utf-8")
+            for path in SCRIPTS.glob("*.py"):
+                (Path(directory) / path.name).symlink_to(path)
+            with patch(f"{__name__}.SCRIPTS", Path(directory)):
+                self.assertEqual(sorted(set(self.users()) - set(self.SCRIPTS)), ["core_unnamed_lane_local.py"])
+                with self.assertRaises(AssertionError):
+                    self.test_every_script_that_imports_the_helper_is_listed_here()
 
     def test_the_one_other_session_of_the_harness_is_the_protocol_client_not_an_http_session(self):
         tree = self.tree("real_ha_contract_tests.py")
