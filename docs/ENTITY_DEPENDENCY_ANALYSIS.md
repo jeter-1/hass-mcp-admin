@@ -32,8 +32,8 @@ entity is analyzed normally because stale references may remain.
 | Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; admitted internal `ha_config_get_script` for counted stored fallbacks; exact registry identity |
 | Scenes and groups (HAMCP-227) | complete or partial | Loaded membership from the `entity_id` attribute of the states already read; no extra request; `direct_ha_api` |
 | Dashboards (HAMCP-227) | complete, partial or unavailable | Reviewed `list_dashboards` and analysis read path plus the dashboard walker; `upstream_dashboard`; no fallback |
-| Template source (HAMCP-264) | complete, partial or unavailable | `template:` in `configuration.yaml` and its inline packages, through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
-| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` in `configuration.yaml` and its inline packages, same reader; merged into the script row, where a loaded-script analysis of the same script wins |
+| Template source (HAMCP-264) | complete, partial or unavailable | `template:` as Core loads it (`configuration.yaml`, in-mount includes, packages and labeled `template <label>:` keys; HAMCP-749), through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
+| YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` as Core loads it (`configuration.yaml`, `scripts.yaml` and other in-mount includes, packages and labeled `script <label>:` keys; HAMCP-749), same reader; merged into the script row, where a loaded-script analysis of the same script wins (HAMCP-802/806, below) |
 | Static YAML/packages/custom integrations | outside coverage | No arbitrary filesystem or `.storage` scan |
 
 Direct inventory and automation evidence is labeled `direct_ha_api`. Script
@@ -60,6 +60,26 @@ package-defined scripts. Empty discovery and
 zero matches do not establish global absence. Provider errors, truncation,
 sanitization and unreadable neighbors remain explicit gaps. Failure counts include
 source-level gap events and per-document failures, not unique failed script counts.
+
+HAMCP-802/806: the script row states what the YAML reader read through the
+YAML row's own scope or unavailable line; no fixed line restates it. A partial
+script envelope maps to closed source-level keys
+(`script_include_not_followed`, `script_value_truncated`,
+`script_yaml_package_merge_conflict`, `script_yaml_path_through_list`,
+`script_yaml_section_not_mergeable`, `script_yaml_redacted_fields`,
+`script_yaml_file_not_read`, `script_yaml_read_partial_other`) with the warning
+that `script_yaml_*` gaps are source-level, not attributed to any script. A
+dynamic (template) reference is counted once per location: a script the
+loaded analysis already covered is not counted again from YAML, and the row
+warns "N dynamic reference(s) at N location(s), K distinct template(s)", where
+K is the number of distinct bounded-excerpt digests (an upper bound; no
+template text is kept). A missing script envelope keeps its
+`script_read_<cause>` key. A withheld or unread YAML row lends no provider,
+count or summary. Known limit: a script whose loaded and YAML copies have the
+same location count borrows the YAML digests, so an edit that changed only
+template text can understate K. Configuration integrity's script row adds
+"items_examined counts references (exact N, dynamic M) from D script
+document(s)".
 
 The phase admits at most 1,000 candidates, at most eight concurrent reads (also
 limited by configured dependency concurrency), and 60 seconds within the existing
