@@ -276,12 +276,18 @@ class ConfigurationDefinitionsService:
                      "complete" if package_state in {"absent", "present"} else "unavailable",
                      packages_failure or core_failure or (
                          "packages_unreadable" if package_state == "unreadable" else None))
-        if package_state != "absent":
+        # HAMCP-766: the reader merges every package part into the definition
+        # path Core merges it into, so present packages leave a gap only when
+        # a requested definition path was not read in full.
+        package_gap = None if package_state == "absent" else "packages_not_determined"
+        if package_state == "present":
+            package_gap = "definitions_in_packages_not_read" if any(
+                envelope is None or envelope["completeness"] != "complete"
+                for envelope in envelopes.values()) else None
+        if package_gap:
             yaml_complete = False
-            omit("definitions_in_packages_not_read" if package_state == "present"
-                 else "packages_not_determined")
-            yaml_gaps.append("definitions_in_packages_not_read" if package_state == "present"
-                             else "packages_not_determined")
+            omit(package_gap)
+            yaml_gaps.append(package_gap)
 
         collector = Definitions(envelopes, self.known_secrets)
         definitions = collector.collect()
