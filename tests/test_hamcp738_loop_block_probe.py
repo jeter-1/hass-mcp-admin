@@ -256,7 +256,14 @@ def dependency_paths() -> dict[str, Any]:
         await index.get(refresh=True)
 
     async def analyze() -> None:
-        await service.analyze()
+        result = await service.analyze()
+        # PR783-R1-06: a failed inventory read becomes a coverage row, not an
+        # error, so without this check the probe could time a fast failed path.
+        rows = {row["source_type"]: row for row in result.data["source_coverage_matrix"]}
+        for name in ("current_states", "entity_registry"):
+            row = rows.get(name) or {}
+            if row.get("completeness") != "complete" or not row.get("items_examined"):
+                raise AssertionError(f"the {name} inventory was not read: {row}")
 
     return {"index_build": build, "configuration_integrity_analysis": analyze}
 

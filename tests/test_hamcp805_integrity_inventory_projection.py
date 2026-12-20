@@ -316,6 +316,33 @@ class DifferentialTests(unittest.IsolatedAsyncioTestCase):
                 await self.check("registry", [row for row in registry_rows(max(count, SLICE_ROWS + 1))
                                               if isinstance(row, dict)][:count])
 
+    async def test_secrets_inside_mappings_in_kept_keys_are_redacted(self):
+        # PR783-R1-03: the screen walks only text, lists and tuples, so a
+        # secret inside a mapping in a kept key reaches the sanitizer, and
+        # only its known secrets redact it. PR783-R1-07: an identity padded
+        # past the 500-character bound is cut before the strip, as in base.
+        # Mutants: known_secrets=(), either secret dropped, max_string
+        # removed; each fails.
+        for kind, rows_for, keys in (("states", state_rows, ("state", "last_changed")),
+                                     ("registry", registry_rows, ("platform", "disabled_by"))):
+            with self.subTest(kind=kind):
+                rows = [row for row in rows_for(SLICE_ROWS + 20) if isinstance(row, dict)]
+                planted = (0, 12, SLICE_ROWS + 3, SLICE_ROWS + 13)
+                for index, secret in zip(planted, (SECRET, TOKEN, TOKEN, SECRET)):
+                    for key in keys:
+                        rows[index][key] = {"raw": secret, "items": [f"see {secret}"]}
+                prefix = "sensor" if kind == "states" else "light"
+                rows[20]["entity_id"] = " " * 495 + f"{prefix}.synthetic_padded"
+                output, _rows, _text = await self.check(kind, rows)
+                dumped = json.dumps(output)
+                self.assertNotIn(SECRET, dumped)
+                self.assertNotIn(TOKEN, dumped)
+                self.assertNotIn(f"{prefix}.synthetic_padded", output)
+                for index in planted:
+                    entity_id = rows[index]["entity_id"]
+                    for key in keys:
+                        self.assertIn("[REDACTED", output[entity_id][key])
+
 
 class FailClosedTests(unittest.IsolatedAsyncioTestCase):
     """Condition (ii): the one disclosed behaviour change, and what stays."""
@@ -353,6 +380,21 @@ class FailClosedTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(kind=kind, key=key, index=index):
                     rows = [row for row in rows_for(700) if isinstance(row, dict)]
                     rows[index][key] = RaisingRepr()
+                    with self.assertRaises(TypeError):
+                        base_inventory(deepcopy(rows), kind)
+                    with self.assertRaises(TypeError):
+                        await read(kind, rows)
+
+    async def test_a_non_mapping_row_that_fails_closed_still_withholds_the_inventory(self):
+        # PR783-R1-04: a row that is not a mapping passes through unprojected
+        # and is sanitized as it is, so a row the sanitizer cannot render
+        # still fails the inventory, as in base. Mutant: non-mapping rows
+        # dropped before the sanitizer; fails.
+        for kind, rows_for in (("states", state_rows), ("registry", registry_rows)):
+            for index in (0, SLICE_ROWS + 5):
+                with self.subTest(kind=kind, index=index):
+                    rows = [row for row in rows_for(700) if isinstance(row, dict)]
+                    rows.insert(index, RaisingRepr())
                     with self.assertRaises(TypeError):
                         base_inventory(deepcopy(rows), kind)
                     with self.assertRaises(TypeError):
@@ -616,6 +658,68 @@ class DependencyScanHopTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(expected["mixed"]), len(mixed))
         self.assertLess(len(expected["budget"]), len(budget))
         self.assertGreater(len(expected["budget"]), len(budget) // 2)
+
+    async def test_a_group_with_an_unretained_record_is_never_collapsed(self):
+        # PR783-R1-02: when any record of a group is not retained (too
+        # large, too deep, or past the total budget), the twin keeps every
+        # record of the group, as the whole-list helper does, so the record
+        # still fails closed downstream. Mutant: the None guard weakened to
+        # "one retained value"; fails.
+        from ha_mcp_engineering.dependency import provider as dependency_module
+
+        sliced = getattr(dependency_module, SLICED_DEDUPE)
+        whole = dependency_module._deduplicate_identical_entity_registry_records
+        record_bound = dependency_module.MAX_ENTITY_REGISTRY_CANONICAL_RECORD_BYTES
+
+        def row(name, **extra):
+            return {"entity_id": f"sensor.synthetic_peer_{name}", "platform": "synthetic",
+                    "labels": ["synthetic_safe"], **extra}
+
+        deep = current = {}
+        for _ in range(dependency_module.MAX_ENTITY_REGISTRY_CANONICAL_RECORD_DEPTH + 2):
+            current["n"] = {}
+            current = current["n"]
+        filler = [row(f"filler_{i:04d}") for i in range(SLICE_ROWS + 7)]
+        peers = [
+            row("large"), row("large", labels=["synthetic_critical"], note="x" * (record_bound + 1)),
+            row("deep"), row("deep", nested=deep),
+            row("triple"), row("triple"), row("triple", note="x" * (record_bound + 1)),
+        ]
+
+        # The total budget runs out on the second record of a pair: with one
+        # prefix record or none, one of the two offsets straddles.
+        wide = "x" * (record_bound - 200)
+        for prefix in (0, 1):
+            budget = ([row(f"single_{i}", note=wide) for i in range(prefix)]
+                      + [row(f"pair_{i:03d}", note=wide) for i in range(300) for _ in (0, 1)])
+            retained, first_unretained = 0, None
+            for index, item in enumerate(budget):
+                canonical, retained, _exceeded = (
+                    dependency_module._bounded_registry_canonical_bytes(
+                        item, retained_bytes=retained))
+                if canonical is None:
+                    first_unretained = index
+                    break
+            if first_unretained is not None and (first_unretained - prefix) % 2 == 1:
+                break
+        else:
+            self.fail("no budget offset straddles a pair")
+        straddling = budget[first_unretained]["entity_id"]
+
+        for name, registry, groups in (
+                ("peers", filler + peers, ("large", "deep", "triple")),
+                ("budget", budget, (straddling.removeprefix("sensor.synthetic_peer_"),))):
+            with self.subTest(name=name):
+                with patch.object(dependency_module, HOP, Recorder([]), create=True):
+                    result = await sliced(deepcopy(registry))
+                self.assertEqual(result, whole(deepcopy(registry)))
+                for group in groups:
+                    entity_id = f"sensor.synthetic_peer_{group}"
+                    self.assertEqual(
+                        sum(item.get("entity_id") == entity_id for item in result),
+                        sum(item.get("entity_id") == entity_id for item in registry))
+        # The fixtures still collapse what can be collapsed.
+        self.assertLess(len(whole(deepcopy(budget))), len(budget))
 
 
     async def test_large_records_hop_on_bytes_before_the_row_count(self):
