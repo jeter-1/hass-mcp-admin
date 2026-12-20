@@ -544,21 +544,35 @@ class Classification:
         """The read output (O2), bounded; counts only past the bounds."""
 
         named = self.withheld_state_map()["named"]
-        overflow: dict[str, int] = {}
-        for entry in named[MAX_NAMED_WITHHELD:]:
-            overflow[entry["reason"]] = overflow.get(entry["reason"], 0) + 1
+        shown = self.shown_entries()
         result: dict[str, Any] = {
             "options_shown": [],
-            "options_withheld": named[:MAX_NAMED_WITHHELD],
-            "options_withheld_overflow": dict(sorted(overflow.items())),
+            "options_withheld": [],
+            # A1-05: the largest the counts can grow, reserved up front.
+            "options_withheld_overflow": {reason: len(named) for reason in REASONS},
             "options_withheld_unnamed": dict(sorted(self.unnamed.items())),
             "schema_available": self.schema_available,
             "classifier_version": CLASSIFIER_VERSION,
             "effective_values": True,
             "truncated": False,
+            "options_shown_omitted": len(shown),
         }
         budget = OPTIONS_OUTPUT_BYTES - len(canonical(result))
-        for entry in self.shown_entries():
+        del result["options_shown_omitted"]
+        overflow: dict[str, int] = {}
+        for index, entry in enumerate(named):
+            # A1-05: withheld names share the output bound; past the count
+            # or the bytes, a name becomes a count under its reason.
+            cost = len(canonical(entry)) + 1
+            if index >= MAX_NAMED_WITHHELD or cost > budget:
+                if index < MAX_NAMED_WITHHELD:
+                    result["truncated"] = True
+                overflow[entry["reason"]] = overflow.get(entry["reason"], 0) + 1
+                continue
+            budget -= cost
+            result["options_withheld"].append(entry)
+        result["options_withheld_overflow"] = dict(sorted(overflow.items()))
+        for entry in shown:
             item = {"path": entry["path"], "value": entry["value"]}
             cost = len(canonical(item)) + 1
             if cost > budget:

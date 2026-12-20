@@ -153,6 +153,8 @@ class OptionsReadTests(unittest.TestCase):
         self.assertTrue(options["effective_values"])
         self.assertEqual(options["classifier_version"], "addon-options-classifier-v1")
         self.assertFalse(options["truncated"])
+        self.assertEqual(data["data"]["completeness"], "complete")
+        self.assertEqual(data["metadata"]["completeness"], "complete")
         self.assertNotIn(SECRET, reply)
         self.assertEqual(telemetry.result_status, "success")
         self.assertFalse(any(request.method == "POST" for request in supervisor.requests))
@@ -201,11 +203,15 @@ class OptionsReadTests(unittest.TestCase):
         record["schema"] = schema + [{"name": "password", "type": "string", "format": "password"}]
         record["options"] = {**values, "password": SECRET}
         supervisor = InventorySupervisor({SLUG: record})
-        reply, data, _ = read(supervisor)
+        reply, data, telemetry = read(supervisor)
         self.assertTrue(data["success"], data)
         options = data["data"]["apps"][0]["options"]
         self.assertTrue(options["truncated"])
         self.assertGreater(options["options_shown_omitted"], 0)
+        # A1-06: truncated options never claim a complete read.
+        self.assertEqual(data["data"]["completeness"], "partial")
+        self.assertEqual(data["metadata"]["completeness"], "partial")
+        self.assertEqual(telemetry.result_status, "partial")
         self.assertLessEqual(len(reply.encode()), addons._response_limit())
         self.assertNotIn(SECRET, reply)
 

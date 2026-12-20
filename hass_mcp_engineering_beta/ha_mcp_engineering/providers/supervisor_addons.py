@@ -11,10 +11,11 @@ Responses pass a positive field allowlist at the parse boundary. Every other
 key, add-on ``options`` included, is dropped there and only its NAME is
 reported (``fields_withheld``, at most 32 names, then an overflow count).
 
-A lifecycle POST is sent at most once. ``mark_provider_send`` runs
-immediately before it. A transport failure after the send is
-``indeterminate_dispatch``: the caller reads the add-on back and never
-resends. The Engineering add-on itself is reachable only through
+A lifecycle POST is sent at most once. The transport's own refusals run
+first (``precheck``); then ``before_dispatch`` and ``mark_provider_send`` run
+immediately before the send. Any failure after that boundary without a
+response is ``indeterminate_dispatch``: the caller reads the add-on back and
+never resends. The Engineering add-on itself is reachable only through
 ``POST /addons/self/restart``; start, stop and update of the Engineering
 add-on, and the literal ``self`` slug on any slug route, are refused before
 any request exists.
@@ -323,6 +324,20 @@ def provider_evidence(action: str) -> dict[str, Any]:
         },
         "fallback": "none",
         "fallback_occurred": False,
+    }
+
+
+def health_snapshot(configured: bool) -> dict[str, Any]:
+    """Code-owned provider health (A1-04): nothing remote is probed."""
+
+    return {
+        "provider": PROVIDER_ID,
+        "provider_contract": PROVIDER_CONTRACT_MODEL,
+        "configured": configured,
+        "operational_status": "available" if configured else "unavailable",
+        "fallback": "none",
+        "fallback_count": 0,
+        "fallback_policy": "none",
     }
 
 
@@ -711,6 +726,13 @@ class SupervisorAddonClient:
         before_dispatch: BeforeDispatch | None = None,
     ) -> AddonDispatch:
         request = self._request(key, values, body, timeout)
+        # A1-02: the transport's own refusals (route, self slug, path
+        # registry, token) run here, before the caller records a dispatch.
+        # A transport that cannot check first cannot post.
+        precheck = getattr(self._transport, "precheck", None)
+        if not callable(precheck):
+            raise SupervisorAddonError("capability_unavailable")
+        precheck(request)
         # Every check is done. ``before_dispatch`` records the caller's
         # intent; an exception there propagates, so nothing is sent.
         if before_dispatch is not None:
@@ -720,11 +742,14 @@ class SupervisorAddonClient:
         mark_provider_send()
         try:
             status, raw = await self._transport(request)
-        except SupervisorAddonError:
-            raise
-        except TransportFailure as exc:
-            if not exc.sent:
-                raise SupervisorAddonError("supervisor_unavailable") from None
+        except SupervisorAddonError as exc:
+            if exc.dispatched:
+                raise
+            # The send is marked: a refusal now is not provable as unsent.
+            raise SupervisorAddonError("indeterminate_dispatch", dispatched=True) from None
+        except TransportFailure:
+            # Past the boundary every failure without a response is uncertain,
+            # an unconnected one included: the caller reads back, never resends.
             raise SupervisorAddonError("indeterminate_dispatch", dispatched=True) from None
         except (asyncio.TimeoutError, TimeoutError, aiohttp.ClientError, OSError):
             raise SupervisorAddonError("indeterminate_dispatch", dispatched=True) from None
@@ -908,7 +933,18 @@ class SupervisorRestTransport:
         self.token_source = token_source
         self._base_url = base_url or SUPERVISOR_BASE_URL
 
-    async def __call__(self, request: AddonRequest) -> tuple[int, bytes]:
+    def precheck(self, request: AddonRequest) -> None:
+        """Run every refusal ``__call__`` can raise before a connection.
+
+        The client calls this before ``before_dispatch`` and
+        ``mark_provider_send`` (A1-02), so a forged route, a ``self`` slug,
+        a route the path registry refuses or a missing token is refused
+        before the caller records a dispatch. ``__call__`` repeats it.
+        """
+
+        self._checked(request)
+
+    def _checked(self, request: AddonRequest) -> tuple[str, str]:
         spec = ROUTES.get(request.route_key)
         if spec is None or (spec.method, spec.template) != (request.method, request.template):
             raise SupervisorAddonError("invalid_request")
@@ -929,6 +965,10 @@ class SupervisorRestTransport:
         token = self.token_source()
         if not token:
             raise SupervisorAddonError("permission_failure")
+        return url, token
+
+    async def __call__(self, request: AddonRequest) -> tuple[int, bytes]:
+        url, token = self._checked(request)
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
@@ -1015,6 +1055,7 @@ __all__ = [
     "UPDATE_BODY",
     "UPDATE_TIMEOUT_SECONDS",
     "VERSION_RELATIONS",
+    "health_snapshot",
     "provider_evidence",
     "validate_slug",
     "version_relation",

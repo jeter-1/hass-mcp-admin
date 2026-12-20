@@ -213,6 +213,7 @@ from ..request_context import begin_request, current_telemetry, end_request
 from .registry import (
     HELPER_STATE_REGISTRATION,
     INPUT_SELECT_REGISTRATION,
+    OPERATIONAL_REGISTRATIONS,
     ClosedAdapterRegistry,
 )
 from . import dispatch_facts as dispatch_projection
@@ -2483,6 +2484,12 @@ def addon_outcome_facts_valid(operation: Any, dispatch: Any, readback: Any) -> b
     ) and (readback is None or _shape(readback, readback_shape))
 
 
+# A1-03: the one operation each operational capability's outcome may name.
+_OPERATION_FOR_CAPABILITY = {
+    capability: operation for capability, operation, _target in OPERATIONAL_REGISTRATIONS
+}
+
+
 class AddonOutcomeStore:
     """One atomic, hash-checked outcome file per child; latest facts win.
 
@@ -2510,6 +2517,10 @@ class AddonOutcomeStore:
             raise ValueError("add-on outcome operation is not supported")
         with self._lock:
             existing = self.get(child_id)
+            if existing is None and os.path.lexists(self._path(child_id)):
+                # A1-03: a present record that does not read back is kept as
+                # evidence; it is never replaced by a value missing its facts.
+                raise ValueError("add-on outcome record is unreadable")
             if existing is not None and existing["operation"] != operation:
                 raise ValueError("add-on outcome operation changed")
             value = {
@@ -2590,18 +2601,20 @@ class _EvidenceCapturingLifecycleGateway:
         self.outcome_recorder = outcome_recorder
 
     def _record_outcome(self, operation: str, **facts: Any) -> None:
-        if self.outcome_recorder is not None:
-            self.outcome_recorder(operation, **facts)
-
-    def _record_failed_dispatch(self, operation: str, exc: Exception) -> None:
-        # The gateway's own error is the authoritative result; a failure to
-        # record its facts must never replace it.
+        # The gateway's own result is authoritative; a failure to record its
+        # bounded facts (an unreadable record included, A1-03) never replaces
+        # it. The public outcome then reads ``None``: nothing readable.
+        if self.outcome_recorder is None:
+            return
         try:
-            self._record_outcome(
-                operation, dispatch=_addon_dispatch_failure_facts(exc)
-            )
+            self.outcome_recorder(operation, **facts)
         except Exception:
             pass
+
+    def _record_failed_dispatch(self, operation: str, exc: Exception) -> None:
+        self._record_outcome(
+            operation, dispatch=_addon_dispatch_failure_facts(exc)
+        )
 
     async def _dispatch(self, call, *, before_dispatch, frame_written=False):
         async def boundary():
@@ -8541,12 +8554,15 @@ class F3RuntimeIntegration:
     ) -> dict[str, Any] | None:
         """HAMCP-809 (A2-R1-05): the recorded add-on outcome, read-only.
 
-        ``None`` means no add-on dispatch or read-back was recorded for this
-        child. No Home Assistant or Supervisor read is made here.
+        ``None`` means no readable add-on dispatch or read-back is recorded
+        for this child's own operation (A1-03). No Home Assistant or
+        Supervisor read is made here.
         """
 
         value = self.addon_outcomes.get(declaration["child_id"])
-        if value is None:
+        if value is None or value["operation"] != _OPERATION_FOR_CAPABILITY.get(
+            declaration["capability_id"]
+        ):
             return None
         readback = deepcopy(value["readback"])
         if value["operation"] == "set_addon_options" and readback is not None:

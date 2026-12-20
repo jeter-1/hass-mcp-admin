@@ -71,6 +71,14 @@ class FakeSupervisor:
         self.events: list[str] = []
         # ``GET /addons/self/info``: the Engineering add-on's own record.
         self.self_record: dict | None = None
+        # A1-02: the real transport's pre-connection refusal, if any.
+        self.precheck_failure: Exception | None = None
+        self.prechecks: list[str] = []
+
+    def precheck(self, request: sa.AddonRequest) -> None:
+        self.prechecks.append(request.route_key)
+        if self.precheck_failure is not None:
+            raise self.precheck_failure
 
     async def __call__(self, request: sa.AddonRequest):
         self.requests.append(request)

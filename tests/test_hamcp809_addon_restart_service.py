@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance.models import PlanStatus  # noqa: E402
 from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
 )
@@ -266,6 +267,54 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         self.assertEqual(self.supervisor.posts, [])
 
 
+class AddonHealthAttributionTests(_ServiceHarness):
+    """A1-04: health names the provider that serves each add-on operation."""
+
+    NATIVE_ONLY = (
+        "restart_self_addon",
+        "start_addon",
+        "stop_addon",
+        "update_addon",
+        "set_addon_options",
+    )
+
+    def operations(self, lifecycle):
+        return self.service(lifecycle).health_summary()[
+            "operational_administration"
+        ]["operations"]
+
+    async def test_native_operations_are_attributed_without_ha_mcp(self):
+        operations = self.operations(gateway(self.supervisor, legacy=None))
+        for operation in ("restart_addon", *self.NATIVE_ONLY):
+            with self.subTest(operation=operation):
+                health = operations[operation]
+                self.assertEqual(health["provider_identity"], sa.PROVIDER_ID)
+                self.assertEqual(health["provider_availability"], "available")
+                self.assertEqual(
+                    health["provider_contract"], sa.PROVIDER_CONTRACT_MODEL
+                )
+                self.assertEqual(health["provider_contract_status"], "exact")
+                self.assertEqual(health["fallback"], "none")
+
+    async def test_without_the_supervisor_client_nothing_claims_it(self):
+        operations = self.operations(gateway(None, legacy=self.legacy))
+        for operation in self.NATIVE_ONLY:
+            with self.subTest(operation=operation):
+                health = operations[operation]
+                self.assertEqual(health["provider_identity"], sa.PROVIDER_ID)
+                self.assertEqual(
+                    health["provider_availability"], "unavailable"
+                )
+                self.assertEqual(
+                    health["provider_contract_status"],
+                    "unavailable_or_unverified",
+                )
+        # An add-on restart without the native client stays on ha-mcp.
+        self.assertNotEqual(
+            operations["restart_addon"]["provider_identity"], sa.PROVIDER_ID
+        )
+
+
 class UpstreamAddonPlanStaysLegacyTests(_ServiceHarness):
     """e8 end to end: the upstream ha-mcp add-on is never planned natively."""
 
@@ -360,6 +409,13 @@ class SupervisorEvidenceNormalizationTests(_ServiceHarness):
 
 
 SELF_POST = ("/addons/self/restart", ())
+RUNTIME_BINDING_FIELDS = (
+    "server_version",
+    "build_sha",
+    "registered_tool_count",
+    "engineering_tool_count",
+    "delegated_tool_count",
+)
 
 
 class GovernedSelfAddonRestartTests(_ServiceHarness):
@@ -373,12 +429,12 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         await super().asyncSetUp()
         self.supervisor.self_record = self_record()
 
-    def lifecycle(self, process: str = "synthetic-process-one"):
+    def lifecycle(self, process: str = "synthetic-process-one", runtime=None):
         return gateway(
             self.supervisor,
             legacy=self.legacy,
             process_instance_id=process,
-            runtime=RUNTIME,
+            runtime=RUNTIME if runtime is None else runtime,
         )
 
     async def settle_on_new_process(self, plan):
@@ -514,11 +570,76 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         )
         self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
 
-    async def test_a_lost_response_without_a_restart_never_verifies(self):
+    async def apply_after_runtime_drift(self, service, plan):
+        """Apply a plan whose runtime snapshot changed (A1-01, D54)."""
+
+        with self.assertRaises(GovernanceError) as raised:
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.STALE_TARGET_STATE)
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
+
+    async def assert_refused_before_the_boundary(self, service, plan):
+        """A transport refusal before ``before_dispatch`` (A1-02)."""
+
+        with self.assertRaises(GovernanceError) as raised:
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.AUTHORIZATION_FAILURE)
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(persisted.status, PlanStatus.APPROVED)
+        self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
+
+    async def test_a_transport_refusal_before_the_boundary_records_no_dispatch(self):
+        # A1-02: a missing token is refused by the transport's precheck,
+        # before the caller records intent or marks a provider send.
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(addon_slug="self")
         plan = await self.grant(service, created)
-        self.supervisor.post_failure = sa.TransportFailure(sent=True)
+        self.supervisor.precheck_failure = sa.SupervisorAddonError(
+            "permission_failure"
+        )
+
+        await self.assert_refused_before_the_boundary(service, plan)
+
+        self.assertEqual(self.supervisor.prechecks, ["self_restart"])
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(self.legacy.calls, [])
+
+    async def test_a_runtime_change_before_dispatch_is_refused(self):
+        # The same process, but the server it runs is not the one the plan
+        # was approved on: each D54 runtime field alone refuses the send.
+        for field in RUNTIME_BINDING_FIELDS:
+            with self.subTest(field=field):
+                runtime = dict(RUNTIME)
+                service = await self.started(self.lifecycle(runtime=runtime))
+                created = await service.create_addon_restart_plan(
+                    addon_slug="self"
+                )
+                plan = await self.grant(service, created)
+                runtime[field] = (
+                    runtime[field] + 1
+                    if isinstance(runtime[field], int)
+                    else f"{runtime[field]}-changed"
+                )
+
+                await self.apply_after_runtime_drift(service, plan)
+
+                self.assertEqual(self.supervisor.posts, [])
+                self.assertEqual(self.legacy.calls, [])
+
+    async def test_a_lost_response_without_a_restart_never_verifies(self):
+        await self.lost_response_never_verifies(sa.TransportFailure(sent=True))
+
+    async def test_an_unconnected_send_past_the_boundary_never_verifies(self):
+        # A1-02: after before_dispatch and the send marker, even a failure
+        # that never connected is read back, never reported unsent.
+        await self.lost_response_never_verifies(sa.TransportFailure(sent=False))
+
+    async def lost_response_never_verifies(self, failure):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        self.supervisor.post_failure = failure
 
         try:
             await service.apply(plan["plan_id"], plan["plan_hash"])
@@ -621,6 +742,11 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
             declaration["child_id"]
         ).dispatch_count
 
+    @staticmethod
+    def child_outcome(result):
+        (child,) = result["execution_task"]["verification_summary"]["children"]
+        return child["normalized_outcome"]
+
     async def test_apply_sends_once_and_settles_on_the_new_process(self):
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(addon_slug="self")
@@ -691,6 +817,19 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         self.f3_result = result
         return other
 
+    async def assert_refused_before_the_boundary(self, service, plan):
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
+        self.assertIs(result["provider_dispatch_occurred"], False)
+        self.assertEqual(self.dispatch_count(service, result), 0)
+
+    async def apply_after_runtime_drift(self, service, plan):
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
+        self.assertIs(result["provider_dispatch_occurred"], False)
+        self.assertEqual(self.dispatch_count(service, result), 0)
+        self.assertEqual(self.child_outcome(result), "preflight_rejected")
+
     async def test_a_process_change_before_dispatch_is_refused(self):
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(addon_slug="self")
@@ -699,16 +838,28 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         other = await self.apply_from_another_process(plan)
 
         self.assertEqual(self.supervisor.posts, [])
+        # A1-01: the refusal is the preflight's, before any dispatch step.
+        self.assertEqual(
+            self.child_outcome(self.f3_result), "preflight_rejected"
+        )
         await other.f3_runtime.recover_once("periodic")
         task = other.get_execution_task(self.f3_result["task_id"])
         self.assertNotEqual(task["state"], "succeeded_verified", task)
         self.assertEqual(self.dispatch_count(other, self.f3_result), 0)
 
     async def test_a_lost_response_without_a_restart_never_verifies(self):
+        await self.lost_response_never_verifies(sa.TransportFailure(sent=True))
+
+    async def test_an_unconnected_send_past_the_boundary_never_verifies(self):
+        # A1-02: after before_dispatch and the send marker, even a failure
+        # that never connected is read back, never reported unsent.
+        await self.lost_response_never_verifies(sa.TransportFailure(sent=False))
+
+    async def lost_response_never_verifies(self, failure):
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(addon_slug="self")
         plan = await self.grant(service, created)
-        self.supervisor.post_failure = sa.TransportFailure(sent=True)
+        self.supervisor.post_failure = failure
 
         result = await service.apply(plan["plan_id"], plan["plan_hash"])
         self.assertIs(result["provider_dispatch_occurred"], True, result)

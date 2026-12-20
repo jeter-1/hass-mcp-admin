@@ -465,18 +465,35 @@ class OptionsDispatchTests(unittest.TestCase):
                 self.assertEqual(error.category, "invalid_request")
         self.assertEqual(supervisor.requests, [])
 
-    def test_failure_before_send_is_not_dispatched(self):
+    def test_a_precheck_refusal_is_not_dispatched(self):
+        # A1-02: the transport's own refusal comes before the intent hook.
         baseline = planned_baseline()
         supervisor = OptionsSupervisor()
-        supervisor.options_failure = sa.TransportFailure(sent=False)
+        supervisor.precheck_failure = sa.SupervisorAddonError("permission_failure")
+        hooks = []
+
+        async def hook():
+            hooks.append(1)
+
         error = refusal(
             self,
             gateway(supervisor).dispatch_addon_options(
-                SLUG, baseline=baseline, before_dispatch=no_hook, provider=sa.PROVIDER_ID
+                SLUG, baseline=baseline, before_dispatch=hook, provider=sa.PROVIDER_ID
             ),
         )
-        self.assertEqual(error.category, "supervisor_unavailable")
+        # The gateway's existing category for a Supervisor permission refusal.
+        self.assertEqual(error.category, "capability_unavailable")
         self.assertFalse(error.dispatched)
+        self.assertEqual((hooks, supervisor.sent_bodies), ([], []))
+
+    def test_an_unconnected_failure_past_the_boundary_is_ambiguous(self):
+        baseline = planned_baseline()
+        supervisor = OptionsSupervisor()
+        supervisor.options_failure = sa.TransportFailure(sent=False)
+        result, _calls = self.dispatch(supervisor, baseline)
+        self.assertEqual(result.outcome, "ambiguous")
+        self.assertEqual(result.response["code"], "indeterminate_dispatch")
+        self.assertEqual(len(supervisor.sent_bodies), 1)
 
     def test_hook_failure_sends_nothing(self):
         baseline = planned_baseline()

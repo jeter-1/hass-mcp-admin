@@ -57,6 +57,12 @@ class FakeTransport:
         self.requests: list[sa.AddonRequest] = []
         self.handler = handler or (lambda request: (200, ok({})))
         self.events: list[str] = []
+        self.precheck_failure: Exception | None = None
+
+    def precheck(self, request: sa.AddonRequest) -> None:
+        self.events.append(f"precheck:{request.method}:{request.template}")
+        if self.precheck_failure is not None:
+            raise self.precheck_failure
 
     async def __call__(self, request: sa.AddonRequest):
         self.requests.append(request)
@@ -422,16 +428,84 @@ class DispatchTests(unittest.TestCase):
             self.assertTrue(caught.exception.dispatched)
             self.assertEqual(len(fake.requests), 1)
 
-    def test_unsent_connection_failure_is_not_dispatched(self):
-        def handler(request):
-            raise sa.TransportFailure(sent=False)
+    def test_a_failure_past_the_boundary_is_never_reported_unsent(self):
+        # A1-02: once before_dispatch and mark_provider_send have run, an
+        # unconnected failure or a late transport refusal is indeterminate.
+        for failure in (
+            sa.TransportFailure(sent=False),
+            sa.SupervisorAddonError("permission_failure"),
+            sa.SupervisorAddonError("capability_unavailable"),
+        ):
+            with self.subTest(failure=repr(failure)):
+                def handler(request, failure=failure):
+                    raise failure
 
-        fake = FakeTransport(handler)
+                fake = FakeTransport(handler)
+                with self.assertRaises(sa.SupervisorAddonError) as caught:
+                    run(client(fake).dispatch("stop", "alpha", self_slug=SELF_SLUG))
+                self.assertEqual(caught.exception.code, "indeterminate_dispatch")
+                self.assertTrue(caught.exception.dispatched)
+                self.assertEqual(len(fake.requests), 1)
+
+    def test_a_precheck_refusal_runs_before_intent_and_the_send_marker(self):
+        # A1-02: every transport refusal that needs no connection happens
+        # before the caller records a dispatch.
+        for code in ("permission_failure", "capability_unavailable", "invalid_request",
+                     "self_target_refused"):
+            for post in ("dispatch", "restart_self", "set_addon_options"):
+                with self.subTest(code=code, post=post):
+                    fake = FakeTransport(lambda request: (200, ok({})))
+                    fake.precheck_failure = sa.SupervisorAddonError(code)
+
+                    def hook(fake=fake):
+                        fake.events.append("before_dispatch")
+
+                    async def body(fake=fake, hook=hook, post=post):
+                        c = client(fake)
+                        with observe_provider_send(
+                            lambda: fake.events.append("mark_provider_send")
+                        ):
+                            if post == "dispatch":
+                                await c.dispatch("restart", "alpha", self_slug=SELF_SLUG,
+                                                 before_dispatch=hook)
+                            elif post == "restart_self":
+                                await c.restart_self(expected_slug=SELF_SLUG,
+                                                     before_dispatch=hook)
+                            else:
+                                await c.set_addon_options("alpha", {"verbose": True},
+                                                          self_slug=SELF_SLUG,
+                                                          before_dispatch=hook)
+
+                    with self.assertRaises(sa.SupervisorAddonError) as caught:
+                        run(body())
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertFalse(caught.exception.dispatched)
+                    self.assertEqual(len(fake.events), 1)
+                    self.assertTrue(fake.events[0].startswith("precheck:POST:"))
+                    self.assertEqual(fake.requests, [])
+
+    def test_a_transport_without_precheck_cannot_post(self):
+        class Bare:
+            def __init__(self):
+                self.requests = []
+
+            async def __call__(self, request):
+                self.requests.append(request)
+                return 200, ok({})
+
+        bare = Bare()
+        intents, marks = [], []
+
+        async def body():
+            with observe_provider_send(lambda: marks.append(1)):
+                await client(bare).dispatch("start", "alpha", self_slug=SELF_SLUG,
+                                            before_dispatch=lambda: intents.append(1))
+
         with self.assertRaises(sa.SupervisorAddonError) as caught:
-            run(client(fake).dispatch("stop", "alpha", self_slug=SELF_SLUG))
-        self.assertEqual(caught.exception.code, "supervisor_unavailable")
+            run(body())
+        self.assertEqual(caught.exception.code, "capability_unavailable")
         self.assertFalse(caught.exception.dispatched)
-        self.assertEqual(len(fake.requests), 1)
+        self.assertEqual((bare.requests, intents, marks), ([], [], []))
 
     def test_send_marker_precedes_the_post(self):
         fake = FakeTransport(lambda request: (200, ok({})))
@@ -441,7 +515,14 @@ class DispatchTests(unittest.TestCase):
                 await client(fake).dispatch("start", "alpha", self_slug=SELF_SLUG)
 
         run(body())
-        self.assertEqual(fake.events, ["mark_provider_send", "request:POST:/addons/{}/start"])
+        self.assertEqual(
+            fake.events,
+            [
+                "precheck:POST:/addons/{}/start",
+                "mark_provider_send",
+                "request:POST:/addons/{}/start",
+            ],
+        )
 
     def test_before_dispatch_runs_after_every_check_and_before_the_send(self):
         for is_async in (False, True):
@@ -468,9 +549,11 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(
                 fake.events,
                 [
+                    "precheck:POST:/addons/{}/stop",
                     "before_dispatch",
                     "mark_provider_send",
                     "request:POST:/addons/{}/stop",
+                    "precheck:POST:/addons/self/restart",
                     "before_dispatch",
                     "mark_provider_send",
                     "request:POST:/addons/self/restart",
@@ -608,6 +691,44 @@ class RealTransportTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "capability_unavailable")
         self.assertFalse(caught.exception.dispatched)
         self.assertEqual(reads, [])
+
+    def test_precheck_refuses_what_the_call_would_before_a_connection(self):
+        # A1-02: the real transport's precheck is the same check as the call.
+        from unittest import mock
+        from ha_mcp_engineering.clients.paths import UnsafeRequestPathError
+
+        restart = sa.AddonRequest(
+            "restart", "POST", "/addons/{}/restart", ("alpha",), None, 1.0,
+            sa.ROUTES["restart"].max_bytes)
+        cases = (
+            ("forged", lambda: "synthetic",
+             sa.AddonRequest("restart", "POST", "/addons/{}/uninstall", ("alpha",), None, 1.0, 10),
+             None, "invalid_request"),
+            ("self", lambda: "synthetic",
+             sa.AddonRequest("restart", "POST", "/addons/{}/restart", ("SELF",), None, 1.0, 10),
+             None, "self_target_refused"),
+            ("registry", lambda: "synthetic", restart, UnsafeRequestPathError, "capability_unavailable"),
+            ("token", lambda: "", restart, None, "permission_failure"),
+        )
+        for name, token, request, path_error, code in cases:
+            with self.subTest(case=name):
+                transport = sa.SupervisorRestTransport(token_source=token)
+
+                def refuse(*_args, path_error=path_error, **_kwargs):
+                    raise path_error("unregistered_route")
+
+                with mock.patch.object(sa.aiohttp, "ClientSession") as session:
+                    if path_error is None:
+                        with self.assertRaises(sa.SupervisorAddonError) as caught:
+                            transport.precheck(request)
+                    else:
+                        with mock.patch.object(sa, "rest_path", refuse):
+                            with self.assertRaises(sa.SupervisorAddonError) as caught:
+                                transport.precheck(request)
+                self.assertEqual(caught.exception.code, code)
+                self.assertFalse(caught.exception.dispatched)
+                session.assert_not_called()
+        sa.SupervisorRestTransport(token_source=lambda: "synthetic").precheck(restart)
 
     def test_missing_token_is_refused_before_a_session(self):
         transport = sa.SupervisorRestTransport(token_source=lambda: "")

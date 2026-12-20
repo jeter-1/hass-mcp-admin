@@ -273,6 +273,31 @@ class OutcomeStoreTests(unittest.TestCase):
                     path.write_text(text, encoding="utf-8")
                 self.assertIsNone(self.fresh().get(CHILD))
 
+    def test_an_unreadable_record_is_kept_not_replaced(self):
+        # A1-03: a later fact never silently overwrites a record that does
+        # not read back; the unreadable bytes stay as evidence.
+        self.store.record(CHILD, "update_addon", dispatch=UPDATE_DISPATCH)
+        path = self.store._path(CHILD)
+        for name, corrupt in (
+            ("not json", b"{"),
+            ("bad hash", json.dumps({**self.fresh_value(), "record_hash": "0" * 64}).encode()),
+        ):
+            with self.subTest(name):
+                path.write_bytes(corrupt)
+                with self.assertRaises(ValueError):
+                    self.store.record(CHILD, "update_addon", readback=UPDATE_READBACK)
+                self.assertEqual(path.read_bytes(), corrupt)
+                self.assertIsNone(self.fresh().get(CHILD))
+
+    def fresh_value(self):
+        return {
+            "model": runtime_module.ADDON_OUTCOME_MODEL,
+            "child_id": CHILD,
+            "operation": "update_addon",
+            "dispatch": UPDATE_DISPATCH,
+            "readback": None,
+        }
+
     def test_an_interrupted_write_keeps_the_previous_record(self):
         first = self.written()
         with mock.patch.object(
@@ -416,6 +441,86 @@ class UpdateRestoreNeedTests(unittest.TestCase):
         facts = self.facts("failed", "unchanged", backup=None)
         self.assertIsNone(facts["manual_restore_mechanism"])
         self.assertIs(facts["manual_restore_required"], False)
+
+
+
+class _Adapter:
+    def addon_options_rollback_descriptor(self, plan_id):
+        return {"synthetic": plan_id}
+
+
+class PublicOutcomeBindingTests(unittest.TestCase):
+    """A1-03: the projection names only the child's own operation's facts."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.runtime = mock.Mock(spec=["addon_outcomes", "operational_adapter"])
+        self.runtime.addon_outcomes = AddonOutcomeStore(self.temp.name)
+        self.runtime.operational_adapter = _Adapter()
+
+    def project(self, capability):
+        declaration = {
+            "child_id": CHILD,
+            "plan_id": "synthetic-plan",
+            "capability_id": capability,
+        }
+        return runtime_module.F3RuntimeIntegration._public_addon_outcome(
+            self.runtime, declaration
+        )
+
+    def test_the_childs_own_operation_is_projected(self):
+        self.runtime.addon_outcomes.record(
+            CHILD, "update_addon", dispatch=UPDATE_DISPATCH
+        )
+        projected = self.project("update_installed_home_assistant_addon")
+        self.assertEqual(projected["operation"], "update_addon")
+        self.assertEqual(projected["dispatch"], UPDATE_DISPATCH)
+
+    def test_another_operations_facts_are_never_projected(self):
+        self.runtime.addon_outcomes.record(
+            CHILD, "update_addon", dispatch=UPDATE_DISPATCH
+        )
+        for capability in (
+            "set_installed_home_assistant_addon_options",
+            "restart_installed_home_assistant_addon",
+            "synthetic_unregistered_capability",
+        ):
+            with self.subTest(capability=capability):
+                self.assertIsNone(self.project(capability))
+
+
+class RecordFailureNeverReplacesTheResultTests(unittest.TestCase):
+    """A1-03: an unrecordable outcome never replaces the gateway's result."""
+
+    def test_a_recorder_failure_keeps_the_dispatch_result(self):
+        result = object()
+
+        class Delegate:
+            async def dispatch_addon_options(self, slug, *, before_dispatch, **kwargs):
+                await before_dispatch()
+                return result
+
+        def refuse(operation, **facts):
+            raise ValueError("add-on outcome record is unreadable")
+
+        gateway = runtime_module._EvidenceCapturingLifecycleGateway(
+            Delegate(), lambda **values: None, lambda event: None,
+            lambda: None, outcome_recorder=refuse,
+        )
+
+        async def no_hook():
+            return None
+
+        import asyncio
+
+        with mock.patch.object(
+            runtime_module, "_addon_options_dispatch_facts", return_value={}
+        ):
+            got = asyncio.run(
+                gateway.dispatch_addon_options("synthetic_slug", before_dispatch=no_hook)
+            )
+        self.assertIs(got, result)
 
 
 if __name__ == "__main__":

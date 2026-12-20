@@ -404,7 +404,8 @@ def _page_data(page, listing, values, total, summary, stats, warnings_for,
         data["stats_withheld"] = [slug for slug in stats.withheld if slug in on_page]
     data["warnings"] = sorted(warnings_for(on_page))
     data["store_freshness"] = STORE_FRESHNESS
-    partial = bool(data["warnings"]) or bool(data.get("stats_withheld"))
+    partial = (bool(data["warnings"]) or bool(data.get("stats_withheld"))
+               or (options is not None and options.get("truncated") is not False))
     data["completeness"] = "partial" if partial else "complete"
     if options is not None:
         # The backstop over the whole options response (O2).
@@ -492,6 +493,8 @@ async def ha_get_app(arguments: Any) -> str:
             return _failure(BOUNDED_OUTPUT_EXCEEDED, started)
         data = build(low)
         shortened = True
+        # A shortened page never claims to be complete.
+        data["completeness"] = "partial"
 
     warnings = [PAGE_SHORTENED_WARNING] if shortened else []
     completeness = data["completeness"]

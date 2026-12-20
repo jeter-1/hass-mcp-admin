@@ -217,6 +217,22 @@ class AddonOptionsPreflightTests(_Root):
         )
 
 
+    async def test_other_argument_constraints_are_a_contract_mismatch(self):
+        # A1-08: the argument constraints are part of the provider contract.
+        context, prepared = await self.prepared()
+        evidence = supervisor_addons.provider_evidence("set_addon_options")
+        evidence["argument_constraints"] = {
+            **evidence["argument_constraints"],
+            "arbitrary_arguments_allowed": True,
+        }
+        context.lifecycle.evidence = evidence
+        strategy = context.adapter.strategies[SET_ADDON_OPTIONS]
+        eligible, code, fields, _fresh = await strategy.preflight_evidence(prepared)
+        self.assertEqual(
+            (eligible, code, fields),
+            (False, "exact_contract_mismatch", ("provider_contract",)),
+        )
+
 class AddonOptionsOutcomeTests(_Root):
     async def run_once(self, behavior="success", *, observe_twice=False):
         context, prepared = await self.prepared()

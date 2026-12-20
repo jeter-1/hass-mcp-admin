@@ -20573,6 +20573,7 @@ class ChangeGovernanceService:
         )
         backup_provider = self._backup_provider_health_snapshot()
         lifecycle_provider = self._lifecycle_provider_health_snapshot()
+        addon_provider = self._supervisor_addon_provider_health_snapshot()
         helper_state_provider = (
             self._helper_state_provider_health_snapshot(
                 home_assistant_status=home_assistant_status,
@@ -20652,7 +20653,9 @@ class ChangeGovernanceService:
                 else helper_state_provider
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
-                else lifecycle_provider
+                else self._addon_operation_provider_health(
+                    operation, addon_provider, lifecycle_provider
+                )
             )
             operation_health["provider_identity"] = provider_health.get(
                 "provider"
@@ -20781,6 +20784,40 @@ class ChangeGovernanceService:
                 "fallback_policy": "none",
             }
         return snapshot()
+
+    def _supervisor_addon_provider_health_snapshot(self) -> dict[str, Any]:
+        """Code-owned health of the native add-on provider (A1-04)."""
+
+        addons = getattr(self.lifecycle_gateway, "addons", None)
+        return supervisor_addons.health_snapshot(addons is not None)
+
+    @staticmethod
+    def _addon_operation_provider_health(
+        operation: str,
+        addon_provider: dict[str, Any],
+        lifecycle_provider: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The provider that serves ``operation`` (A1-04).
+
+        Start, stop, update, options and the self restart have only the
+        native Supervisor provider. An add-on restart is native whenever
+        that provider is configured; otherwise it stays on ha-mcp.
+        """
+
+        if operation in {
+            ChangeOperation.RESTART_SELF_ADDON.value,
+            ChangeOperation.START_ADDON.value,
+            ChangeOperation.STOP_ADDON.value,
+            ChangeOperation.UPDATE_ADDON.value,
+            ChangeOperation.SET_ADDON_OPTIONS.value,
+        }:
+            return addon_provider
+        if (
+            operation == ChangeOperation.RESTART_ADDON.value
+            and addon_provider.get("configured")
+        ):
+            return addon_provider
+        return lifecycle_provider
 
     def _lifecycle_provider_health_snapshot(self) -> dict[str, Any]:
         if self.lifecycle_gateway is None:
@@ -22004,7 +22041,11 @@ class ChangeGovernanceService:
                 else helper_state_provider_health
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
-                else lifecycle_provider_health
+                else self._addon_operation_provider_health(
+                    operation,
+                    self._supervisor_addon_provider_health_snapshot(),
+                    lifecycle_provider_health,
+                )
             )
             by_type[operation] = {
                 "plans_created": sum(

@@ -114,6 +114,7 @@ SUPERVISOR_ADDON_PROVIDER_FIELDS = (
     "provider",
     "provider_contract_model",
     "provider_operation",
+    "argument_constraints",
     "transport",
     "fallback",
     "fallback_occurred",
@@ -702,12 +703,22 @@ class AddonRestartOperationStrategy(OperationalStrategy):
         )
 
 
+SELF_ADDON_RUNTIME_FIELDS = (
+    "server_version",
+    "build_sha",
+    "registered_tool_count",
+    "engineering_tool_count",
+    "delegated_tool_count",
+)
+
+
 class SelfAddonRestartOperationStrategy(AddonRestartOperationStrategy):
     """The Engineering add-on restarting itself (HAMCP-809, D54).
 
-    Preflight is the add-on restart's exact identity check; dispatch sends
-    only ``POST /addons/self/restart``; read-back settles the plan from a
-    changed process with its runtime restored, never by sending again.
+    Preflight is the add-on restart's exact identity check plus the planned
+    process and runtime snapshot; dispatch sends only
+    ``POST /addons/self/restart``; read-back settles the plan from a changed
+    process with its runtime restored, never by sending again.
     """
 
     operation = RESTART_SELF_ADDON
@@ -716,6 +727,35 @@ class SelfAddonRestartOperationStrategy(AddonRestartOperationStrategy):
         argument_surface=("slug=bound_self", "action=self_restart"),
         limitations=("restart_proven_by_new_process_identity",),
     )
+
+    async def preflight_evidence(self, prepared):
+        eligible, reason, fields, fresh = await super().preflight_evidence(
+            prepared
+        )
+        if not eligible:
+            return eligible, reason, fields, fresh
+        # A1-01 (D54): the restart was approved for this process running
+        # this server; either changed is stale before any dispatch step.
+        planned = prepared.baseline
+        baseline = fresh.get("baseline")
+        if (
+            not isinstance(planned.get("process_instance_id"), str)
+            or planned.get("process_instance_id")
+            != baseline.get("process_instance_id")
+        ):
+            return False, "stale_baseline", ("process_instance",), fresh
+        planned_runtime = planned.get("runtime")
+        fresh_runtime = baseline.get("runtime")
+        if (
+            not isinstance(planned_runtime, dict)
+            or not isinstance(fresh_runtime, dict)
+            or any(
+                planned_runtime.get(field) != fresh_runtime.get(field)
+                for field in SELF_ADDON_RUNTIME_FIELDS
+            )
+        ):
+            return False, "stale_baseline", ("engineering_runtime",), fresh
+        return eligible, reason, fields, fresh
 
     def _dispatch_call(self):
         return self.gateway.dispatch_self_addon_restart

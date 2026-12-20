@@ -61,6 +61,9 @@ class FakeTransport:
         self.requests: list[sa.AddonRequest] = []
         self.handler = handler
 
+    def precheck(self, request):
+        pass
+
     async def __call__(self, request):
         self.requests.append(request)
         result = self.handler(request)
@@ -291,8 +294,10 @@ class SetOptionsTests(unittest.TestCase):
                 self.assertEqual(len(fake.requests), 1)
                 self.assertEqual(sends, [1])
                 assert_no_sentinel(self, error)
-        _result, error, fake, sends, _events = self.send(sa.TransportFailure(sent=False))
-        self.assertEqual((error.code, error.dispatched), ("supervisor_unavailable", False))
+        # A1-02: past the boundary an unconnected failure is not provable as unsent.
+        _result, error, fake, sends, events = self.send(sa.TransportFailure(sent=False))
+        self.assertEqual((error.code, error.dispatched), ("indeterminate_dispatch", True))
+        self.assertEqual((len(fake.requests), sends, events), (1, [1], ["intent"]))
 
     def test_self_is_refused_before_intent_or_send(self):
         c, fake = client(lambda request: (200, ok({})))

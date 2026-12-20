@@ -289,6 +289,9 @@ class PagingTests(unittest.TestCase):
         self.assertEqual(data["next_offset"], data["count"])
         self.assertTrue(data["truncated"])
         self.assertIn(addons.PAGE_SHORTENED_WARNING, reply["warnings"])
+        # A1-06: a shortened page never claims to be complete.
+        self.assertEqual(data["completeness"], "partial")
+        self.assertEqual(reply["metadata"]["completeness"], "partial")
         self.assertEqual([app["slug"] for app in data["apps"]],
                          [f"synthetic_{i:03d}" for i in range(data["count"])])
 

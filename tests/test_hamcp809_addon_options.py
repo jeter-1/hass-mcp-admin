@@ -423,6 +423,34 @@ class BoundsTests(unittest.TestCase):
         self.assertEqual(len(output["options_withheld"]), 100)
         self.assertEqual(output["options_withheld_overflow"], {"credential_name": 1})
 
+    def test_withheld_names_share_the_output_byte_bound(self):
+        # A1-05: 100 deeply nested withheld names would pass the count bound
+        # but not the bytes; past the bytes a name becomes a count.
+        prefix = [f"{level}" + "p" * 127 for level in range(6)]
+        leaves = [f"secret{i:03d}" + "s" * 119 for i in range(100)]
+        schema = [node(name, "boolean") for name in leaves]
+        options: dict = {name: True for name in leaves}
+        for name in reversed(prefix):
+            schema = [node(name, "schema", schema=schema)]
+            options = {name: options}
+        result = classify(options, schema)
+        self.assertEqual(len(result.withheld), 100)
+        output = result.output()
+        self.assertLessEqual(len(o.canonical(output)), o.OPTIONS_OUTPUT_BYTES)
+        named = len(output["options_withheld"])
+        self.assertGreater(named, 0)
+        self.assertLess(named, 100)
+        self.assertEqual(
+            sum(output["options_withheld_overflow"].values()), 100 - named
+        )
+        self.assertIs(output["truncated"], True)
+        self.assertNotIn(SENTINEL, json.dumps(output))
+
+    def test_withheld_within_the_bound_is_not_truncated(self):
+        schema = [node(f"secret{i:03d}", "boolean") for i in range(101)]
+        output = classify({f"secret{i:03d}": True for i in range(101)}, schema).output()
+        self.assertIs(output["truncated"], False)
+
     def test_repeated_names_at_two_depths_are_distinct_paths(self):
         schema = [
             node("verbose", "boolean"),
