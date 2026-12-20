@@ -29,6 +29,7 @@ from tests.test_f3_runtime_integration import (
     _UnusedExactConfigurationGateway,
     _provider_identity,
 )
+from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
@@ -1556,6 +1557,8 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             application.GOVERNANCE, "start_historical_validation", side_effect=start
         ):
+            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+            self.addCleanup(BULK_EXECUTOR.start)
             await asyncio.wait_for(application._serve(self.configured()), timeout=5)
         return events
 

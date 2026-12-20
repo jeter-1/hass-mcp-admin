@@ -19,11 +19,11 @@ Home Assistant.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -34,7 +34,7 @@ from tests import test_hamcp747_matter_health as a2  # noqa: E402
 from tests import test_hamcp747_thread_health as a1  # noqa: E402
 from tests.test_hamcp591_native_lists import SECRET  # noqa: E402
 from tests.test_hamcp676_core_lease_sends import violations  # noqa: E402
-from ha_mcp_engineering import capabilities  # noqa: E402
+from ha_mcp_engineering import bulk_executor, capabilities  # noqa: E402
 from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantTimeoutError,
@@ -482,16 +482,27 @@ class ZwaveTests(RadioBase):
         self.assertNotIn(SECRET, json.dumps(reply))
 
     async def test_projection_runs_off_the_event_loop(self):
+        # HAMCP-801: the projection runs on the bounded bulk pool, so the
+        # recording wraps run_bulk and notes the thread each projection ran on.
         threads = []
-        real = asyncio.to_thread
+        real = service.run_bulk
 
         async def recorded(function, *args, **kwargs):
-            threads.append(function)
-            return await real(function, *args, **kwargs)
-        with patch.object(service.asyncio, "to_thread", recorded):
+            def call():
+                ran.append(threading.current_thread().name)
+                return function(*args, **kwargs)
+            ran = []
+            result = await real(call)
+            threads.append((function, ran[0]))
+            return result
+        with patch.object(service, "run_bulk", recorded):
             await self.read(include_radios=True, radio="zwave")
             await self.read(include_radios=True, radio="zigbee")
-        self.assertEqual(threads, [radio_health.prepare_zwave, radio_health.prepare_zigbee])
+        self.assertEqual([function for function, _ in threads],
+                         [radio_health.prepare_zwave, radio_health.prepare_zigbee])
+        for _, name in threads:
+            self.assertTrue(name.startswith(bulk_executor.BULK_THREAD_PREFIX), name)
+            self.assertNotEqual(name, threading.current_thread().name)
 
 
 class ZigbeeTests(RadioBase):
