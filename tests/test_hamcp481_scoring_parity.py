@@ -416,7 +416,7 @@ class ReachabilityTests(unittest.TestCase):
             # (pure functions, no I/O).
             ("ha_mcp_engineering/configuration_definitions/credentials.py", (yr,)),
             ("ha_mcp_engineering/configuration_definitions/projection.py", (yr,)),
-            # HAMCP-802 (agy PR787-R1-01): the package-key reference pattern
+            # HAMCP-802/D120b (agy PR787-R1-01): the package-key reference pattern
             # (_REFERENCE_LIKE, a compiled regex; no I/O).
             ("ha_mcp_engineering/configuration_definitions/service.py", (yr,)),
             ("ha_mcp_engineering/dependency/yaml_sources.py", (
