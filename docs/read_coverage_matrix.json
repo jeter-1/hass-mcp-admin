@@ -532,7 +532,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/script_sources.py",
-       "anchor": "HAMCP-264"
+       "anchor": "HAMCP-802"
       }
      ]
     },
