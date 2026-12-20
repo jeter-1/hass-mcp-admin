@@ -388,10 +388,22 @@ All constants live in `ha_core_readmission/runtime.py`.
   watcher does not set, so it does not occur today; a peer "No PONG" close
   shows as `transport_error` or `server_closed`), `auth_failed` (an
   observation `authentication_failed`, on the publication path or an
-  incomplete lifecycle observation) and `other` (any other frame, a version
-  or registry change, incompatibility, or an unknown value). A watcher that
-  never attaches is not retiring published authority, so its handshake
-  refusal is never a retirement cause.
+  incomplete lifecycle observation, or a watcher handshake `auth_invalid`)
+  and `other` (any other frame, a version or registry change,
+  incompatibility, an attach timeout, or an unknown value).
+  - When the probe raised, the closed probe detail names the cause:
+    `core_probe_authentication_failed` is `auth_failed`;
+    `core_probe_connection_failed`, `core_probe_timeout` and
+    `core_probe_websocket_reconnect_exhausted` are `transport_error`; any
+    other detail is `other`.
+  - A watcher that never attaches retires a generation only when one is
+    published and no version move retired it first: with the release
+    registry disabled, a published but unadmitted generation is retired with
+    reason `core_lifecycle_monitor_unavailable`, `admitted` false and the
+    watcher's own cause. An attach timeout gives `other`. Admitted authority
+    was already retired by the version move.
+  - `reason` and `close_cause` are re-validated on the log record and the
+    audit record; an unknown value becomes `other`.
 
   | Event | Level | Emitted when |
   |---|---|---|

@@ -2794,10 +2794,24 @@ retirement diagnosable.
   `heartbeat_timeout` does not occur today; a peer heartbeat close ("No PONG")
   arrives as `transport_error` (close code 1006) or `server_closed`. Adding a
   heartbeat would be a new retirement trigger and is out of scope.
-  `auth_failed` comes only from an observation `authentication_failed` (an
-  incomplete lifecycle observation or the publication path); a watcher that
-  never attaches is not retiring published authority, so its handshake
-  refusal is never a retirement cause.
+  `auth_failed` comes from an observation `authentication_failed`, a probe
+  that failed with `core_probe_authentication_failed`, or a watcher handshake
+  `auth_invalid` reply.
+- **Probe failures.** When an observation is unavailable because the probe
+  raised, the cause comes from the closed probe detail:
+  `core_probe_authentication_failed` gives `auth_failed`;
+  `core_probe_connection_failed`, `core_probe_timeout` and
+  `core_probe_websocket_reconnect_exhausted` give `transport_error`; every
+  other detail (a client error, an HTTP failure, an auth protocol error, a
+  malformed response or an unclassified failure) gives `other`.
+- **A watcher that never attaches.** It retires a generation only when one is
+  published and no version move retired it first. With the release registry
+  disabled, a version move retires only admitted authority, so a published
+  but unadmitted generation is retired at the attach attempt, with reason
+  `core_lifecycle_monitor_unavailable`, `admitted` false and the watcher's own
+  cause (`auth_failed`, `server_closed`, `transport_error` or `other`). An
+  attach timeout names no cause and gives `other`. With admitted authority,
+  the version move has already retired it, with `other`.
 - **Health.** `home_assistant_core_authority.recovery` gains
   `last_retirement_close_cause` and `last_retirement_at`, in full and compact
   health. Both are carried across `configure()` like `retired_at`.

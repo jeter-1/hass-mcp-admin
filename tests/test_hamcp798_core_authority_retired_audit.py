@@ -24,6 +24,7 @@ from copy import deepcopy
 from datetime import datetime
 import json
 import logging
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +36,7 @@ from tests.support.core_gate import reconcile_through_gate
 from ha_mcp_engineering.governance.record_inspection import _APPROVAL_EVENT
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission import runtime as runtime_module
+from ha_mcp_engineering.ha_core_readmission.observation import PROBE_FAILURE_DETAILS
 from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSource
 from ha_mcp_engineering.health import compact_health
 from ha_mcp_engineering.tools.compatibility import audit_record_matches_event
@@ -97,6 +99,7 @@ class _WatcherSession:
     def __init__(self, websocket, *, connect_error=None):
         self.websocket = websocket
         self.connect_error = connect_error
+        self.connect_kwargs: list[dict] = []
 
     async def __aenter__(self):
         return self
@@ -104,7 +107,8 @@ class _WatcherSession:
     async def __aexit__(self, _exc_type, _exc, _tb):
         return None
 
-    def ws_connect(self, _url, **_kwargs):
+    def ws_connect(self, _url, **kwargs):
+        self.connect_kwargs.append(dict(kwargs))
         if self.connect_error is not None:
             raise self.connect_error
         return self.websocket
@@ -117,9 +121,10 @@ class WatcherCloseCause(unittest.IsolatedAsyncioTestCase):
         websocket = websocket or _WatcherSocket()
         source = AiohttpCoreSnapshotSource(core_tests.settings())
         attached: list[bool] = []
+        self.session = _WatcherSession(websocket, connect_error=connect_error)
         with patch(
             "ha_mcp_engineering.ha_core_readmission.source.aiohttp.ClientSession",
-            return_value=_WatcherSession(websocket, connect_error=connect_error),
+            return_value=self.session,
         ):
             cause = await source.wait_for_connection_change(
                 expected, lambda: attached.append(True)
@@ -196,6 +201,16 @@ class WatcherCloseCause(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(MARKER, cause)
                 self.assertEqual(cause, "transport_error")
 
+    async def test_the_watcher_sets_no_heartbeat_and_sends_only_auth(self):
+        # E2-1 = B: no client heartbeat, so no new retirement trigger; the
+        # watcher sends the auth message and nothing else (r1 F4).
+        websocket = _WatcherSocket(outcome=WSMessage(WSMsgType.CLOSE, 1001, ""))
+        cause, attached = await self.watch(websocket)
+        self.assertEqual((cause, attached), ("server_closed", [True]))
+        (kwargs,) = self.session.connect_kwargs
+        self.assertIsNone(kwargs.get("heartbeat"))
+        self.assertEqual([message.get("type") for message in websocket.sent], ["auth"])
+
     async def test_cancellation_still_propagates(self):
         websocket = _WatcherSocket(outcome=asyncio.CancelledError())
         with self.assertRaises(asyncio.CancelledError):
@@ -221,13 +236,51 @@ class _WatchedSource(core_tests._MutableSource):
         if expected_version in self.hang:
             await asyncio.Event().wait()
         if expected_version in self.refuse:
-            return self.refuse[expected_version]
+            result = self.refuse[expected_version]
+            if isinstance(result, BaseException):
+                raise result
+            return result
         on_attached()
         await self.lost.wait()
         self.lost.clear()
         if self.raise_after_attach is not None:
             raise self.raise_after_attach
         return self.cause
+
+
+class _RaisingMixin:
+    """The production collector sees the source raise (r1 F1)."""
+
+    raises: BaseException | None = None
+
+    async def capture_core_snapshot(self):
+        if self.raises is not None:
+            raise self.raises
+        return await super().capture_core_snapshot()
+
+
+class _RaisingSource(_RaisingMixin, core_tests._MutableSource):
+    pass
+
+
+class _RaisingWatchedSource(_RaisingMixin, _WatchedSource):
+    pass
+
+
+# A probe exception, its bounded detail, and the close cause it names.
+PROBE_CASES = {
+    "authentication": (RuntimeError("core_probe_authentication_failed"), "auth_failed"),
+    "connection": (aiohttp.ClientConnectionError(MARKER), "transport_error"),
+    "os error": (OSError(MARKER), "transport_error"),
+    "timeout": (TimeoutError(MARKER), "transport_error"),
+    "reconnect exhausted": (
+        RuntimeError("core_probe_websocket_reconnect_exhausted"), "transport_error"),
+    "client error": (aiohttp.ClientError(MARKER), "other"),
+    "http failure": (RuntimeError("core_probe_http_failure"), "other"),
+    "auth protocol": (RuntimeError("core_probe_auth_protocol_invalid"), "other"),
+    "malformed": (ValueError(MARKER), "other"),
+    "unclassified": (RuntimeError(MARKER), "other"),
+}
 
 
 async def _settle():
@@ -332,12 +385,13 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         for value in ("SYNTHETIC-UNKNOWN-CAUSE", None, 7, MARKER):
             with self.subTest(value=value):
                 record = CoreRuntime._retirement_audit_event({
-                    "reason": "core_connection_changed", "close_cause": value,
+                    "reason": MARKER, "close_cause": value,
                     "generation": 1, "admitted": "yes", "detail": MARKER,
                     "recovery_state": "retrying", "at": "2026-12-01T00:00:00+00:00",
                 })
                 summary = record["analysis_summary"]
                 self.assertEqual(summary["close_cause"], "other")
+                self.assertEqual(summary["reason"], "other")
                 self.assertIs(summary["admitted"], False)
                 self.assertNotIn(MARKER, repr(record))
 
@@ -359,6 +413,78 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         for text in texts:
             self.assertNotIn(MARKER, text)
 
+    async def test_a_direct_request_validates_its_reason_and_close_cause(self):
+        # r1 F2: the record builder, not only its callers, holds both closed
+        # sets; nothing a caller passes reaches the log, audit or health.
+        source = core_tests._MutableSource(core_tests._core_2026_9_snapshot())
+        core = await self.admit(source)
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            core.request_reconciliation(
+                connection_changed=True, reason=MARKER, close_cause=MARKER
+            )
+        (record,) = self.retired()
+        self.assert_record(record, reason="other", close_cause="other")
+        (log,) = [r for r in logs.records if getattr(r, "event", None) == EVENT]
+        self.assertEqual(log.safe_context["reason"], "other")
+        self.assertEqual(log.safe_context["close_cause"], "other")
+        self.assertEqual(
+            core.health_projection()["recovery"]["last_retirement_close_cause"], "other"
+        )
+        texts = [json.dumps(self.events, default=str),
+                 json.dumps(core.health_projection(), default=str),
+                 json.dumps(core.health_snapshot(), default=str)]
+        texts += [r.getMessage() + json.dumps(getattr(r, "safe_context", {}), default=str)
+                  for r in logs.records]
+        for text in texts:
+            self.assertNotIn(MARKER, text)
+
+    # -- a raising probe (the production collector path, r1 F1) --
+
+    def test_the_probe_close_cause_map_is_closed_and_conservative(self):
+        mapping = runtime_module._PROBE_CLOSE_CAUSES
+        self.assertEqual(mapping, {
+            "core_probe_authentication_failed": "auth_failed",
+            "core_probe_connection_failed": "transport_error",
+            "core_probe_timeout": "transport_error",
+            "core_probe_websocket_reconnect_exhausted": "transport_error",
+        })
+        self.assertLessEqual(set(mapping), set(PROBE_FAILURE_DETAILS))
+        self.assertLessEqual(set(mapping.values()), CLOSE_CAUSES)
+
+    async def assert_probe_retirement(self, source_type, reason):
+        for name, (exc, cause) in PROBE_CASES.items():
+            with self.subTest(name=name):
+                self.events.clear()
+                source = source_type(core_tests._core_2026_9_snapshot())
+                core = await self.admit(source)
+                source.raises = exc
+                with self.assertLogs(LOGGER, level="INFO") as logs:
+                    await core.reconcile_once("periodic")
+                    await _settle()
+                self.assertIsNone(core.acquire(CAPABILITY))
+                retired = self.retired()
+                self.assertEqual(len(retired), 1)
+                self.assert_record(retired[0], reason=reason, close_cause=cause)
+                self.assertEqual(
+                    core.health_projection()["recovery"]["last_retirement_close_cause"],
+                    cause,
+                )
+                texts = [json.dumps(self.events, default=str),
+                         json.dumps(core.health_snapshot(), default=str)]
+                texts += [r.getMessage()
+                          + json.dumps(getattr(r, "safe_context", {}), default=str)
+                          for r in logs.records]
+                for text in texts:
+                    self.assertNotIn(MARKER, text)
+
+    async def test_a_raising_probe_names_its_close_cause_with_a_watcher(self):
+        await self.assert_probe_retirement(
+            _RaisingWatchedSource, "core_lifecycle_monitor_unavailable"
+        )
+
+    async def test_a_raising_probe_names_its_close_cause_without_a_watcher(self):
+        await self.assert_probe_retirement(_RaisingSource, "core_observation_unavailable")
+
     # -- the monitor-unavailable path (:906) --
 
     async def test_incomplete_observation_maps_its_reason(self):
@@ -378,10 +504,11 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
                                    close_cause=cause)
 
     async def test_a_watcher_that_never_attaches_retires_nothing_more(self):
-        # Before a new watcher attaches, a version move has already retired
-        # the published authority (``core_observed_version_changed``,
+        # With ADMITTED authority, a version move has already retired it
+        # before a new watcher attaches (``core_observed_version_changed``,
         # ``other``). The watcher's refusal (``auth_failed``) or attach
-        # timeout then finds nothing to retire: exactly one record.
+        # timeout then finds nothing to retire: exactly one record. The
+        # unadmitted case is the next test.
         for mode in ("refuse", "hang"):
             with self.subTest(mode=mode):
                 self.events.clear()
@@ -406,6 +533,53 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
                     core.health_projection()["recovery"]["last_retirement_close_cause"],
                     "other",
                 )
+
+    async def test_an_unadmitted_generation_keeps_the_never_attached_watcher_cause(self):
+        # r1 F6: with no registry, a version move retires only admitted
+        # authority. A published but unadmitted generation is then retired
+        # here, by the watcher that never attached, with that watcher's own
+        # cause. An attach timeout names no cause (``other``).
+        cases = {
+            "refused": ("auth_failed", "auth_failed"),
+            "closed": ("server_closed", "server_closed"),
+            "raised": (RuntimeError(MARKER), "transport_error"),
+            "unknown": (MARKER, "other"),
+            "timeout": (None, "other"),
+        }
+        for name, (result, cause) in cases.items():
+            with self.subTest(name=name):
+                self.events.clear()
+                snapshot = core_tests._core_2026_9_snapshot()
+                snapshot["capability_evidence"] = []
+                source = _WatchedSource(snapshot)
+                core = CoreRuntime()
+                self.runtimes.append(core)
+                core.configure(object(), source=source, audit_sink=self.sink)
+                await core.reconcile_once("startup")
+                self.assertTrue(core.initialized)
+                self.assertIsNone(core.acquire(CAPABILITY))
+                moved = core_tests._core_2026_9_snapshot(version="2026.9.1")
+                moved["capability_evidence"] = []
+                source.snapshot = moved
+                if result is None:
+                    source.hang.add("2026.9.1")
+                else:
+                    source.refuse["2026.9.1"] = result
+                with patch.object(
+                    runtime_module, "CORE_MONITOR_ATTACHMENT_TIMEOUT_SECONDS", 0.01
+                ):
+                    await core.reconcile_once("periodic")
+                await _settle()
+                self.assertFalse(core.initialized)
+                retired = self.retired()
+                self.assertEqual(len(retired), 1)
+                self.assert_record(retired[0], reason="core_lifecycle_monitor_unavailable",
+                                   close_cause=cause, admitted=False)
+                self.assertEqual(
+                    core.health_projection()["recovery"]["last_retirement_close_cause"],
+                    cause,
+                )
+                self.assertNotIn(MARKER, json.dumps(self.events, default=str))
 
     # -- the publication path (:1264, no lifecycle watcher) --
 
@@ -463,6 +637,62 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(retired), 1)
         self.assert_record(retired[0], reason="core_connection_changed",
                            close_cause="server_closed", admitted=False)
+
+    @staticmethod
+    def registry(selection_token):
+        """A synthetic enabled registry whose selection token the test moves."""
+
+        return SimpleNamespace(
+            enabled=True, selection_token=selection_token, snapshot=lambda: {},
+            probe_profile_for=runtime_module.compiled_probe_profile,
+        )
+
+    async def test_registry_authority_change_is_recorded_outside_the_lock(self):
+        # r1 F3: the registry site writes its record, outside the lock.
+        core = await self.admit(core_tests._MutableSource(core_tests._core_2026_9_snapshot()))
+        core._published_registry_token = "synthetic-token-a"
+        token = {"value": "synthetic-token-a"}
+        with patch.object(core, "_release_registry",
+                          self.registry(lambda _version: token["value"])):
+            core._sync_registry_authority()  # unchanged: nothing retires
+            self.assertEqual(self.retired(), [])
+            self.assertIsNotNone(core.acquire(CAPABILITY))
+            token["value"] = "synthetic-token-b"
+            with self.assertLogs(LOGGER, level="INFO") as logs:
+                core._sync_registry_authority()
+        (record,) = self.retired()
+        self.assert_record(record, reason="core_registry_authority_changed",
+                           close_cause="other")
+        (log,) = [r for r in logs.records if getattr(r, "event", None) == EVENT]
+        self.assertEqual(log.safe_context["reason"], "core_registry_authority_changed")
+        recovery = core.health_projection()["recovery"]
+        self.assertEqual(recovery["last_retirement_close_cause"], "other")
+        self.assertEqual(recovery["last_retirement_at"], record["analysis_summary"]["at"])
+        self.assertIsNone(core.acquire(CAPABILITY))
+        self.assertEqual(set(self.lock_held_in_sink), {False})
+
+    async def test_a_registry_move_during_semantic_evidence_is_audited_outside_the_lock(self):
+        # r1 F5: the registry moves between the entry check and the locked
+        # window. The evidence is refused and counted as before; the
+        # retirement is logged and audited after the lock is released.
+        core = await self.admit(core_tests._MutableSource(core_tests._core_2026_9_snapshot()))
+        core._published_registry_token = "synthetic-token-a"
+        failures = core.health_snapshot()["counters"]["lease_failures"]
+        authority = SimpleNamespace(capability_ids=("core.dependency_helper_planning",))
+        # The entry check sees the published token; every later read is moved.
+        tokens = ["synthetic-token-a"]
+        with patch.object(core, "_release_registry", self.registry(
+            lambda _version: tokens.pop() if tokens else "synthetic-token-b"
+        )):
+            self.assertIsNone(core.dependency_semantic_evidence(authority, ()))
+        (record,) = self.retired()
+        self.assert_record(record, reason="core_registry_authority_changed",
+                           close_cause="other")
+        self.assertEqual(set(self.lock_held_in_sink), {False})
+        self.assertEqual(
+            core.health_snapshot()["counters"]["lease_failures"], failures + 1
+        )
+        self.assertIsNone(core.acquire(CAPABILITY))
 
     # -- no record without a retirement --
 

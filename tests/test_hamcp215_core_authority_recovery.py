@@ -277,7 +277,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertIn(recovery["recovery_state"], CORE_RECOVERY_STATES)
         self.assertLess(len(json.dumps(recovery)), 4096)
         for key in ("last_failure_at", "retired_at", "last_attempt_at",
-                    "next_recovery_attempt_at", "last_restored_at"):
+                    "next_recovery_attempt_at", "last_restored_at",
+                    "last_retirement_at"):
             if recovery[key] is not None:
                 self.assertIsNotNone(datetime.fromisoformat(recovery[key]).tzinfo, key)
         return recovery
