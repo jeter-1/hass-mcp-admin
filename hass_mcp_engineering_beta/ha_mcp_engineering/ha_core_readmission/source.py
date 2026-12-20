@@ -344,6 +344,29 @@ def capability_evidence_for_probes(
     return evidence
 
 
+def _close_cause(message: Any, websocket: Any) -> str:
+    """Name how the lifecycle socket ended (HAMCP-798), from a closed set.
+
+    ``heartbeat_timeout`` is aiohttp's own client-heartbeat error. This
+    watcher sets no heartbeat, so today it does not occur: a peer that closes
+    the socket after its own missed heartbeat reaches the watcher as
+    ``server_closed`` or ``transport_error``.
+    """
+
+    message_type = getattr(message, "type", None)
+    if message_type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING):
+        return "server_closed"
+    if message_type is aiohttp.WSMsgType.CLOSED:
+        if getattr(websocket, "close_code", None) == aiohttp.WSCloseCode.ABNORMAL_CLOSURE:
+            return "transport_error"
+        return "server_closed"
+    if message_type is aiohttp.WSMsgType.ERROR:
+        if isinstance(getattr(message, "data", None), aiohttp.ServerTimeoutError):
+            return "heartbeat_timeout"
+        return "transport_error"
+    return "other"
+
+
 class AiohttpCoreSnapshotSource:
     """Capture bounded REST and authenticated WebSocket observations only."""
 
@@ -383,15 +406,19 @@ class AiohttpCoreSnapshotSource:
         self,
         expected_version: str,
         on_attached: Callable[[], None],
-    ) -> None:
-        """Bind the lifecycle socket, then wait for it to move or close."""
+    ) -> str:
+        """Bind the lifecycle socket, then wait for it to move or close.
+
+        Returns how the socket ended as one closed ``close_cause`` value
+        (HAMCP-798), never exception text. The runtime validates it again.
+        """
 
         if (
             not isinstance(expected_version, str)
             or not expected_version
             or len(expected_version) > 64
         ):
-            return
+            return "other"
         request_timeout = self._settings.ha_timeout_seconds
         timeout = aiohttp.ClientTimeout(
             total=None,
@@ -413,7 +440,7 @@ class AiohttpCoreSnapshotSource:
                         timeout=request_timeout,
                     )
                     if required.get("type") != "auth_required":
-                        return
+                        return "other"
                     await websocket.send_json(
                         {
                             "type": "auth",
@@ -424,11 +451,13 @@ class AiohttpCoreSnapshotSource:
                         self._receive_mapping(websocket),
                         timeout=request_timeout,
                     )
+                    if auth.get("type") == "auth_invalid":
+                        return "auth_failed"
                     if (
                         auth.get("type") != "auth_ok"
                         or auth.get("ha_version") != expected_version
                     ):
-                        return
+                        return "other"
                     # Publication waits for this callback and then recollects
                     # both stable snapshots while this exact authenticated
                     # connection remains open.  A same-version Core
@@ -438,11 +467,13 @@ class AiohttpCoreSnapshotSource:
                     # This connection subscribes to nothing and issues no HA
                     # command. Any application frame, close, or transport
                     # failure means the verified lifecycle binding moved.
-                    await websocket.receive()
+                    message = await websocket.receive()
+                    return _close_cause(message, websocket)
         except asyncio.CancelledError:
             raise
         except Exception:
-            return
+            # Exception text is never evidence; any failure is a transport error.
+            return "transport_error"
 
     async def _rest_json(
         self,
