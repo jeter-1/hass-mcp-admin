@@ -39,8 +39,9 @@ Fields from items that have not landed are added when they land.
   occur with today's watcher. Before 2.19 the name was already the Core
   authority recovery WARNING log event (`ha_core_readmission/runtime.py:1454`),
   not an audit record; in this file it appeared only as a trace-watch skip
-  reason (see "Trace watch connection, skips and eviction" below). Both are
-  unchanged.
+  reason (see "Trace watch connection, skips and eviction" below). That skip
+  reason is unchanged; the WARNING log event keeps its name, level and
+  earlier fields and now also carries `close_cause` (`:1458`).
 
 ## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
 
