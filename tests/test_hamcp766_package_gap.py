@@ -103,6 +103,16 @@ class SyntheticEnvelopeTests(t132.Base):
         self.assertEqual(diagnosis_["classification"], "undetermined")
         self.assertIn(GAP, diagnosis_["reasons"])
 
+    async def test_a_package_key_that_is_not_a_name_keeps_the_gap(self):
+        # agy r2 PR787-R1-01: only a string key names a package the reader
+        # merged under it.
+        kwargs = dict.fromkeys(DEFINITION_PATHS, MERGED)
+        packages = {7: PACKAGE_VALUE[PACKAGE]}
+        report = await self.run_report(t132.owner_yaml(packages=packages, kwargs=kwargs), entity_ids=("sensor.ghost",))
+        self.assertEqual(report["packages"], "present")
+        self.assert_partial(report, GAP)
+        self.assertEqual(self.entities(report)["sensor.ghost"]["diagnosis"]["classification"], "undetermined")
+
     async def test_undetermined_packages_are_unchanged(self):
         for packages in ("!include_dir_named packages", "!include packages.yaml"):
             with self.subTest(packages):
