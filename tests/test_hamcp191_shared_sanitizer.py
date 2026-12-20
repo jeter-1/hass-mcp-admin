@@ -616,7 +616,6 @@ SANITIZER_SITES = {
     ("governance/service.py", "ChangeGovernanceService.create_dashboard_update_plan", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/service.py", "_sanitize_configuration_caller_context", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/storage.py", "ChangePlanRepository._screen_new_content", "screen_plan_content"): (1, "governance"),
-    ("handoff/provider.py", "EngineeringHandoffProvider._automation_configs", "sanitize_untrusted_data"): (1, "analysis"),
     ("handoff/provider.py", "EngineeringHandoffProvider._automation_configs.one", "sanitize_untrusted_data"): (1, "analysis"),
     ("handoff/provider.py", "EngineeringHandoffProvider._states.one", "sanitize_untrusted_data"): (1, "analysis"),
     ("handoff/service.py", "HandoffGenerationService.generate", "sanitize_untrusted_data"): (1, "analysis"),
@@ -633,11 +632,13 @@ SANITIZER_SITES = {
     ("impact/provider.py", "DirectHaImpactProvider._target_summary", "sanitize_untrusted_data"): (1, "analysis"),
     ("impact/provider.py", "DirectHaImpactProvider.collect", "sanitize_untrusted_data"): (1, "analysis"),
     ("incident/provider.py", "DirectHaIncidentProvider._entity_activity.call", "sanitize_untrusted_data"): (1, "analysis"),
-    ("incident/provider.py", "DirectHaIncidentProvider._registry", "sanitize_untrusted_data"): (1, "analysis"),
-    ("incident/provider.py", "DirectHaIncidentProvider._states", "sanitize_untrusted_data"): (1, "analysis"),
     ("incident/provider.py", "DirectHaIncidentProvider._system_log", "sanitize_untrusted_data"): (1, "logs"),
     ("incident_logs/service.py", "IncidentLogService._finish", "sanitize_log_lines"): (1, "logs"),
     ("incident_logs/service.py", "IncidentLogService._finish", "sanitize_untrusted_data"): (2, "logs"),
+    # HAMCP-818: the incident states and registry reads and the handoff state
+    # inventory sanitize projected rows in slices through one leaf helper,
+    # with the same secrets and bound; it replaced those three sites.
+    ("inventory_slices.py", "sanitized_slices", "sanitize_untrusted_data"): (1, "analysis"),
     ("integration_inspection/projection.py", "Projector._project_steps.scalar", "sanitize_untrusted_data"): (1, "identifier"),
     ("integration_inspection/projection.py", "Projector.identifier", "sanitize_untrusted_data"): (1, "identifier"),
     # HAMCP-805 (E3): both inventory reads sanitize through one sliced
