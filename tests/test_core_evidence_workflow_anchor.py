@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -39,6 +40,8 @@ import thread_matter_topology_a2_acceptance as a2_acceptance  # noqa: E402
 from core_lane_bindings import REVIEWED_CORE_BINDINGS  # noqa: E402
 
 ANCHOR = "2026.11.3"
+# The harnesses with no anchor list of their own (HAMCP-778 ruling: A2 and the radio stub lane).
+NO_ANCHOR_LIST = {"core_thread_matter_topology_a2_local", "core_radio_stub_lane_local"}
 PREDECESSOR = "2026.11.0"
 NEXT = "2026.12.0"  # HAMCP-653: the candidate anchor over the signed 2026.11.3
 LATEST = "2026.12.1"  # HAMCP-663: the production Core after 2026.12.0, reviewed over the same signed 2026.11.3
@@ -649,14 +652,26 @@ class Prepare(unittest.TestCase):
             w.fail_refusal(directory)
         self.assertTrue(str(caught.exception).startswith("binding PR required: "))
 
-    def test_the_guarded_lane_list_is_every_harness_with_an_anchor_list(self):
+    def assert_guarded_lane_list(self):
         import core_evidence_lane_group as group
         harnesses = {module for pairs in group.HARNESSES.values() for module, _ in pairs}
         self.assertEqual(set(w.LANE_ANCHOR_MODULES), {m.__name__ for m in harnesses if hasattr(m, "REVIEWED_ANCHORS")})
         self.assertEqual(set(w.LANE_ANCHOR_MODULES), {m.__name__ for m in LANES})
-        # A2 has no list of its own: its CI context is A1's.
-        self.assertEqual({m.__name__ for m in harnesses} - set(w.LANE_ANCHOR_MODULES),
-                         {"core_thread_matter_topology_a2_local"})
+        # A2 has no list of its own: its CI context is A1's. HAMCP-778, architect ruling 2026-12-17
+        # (R1 option A): neither has the radio stub lane, the thread group's third process.
+        self.assertEqual({m.__name__ for m in harnesses} - set(w.LANE_ANCHOR_MODULES), NO_ANCHOR_LIST)
+
+    def test_the_guarded_lane_list_is_every_harness_with_an_anchor_list(self):
+        self.assert_guarded_lane_list()
+
+    def test_a_fourth_harness_without_an_anchor_list_is_refused(self):
+        # HAMCP-778 ruling: admitting the radio lane admits no other harness without a list.
+        import core_evidence_lane_group as group
+        fourth = types.ModuleType("core_unnamed_lane_local")
+        thread = (*group.HARNESSES["thread_matter_topology"], (fourth, ("CORE",)))
+        with mock.patch.dict(group.HARNESSES, {"thread_matter_topology": thread}), \
+                self.assertRaises(AssertionError):
+            self.assert_guarded_lane_list()
 
 
 def assembly(test, value, state, baseline=PREDECESSOR, base=None, predecessor=SEQUENCE_19):
