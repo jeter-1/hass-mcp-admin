@@ -166,6 +166,18 @@ row reports `partial` with `dependency_index_partition_reference_limit_exceeded`
 and a counted `partition_reference_limit:` warning, and `item_truncated` is
 set. The disclosure is repeated on every cursor page.
 
+At most 200 scoped direct dependency findings become `Static dependency
+relationship` items (HAMCP-819). Any beyond the 200 make the dependency row
+`partial` with `dependency_index_scoped_finding_limit_exceeded`, a counted
+warning naming kept against available placed first, and `items_withheld`, and
+set `item_truncated`. Each scoped dynamic reference is its own
+`Unresolved dynamic entity selection` open question (HAMCP-855). If dependency
+evidence fails after the dependency row is written, the row itself shows it:
+`partial`, one more `failed_items`, `failure_category` `item_read_failure`,
+the limitation `dependency_index_item_projection_failed` and a warning placed
+first. Evidence read before the failure is kept. A failure before the row is
+written still yields a `failed` row.
+
 ## Pagination and index provenance
 
 Items use a five-minute signed sanitized snapshot, not a general result cache.
