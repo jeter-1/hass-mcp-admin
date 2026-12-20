@@ -40,6 +40,7 @@ def summarize_scan(configuration: Any, result: dict) -> dict:
     strategy = isinstance(configuration, dict) and "strategy" in configuration
     truncated = result["counts"]["processing_truncated"] is True
     gaps: dict[str, int] = {}
+    custom_types: dict[str, int] = {}
     items = []
     for item in result["items"]:
         if item.get("kind") == "entity_reference":
@@ -54,9 +55,12 @@ def summarize_scan(configuration: Any, result: dict) -> dict:
                 continue
             if isinstance(reason, str):
                 gaps[reason] = gaps.get(reason, 0) + 1
+            card_type = item.get("card_type")
+            if reason == "custom_card_unparsed" and isinstance(card_type, str):
+                custom_types[card_type] = custom_types.get(card_type, 0) + 1
     if strategy:
         gaps["strategy_not_expanded"] = 1
-    return {"items": items, "gaps": gaps, "processing_truncated": truncated}
+    return {"items": items, "gaps": gaps, "custom_types": custom_types, "processing_truncated": truncated}
 
 
 def failure_reason(error: BaseException) -> str:
