@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -25,6 +26,7 @@ from ..errors import ErrorCode, GovernanceError
 from ..governance.service import UNSAFE_PERSISTED_PLAN_MARKER
 from ..governance.storage import ChangePlanStorageError
 from ..incident.models import IncidentSourceCoverage
+from ..inventory_slices import sanitized_slices
 from ..observability import METRICS
 from ..providers import (
     EngineeringEvidenceProvider, EvidenceRequest, ProviderCapability,
@@ -638,12 +640,11 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             raw_states = await self.rest_client.request("GET", rest_path("/states"))
             if not isinstance(raw_states, list):
                 raise TypeError("invalid state inventory response")
-            safe_states = sanitize_untrusted_data(
-                raw_states, known_secrets=(self.secret, self.ha_token), max_string=500
+            safe_states = await sanitized_slices(
+                raw_states, _project_automation_state, known_secrets=(self.secret, self.ha_token),
+                max_string=500, label="state",
             )
-            if safe_states.failed_closed or not isinstance(safe_states.value, list):
-                raise TypeError("invalid sanitized state inventory")
-            for state in safe_states.value:
+            for state in safe_states:
                 if not isinstance(state, dict):
                     continue
                 entity_id = str(state.get("entity_id") or "")
@@ -747,6 +748,16 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             }
         except Exception:
             return [], {}, [_failed("incident_correlation", "engineering", "incident_correlation", upstream=True)], {}
+
+
+def _project_automation_state(state):
+    # The automation lookup reads only entity_id and attributes.id (HAMCP-818).
+    # A non-mapping attributes value is never read, so it is dropped.
+    row = {"entity_id": state["entity_id"]} if "entity_id" in state else {}
+    attributes = state.get("attributes")
+    if isinstance(attributes, Mapping):
+        row["attributes"] = {"id": attributes["id"]} if "id" in attributes else {}
+    return row
 
 
 def _reference(evidence, source_type, source_object, summary, *, confidence="confirmed", coverage_status="complete", timestamp=None):

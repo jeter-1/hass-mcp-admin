@@ -209,8 +209,14 @@ PINS: dict[str, dict[str, int]] = {
 WATCHED_PINS = ("apply (new task save)",)
 
 # HAMCP-805 (E3): paths measured on the dependency model, after the store
-# paths, in this order.
-DEPENDENCY_PATHS = ("index_build", "configuration_integrity_analysis")
+# paths, in this order. HAMCP-818 adds the incident and handoff inventory
+# reads on the same model.
+DEPENDENCY_PATHS = (
+    "index_build",
+    "configuration_integrity_analysis",
+    "incident_inventories",
+    "handoff_state_inventory",
+)
 
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
 # Empty at D0; each D PR moves its own path here from PINS.
