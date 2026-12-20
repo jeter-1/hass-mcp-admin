@@ -2505,15 +2505,16 @@ class SourceGuardTests(unittest.TestCase):
                 imports.add(node.module.split(".")[0])
         self.assertFalse({"environ", "getenv", "putenv", "environb", "system", "popen"} & attrs)
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
-        # HAMCP-642: asyncio only for the adapter's asyncio.to_thread hop
-        # (pinned below); no other asyncio name may appear.
-        self.assertLessEqual(imports, {"__future__", "asyncio", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
+        # HAMCP-642: no asyncio name may appear. The adapter's thread hop is
+        # the bulk pool's run_bulk since HAMCP-801/804 (pinned below).
+        self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
         asyncio_attrs = {
             node.attr for node in ast.walk(tree_)
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
             and node.value.id == "asyncio"
         }
-        self.assertEqual(asyncio_attrs, {"to_thread"})
+        self.assertEqual(asyncio_attrs, set())
+        self.assertIn("run_bulk", names)
 
     def test_module_is_wired_only_into_search(self):
         # PR 2 (HAMCP-537) wires the read into ha_search: the tool binds

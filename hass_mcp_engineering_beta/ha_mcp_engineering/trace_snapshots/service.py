@@ -23,6 +23,7 @@ import re
 import secrets
 import time
 
+from ..bulk_executor import run_bulk
 from ..configuration_definitions import credentials
 from ..errors import EngineeringServerError, HomeAssistantApiError
 from ..logging_config import get_logger, log_event
@@ -1120,7 +1121,7 @@ class TraceSnapshotService:
             # A started local transaction is never abandoned: a cancelled
             # caller (a timed-out tick) waits for it to finish before the lock
             # is released, so the next caller does not meet a held file lock.
-            work = asyncio.ensure_future(asyncio.to_thread(function, *args, **kwargs))
+            work = asyncio.ensure_future(run_bulk(function, *args, **kwargs))
             try:
                 return await asyncio.shield(work)
             except asyncio.CancelledError:
@@ -1174,7 +1175,7 @@ class TraceSnapshotService:
             if outcome != "captured":
                 prepared.append(Prepared(stored_run, "read_failed" if outcome == "source_unavailable" else outcome))
                 continue
-            prepared.append(await asyncio.to_thread(
+            prepared.append(await run_bulk(
                 self.prepare, detail, automation_id=stored_id, run_id=stored_run,
                 origin="manual", watch_id=None, caller=caller, request_id=request_id,
                 authority=authority, note=note, now=now))
@@ -1399,7 +1400,7 @@ class TraceSnapshotService:
             expected = self._mac(f"get:{cursor_id}:{page_index}:{entry['sha256']}", caller)
             if cursor_id != snapshot_id or page_index == 0 or not hmac.compare_digest(mac, expected):
                 raise c.TraceSnapshotError("invalid_cursor")
-        pages = await asyncio.to_thread(self._pages, self._units(record))
+        pages = await run_bulk(self._pages, self._units(record))
         if page_index >= len(pages):
             raise c.TraceSnapshotError("invalid_cursor")
         units = [unit for unit in pages[page_index] if "omitted_bytes" not in unit]
@@ -1438,7 +1439,7 @@ class TraceSnapshotService:
                 raise c.TraceSnapshotError("invalid_cursor")
         public = self._public_entry(entry)
         partial = entry["completeness"] == "partial"
-        summary = await asyncio.to_thread(
+        summary = await run_bulk(
             trace_path_summary.summarize_record, record, snapshot_id=snapshot_id,
             captured_at=public["captured_at"], partial=partial)
 
@@ -1446,7 +1447,7 @@ class TraceSnapshotService:
             return f"{snapshot_id}:{index}:" + self._mac(
                 f"get:summary:{snapshot_id}:{index}:{entry['sha256']}", caller)
 
-        chosen = await asyncio.to_thread(
+        chosen = await run_bulk(
             trace_path_summary.page, summary, page_index,
             reserve=len(cursor_for(9999)), cursor_for=cursor_for)
         if chosen is None:
@@ -2134,12 +2135,12 @@ class TraceSnapshotService:
             # off the event loop.
             if path_filter is not None and (path_filter[1] or not is_failure(header)):
                 trace = detail.get("trace") if isinstance(detail, dict) else None
-                if not await asyncio.to_thread(trace_path_summary.reaches, trace, path_filter[0]):
+                if not await run_bulk(trace_path_summary.reaches, trace, path_filter[0]):
                     filtered += 1
                     del detail, trace
                     continue
                 del trace
-            prepared.append(await asyncio.to_thread(
+            prepared.append(await run_bulk(
                 self.prepare, detail, automation_id=automation_id, run_id=stored[header.run_id],
                 origin="trace_watch", watch_id=watch_id, caller=watch["caller_id"],
                 request_id=current_request_id(), authority=authority,

@@ -757,14 +757,15 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("script_reader", alone.documents)
 
     async def test_the_build_runs_in_a_worker_thread(self):
-        real = asyncio.to_thread
+        real = dependency_provider.run_bulk
         calls = []
 
         async def spy(function, *args, **kwargs):
             calls.append(function.__name__)
             return await real(function, *args, **kwargs)
 
-        with patch.object(dependency_provider.asyncio, "to_thread", spy):
+        # HAMCP-801/804: the worker thread is the bounded bulk pool's.
+        with patch.object(dependency_provider, "run_bulk", spy):
             await self.collect([step(("area", "a1"))])
         self.assertEqual(calls, ["build"])
 
