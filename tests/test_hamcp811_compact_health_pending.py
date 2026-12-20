@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     ExecutionTaskState,
@@ -141,9 +142,14 @@ def spec_paths(spec, path=()):
 
 
 def kept_paths(value, spec, path=()):
-    """Paths of ``value`` at the granularity of ``spec`` (a compact answer)."""
+    """Paths of ``value`` at the granularity of ``spec`` (a compact answer).
+
+    A key ``spec`` does not list is yielded too, so a compact answer that
+    keeps an unlisted path fails the comparison with the expected paths.
+    """
     for key, item in value.items():
         if key not in spec:
+            yield (*path, key)
             continue
         if spec[key] is True:
             yield (*path, key)
@@ -261,18 +267,39 @@ class PendingSummaryCompactTests(
         self.assertEqual(delivered, EXPECTED_COMPACT_PATHS)
 
     async def test_largest_pending_summary_stays_within_the_worst_case(self):
-        # Every history-derived field pending at once (no F3 runtime here, so
-        # the F3 descriptor is static); the pending list is the largest it
-        # can be for this service.
+        # Every history-derived field pending at once, F3 included (with an
+        # F3 runtime composed, a pending summary reports governance.f3 as
+        # null); the pending list is the largest it can be for this service.
+        # The rest of the answer is HAMCP-753's large house: every count
+        # keyed by a closed set is filled, with large values.
         pending = await self.pending_summary()
         pending["pending_fields"] = sorted(
             set(self.service._health_summary_fields)
             - service_module._HEALTH_PENDING_LIVE_FIELDS
         )
+        self.assertIn("f3", pending["pending_fields"])
+        pending["f3"] = None
         full = application_full()
         full["governance"] = pending
+        big = 10**15
+        full["recent_error_counts"] = {code.value: big for code in ErrorCode}
+        full["domain_outcome_counts"] = {
+            key: big for key in (
+                "entity_not_found", "automation_not_found", "dashboard_not_found",
+                "change_plan_not_found", "execution_task_not_found",
+                "resource_not_found", "addon_not_found", "unsupported_operation",
+            )
+        }
+        authority = full["home_assistant_core_authority"]
+        for key, value in list(authority.items()):
+            if key != "recovery" and not isinstance(value, (bool, dict)):
+                authority[key] = big if key.endswith("_count") else "v" * 64
+        authority["recovery"] = {key: "r" * 64 for key in authority["recovery"]}
+        full["uptime_seconds"] = float(big)
         raw, compact = await compact_answer(full)
         self.assertEqual(compact["governance"]["pending_fields"], pending["pending_fields"])
+        self.assertIsNone(compact["governance"]["f3"])
+        self.assertEqual(len(compact["recent_error_counts"]), len(ErrorCode))
         self.assertLessEqual(len(raw.encode()), WORST_CASE_LIMIT_BYTES)
 
 

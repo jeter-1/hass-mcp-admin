@@ -10,7 +10,7 @@ record content). Every pending field it keeps is `null`, as in full. A
 complete summary has no `status`, `pending_reason` or `pending_fields`, so
 compact has none either; `historical_validation` is always kept.
 
-Two counts are named `manual_review_count`, and each now says what it counts:
+Two counts are named `manual_review_count`. They count different records:
 
 - `governance.f3.manual_review_count`, labelled by
   `governance.f3.manual_review_count_basis: "f3_materialized_children"`:
@@ -20,8 +20,9 @@ Two counts are named `manual_review_count`, and each now says what it counts:
   execution-task record in `manual_review_required`, F3 parents and legacy
   tasks alike.
 
-One F3 apply that ends in manual review can therefore add one to each. The
-label is in full and compact; compact also keeps the storage count. No counter
+One F3 apply that ends in manual review can therefore add one to each. Only
+the F3 count has a basis field; it is in full and compact, and compact also
+keeps the storage count, whose path names what it counts. No counter
 was added and no value changed. Compact remains a projection of full: every
 value it carries is full's value at the same path. The tool description is
 unchanged.
