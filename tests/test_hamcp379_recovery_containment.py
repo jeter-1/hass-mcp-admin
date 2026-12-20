@@ -1817,6 +1817,86 @@ class ContainmentContract:
         self.assert_bound_settlement(process, task_id)
         self.assertEqual((process.writes(), process.dispatches), (0, 0))
 
+    # HAMCP-834 (Codex r1, R1): the sweep and reconcile read the rows, then
+    # promote them by the rows' own owner. A renewal by that owner (its time
+    # sampled before the old lease ran out) that commits between the read and
+    # the promotion makes the rows live again; the promotion checks the
+    # leases again inside its own transaction and changes nothing. A renewal
+    # that commits after the promotion is refused.
+
+    def renewal_after_the_first_read(self, process, task_id):
+        """Commit the rows' owner's renewal right after the first read of the lock rows."""
+        locks = process.service.locks
+        read, renewed = locks.records, []
+        handle = lock_handle(process, task_id)
+        sampled = (parse_timestamp(handle.lease_expires_at, field_name="lease_expires_at")
+                   - timedelta(seconds=1))
+
+        def records():
+            rows = read()
+            if not renewed:
+                renewed.append(locks.renew(handle, now=sampled))
+            return rows
+        return patch.object(locks, "records", records), renewed
+
+    def assert_rows_live(self, process, task_id):
+        rows = [row for row in process.service.locks.records() if row.task_id == task_id]
+        self.assertTrue(rows)
+        self.assertTrue(all(parse_timestamp(row.lease_expires_at, field_name="lease_expires_at")
+                            > process.now() for row in rows))
+
+    @virtual
+    async def test_a_renewal_after_the_sweep_read_holds_off_the_promotion(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        await asyncio.sleep(31)  # virtual time: the lease the sweep reads has expired
+        failures = process.service.recovery_failures
+        renewal, renewed = self.renewal_after_the_first_read(process, task_id)
+        with renewal:
+            await process.service.recover_once()
+        self.assertEqual(len(renewed), 1)
+        self.assertEqual(process.lock_rows(task_id), held)
+        self.assert_rows_live(process, task_id)
+        self.assertEqual(process.service.recovery_failures, failures)
+        await asyncio.sleep(31)  # virtual time: the renewed lease has expired
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(process.service.recovery_failures, failures)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_a_renewal_after_the_reconcile_read_holds_off_the_promotion(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        await asyncio.sleep(31)  # virtual time: the lease reconcile reads has expired
+        renewal, renewed = self.renewal_after_the_first_read(process, task_id)
+        with renewal:
+            await process.service.reconcile(task_id)
+        self.assertEqual(len(renewed), 1)
+        self.assertEqual(process.lock_rows(task_id), held)
+        self.assert_rows_live(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+        await asyncio.sleep(31)  # virtual time: the renewed lease has expired
+        await process.service.reconcile(task_id)
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
+    @virtual
+    async def test_a_renewal_after_the_promotion_is_refused(self):
+        process, task_id, held = await self.unpromoted_settlement_under_a_live_lease()
+        handle = lock_handle(process, task_id)
+        sampled = (parse_timestamp(handle.lease_expires_at, field_name="lease_expires_at")
+                   - timedelta(seconds=1))
+        await asyncio.sleep(31)  # virtual time: the lease has expired
+        await process.service.recover_once()
+        self.assert_entity_hold_only(process, task_id)
+        with self.assertRaises(LockOwnershipError):
+            process.service.locks.renew(handle, now=sampled)
+        self.assert_entity_hold_only(process, task_id)
+        self.assertEqual((process.writes(), process.dispatches,
+                          process.record(task_id).dispatch_count), (1, 1, 1))
+
     # Architect ruling A (2026-11-12): a bound settlement that found no lock
     # handle leaves the terminal manual-review task holding all its rows,
     # home_assistant:core included, under the dead owner's identity. The
