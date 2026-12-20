@@ -776,7 +776,11 @@ class ProbeModelTests(unittest.TestCase):
     def test_both_paths_are_measured_and_bounded(self):
         from tests.test_hamcp738_load_counts import BOUNDS, DEPENDENCY_PATHS, MEASURED
 
-        self.assertEqual(DEPENDENCY_PATHS, ("index_build", "configuration_integrity_analysis"))
+        # HAMCP-818 adds the incident and handoff inventories to the same probe.
+        self.assertEqual(DEPENDENCY_PATHS, (
+            "index_build", "configuration_integrity_analysis",
+            "incident_inventories", "handoff_state_inventory",
+        ))
         for name in DEPENDENCY_PATHS:
             self.assertIn(name, MEASURED)
             self.assertEqual(BOUNDS[name], 0)
