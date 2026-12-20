@@ -52,6 +52,15 @@ this entry with its Evidence, release CI, catalog and rollback.
   and dynamic-reference caps disclosed, truthful `warnings_omitted` on the
   dependency and correlation rows, and dynamic entity selection open
   questions restored (HAMCP-819, 855, #792).
+- Native add-on management (HAMCP-809 A2, #782): `create_addon_restart_plan`
+  gains `action` (`start`, `stop`, `update`, `set_addon_options`; `restart`
+  stays the default), each a governed plan with exact-hash external
+  approval; update takes a checked add-on backup first and rolls back by
+  hand; options writes only classified writable values and plans a
+  separately approved restore. `ha_get_app` is a native Supervisor read
+  with `include_options`, `offset` and `limit`. The add-on runs with
+  `hassio_role: manager` (D94b). Five new stored operation values, which
+  beta.23 refuses. The A1 options design (#770) is pending.
 - Sanitizer subset: a mapping whose keys collide after redaction is
   withheld whole in the strict sanitizer and the stored-plan re-scan
   (HAMCP-790 in part, 794, 761 in part, #776).

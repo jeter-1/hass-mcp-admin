@@ -2,13 +2,58 @@
 
 Date: 2026-07-10
 
+## Add-on tools (2.19.0 build, HAMCP-809 A2, #782)
+
+Written against `release/2.19.0` at
+6ae176f1 (the merge of #782), with the source paths below under
+`hass_mcp_engineering_beta/ha_mcp_engineering/` and line numbers at that
+commit. No tool is added, removed or renamed; two tools change their input
+schema and description.
+
+- **`create_addon_restart_plan`.** Gains `action`
+  (`tools/governance.py:421`: `restart`, the default, `start`, `stop`,
+  `update`, `set_addon_options`), `acknowledge_version_relation` (`:422`,
+  `AddonVersionAcknowledgement` at `:380`: `installed_version`,
+  `latest_version`, `version_relation`, strict strings of 1 to 64
+  characters; update only) and `changes` (`:423-426`, 1 to 32
+  `AddonOptionsChange` entries at `:392`: `path` of 1 to 8 strict strings
+  or integers and a `value`; `set_addon_options` only). The description is
+  rewritten (`:428-466`). Response metadata names the operation per action
+  (`ADDON_ACTION_OPERATIONS`, `:402`). New persisted operation values:
+  `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon`,
+  `set_addon_options` (`governance/models.py:37-41`), each classed elevated
+  administration, high risk (`governance/policy.py:2012-2053`). Planning is
+  Supervisor-only (`ha_core_readmission/routes.py:669`).
+- **`ha_get_app`.** Now a native tool (`tools/addons.py:57`), registered in
+  place of the delegated read (`tools/registry.py`; retired delegated read
+  at `ha_core_readmission/routes.py:334`). Routing
+  `ProviderCapability.CONFIGURATION_DEFINITIONS`
+  (`providers/routing.py:185`), policy `installed_app_inventory_read_v1`
+  (`:523`), writes `none`, fallback `none`; Core-independent
+  (`ha_core_readmission/routes.py:660`). Its input schema
+  (`tools/addons.py:72`, pinned by `PUBLIC_SCHEMA_SHA256` at `:116`) keeps
+  `slug` and `include_stats` from the delegated tool and adds
+  `include_options` (`:89`; needs `slug` and offset 0), `offset` (0 to
+  1000, `MAX_ADDONS` at `providers/supervisor_addons.py:107`) and `limit`
+  (1 to 100, default 50); `additionalProperties` is false. Output keys
+  include `installed_version`, `latest_version`, `version_relation`
+  (`newer_available`, `equal`, `store_older`, `not_comparable`, `unknown`),
+  `data.next_offset`, `data.store_freshness` (`unknown`),
+  `data.fields_withheld`, `data.stats_withheld`, and with `include_options`
+  `options_shown` and `options_withheld` (state `unset`, `reference` or
+  `set`, `providers/addon_options.py:90`). Stats: at most 32 started
+  add-ons, at most 4 in flight (`providers/supervisor_addons.py:108-109`).
+  Options output shares a 32 KiB budget and names at most 100 withheld
+  paths (`providers/addon_options.py:62-64`).
+
 ## `get_server_health` fields and audit events from landed items (2.19.0 build, HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
 
 Written against `release/2.19.0` at
 0f40078bc66d88ee2a22aeabd7486371dd873a44; source paths are under
 `hass_mcp_engineering_beta/ha_mcp_engineering/`, with line numbers at that
-commit. No tool is added, removed or renamed, and no tool description or
-input schema changes. Health keys are added only; output value changes are
+commit (none of the files cited here changed at 6ae176f1). These items add,
+remove or rename no tool and change no tool description or input schema;
+A2 changes two (see the section above). Health keys are added only; output value changes are
 in the next section. The full contract is in
 [`hass_mcp_engineering_beta/OBSERVABILITY.md`](hass_mcp_engineering_beta/OBSERVABILITY.md).
 Fields from items that have not landed are added when they land.
@@ -48,8 +93,8 @@ Fields from items that have not landed are added when they land.
 
 Written against `release/2.19.0` at
 0f40078bc66d88ee2a22aeabd7486371dd873a44, with the same paths and line
-basis as the section above. No tool, tool description or input schema
-changes. Each entry adds values to a closed output vocabulary, except
+basis as the section above. These items change no tool, tool description
+or input schema. Each entry adds values to a closed output vocabulary, except
 `script_read_partial`, which is replaced; a client that rejects an unknown
 value must accept the new ones.
 

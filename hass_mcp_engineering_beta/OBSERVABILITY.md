@@ -5,8 +5,38 @@
 Written against `release/2.19.0` at
 0f40078bc66d88ee2a22aeabd7486371dd873a44. Source paths are under
 `hass_mcp_engineering_beta/ha_mcp_engineering/`; line numbers are at that
-commit. Every field is additive, and no tool description or schema changed.
-Fields from items that have not landed are added when they land.
+commit (none of the files cited in this section changed at 6ae176f1).
+Every field is additive, and these items change no tool description or
+schema; A2 (#782) changes two, see `TOOL_AUDIT.md`. Fields from items that
+have not landed are added when they land.
+
+**Add-on operations (HAMCP-809 A2, #782).** Line numbers for this entry
+are at 6ae176f1, the merge of #782:
+- The governance health operation list adds `restart_self_addon`,
+  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options`
+  (`governance/runtime.py:384-388`), each with the same per-operation
+  fields as the existing operations.
+- These five operations report the native provider
+  `direct_supervisor_addon_lifecycle` (`governance/service.py:20800`);
+  `restart_addon` reports it whenever it is configured and otherwise the
+  ha-mcp lifecycle provider. Its health is code-owned and probes nothing
+  remote: `provider_contract`, `configured`, `operational_status`
+  (`available` or `unavailable`), `fallback` `none`, `fallback_count` 0
+  (`providers/supervisor_addons.py:329-341`).
+- F3 operational metrics add per-operation counters
+  (`f3/operational_observability.py:57-79`): `restart_self_addon`
+  `identity_bindings`, `reconnect_observations`,
+  `readmission_observations`; `start_addon` and `stop_addon`
+  `identity_bindings`, `state_reads`; `update_addon` `identity_bindings`,
+  `version_reads`, `pre_update_backups`; `set_addon_options`
+  `identity_bindings`, `options_reads`.
+- The F3 result of an add-on action carries `operational_outcome`
+  (`f3_runtime/runtime.py:8535`, built at `:8552`), from the hashed
+  `AddonOutcomeStore` under the F3 storage root (`:2493`). It holds closed
+  codes and facts only, never a value. After a failed record write the
+  read-back can show the earlier record (A2-R3-01, HAMCP-853, 2.20).
+- `ha_get_app` `include_options` reads are not counted in the top-level
+  audit counts.
 
 **Trace-watch poller (HAMCP-781, #773).** Full `get_server_health` has two
 new fields in `trace_watches` (`tools/compatibility.py:419` sets

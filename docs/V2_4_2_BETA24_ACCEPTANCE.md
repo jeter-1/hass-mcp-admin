@@ -58,7 +58,7 @@ accepted.
 | W1 | HAMCP-808 | Durable trace-watch design (design only) | moved to 2.20 (D99b); plan outcome 3 not met |
 | W2 | HAMCP-781 | Trace-watch poller supervision | landed: #773 (9239e06a) |
 | A0 | HAMCP-668 | Capability provider matrix headroom | landed: #768 (63354c15) |
-| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | pending: #770 (A1, draft), #782 (A2, draft) |
+| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | A2 landed: #782 (6ae176f1); A1 pending: #770 (draft) |
 | R1 | HAMCP-778, HAMCP-800 | Z-Wave and Zigbee readers on real Core through stubs | landed: #772 (9484d56c) |
 | G1 | HAMCP-662 | Config-flow schema reads | moved to 2.20 (D99b) |
 | V1-V3 | HAMCP-811, HAMCP-812, HAMCP-813, HAMCP-814, HAMCP-792 | Review-found fixes and test gaps | landed: V1 HAMCP-811 and HAMCP-813 #771 (5bd6b620); V2 HAMCP-812 #767 (501a6d7e, test only); V3 HAMCP-792 and HAMCP-814 #774 (30f69465) |
@@ -75,7 +75,7 @@ accepted.
 | - | HAMCP-855 | Handoff dynamic entity selection open questions restored | landed: #792 (0f40078b) |
 | - | HAMCP-817 | Release documentation | pending: this documentation pull request |
 
-States are as of `release/2.19.0` at 0f40078b. The release notes state
+States are as of `release/2.19.0` at 6ae176f1. The release notes state
 each landed item's changes and the known limitations.
 
 ## 1. Source and offline acceptance

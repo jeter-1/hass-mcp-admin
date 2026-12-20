@@ -18,21 +18,39 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized at the base of `release/2.19.0` (`main` at
 14469502; HAMCP-816, #766). These notes describe `release/2.19.0` at
-0f40078b, the merge of #792. Each item
+6ae176f1, the merge of #782. Each item
 listed under Items has landed there; each item marked **pending** has not,
 and these notes make no claim about its behavior. Nothing is published or
 deployed: the installed version stays 2.4.2-beta.23 until the release pull
 request merges and is published, and deploying it is a separate decision.
 The repository tracker for these notes is HAMCP-817.
 
-Still pending at 0f40078b: native add-on management (A1 #770 and A2 #782,
-HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785.
+Still pending at 6ae176f1: the add-on options design (A1, #770, draft,
+HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785. The add-on
+management build (A2, #782) has landed.
 
 ## Before you upgrade
 
-- **No landed item adds, removes or renames a tool,** and none changes a
-  tool description or input schema. The final release pull request states
-  the CI-observed catalog (see Tool catalog).
+- **Two tools change; none is added, removed or renamed** (#782). The
+  final release pull request states the CI-observed catalog (see Tool
+  catalog). A client that pins either tool's input schema or description
+  must accept the new ones:
+  - `create_addon_restart_plan` gains `action` (`restart`, the default and
+    unchanged; `start`, `stop`, `update`, `set_addon_options`),
+    `acknowledge_version_relation` (update only) and `changes`
+    (`set_addon_options` only, 1 to 32), and its description is rewritten.
+  - `ha_get_app` is now Engineering's own Supervisor read instead of the
+    delegated ha-mcp tool. Its input schema keeps `slug` and
+    `include_stats` and adds `include_options`, `offset` (0 to 1000) and
+    `limit` (1 to 100, default 50); its description is new.
+- **The add-on runs with `hassio_role: manager`** (#782; was
+  `homeassistant`; D94b). The manager role also admits Supervisor's
+  `/host`, `/backups` and `/os` endpoints; see Known limitations.
+- **Five new stored operation values** (#782): `restart_self_addon`,
+  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options`.
+  beta.23 refuses a plan record that carries one as "Governance record is
+  corrupt". The add-on dispatch and read-back facts are kept in a new
+  hashed store under the F3 storage root.
 - **Outputs gain values.** Dashboard integrity and dependency output gain
   custom-card rule ids, reasons and keys (#786); bounded-source entries gain
   `bound_cause` and `extraction_reason` (#791); incident and handoff output
@@ -75,7 +93,8 @@ HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785.
   now says `failed` instead of `none`, and the `dashboards` phase records
   `failed`.
 - **Stored formats.** The final release pull request states which plan and
-  task store files beta.24 adds or changes, and whether rolling back to
+  task store files beta.24 adds or changes (the five operation values and
+  the add-on outcome store above included), and whether rolling back to
   beta.23 over them is safe (see Rollback).
 
 ## Items
@@ -106,6 +125,7 @@ HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785.
 | HAMCP-807, HAMCP-765 | C3: scenes with no Home Assistant configuration; labeled scene keys | #790 (ae34735e) |
 | HAMCP-308, HAMCP-764 | C4: bounds disclosure; integrity audit fields | #791 (61795840) |
 | HAMCP-819, HAMCP-855 | Scoped finding caps disclosed; dynamic entity selection open questions restored | #792 (0f40078b) |
+| HAMCP-809 | A2: governed add-on start, stop, update and options; native `ha_get_app`; manager role | #782 (6ae176f1) |
 
 Not in 2.19 (owner decisions, each with its own row):
 - W1, the durable trace-watch design (HAMCP-808), moved to 2.20 (D99b).
@@ -269,6 +289,58 @@ The health fields and events are listed, with their source lines, in
   question (HAMCP-855), and a dependency evidence failure after the index
   loads shows as `dependency_index_item_projection_failed`.
 
+### Add-on management (HAMCP-809 A2; #782)
+
+- **Governed add-on actions.** `create_addon_restart_plan` takes `action`:
+  `restart` (the default, unchanged), `start`, `stop`, `update` or
+  `set_addon_options`. There is no new planning tool. Each plan needs the
+  owner's external approval (elevated administration, high risk) and
+  `apply_change_plan`. Dispatch re-reads the add-on, refuses if it changed
+  since planning, sends once with no fallback, and verifies by read-back.
+  Install, uninstall, store reloads, proxy requests and arbitrary arguments
+  are unreachable. Planning reads Supervisor only, so a plan can be made
+  while Core is down.
+- **Engineering's own add-on** is restarted only through its self-restart
+  operation, bound to the process seen at planning, and is never started or
+  stopped.
+- **Update** needs `acknowledge_version_relation`, exactly the
+  `installed_version`, `latest_version` and `version_relation` that
+  `ha_get_app` reported; Engineering never reloads the add-on store. Before
+  the update, Engineering asks Core for a backup of that add-on, reads its
+  contents back, and sends the update only if the backup is protected and
+  holds exactly that add-on at its installed version; otherwise the plan
+  stops with `pre_update_backup_incomplete`. Rollback is by hand from that
+  backup.
+- **Options (`set_addon_options`)** writes only options that `ha_get_app`
+  `include_options` shows as writable, at most 32 changes per plan. Values
+  that may be credentials are never shown or written, and other options are
+  kept exactly. The add-on is not restarted; the change takes effect at its
+  next start. `rollback_change` plans a separately approved restore. The
+  review shows before and after values; planning refuses a change whose
+  review text would be cut short (`review_too_long`) or could be mistaken
+  for other text (`review_unrepresentable`), and one where Supervisor would
+  coerce an unchanged value (`coercion_change`). Planning runs Supervisor's
+  options validation, which can send a five-character SHA-1 prefix of each
+  password-typed value to api.pwnedpasswords.com when Supervisor's password
+  check is on; Engineering makes no outbound call itself.
+- **`ha_get_app` is native.** One Supervisor add-on list read per call,
+  filtered by `slug` inside Engineering and paged by `offset` and `limit`
+  (`data.next_offset`). Each add-on reports `installed_version`,
+  `latest_version` and `version_relation`; `data.store_freshness` is
+  `unknown`. `include_stats` samples at most 32 started add-ons on the page,
+  at most 4 at a time. `include_options` (one named `slug`, offset 0) shows
+  only the values the reviewed classifier allows and names each withheld
+  path with its state and reason, never its value; Engineering's own add-on
+  and the ha-mcp add-on are refused (`target_refused`). It makes no Core
+  call.
+- **Outcome.** The F3 result of an add-on action carries
+  `operational_outcome`: closed codes, versions, the backup id,
+  `manual_restore_required`, up to 16 mismatched paths and whether a
+  rollback is available, never a value.
+- **Health.** The governance operation list adds the five new operations;
+  they report the native provider `direct_supervisor_addon_lifecycle`, and
+  F3 metrics gain per-operation counters (see `OBSERVABILITY.md`).
+
 ## Known limitations
 
 Each entry names the pull request it rests on or is marked **pending**. A
@@ -403,14 +475,40 @@ Integrity coverage:
   include a row's 11th and later warnings, so a later row's warning may fall
   outside those 20.
 
-Add-on management (A2, #782, **pending**):
+Add-on management (A2, #782):
 - **Public outcome read-back after a failed store replacement (A2-R3-01,
   Medium; D117b; fix HAMCP-853, 2.20).** After a failed `AddonOutcomeStore`
   replacement during recovery, the public add-on outcome read-back still
   shows the earlier pending record. The gateway result itself is correct.
 - **Dual-manager window (D94b).** A2 sets `hassio_role: manager`. Until
   HAMCP-810 (N6) lands, both this add-on and the upstream ha-mcp add-on hold
-  the manager role.
+  the manager role. The role also admits Supervisor's `/host`, `/backups`
+  and `/os` endpoints; a role test pins what stays refused (the blacklist,
+  `sys_options`, security, datadisk wipe and SSH keys).
+- **Testing.** Update is covered by fakes only; there is no live update
+  test. #782 states live acceptance on `core_vlc` only. The role behaviour
+  is checked by running Supervisor 2026.09.1 and 2026.12.0 security code
+  fragments, not a running Supervisor.
+- **Rollback to beta.23.** beta.23 refuses a plan record carrying any of
+  the five new operation values as "Governance record is corrupt".
+- **Options rollback after a restart.** Options digest keys and the F3
+  options descriptor are held per process. After a restart, or once the
+  descriptor is evicted, `rollback_available` is false; `rollback_descriptor_prepared` still
+  records that one was prepared.
+- **Audit and reads.** `include_options` reads are not counted in the
+  top-level audit counts. Planning makes one extra Supervisor self-info
+  read, and dispatch two add-on info reads.
+- **Withheld option names.** The first 100 withheld names are shown; a
+  count-only overflow past 100 names does not set `truncated`.
+- **`ha_get_app` description.** It says withheld options are "set/empty";
+  the states returned are unset, reference and set (agy A1-09, not
+  changed).
+- **Restart health attribution (A1-04).** `restart_addon` health names the
+  native provider whenever it is configured, including for the ha-mcp
+  add-on, which still restarts through the legacy ha-mcp path (e8).
+- **Probe script.** `scripts/core_log_supervisor_probe.py` still asserts
+  `hassio_role` `homeassistant`. It is a manual historical probe and was
+  not changed.
 
 Leases and recovery:
 - **Config-entry reload depends on registry currency (#777).** It needs
@@ -441,8 +539,8 @@ Radio lane (#772):
 Clients:
 - **HA Admin and `provider_matrix` paging (#768).** The external HA Admin
   skill must follow the `detail_cursor` page requests; reading the matrix
-  as one list misses rows once it pages. A2 (pending) would grow it
-  further.
+  as one list misses rows once it pages. A2 (#782) adds the native add-on
+  provider to it.
 
 Carried from beta.23:
 - Lifted or changed by a landed item: the dashboards-on-rebuild timeouts
