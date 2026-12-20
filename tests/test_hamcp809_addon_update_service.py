@@ -49,6 +49,7 @@ from tests.test_hamcp809_addon_restart_service import (  # noqa: E402
 from tests.test_hamcp809_addon_update import (  # noqa: E402
     SLUG,
     Harness,
+    UpdatingSupervisor,
     record,
 )
 
@@ -521,6 +522,16 @@ class GovernedAddonUpdateTests(_ServiceHarness):
         self.assertEqual(self.backups_sent(), [])
 
 
+class VanishingUpdateSupervisor(UpdatingSupervisor):
+    """Hides the add-on right after its update POST is answered."""
+
+    async def __call__(self, request):
+        result = await super().__call__(request)
+        if request.method == "POST" and request.route_key == "update":
+            self.addons.pop(request.values[0])
+        return result
+
+
 class F3AddonUpdateTests(GovernedAddonUpdateTests):
     """The same update plans through the F3 runtime."""
 
@@ -562,6 +573,10 @@ class F3AddonUpdateTests(GovernedAddonUpdateTests):
         )
         self.assertEqual(readback["pre_update_backup_id"], "synthetic-backup-1")
         self.assertIs(readback["manual_restore_required"], False)
+        self.assertEqual(
+            readback["manual_restore_mechanism"],
+            "manual_restore_from_pre_update_backup",
+        )
 
     def public_outcome(self, service, result):
         """The child's outcome from get_execution_task alone."""
@@ -587,6 +602,39 @@ class F3AddonUpdateTests(GovernedAddonUpdateTests):
         self.assertEqual(readback["versions"]["plan_latest"], "1.1.0")
         self.assertEqual(readback["pre_update_backup_id"], "synthetic-backup-1")
         self.assertIs(readback["manual_restore_required"], True)
+        self.assertEqual(
+            readback["manual_restore_mechanism"],
+            "manual_restore_from_pre_update_backup",
+        )
+
+    async def test_an_unchanged_update_requires_no_restore(self):
+        # A2-R2-02: Supervisor answered and nothing was installed; the
+        # backup is still named as the mechanism, but no restore is needed.
+        self.supervisor.install = "1.0.0"
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        readback = self.public_outcome(service, result)["readback"]
+        self.assertEqual(readback["status"], "failed")
+        self.assertEqual(readback["outcome_class"], "unchanged")
+        self.assertIs(readback["manual_restore_required"], False)
+        self.assertEqual(
+            readback["manual_restore_mechanism"],
+            "manual_restore_from_pre_update_backup",
+        )
+
+    async def test_an_unreadable_update_leaves_the_restore_need_unknown(self):
+        self.supervisor.__class__ = VanishingUpdateSupervisor
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        readback = self.public_outcome(service, result)["readback"]
+        self.assertEqual(readback["status"], "pending")
+        self.assertEqual(readback["mismatch_fields"], ["addon_unavailable"])
+        self.assertIsNone(readback["manual_restore_required"])
+        self.assertEqual(readback["pre_update_backup_id"], "synthetic-backup-1")
 
     async def test_a_stop_after_the_backup_names_it_in_the_public_result(self):
         def move():
@@ -618,6 +666,8 @@ class F3AddonUpdateTests(GovernedAddonUpdateTests):
         self.assertEqual(
             outcome["readback"]["pre_update_backup_id"], "synthetic-backup-1"
         )
+        # A2-R2-02: the update may still be running; the need is unknown.
+        self.assertIsNone(outcome["readback"]["manual_restore_required"])
 
     def test_the_public_outcome_holds_only_bounded_facts(self):
         # The gateway already bounds what it reads; the projection bounds

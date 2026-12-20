@@ -10,7 +10,8 @@ HAMCP-809 (A2-R1-10): the offline role tests execute `token_validation`,
 `check_principal_access` and `_principal_for_token` with the exact role
 patterns. The process objects, installed app, Unix-socket check and the two
 TCP-use reports are synthetic stubs: they report, they do not decide access.
-This does not replace installed acceptance against a running Supervisor.
+This does not replace installed acceptance against a running Supervisor. `RE_SLUG` is the exact
+`supervisor/apps/const.py` constant, not a loader value.
 
 To regenerate, obtain the exact source commit, parse each recorded source path
 with Python `ast`, select the named node including decorators, slice its original

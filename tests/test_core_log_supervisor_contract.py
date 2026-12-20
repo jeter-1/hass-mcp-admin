@@ -245,7 +245,7 @@ def exact_security_2026_12_0():
     ns = dict(
         re=re, dataclass=dataclass, unquote=unquote, middleware=lambda fn: fn,
         _LOGGER=logging.getLogger("synthetic-supervisor"),
-        RE_SLUG=r"[a-z0-9_]+", REQUEST_FROM="synthetic_request_from",
+        REQUEST_FROM="synthetic_request_from",
         HTTPForbidden=web.HTTPForbidden, HTTPUnauthorized=web.HTTPUnauthorized,
         HEADER_TOKEN="X-Supervisor-Token", HEADER_TOKEN_OLD="X-Hassio-Key",
         AUTHORIZATION="Authorization", App=SyntheticApp,
@@ -320,6 +320,38 @@ class SupervisorRoleContract2026120Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(
             {"token_validation", "check_principal_access", "_principal_for_token",
              "_V1_PATTERNS", "_AppSecurityPatterns"}, names)
+
+    def test_the_slug_grammar_is_the_pinned_upstream_constant(self):
+        # A2-R1-10: RE_SLUG comes from the exact apps/const.py line, not the loader.
+        self.assertEqual(self.provenance["fragments"][0]["path"], "supervisor/apps/const.py")
+        self.assertEqual(self.ns["RE_SLUG"], r"[-_.A-Za-z0-9]+")
+
+    async def test_mixed_case_dotted_and_hyphenated_slugs_follow_the_roles(self):
+        # A2-R1-10: the upstream slug grammar admits these slugs; the manager
+        # role reaches every slug-bound add-on route but not that add-on's
+        # security route, and homeassistant reaches none of them.
+        from ha_mcp_engineering.providers import supervisor_addons as sa
+
+        slugs = ("local_Sensor.v2", "Synthetic-Mixed.Case_1", "a-b")
+        self.app_identity.hassio_role = "manager"
+        for slug in slugs:
+            for key, spec in sa.ROUTES.items():
+                if not spec.slug_bound:
+                    continue
+                with self.subTest(slug=slug, route=key):
+                    self.assertTrue(await self.secured_outcome(
+                        spec.method, spec.template.format(slug)))
+            with self.subTest(slug=slug, route="security"):
+                self.assertFalse(await self.secured_outcome(
+                    "POST", "/addons/{}/security".format(slug)))
+        self.assertFalse(await self.secured_outcome("POST", "/os/datadisk/wipe"))
+        self.app_identity.hassio_role = "homeassistant"
+        for slug in slugs:
+            for key in ("restart", "update", "options"):
+                spec = sa.ROUTES[key]
+                with self.subTest(previous_role=key, slug=slug):
+                    self.assertFalse(await self.secured_outcome(
+                        spec.method, spec.template.format(slug)))
 
     async def test_an_unknown_token_or_disabled_api_is_refused(self):
         self.app_identity.hassio_role = "manager"

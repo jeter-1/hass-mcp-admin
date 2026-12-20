@@ -41,6 +41,7 @@ import math
 import re
 import secrets
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 from .. import secret_set
@@ -116,6 +117,7 @@ REFUSAL_CODES = frozenset({
     "no_change",
     "would_drop_keys",
     "review_too_long",
+    "review_unrepresentable",
 })
 
 # The approval page shows a field name in at most 160 characters and a value
@@ -136,6 +138,43 @@ def review_field_name(path: Any) -> str:
 
 def review_value_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+# A2-R1-03: the page shows every character of category C as the same
+# replacement mark and HTML collapses a run of spaces, so two distinct texts
+# can look the same there. JSON already escapes U+0000-U+001F, quotes and
+# backslashes. A review text is shown faithfully only when it has no other
+# category C character, no line or paragraph separator, no space but U+0020,
+# no run of spaces, no default-ignorable or blank-glyph code point, and is in
+# NFC (a decomposed accent looks like the composed one). Lookalike letters
+# from different scripts stay distinct code points and are not screened.
+_INVISIBLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+
+
+def _shown_faithfully(character: str) -> bool:
+    category = unicodedata.category(character)
+    if category[0] == "C" or category in ("Zl", "Zp"):
+        return False
+    if category == "Zs" and character != " ":
+        return False
+    point = ord(character)
+    return not any(low <= point <= high for low, high in _INVISIBLE)
+
+
+def review_representable(text: str) -> bool:
+    """Whether the approval page shows ``text`` unlike any other text."""
+
+    return (
+        "  " not in text
+        and all(_shown_faithfully(character) for character in text)
+        and unicodedata.normalize("NFC", text) == text
+    )
 
 # Index wildcard for a reviewed entry's path. It matches only an int
 # segment; a dict key that is literally "*" is an ordinary string segment.
@@ -954,6 +993,15 @@ def plan_changes(
             or len(review_value_text(value)) > REVIEW_VALUE_CHARS
         ):
             raise OptionsRefusal("review_too_long", path=path)
+        if not all(
+            review_representable(text)
+            for text in (
+                review_field_name(path),
+                review_value_text(before),
+                review_value_text(value),
+            )
+        ):
+            raise OptionsRefusal("review_unrepresentable", path=path)
         _assign(candidate, path, value)
         planned.append(PlannedChange(path, before, value))
     dropped = drops_keys(candidate, schema)

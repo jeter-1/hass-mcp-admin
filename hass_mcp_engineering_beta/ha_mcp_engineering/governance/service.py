@@ -22508,12 +22508,16 @@ def _options_review_rows(baseline: dict[str, Any]) -> list[dict[str, str]]:
         for entry in withheld.get("named") or []
         if isinstance(entry, dict)
     ]
-    # A2-R1-03: a name the page would cut is counted, not shown cut short.
+    # A2-R1-03: a name the page would cut, or would show like another, is
+    # counted, not named.
     fitting = [
         entry
         for entry in named
         if len(_options_field_name(entry.get("path")))
         <= addon_options.REVIEW_FIELD_CHARS
+        and addon_options.review_representable(
+            _options_field_name(entry.get("path"))
+        )
     ]
     unnamed = withheld.get("unnamed")
     hidden = len(named) - len(fitting) + sum(

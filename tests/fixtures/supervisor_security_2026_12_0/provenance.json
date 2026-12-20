@@ -5,6 +5,15 @@
   "method": "Python AST selects named node with decorators; exact source lines, textwrap.dedent only; no rewritten behavior",
   "fragments": [
     {
+      "path": "supervisor/apps/const.py",
+      "full_source_sha256": "aa7f2548aa08463fd00bc2acea5fbc3de79135cbfea7284cf6304e13d578dad7",
+      "name": "RE_SLUG",
+      "start_line": 104,
+      "end_line": 104,
+      "file": "RE_SLUG.txt",
+      "sha256": "08d814875dd7a2c84f48db9d599d398fd3bb4f8106366e7f06cc56212d0309a3"
+    },
+    {
       "path": "supervisor/api/middleware/security.py",
       "full_source_sha256": "75b1f168fa82f758c4ea0d6d0e463f31797d2c2a4f14fbed02c41e60831efcd8",
       "name": "_V1_FRONTEND_PATHS",

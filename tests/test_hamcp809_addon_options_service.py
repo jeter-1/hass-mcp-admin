@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from html import escape
+from html import escape, unescape
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -28,6 +29,9 @@ sys.path.insert(0, str(ROOT))
 from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module  # noqa: E402
+from ha_mcp_engineering.f3.operational_strategies import (  # noqa: E402
+    MAX_OPTIONS_PROCESS_ENTRIES,
+)
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     CORE_DEPENDENCY_TEXT,
@@ -168,6 +172,100 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         html = await self.rendered(service, created)
         self.assertIn(escape("1 more unchanged, values not shown"), html)
         self.assertNotIn(SECRET, html)
+
+    # A2-R1-03: distinct changes render distinctly. Each case is a change
+    # (path, value) on a record whose booleans and select choices carry the
+    # texts; ZW and ZWNJ render as the same replacement mark on the page.
+    ZW, ZWNJ = "zone\u200ba", "zone\u200ca"
+    BOUNDARY = "\u00e9" * 498  # review text exactly 500 characters
+    CHOICES = ["plain", ZW, ZWNJ, "a  b", "a b", "a\nb", "a\\nb", 'a"b',
+               "e\u0301", "\u00e9", BOUNDARY, BOUNDARY + "\u00e9"]
+
+    def unicode_record(self):
+        record = options_record()
+        record["schema"].extend([
+            {"name": self.ZW, "type": "boolean"},
+            {"name": self.ZWNJ, "type": "boolean"},
+            {"name": "zone a", "type": "boolean"},
+            {"name": "mode", "type": "select", "options": list(self.CHOICES)},
+            {"name": "zone\u200bkey", "type": "string", "format": "password"},
+        ])
+        record["options"].update({
+            self.ZW: False, self.ZWNJ: False, "zone a": False, "mode": "plain",
+            "zone\u200bkey": SECRET,
+        })
+        return record
+
+    @staticmethod
+    def displayed_rows(html):
+        """Change rows as a browser shows them: unescaped, spaces collapsed."""
+
+        return [
+            tuple(re.sub(r"[ \t\n\r\f]+", " ", unescape(cell)) for cell in row)
+            for row in re.findall(
+                r"<tr><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td></tr>", html, re.S
+            )
+        ]
+
+    async def test_accepted_changes_render_exactly_and_distinctly(self):
+        accepted = [
+            [{"path": ["zone a"], "value": True}],
+            *([{"path": ["mode"], "value": value}]
+              for value in ("a b", "a\nb", "a\\nb", 'a"b', "\u00e9", self.BOUNDARY)),
+        ]
+        shown = []
+        for changes in accepted:
+            self.supervisor = OptionsSupervisor({SLUG: self.unicode_record()})
+            with self.subTest(changes=changes):
+                service, created = await self.planned(changes)
+                rows = self.displayed_rows(await self.rendered(service, created))
+                change = changes[0]
+                path, value = change["path"], change["value"]
+                before = self.unicode_record()["options"][path[0]]
+                expected = (
+                    addon_options.review_field_name(path),
+                    addon_options.review_value_text(before),
+                    addon_options.review_value_text(value),
+                )
+                # What the page shows is the review text, character for
+                # character, so the hash-bound change is the one displayed.
+                self.assertIn(expected, rows)
+                self.assertLessEqual(len(expected[2]), 500)
+                shown.append(expected)
+                self.assertNotIn(SECRET, json.dumps(rows))
+                # The unrepresentable withheld name is counted, not named.
+                self.assertFalse(any("key" in row[0] for row in rows))
+        self.assertEqual(len(set(shown)), len(accepted))
+
+    async def test_a_change_the_page_would_show_like_another_is_refused(self):
+        refused = {
+            "zero_width_path": ([self.ZW], True),
+            "zero_width_non_joiner_path": ([self.ZWNJ], True),
+            "zero_width_value": (["mode"], self.ZW),
+            "space_run_value": (["mode"], "a  b"),
+            "decomposed_value": (["mode"], "e\u0301"),
+        }
+        for name, (path, value) in refused.items():
+            self.supervisor = OptionsSupervisor({SLUG: self.unicode_record()})
+            with self.subTest(case=name):
+                with self.assertRaises(GovernanceError) as caught:
+                    await self.planned([{"path": path, "value": value}])
+                self.assertEqual(
+                    caught.exception.code, ErrorCode.OPERATIONAL_VALIDATION_FAILED
+                )
+                self.assertEqual(
+                    caught.exception.details["options_refusal"],
+                    {"code": "review_unrepresentable", "path": path},
+                )
+                self.assertEqual(self.validations(), [])
+                self.assertEqual(self.options_posts(), [])
+        self.supervisor = OptionsSupervisor({SLUG: self.unicode_record()})
+        with self.assertRaises(GovernanceError) as caught:
+            await self.planned([{"path": ["mode"], "value": self.BOUNDARY + "\u00e9"}])
+        self.assertEqual(
+            caught.exception.details["options_refusal"]["code"], "review_too_long"
+        )
+        self.assertEqual(self.validations(), [])
 
     # Planning -----------------------------------------------------------
 
@@ -900,6 +998,82 @@ class F3AddonOptionsTests(GovernedAddonOptionsTests):
             raised.exception.details["reason_code"],
             "addon_options_rollback_not_prepared",
         )
+
+    async def test_public_rollback_availability_follows_this_process(self):
+        # A2-R1-05: the stored fact is history (a descriptor was prepared);
+        # availability is current and needs the descriptor still held here.
+        service, plan = await self.granted()
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        readback = self.public_outcome(service, result)["readback"]
+        self.assertIs(readback["rollback_descriptor_prepared"], True)
+        self.assertIs(readback["rollback_available"], True)
+
+        restarted = await self.started(self.lifecycle("synthetic-process-two"))
+        readback = self.public_outcome(restarted, result)["readback"]
+        self.assertIs(readback["rollback_descriptor_prepared"], True)
+        self.assertIs(readback["rollback_available"], False)
+        with self.assertRaises(GovernanceError) as raised:
+            await restarted.rollback_change(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+
+        # The original process still holds it: the approved reverse plan
+        # remains available there.
+        self.assertIs(
+            self.public_outcome(service, result)["readback"]["rollback_available"],
+            True,
+        )
+        created = await self.rollback(service, plan)
+        self.assertEqual(created["status"], "rollback_plan_created")
+
+    async def test_an_evicted_descriptor_is_not_available(self):
+        service, plan = await self.granted()
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        strategy = service.f3_runtime.operational_adapter._strategy(
+            "set_addon_options"
+        )
+        for index in range(MAX_OPTIONS_PROCESS_ENTRIES):
+            strategy._remember(
+                strategy._rollback, f"synthetic-other-plan-{index}", {}
+            )
+
+        readback = self.public_outcome(service, result)["readback"]
+
+        self.assertIs(readback["rollback_descriptor_prepared"], True)
+        self.assertIs(readback["rollback_available"], False)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.rollback(service, plan)
+        self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
+
+    async def test_a_refused_write_prepares_no_rollback(self):
+        service, plan = await self.granted()
+        self.supervisor.options_reply = (
+            400,
+            json.dumps({"result": "error", "message": "synthetic"}).encode(),
+        )
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        readback = self.public_outcome(service, result)["readback"]
+        self.assertIs(readback["rollback_descriptor_prepared"], False)
+        self.assertIs(readback["rollback_available"], False)
+
+    async def test_a_malformed_stored_outcome_is_omitted_not_a_fault(self):
+        # A2-R2-01: a corrupt sidecar never faults task projection; the
+        # task and its child remain readable.
+        service, plan = await self.granted()
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        store = service.f3_runtime.addon_outcomes
+        (path,) = store.root.glob("*.json")
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["operation"] = ["set_addon_options"]
+        body = {k: v for k, v in value.items() if k != "record_hash"}
+        value["record_hash"] = runtime_module.stable_hash(body)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+        task = service.get_execution_task(result["task_id"])
+
+        self.assertEqual(task["state"], "succeeded_verified", task)
+        (child,) = task["f3_children"]
+        self.assertIsNone(child["operational_outcome"])
+        self.assertEqual(service.f3_runtime._readiness_faults, {})
 
     async def test_rollback_after_a_process_restart_is_refused(self):
         # The descriptor lives in this process only (disclosed): a new

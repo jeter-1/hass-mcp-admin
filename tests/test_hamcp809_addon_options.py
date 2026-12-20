@@ -738,6 +738,108 @@ class ReviewBoundTests(unittest.TestCase):
         )
 
 
+# Texts the approval page would show like another text (A2-R1-03).
+UNREPRESENTABLE = {
+    "zero_width_space": "zone\u200ba",
+    "zero_width_non_joiner": "zone\u200ca",
+    "bidi_override": "zone\u202ea",
+    "c1_control": "zone\x85a",
+    "private_use": "zone\ue000a",
+    "unassigned": "zone\u0378a",
+    "lone_surrogate": "zone\ud800a",
+    "line_separator": "zone\u2028a",
+    "no_break_space": "zone\u00a0a",
+    "ideographic_space": "zone\u3000a",
+    "space_run": "zone  a",
+    "variation_selector": "zone\ufe0fa",
+    "hangul_filler": "zone\u3164a",
+    "braille_blank": "zone\u2800a",
+    "decomposed_accent": "zone\u0301a",
+}
+# Texts JSON shows distinctly: escapes, quotes and single spaces survive.
+REPRESENTABLE = (
+    "zone a", " zone", "zone ", "zone\na", "zone\\na", "zone\ta",
+    'zone"a', "zon\u00e9", "zone",
+)
+
+
+class ReviewRepresentationTests(unittest.TestCase):
+    """A2-R1-03: a change the approval page would show like another is refused.
+
+    The page turns every category C character into one replacement mark and
+    HTML collapses space runs, so ``zone\u200ba`` and ``zone\u200ca`` look
+    the same. Planning refuses such a path, before value or after value; the
+    service tests prove distinctness through the real renderer.
+    """
+
+    SCHEMA = [
+        *PlanRefusalTests.SCHEMA,
+        node("note", "string"),
+        *(node(text, "boolean") for text in UNREPRESENTABLE.values()),
+        *(node(text, "boolean") for text in REPRESENTABLE),
+    ]
+    ENTRIES = (*PlanRefusalTests.ENTRIES, entry(["note"], "string"))
+    assert_refused = PlanRefusalTests.assert_refused
+
+    def options(self, **changes):
+        base = PlanRefusalTests.options(self)
+        base["note"] = "short"
+        for text in (*UNREPRESENTABLE.values(), *REPRESENTABLE):
+            base[text] = False
+        base.update(changes)
+        return base
+
+    def plan(self, changes, options=None, schema=None, entries=None):
+        return PlanRefusalTests.plan(
+            self, changes, options=options,
+            schema=self.SCHEMA if schema is None else schema,
+            entries=self.ENTRIES if entries is None else entries,
+        )
+
+    def test_each_unrepresentable_text_is_refused_as_path_before_and_after(self):
+        for name, text in UNREPRESENTABLE.items():
+            with self.subTest(case=name, at="path"):
+                refusal = self.assert_refused(
+                    "review_unrepresentable", [{"path": [text], "value": True}]
+                )
+                self.assertEqual(refusal.path, [text])
+            with self.subTest(case=name, at="after"):
+                self.assert_refused(
+                    "review_unrepresentable", [{"path": ["note"], "value": text}]
+                )
+            with self.subTest(case=name, at="before"):
+                self.assert_refused(
+                    "review_unrepresentable", [{"path": ["note"], "value": "plain"}],
+                    options=self.options(note=text),
+                )
+
+    def test_representable_texts_plan_and_stay_distinct(self):
+        planned = self.plan([
+            *({"path": [text], "value": True} for text in REPRESENTABLE),
+        ])
+        fields = [o.review_field_name(change.path) for change in planned.changes]
+        self.assertEqual(len(set(fields)), len(REPRESENTABLE))
+        for text in REPRESENTABLE:
+            with self.subTest(value=text):
+                planned = self.plan([{"path": ["note"], "value": text}])
+                self.assertTrue(o.review_representable(o.review_value_text(text)))
+                self.assertEqual(planned.changes[0].after, text)
+        shown = {o.review_value_text(text) for text in REPRESENTABLE}
+        self.assertEqual(len(shown), len(REPRESENTABLE))
+
+    def test_a_too_long_text_is_refused_for_length_first(self):
+        self.assert_refused(
+            "review_too_long",
+            [{"path": ["note"], "value": "\u200b" * 499}],
+        )
+
+    def test_one_refused_change_refuses_the_whole_plan(self):
+        self.assert_refused("review_unrepresentable", [
+            {"path": ["verbose"], "value": False},
+            {"path": ["note"], "value": UNREPRESENTABLE["zero_width_space"]},
+        ])
+
+
 class UnchangedValuePreservationTests(unittest.TestCase):
     """A2-R1-06: Supervisor validates and stores the whole options dict.
 

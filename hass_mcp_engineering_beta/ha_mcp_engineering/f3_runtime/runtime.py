@@ -2155,11 +2155,42 @@ def _addon_dispatch_failure_facts(exc: Exception) -> dict[str, Any]:
     }
 
 
+# HAMCP-809 (A2-R2-02): what each update read-back establishes about a
+# manual restore. A pending read-back, or a different add-on at the slug,
+# establishes nothing: the need stays unknown (``None``).
+_UPDATE_RESTORE_ESTABLISHED = frozenset({"other_version"})
+_UPDATE_RESTORE_NOT_NEEDED = frozenset(
+    {
+        "updated",
+        "updated_store_moved",
+        "unchanged",
+        "unchanged_store_moved",
+        "update_not_sent",
+    }
+)
+ADDON_UPDATE_RESTORE_MECHANISM = "manual_restore_from_pre_update_backup"
+
+
+def _update_manual_restore_required(
+    status: str | None, outcome_class: str | None
+) -> bool | None:
+    if status == "pending":
+        return None
+    if outcome_class in _UPDATE_RESTORE_ESTABLISHED:
+        return True
+    if outcome_class in _UPDATE_RESTORE_NOT_NEEDED:
+        return False
+    return None
+
+
 def _addon_update_readback_facts(result: Any) -> dict[str, Any] | None:
     if not isinstance(result, dict):
         return None
     evidence = result.get("evidence")
     evidence = evidence if isinstance(evidence, dict) else {}
+    status = _outcome_code(result.get("status"))
+    outcome_class = _outcome_code(evidence.get("outcome_class"))
+    backup_id = _outcome_identifier(evidence.get("pre_update_backup_id"))
     read_back = evidence.get("read_back")
     versions = None
     if isinstance(read_back, dict):
@@ -2170,15 +2201,19 @@ def _addon_update_readback_facts(result: Any) -> dict[str, Any] | None:
             )
         }
     return {
-        "status": _outcome_code(result.get("status")),
-        "outcome_class": _outcome_code(evidence.get("outcome_class")),
+        "status": status,
+        "outcome_class": outcome_class,
         "mismatch_fields": _outcome_codes(result.get("mismatch_fields")),
         "failure_category": _outcome_code(evidence.get("failure_category")),
         "versions": versions,
-        "pre_update_backup_id": _outcome_identifier(
-            evidence.get("pre_update_backup_id")
+        "pre_update_backup_id": backup_id,
+        # How a restore would be made, not whether one is needed.
+        "manual_restore_mechanism": None
+        if backup_id is None
+        else ADDON_UPDATE_RESTORE_MECHANISM,
+        "manual_restore_required": _update_manual_restore_required(
+            status, outcome_class
         ),
-        "manual_restore_required": "rollback" in evidence,
     }
 
 
@@ -2253,10 +2288,199 @@ def _addon_options_readback_facts(result: Any) -> dict[str, Any] | None:
                 "read_back_matches_prior_options",
             )
         },
-        "rollback_available": isinstance(
+        # History only: whether this read-back prepared a descriptor. The
+        # public projection adds current availability (A2-R1-05).
+        "rollback_descriptor_prepared": isinstance(
             evidence.get("rollback_descriptor"), dict
         ),
     }
+
+
+# HAMCP-809 (A2-R2-01): the closed shapes the projections above write. A
+# stored record is returned only when every field has its written type and
+# bound; anything else is omitted, never raised.
+def _shape(value: Any, spec: dict[str, Any]) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == set(spec)
+        and all(check(value[name]) for name, check in spec.items())
+    )
+
+
+def _is_none(value: Any) -> bool:
+    return value is None
+
+
+def _is_bool(value: Any) -> bool:
+    return type(value) is bool
+
+
+def _is_code(value: Any) -> bool:
+    return isinstance(value, str) and _outcome_code(value) == value
+
+
+def _is_code_or_none(value: Any) -> bool:
+    return value is None or _is_code(value)
+
+
+def _is_bool_or_none(value: Any) -> bool:
+    return value is None or _is_bool(value)
+
+
+def _is_identifier(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, str) and _outcome_identifier(value) == value
+    )
+
+
+def _is_version(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, str) and _outcome_version(value) == value
+    )
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and _outcome_count(value) == value
+
+
+def _is_codes(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) <= _OUTCOME_MAX_CODES
+        and all(map(_is_code, value))
+    )
+
+
+def _is_review_field(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= addon_options.REVIEW_FIELD_CHARS
+        and value.isprintable()
+    )
+
+
+def _is_named_row(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    if value.get("kind") == "shown":
+        return _shape(value, {"field": _is_review_field, "kind": _is_code})
+    return value.get("kind") == "withheld" and _shape(
+        value,
+        {
+            "field": _is_review_field,
+            "kind": _is_code,
+            "planned_state": _is_code_or_none,
+            "observed_state": _is_code_or_none,
+        },
+    )
+
+
+def _is_count_delta(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and len(value) <= _OUTCOME_MAX_CODES
+        and all(
+            _is_code(code)
+            and type(count) is int
+            and -1_000_000 <= count <= 1_000_000
+            for code, count in value.items()
+        )
+    )
+
+
+def _is_options_mismatch(value: Any) -> bool:
+    return value is None or _shape(
+        value,
+        {
+            "named": lambda rows: isinstance(rows, list)
+            and len(rows) <= _OUTCOME_MAX_NAMED
+            and all(map(_is_named_row, rows)),
+            "named_overflow": _is_count,
+            "unnamed_count_delta": _is_count_delta,
+            "withheld_digest_changed": _is_bool,
+        },
+    )
+
+
+def _is_ambiguous_read_back(value: Any) -> bool:
+    return value is None or _shape(
+        value,
+        {
+            "read_back_matches_sent_body": _is_bool,
+            "read_back_matches_prior_options": _is_bool,
+        },
+    )
+
+
+def _is_versions(value: Any) -> bool:
+    return value is None or _shape(
+        value,
+        {
+            name: _is_version
+            for name in (
+                "plan_installed", "plan_latest", "post_installed", "post_latest"
+            )
+        },
+    )
+
+
+_DISPATCH_FAILURE_SHAPE = {
+    "outcome": _is_none,
+    "failure_category": _is_code_or_none,
+    "dispatched": _is_bool,
+}
+_READBACK_COMMON_SHAPE = {
+    "status": _is_code_or_none,
+    "outcome_class": _is_code_or_none,
+    "mismatch_fields": _is_codes,
+    "failure_category": _is_code_or_none,
+}
+ADDON_OUTCOME_SHAPES = {
+    "update_addon": (
+        {
+            "outcome": _is_code_or_none,
+            "failure_category": _is_none,
+            "update_sent": _is_bool,
+            "provider_response_received": _is_bool,
+            "pre_update_backup_id": _is_identifier,
+            "pre_update_backup_content_check": _is_code_or_none,
+        },
+        {
+            **_READBACK_COMMON_SHAPE,
+            "versions": _is_versions,
+            "pre_update_backup_id": _is_identifier,
+            "manual_restore_mechanism": lambda value: value is None
+            or value == ADDON_UPDATE_RESTORE_MECHANISM,
+            "manual_restore_required": _is_bool_or_none,
+        },
+    ),
+    "set_addon_options": (
+        {
+            "outcome": _is_code_or_none,
+            "failure_category": _is_none,
+            "provider_response_received": _is_bool,
+        },
+        {
+            **_READBACK_COMMON_SHAPE,
+            "options_mismatch": _is_options_mismatch,
+            "ambiguous_read_back": _is_ambiguous_read_back,
+            "rollback_descriptor_prepared": _is_bool,
+        },
+    ),
+}
+
+
+def addon_outcome_facts_valid(operation: Any, dispatch: Any, readback: Any) -> bool:
+    """Whether stored dispatch and read-back facts have a written shape."""
+
+    if not isinstance(operation, str) or operation not in ADDON_OUTCOME_SHAPES:
+        return False
+    dispatch_shape, readback_shape = ADDON_OUTCOME_SHAPES[operation]
+    return (
+        dispatch is None
+        or _shape(dispatch, dispatch_shape)
+        or _shape(dispatch, _DISPATCH_FAILURE_SHAPE)
+    ) and (readback is None or _shape(readback, readback_shape))
 
 
 class AddonOutcomeStore:
@@ -2299,6 +2523,11 @@ class AddonOutcomeStore:
                 if readback is not None
                 else None if existing is None else existing["readback"],
             }
+            if not addon_outcome_facts_valid(
+                operation, value["dispatch"], value["readback"]
+            ):
+                # The reader would omit it: never write what cannot be read.
+                raise ValueError("add-on outcome facts are not a written shape")
             value["record_hash"] = stable_hash(value)
             self.root.mkdir(parents=True, exist_ok=True)
             path = self._path(child_id)
@@ -2328,8 +2557,12 @@ class AddonOutcomeStore:
             not isinstance(value, dict)
             or set(value) != ADDON_OUTCOME_FIELDS
             or value["model"] != ADDON_OUTCOME_MODEL
+            or not isinstance(value["child_id"], str)
             or value["child_id"] != child_id
-            or value["operation"] not in ADDON_OUTCOME_OPERATIONS
+            or not addon_outcome_facts_valid(
+                value["operation"], value["dispatch"], value["readback"]
+            )
+            or not isinstance(value["record_hash"], str)
             or value["record_hash"]
             != stable_hash(
                 {name: item for name, item in value.items() if name != "record_hash"}
@@ -8315,10 +8548,21 @@ class F3RuntimeIntegration:
         value = self.addon_outcomes.get(declaration["child_id"])
         if value is None:
             return None
+        readback = deepcopy(value["readback"])
+        if value["operation"] == "set_addon_options" and readback is not None:
+            # A2-R1-05: current availability needs the descriptor this
+            # process still holds; a restart or eviction loses it.
+            readback["rollback_available"] = bool(
+                readback["rollback_descriptor_prepared"]
+                and self.operational_adapter.addon_options_rollback_descriptor(
+                    declaration["plan_id"]
+                )
+                is not None
+            )
         return {
             "operation": value["operation"],
             "dispatch": deepcopy(value["dispatch"]),
-            "readback": deepcopy(value["readback"]),
+            "readback": readback,
         }
 
     def _public_created_identity(self, declaration: dict[str, Any]) -> dict[str, Any]:
