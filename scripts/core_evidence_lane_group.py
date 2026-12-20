@@ -19,6 +19,7 @@ import core_helper_value_local
 from core_evidence_lanes import output_dir, record
 import core_lane_host
 import core_marketplace_read_local
+import core_radio_stub_lane_local
 from core_release_evidence import EXTERNAL_DEPENDENCY, LANE_GROUPS, ROOT, canonical, context, read_json, slot
 import core_security_metadata_local
 import core_thread_matter_topology_a2_local
@@ -35,8 +36,10 @@ HARNESSES = {
     "created_helper_delete": ((core_created_object_local, None),),
     "storage_helper_configuration": ((core_created_object_local, None),),
     # D1: A1 and A2 run as separate processes on separate networks; the group needs both.
+    # HAMCP-778: the radio stub lane is a third process with its own network, in the same group.
     "thread_matter_topology": ((core_thread_matter_topology_local, ("CORE",)),
-                               (core_thread_matter_topology_a2_local, ("CORE", "STUB"))),
+                               (core_thread_matter_topology_a2_local, ("CORE", "STUB")),
+                               (core_radio_stub_lane_local, ("CORE", "ZWAVE_STUB", "ZIGATE_STUB", "SEED"))),
 }
 # One deadline for all of a group's processes, inside the lane-groups job's own timeout.
 GROUP_TIMEOUT = 1500

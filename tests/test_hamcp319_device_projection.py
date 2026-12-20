@@ -1044,8 +1044,8 @@ class CoreChildDeviceBindingTests(unittest.IsolatedAsyncioTestCase):
         case.addCleanup = self.addCleanup
         await case.asyncSetUp()
         # HAMCP-710: + template condition (capability checks), as in
-        # OctoberSignedSelectionTests.
-        self.assertEqual((await case.publish())["compatible_count"], 23)
+        # OctoberSignedSelectionTests. HAMCP-695: + config entry read, likewise.
+        self.assertEqual((await case.publish())["compatible_count"], 24)
         h = await Harness(self, version, core_runtime=case.core).start()
         # HAMCP-501 W6: the delegated ha_search is admitted internal-only.
         # HAMCP-652: the retired ha_get_entity is never published.

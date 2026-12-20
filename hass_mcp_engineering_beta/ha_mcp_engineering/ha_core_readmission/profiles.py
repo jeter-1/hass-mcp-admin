@@ -1522,6 +1522,28 @@ CORE_TEMPLATE_CONDITION_PROFILES = (
         },
     ),
 )
+# HAMCP-695 (L-E2 F): the one exact config-entry read of a config-entry
+# reload (governance/operational_lifecycle.py ``read_config_entry``) at
+# planning, at the F3 preflight and at read-back.  Runtime-only: no probe
+# fingerprint moves and no probe is dispatched.  Admitted by the HAMCP-156
+# capability checks while registry authority is current, never by a version
+# pin; without that authority the reload plan and its F3 lease refuse.
+CORE_CONFIG_ENTRY_READ_PROFILES = (
+    _contract(
+        "core.config_entry_read",
+        CoreCapabilityClass.CONFIG_ENTRY_READ,
+        "compiled-core-config-entry-read-v1",
+        ("websocket_config_entries_get_single",),
+        provider_boundary="direct_ha_api",
+        response_contract={
+            "command": "config_entries/get_single",
+            "arguments": {"fields": ["entry_id"], "entry_id": "one_exact_config_entry_id"},
+            "projection": ["entry_id", "domain", "source", "state"],
+            "refused": ["disabled_entry", "ignored_entry"],
+            "dispatch": "at_most_once_per_read_read_only",
+        },
+    ),
+)
 CORE_RUNTIME_CAPABILITY_PROFILES = (
     CORE_CAPABILITY_PROFILES + CORE_TYPED_OPERATION_PROFILES + CORE_INTEGRATION_INSPECTION_PROFILES
     + CORE_AUTOMATION_BASELINE_PROFILES + CORE_ENTITY_METADATA_PROFILES
@@ -1536,6 +1558,7 @@ CORE_RUNTIME_CAPABILITY_PROFILES = (
     + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
     + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
     + CORE_TEMPLATE_CONDITION_PROFILES
+    + CORE_CONFIG_ENTRY_READ_PROFILES
 )
 
 
@@ -1607,6 +1630,7 @@ __all__ = [
     "CORE_THREAD_MATTER_TOPOLOGY_PROFILES",
     "CORE_STORAGE_HELPER_CONFIGURATION_PROFILES",
     "CORE_TEMPLATE_CONDITION_PROFILES",
+    "CORE_CONFIG_ENTRY_READ_PROFILES",
     "CORE_RUNTIME_CAPABILITY_PROFILES",
     "SUPPORTED_CORE_RELEASES",
     "compiled_exact_authority",

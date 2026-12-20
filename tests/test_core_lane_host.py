@@ -28,6 +28,7 @@ import core_device_configuration_local as device  # noqa: E402
 import core_helper_value_local as helper  # noqa: E402
 import core_lane_host as lane_host  # noqa: E402
 import core_marketplace_read_local as marketplace  # noqa: E402
+import core_radio_stub_lane_local as radio  # noqa: E402
 import core_security_metadata_local as security  # noqa: E402
 import core_thread_matter_topology_a2_local as a2  # noqa: E402
 import core_thread_matter_topology_local as a1  # noqa: E402
@@ -35,6 +36,7 @@ import created_object_contract_acceptance  # noqa: E402
 import device_configuration_contract_acceptance  # noqa: E402
 import helper_value_contract_acceptance  # noqa: E402
 import marketplace_read_contract_acceptance  # noqa: E402
+import radio_stub_acceptance  # noqa: E402
 import security_metadata_contract_acceptance  # noqa: E402
 import thread_matter_topology_a2_acceptance  # noqa: E402
 import thread_matter_topology_contract_acceptance  # noqa: E402
@@ -51,6 +53,8 @@ ACCEPTANCE = {
                                            "stub_control", "stub_state", "reload_matter"),
     created_object_contract_acceptance: (),
     device_configuration_contract_acceptance: ("stub_url", "stub_hashes", "upstream_version"),
+    # HAMCP-778, under the architect's R1 ruling: the radio stub lane, registered where A2 is.
+    radio_stub_acceptance: ("expectations", "read_stub_records"),
 }
 SCENE = "scene_create_delete"
 # Keywords given a real value: A2 checks its anchor before any Core command (HAMCP-443 D5).
@@ -61,11 +65,14 @@ GROUP = {helper_value_contract_acceptance: "helper_value", marketplace_read_cont
          thread_matter_topology_contract_acceptance: "thread_matter_topology",
          thread_matter_topology_a2_acceptance: "thread_matter_topology", created_object_contract_acceptance: SCENE,
          device_configuration_contract_acceptance: "device_configuration_entity"}
+# HAMCP-778: the radio lane adds no capability profile, so it has no group and no D3 proof to
+# run; its CI mode is proven by the d6a profile equality its runner checks (test_core_lane_host_ci).
+NO_GROUP = {radio_stub_acceptance: "no capability profile of its own"}
 JOURNAL = ROOT / "upstream-trust/ha-core-release-registry.json"
 # The harnesses that own a host, keyed by their configuration in core_lane_host.CONFIGS.
 HOSTED = {"helper_value": helper, "marketplace_read": marketplace, "security_metadata": security,
           "thread_matter_topology": a1, "device_configuration_entity": device, "created_object": created_object}
-HARNESSES = (*HOSTED.values(), a2)
+HARNESSES = (*HOSTED.values(), a2, radio)  # radio: HAMCP-778, under the architect's R1 ruling
 MARKERS = ("GITHUB_ACTIONS", "CORE_EVIDENCE_CONTEXT", "CORE_EVIDENCE_HOST_MODE")
 ENVIRONMENTS = ({"CORE_EVIDENCE_CONTEXT": "1"}, {"CORE_EVIDENCE_CONTEXT": "ci"}, {"CORE_EVIDENCE_CONTEXT": "local"},
                 {"CORE_EVIDENCE_CONTEXT": '{"mode": "ci"}'}, {"GITHUB_ACTIONS": "true"},
@@ -172,6 +179,43 @@ class ModeIsRequired(unittest.TestCase):
                            and node.args and ast.unparse(node.args[0]) == "'--mode'"]
                 self.assertEqual([ast.unparse(k.value) for k in choices[0] if k.arg == "choices"],
                                  ["('local', 'ci')"])
+
+
+class EveryModeRunnerIsNamed(unittest.TestCase):
+    """HAMCP-778, under the architect's R1 ruling: the lists grew by the radio lane, so a runner
+    with a mode that is not named here is still caught instead of escaping these checks."""
+
+    @staticmethod
+    def with_mode(directory, function):
+        found = set()
+        for path in sorted(Path(directory).glob("*.py")):
+            for node in ast.parse(path.read_text(encoding="utf-8")).body:
+                if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
+                        and any(arg.arg == "mode" for arg in node.args.kwonlyargs)):
+                    found.add(path.stem)
+        return found
+
+    def test_every_run_and_exercise_with_a_mode_is_listed(self):
+        self.assertEqual(self.with_mode(ROOT / "scripts", "run"), {module.__name__ for module in ACCEPTANCE})
+        self.assertEqual(self.with_mode(ROOT / "scripts", "exercise"), {module.__name__ for module in HARNESSES})
+
+    def test_every_acceptance_run_has_a_group_or_a_stated_reason(self):
+        self.assertEqual(set(GROUP) | set(NO_GROUP), set(ACCEPTANCE))
+        self.assertEqual(set(GROUP) & set(NO_GROUP), set())
+        self.assertEqual([module.__name__ for module in NO_GROUP], ["radio_stub_acceptance"])
+
+    def test_an_unnamed_runner_with_a_mode_is_caught(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for path in (ROOT / "scripts").glob("*.py"):
+                (Path(directory) / path.name).symlink_to(path)
+            (Path(directory) / "unnamed_contract_acceptance.py").write_text(
+                "async def run(configured, entry, directory, *, mode):\n    pass\n", encoding="utf-8")
+            (Path(directory) / "core_unnamed_local.py").write_text(
+                "async def exercise(run_dir, *, mode='local'):\n    pass\n", encoding="utf-8")
+            self.assertEqual(self.with_mode(directory, "run") - {module.__name__ for module in ACCEPTANCE},
+                             {"unnamed_contract_acceptance"})
+            self.assertEqual(self.with_mode(directory, "exercise") - {module.__name__ for module in HARNESSES},
+                             {"core_unnamed_local"})
 
 
 def signed_entry(version="2026.11.0"):

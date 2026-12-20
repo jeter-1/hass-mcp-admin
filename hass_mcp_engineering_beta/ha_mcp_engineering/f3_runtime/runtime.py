@@ -20,7 +20,10 @@ from ..errors import ErrorCode, GovernanceError
 from ..request_context import observe_provider_frame, observe_provider_send
 from ..cooperative import yield_to_due_work
 from .health_scan import HealthScanFence
-from ..governance.task_storage import TaskHealthSnapshotSuperseded
+from ..governance.task_storage import (
+    ExecutionTaskStorageError,
+    TaskHealthSnapshotSuperseded,
+)
 from ..governance.operational_lifecycle import LifecycleGatewayError
 from ..f3.executor import (
     DispatchAuthorityRefused,
@@ -827,21 +830,31 @@ class _LegacyConflictAdapter:
         result = await self._adapter.preflight(
             prepared, acquired_locks=acquired_locks
         )
-        if result.eligible and self._detector(acquired_locks):
-            return replace(
-                result,
-                eligible=False,
-                outcome=NormalizedOperationOutcome.PREFLIGHT_REJECTED,
-                provider_contract=None,
-                provider_operation=None,
-                provider_arguments_hash=None,
-                evidence_hash=stable_hash(
-                    {"category": "legacy_active_task_conflict"}
-                ),
-                diagnostic_codes=("legacy_active_task_conflict",),
-                mismatch_fields=(),
-            )
+        if not result.eligible:
+            return result
+        try:
+            conflict = self._detector(acquired_locks)
+        except ExecutionTaskStorageError:
+            # HAMCP-814 (ruling e2): the task store could not be read as
+            # indexed, so no conflict can be ruled out. Fail closed.
+            return self._rejected(result, "execution_task_storage_error")
+        if conflict:
+            return self._rejected(result, "legacy_active_task_conflict")
         return result
+
+    @staticmethod
+    def _rejected(result: Any, category: str) -> Any:
+        return replace(
+            result,
+            eligible=False,
+            outcome=NormalizedOperationOutcome.PREFLIGHT_REJECTED,
+            provider_contract=None,
+            provider_operation=None,
+            provider_arguments_hash=None,
+            evidence_hash=stable_hash({"category": category}),
+            diagnostic_codes=(category,),
+            mismatch_fields=(),
+        )
 
 
 class _core_call_window:
@@ -8403,7 +8416,10 @@ class F3RuntimeIntegration:
             )),
             "manual_review_count": child["manual_review_count"],
             "dispatch_outcome_counts": dispatch_outcomes,
-            "dispatch_outcome_count_basis": "f3_parent_aggregate_phase",
+            "dispatch_outcome_count_basis": (
+                "f3_parent_aggregate_phase" if dispatch_outcomes is not None
+                else "unavailable_task_storage_error"
+            ),
             "legacy_task_count": task_navigation["legacy_task_count"],
             "legacy_active_task_count": task_navigation[
                 "legacy_active_task_count"
@@ -8449,15 +8465,24 @@ class F3RuntimeIntegration:
             },
         }
 
-    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int]:
-        """HAMCP-181 S17: count each F3 parent once under its aggregate phase."""
+    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
+        """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
+
+        HAMCP-814 (ruling e2): ``None`` when the task store could not be read
+        as indexed; health then discloses the counts as unavailable instead
+        of faulting readiness or reporting zero.
+        """
 
         if collected is None:
             # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
             # task index; only those parents are read, an unreadable record
             # skipped as the full scan did.
+            try:
+                indexed = self.service.task_repository.indexed_tasks(f3=True)
+            except ExecutionTaskStorageError:
+                return None
             parents = [
-                task for task in self.service.task_repository.indexed_tasks(f3=True)
+                task for task in indexed
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
