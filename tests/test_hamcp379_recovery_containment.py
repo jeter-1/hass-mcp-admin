@@ -1840,6 +1840,20 @@ class ContainmentContract:
             return rows
         return patch.object(locks, "records", records), renewed
 
+    def lock_events(self, process):
+        """HAMCP-834 (Codex r2, R3): capture the lock store's own event sink."""
+        locks = process.service.locks
+        emit, events = locks.event_sink, []
+
+        def sink(event):
+            events.append(event)
+            emit(event)
+        return patch.object(locks, "event_sink", sink), events
+
+    def holds_created(self, events, task_id):
+        return [event for event in events if event["event_type"] == "conflict_hold_created"
+                and event["task_id"] == task_id]
+
     def assert_rows_live(self, process, task_id):
         rows = [row for row in process.service.locks.records() if row.task_id == task_id]
         self.assertTrue(rows)
@@ -1852,16 +1866,20 @@ class ContainmentContract:
         await asyncio.sleep(31)  # virtual time: the lease the sweep reads has expired
         failures, events = process.service.recovery_failures, process.record(task_id).events
         renewal, renewed = self.renewal_after_the_first_read(process, task_id)
-        with renewal:
+        capture, lock_events = self.lock_events(process)
+        with capture:
+            with renewal:
+                await process.service.recover_once()
+            self.assertEqual(len(renewed), 1)
+            self.assertEqual(process.lock_rows(task_id), held)
+            self.assert_rows_live(process, task_id)
+            self.assertEqual(process.service.recovery_failures, failures)
+            self.assertEqual(process.record(task_id).events, events)
+            self.assertEqual(self.holds_created(lock_events, task_id), [])
+            await asyncio.sleep(31)  # virtual time: the renewed lease has expired
             await process.service.recover_once()
-        self.assertEqual(len(renewed), 1)
-        self.assertEqual(process.lock_rows(task_id), held)
-        self.assert_rows_live(process, task_id)
-        self.assertEqual(process.service.recovery_failures, failures)
-        self.assertEqual(process.record(task_id).events, events)
-        await asyncio.sleep(31)  # virtual time: the renewed lease has expired
-        await process.service.recover_once()
         self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(len(self.holds_created(lock_events, task_id)), 1)
         self.assertEqual(process.service.recovery_failures, failures)
         self.assertEqual((process.writes(), process.dispatches,
                           process.record(task_id).dispatch_count), (1, 1, 1))
@@ -1872,18 +1890,22 @@ class ContainmentContract:
         await asyncio.sleep(31)  # virtual time: the lease reconcile reads has expired
         failures, events = process.service.recovery_failures, process.record(task_id).events
         renewal, renewed = self.renewal_after_the_first_read(process, task_id)
-        with renewal:
+        capture, lock_events = self.lock_events(process)
+        with capture:
+            with renewal:
+                await process.service.reconcile(task_id)
+            self.assertEqual(len(renewed), 1)
+            self.assertEqual(process.lock_rows(task_id), held)
+            self.assert_rows_live(process, task_id)
+            self.assertEqual(process.service.recovery_failures, failures)
+            self.assertEqual(process.record(task_id).events, events)
+            self.assertEqual(self.holds_created(lock_events, task_id), [])
+            self.assertEqual((process.writes(), process.dispatches,
+                              process.record(task_id).dispatch_count), (1, 1, 1))
+            await asyncio.sleep(31)  # virtual time: the renewed lease has expired
             await process.service.reconcile(task_id)
-        self.assertEqual(len(renewed), 1)
-        self.assertEqual(process.lock_rows(task_id), held)
-        self.assert_rows_live(process, task_id)
-        self.assertEqual(process.service.recovery_failures, failures)
-        self.assertEqual(process.record(task_id).events, events)
-        self.assertEqual((process.writes(), process.dispatches,
-                          process.record(task_id).dispatch_count), (1, 1, 1))
-        await asyncio.sleep(31)  # virtual time: the renewed lease has expired
-        await process.service.reconcile(task_id)
         self.assert_entity_hold_only(process, task_id)
+        self.assertEqual(len(self.holds_created(lock_events, task_id)), 1)
         self.assertEqual((process.writes(), process.dispatches,
                           process.record(task_id).dispatch_count), (1, 1, 1))
 
