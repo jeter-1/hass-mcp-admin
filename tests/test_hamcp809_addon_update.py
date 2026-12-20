@@ -107,11 +107,52 @@ class Clock:
         return self.now
 
 
+def backup_details(backup_id="synthetic-backup-1", **changes):
+    """A synthetic Core 2026.12.0 ``backup/details`` answer (ManagerBackup)."""
+
+    backup = {
+        "addons": [{"name": "Synthetic VLC", "slug": SLUG, "version": "1.0.0"}],
+        "agents": {BACKUP_AGENT_SUPERVISED: {"protected": True, "size": 1024}},
+        "backup_id": backup_id,
+        "date": "2026-12-01T00:00:00+00:00",
+        "database_included": False,
+        "extra_metadata": {},
+        "failed_addons": [],
+        "failed_agent_ids": [],
+        "failed_folders": [],
+        "folders": [],
+        "homeassistant_included": False,
+        "homeassistant_version": None,
+        "name": "Engineering pre-update core_vlc",
+        "with_automatic_settings": False,
+    }
+    backup.update(changes)
+    return {"agent_errors": {}, "agent_error_translations": {}, "backup": backup}
+
+
+class DetailsSocket:
+    """Answers ``backup/details`` only; the real provider normalizes it."""
+
+    def __init__(self, native: "FakeNative") -> None:
+        self.native = native
+
+    async def command(self, payload):
+        self.native.events.append("backup:details")
+        self.native.details_requests.append(payload)
+        if self.native.details_failure is not None:
+            raise self.native.details_failure
+        assert payload["type"] == "backup/details"
+        return self.native.details
+
+
 class FakeNative:
     """Core's backup reads and the one add-on backup send."""
 
     def __init__(self, events: list[str]) -> None:
         self.events = events
+        self.details = backup_details()
+        self.details_failure: Exception | None = None
+        self.details_requests: list[dict] = []
         self.inputs = NativeBackupInputs(
             agent_id=BACKUP_AGENT_SUPERVISED, password=SYNTHETIC_PASSWORD
         )
@@ -139,6 +180,12 @@ class FakeNative:
         if self.on_send is not None:
             self.on_send()
         return NativeAddonBackupResult(operation_id="synthetic-job-1", name=name)
+
+    async def read_addon_backup_contents(self, backup_id, slug):
+        # A2-R1-01: the real normalization runs on the scripted answer.
+        return await NativeOperationalProvider(
+            DetailsSocket(self)
+        ).read_addon_backup_contents(backup_id, slug)
 
 
 class FakeBackups:
@@ -368,9 +415,14 @@ class AddonUpdateDispatchTests(unittest.TestCase):
                 "backup_id": "synthetic-backup-1",
                 "operation_id": "synthetic-job-1",
                 "name": harness.native.sent[0][0],
+                "content_check": "holds_installed_version",
             },
         )
         self.assertEqual(harness.native.sent[0][1], SLUG)
+        self.assertEqual(
+            harness.native.details_requests,
+            [{"type": "backup/details", "backup_id": "synthetic-backup-1"}],
+        )
 
     def test_latest_drift_at_apply_sends_nothing(self):
         harness, baseline = self.planned()
@@ -713,6 +765,151 @@ class AddonBackupPayloadTests(unittest.TestCase):
         )
         self.assertEqual(result.operation_id, "synthetic-job-1")
         self.assertNotIn(SYNTHETIC_PASSWORD, repr(result))
+
+
+class PreUpdateBackupContentsTests(unittest.TestCase):
+    """A2-R1-01: only a protected copy of the installed add-on lets it send."""
+
+    def planned(self):
+        harness = Harness()
+        return harness, harness.plan()["baseline"]
+
+    def assert_stopped(self, details=None, *, failure=None,
+                       outcome="pre_update_backup_incomplete", check=None):
+        harness, baseline = self.planned()
+        if details is not None:
+            harness.native.details = details
+        harness.native.details_failure = failure
+        result = harness.dispatch(baseline)
+        self.assertEqual(result.outcome, outcome)
+        self.assertFalse(result.update_sent)
+        self.assertEqual(harness.update_posts, [])
+        self.assertEqual(result.backup["backup_id"], "synthetic-backup-1")
+        self.assertEqual(result.backup["content_check"], check)
+        self.assertEqual(len(harness.native.details_requests), 1)
+        return result
+
+    def test_the_protected_installed_copy_is_the_success_control(self):
+        harness, baseline = self.planned()
+        result = harness.dispatch(baseline)
+        self.assertEqual(result.outcome, "update_accepted")
+        self.assertEqual(len(harness.update_posts), 1)
+        self.assertLess(
+            harness.events.index("backup:details"),
+            harness.events.index("POST:/store/addons/{}/update"),
+        )
+
+    def test_a_target_in_failed_addons_never_updates(self):
+        self.assert_stopped(
+            backup_details(
+                addons=[],
+                failed_addons=[
+                    {"name": "Synthetic VLC", "slug": SLUG, "version": "1.0.0"}
+                ],
+            ),
+            check="addon_failed",
+        )
+
+    def test_a_target_both_listed_and_failed_never_updates(self):
+        entry = {"name": "Synthetic VLC", "slug": SLUG, "version": "1.0.0"}
+        self.assert_stopped(
+            backup_details(failed_addons=[entry]), check="addon_failed"
+        )
+
+    def test_a_backup_without_the_target_never_updates(self):
+        self.assert_stopped(
+            backup_details(
+                addons=[{"name": "Other", "slug": "core_other", "version": "1.0.0"}]
+            ),
+            check="addon_missing",
+        )
+
+    def test_another_version_or_an_ambiguous_listing_never_updates(self):
+        for addons in (
+            [{"name": "Synthetic VLC", "slug": SLUG, "version": "1.1.0"}],
+            [{"name": "Synthetic VLC", "slug": SLUG, "version": None}],
+            [
+                {"name": "Synthetic VLC", "slug": SLUG, "version": "1.0.0"},
+                {"name": "Synthetic VLC", "slug": SLUG, "version": "1.0.0"},
+            ],
+        ):
+            with self.subTest(addons=addons):
+                self.assert_stopped(
+                    backup_details(addons=addons), check="addon_version_mismatch"
+                )
+
+    def test_an_unprotected_copy_never_updates(self):
+        for agent in ({"protected": False, "size": 1}, {"size": 1}):
+            with self.subTest(agent=agent):
+                self.assert_stopped(
+                    backup_details(agents={BACKUP_AGENT_SUPERVISED: agent}),
+                    check="unprotected",
+                )
+
+    def test_a_copy_off_the_supervisor_agent_never_updates(self):
+        for changes in (
+            {"agents": {BACKUP_AGENT_CORE: {"protected": True, "size": 1}}},
+            {"failed_agent_ids": [BACKUP_AGENT_SUPERVISED]},
+        ):
+            with self.subTest(changes=changes):
+                self.assert_stopped(
+                    backup_details(**changes), check="agent_missing"
+                )
+
+    def test_a_backup_core_does_not_know_never_updates(self):
+        self.assert_stopped(
+            {"agent_errors": {}, "agent_error_translations": {}, "backup": None},
+            check="backup_missing",
+        )
+
+    def test_unreadable_or_malformed_details_never_update(self):
+        cases = [
+            (None, NativeOperationalError("provider_unavailable")),
+            ([], None),
+            ({"backup": []}, None),
+            (backup_details(backup_id="synthetic-backup-2"), None),
+            (backup_details(addons="core_vlc"), None),
+            (backup_details(addons=[{"slug": 7}]), None),
+            (backup_details(failed_addons=None), None),
+            (backup_details(agents=[]), None),
+            (backup_details(agents={BACKUP_AGENT_SUPERVISED: "yes"}), None),
+            (backup_details(agents={BACKUP_AGENT_SUPERVISED: {"protected": "true"}}), None),
+            (backup_details(failed_agent_ids=None), None),
+            (backup_details(addons=[{"slug": SLUG, "version": "1.0.0"}] * 1001), None),
+        ]
+        for details, failure in cases:
+            with self.subTest(details=repr(details)[:80], failure=failure):
+                self.assert_stopped(
+                    details,
+                    failure=failure,
+                    outcome="pre_update_backup_unconfirmed",
+                    check="unreadable",
+                )
+
+    def test_the_read_refuses_unsafe_arguments_without_a_request(self):
+        native = FakeNative([])
+        provider = NativeOperationalProvider(DetailsSocket(native))
+        for backup_id, slug in (("../x", SLUG), ("synthetic-backup-1", "../x")):
+            with self.subTest(backup_id=backup_id, slug=slug):
+                with self.assertRaises(NativeOperationalError) as caught:
+                    run(provider.read_addon_backup_contents(backup_id, slug))
+                self.assertEqual(caught.exception.category, "invalid_request")
+        self.assertEqual(native.details_requests, [])
+
+    def test_the_read_keeps_only_bounded_facts(self):
+        native = FakeNative([])
+        native.details = backup_details(
+            extra_metadata={"synthetic": "x" * 4000},
+            name="n" * 4000,
+        )
+        contents = run(
+            NativeOperationalProvider(DetailsSocket(native))
+            .read_addon_backup_contents("synthetic-backup-1", SLUG)
+        )
+        self.assertEqual(contents.addon_versions, ("1.0.0",))
+        self.assertTrue(contents.protected)
+        self.assertNotIn("x" * 100, repr(contents))
+        self.assertNotIn("n" * 100, repr(contents))
 
 
 class NoRestoreReachableTests(unittest.TestCase):

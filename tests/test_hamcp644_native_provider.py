@@ -427,7 +427,10 @@ class ClosedSurfaceTests(unittest.TestCase):
              "read_backup_inputs",
              # HAMCP-809: the add-on-only backup before an add-on update; one
              # closed backup/generate payload naming the exact slug.
-             "create_addon_backup"},
+             "create_addon_backup",
+             # HAMCP-809 R1-01: the read-only backup/details check that the
+             # backup holds the add-on before its update is sent.
+             "read_addon_backup_contents"},
         )
 
     def test_source_names_no_ha_mcp_machinery(self):

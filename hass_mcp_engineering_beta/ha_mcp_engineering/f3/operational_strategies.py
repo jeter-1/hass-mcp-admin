@@ -626,12 +626,17 @@ class AddonRestartOperationStrategy(OperationalStrategy):
     def _verify_call(self):
         return self.gateway.verify_addon_restart
 
+    def _dispatch_bindings(self, prepared):
+        del prepared
+        return {}
+
     async def dispatch(self, prepared, *, before_dispatch):
         try:
             result = await self._dispatch_call()(
                 prepared.target.target_id,
                 before_dispatch=before_dispatch,
                 provider=prepared.provider_id,
+                **self._dispatch_bindings(prepared),
             )
         except LifecycleGatewayError as exc:
             if not exc.dispatched:
@@ -714,6 +719,14 @@ class SelfAddonRestartOperationStrategy(AddonRestartOperationStrategy):
 
     def _dispatch_call(self):
         return self.gateway.dispatch_self_addon_restart
+
+    def _dispatch_bindings(self, prepared):
+        # A2-R1-02: only the planned process may send the restart.
+        return {
+            "planned_process_instance_id": prepared.baseline.get(
+                "process_instance_id"
+            )
+        }
 
     def _verify_call(self):
         return self.gateway.verify_self_addon_restart

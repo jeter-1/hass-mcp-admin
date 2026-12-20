@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 import re
 from types import SimpleNamespace
+from urllib.parse import unquote
 import unittest
 
 from aiohttp import ClientPayloadError, web
@@ -226,3 +227,105 @@ class SupervisorCoreLogContractTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SECURITY_2026_12_0 = Path(__file__).parent / "fixtures/supervisor_security_2026_12_0"
+
+
+class SyntheticApp:
+    """Stands in for Supervisor's App class: the exact code checks isinstance."""
+
+    def __init__(self, **values):
+        self.__dict__.update(values)
+
+
+def exact_security_2026_12_0():
+    """Load the exact Supervisor 2026.12.0 security fragments (A2-R1-10)."""
+
+    ns = dict(
+        re=re, dataclass=dataclass, unquote=unquote, middleware=lambda fn: fn,
+        _LOGGER=logging.getLogger("synthetic-supervisor"),
+        RE_SLUG=r"[a-z0-9_]+", REQUEST_FROM="synthetic_request_from",
+        HTTPForbidden=web.HTTPForbidden, HTTPUnauthorized=web.HTTPUnauthorized,
+        HEADER_TOKEN="X-Supervisor-Token", HEADER_TOKEN_OLD="X-Hassio-Key",
+        AUTHORIZATION="Authorization", App=SyntheticApp,
+        is_unix_socket_request=lambda request: False,
+    )
+    for role in ("DEFAULT", "HOMEASSISTANT", "BACKUP", "MANAGER", "ADMIN"):
+        ns["ROLE_" + role] = role.lower()
+    provenance = json.loads((SECURITY_2026_12_0 / "provenance.json").read_text())
+    for fragment in provenance["fragments"]:
+        data = (SECURITY_2026_12_0 / fragment["file"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != fragment["sha256"]:
+            raise AssertionError("Supervisor contract fragment changed")
+        exec(compile("from __future__ import annotations\n" + data.decode(),
+                     fragment["path"], "exec"), ns)
+    ns["_get_app_security_patterns"] = lambda request: ns["_V1_PATTERNS"]
+    return provenance, ns
+
+
+class SupervisorRoleContract2026120Tests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-809 (A2-R1-10): the role tests on the exact 2026.12.0 middleware.
+
+    2026.12.0 moved the role decision from token_validation into
+    check_principal_access and _principal_for_token; the role patterns are
+    unchanged. The same role tests run here on that exact code.
+    """
+
+    secured_outcome = SupervisorCoreLogContractTests.secured_outcome
+    test_permission_expansion_is_visible_and_not_misrepresented_as_read_only = (
+        SupervisorCoreLogContractTests
+        .test_permission_expansion_is_visible_and_not_misrepresented_as_read_only)
+    test_the_previous_role_could_not_reach_the_addon_actions = (
+        SupervisorCoreLogContractTests
+        .test_the_previous_role_could_not_reach_the_addon_actions)
+    test_every_engineering_addon_route_is_admitted_by_the_manager_role = (
+        SupervisorCoreLogContractTests
+        .test_every_engineering_addon_route_is_admitted_by_the_manager_role)
+
+    async def asyncSetUp(self):
+        self.provenance, self.ns = exact_security_2026_12_0()
+        self.app_identity = SyntheticApp(
+            slug="synthetic_engineering", access_hassio_api=True,
+            hassio_role="homeassistant",
+        )
+        ns = self.ns
+
+        class SyntheticSecurity:
+            check_principal_access = ns["check_principal_access"]
+            _principal_for_token = ns["_principal_for_token"]
+
+            def _report_tcp_api_request(self, request):
+                pass
+
+            def _report_app_tcp_api_request(self, app):
+                pass
+
+        self.security = SyntheticSecurity()
+        self.security.sys_homeassistant = SimpleNamespace(
+            supervisor_token="synthetic-core-only")
+        self.security.sys_host = SimpleNamespace()
+        self.security.sys_plugins = SimpleNamespace(
+            cli=SimpleNamespace(supervisor_token="synthetic-cli-only"),
+            observer=SimpleNamespace(supervisor_token="synthetic-observer-only"),
+        )
+        self.security.sys_apps = SimpleNamespace(from_token=lambda value: (
+            self.app_identity if value == "synthetic-supervisor-token" else None))
+
+    def test_the_fragments_are_the_2026_12_0_release(self):
+        self.assertEqual(self.provenance["release"], "2026.12.0")
+        self.assertEqual(self.provenance["commit"],
+                         "8ee64eb99ba042c58a0321e11d3af9f88bce7599")
+        names = {item["name"] for item in self.provenance["fragments"]}
+        self.assertLessEqual(
+            {"token_validation", "check_principal_access", "_principal_for_token",
+             "_V1_PATTERNS", "_AppSecurityPatterns"}, names)
+
+    async def test_an_unknown_token_or_disabled_api_is_refused(self):
+        self.app_identity.hassio_role = "manager"
+        request = make_mocked_request("POST", "/addons/other/restart",
+            headers={"Authorization": "Bearer synthetic-unknown-token"})
+        with self.assertRaises(web.HTTPForbidden):
+            await self.ns["token_validation"](self.security, request, None)
+        self.app_identity.access_hassio_api = False
+        self.assertFalse(await self.secured_outcome("POST", "/addons/other/restart"))

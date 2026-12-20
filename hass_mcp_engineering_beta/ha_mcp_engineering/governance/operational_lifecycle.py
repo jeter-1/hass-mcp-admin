@@ -304,6 +304,7 @@ class OperationalLifecycleGateway:
         *,
         provider: str | None = None,
         changes: Any = None,
+        before_validation: Any = None,
     ) -> dict[str, Any]:
         """Baseline evidence for a new plan, or fresh evidence for a plan.
 
@@ -311,13 +312,16 @@ class OperationalLifecycleGateway:
         anew. Only ``restart_addon`` has more than one provider.
         ``changes`` is the caller's options change list; only
         ``set_addon_options`` takes it, and only when planning anew.
+        ``before_validation`` (options only) sees the read baseline before
+        any ``options/validate`` is sent, so a caller's binding check can
+        refuse with zero validation requests (A2-R1-07).
         """
 
         if operation == "set_addon_options":
             return await self._addon_options_planning(
-                target, provider, changes
+                target, provider, changes, before_validation
             )
-        if changes is not None:
+        if changes is not None or before_validation is not None:
             raise LifecycleGatewayError("invalid_request")
         if operation == "restart_self_addon":
             return await self._self_addon_restart_planning(target, provider)
@@ -788,7 +792,11 @@ class OperationalLifecycleGateway:
         return self_identity
 
     async def _addon_options_planning(
-        self, target: str, provider: str | None, changes: Any
+        self,
+        target: str,
+        provider: str | None,
+        changes: Any,
+        before_validation: Any = None,
     ) -> dict[str, Any]:
         """Plan, or re-read for preflight, one options write (A2 g, h).
 
@@ -811,7 +819,7 @@ class OperationalLifecycleGateway:
                 ) from None
             if not allowed:
                 raise LifecycleGatewayError("capability_unavailable")
-        elif changes is not None:
+        elif changes is not None or before_validation is not None:
             raise LifecycleGatewayError("invalid_request")
         snapshot, addon, classification = await self._options_snapshot(
             target, self_identity
@@ -836,6 +844,10 @@ class OperationalLifecycleGateway:
         evidence = supervisor_addons.provider_evidence("set_addon_options")
         if provider is not None:
             return {"provider": evidence, "baseline": baseline}
+        if before_validation is not None:
+            # A2-R1-07: a reverse plan's binding is checked against this
+            # read before the candidate (or its password) is sent anywhere.
+            before_validation(baseline)
         try:
             planned = addon_options.plan_changes(
                 target,
@@ -1139,6 +1151,28 @@ class OperationalLifecycleGateway:
                 else "pre_update_backup_unconfirmed",
                 backup,
             )
+        # A2-R1-01: a completed backup can still lack the add-on (Supervisor
+        # keeps an archive whose add-on failed) or be unencrypted. Only a
+        # protected copy holding this add-on at its installed version lets
+        # the update be sent.
+        assert backup_id is not None
+        try:
+            contents = await self.native.read_addon_backup_contents(
+                backup_id, slug
+            )
+        except NativeOperationalError:
+            backup["content_check"] = "unreadable"
+            return self._update_stopped(
+                "pre_update_backup_unconfirmed", backup
+            )
+        gap = _pre_update_backup_gap(
+            contents, baseline.get("installed_version")
+        )
+        backup["content_check"] = gap or "holds_installed_version"
+        if gap is not None:
+            return self._update_stopped(
+                "pre_update_backup_incomplete", backup
+            )
         try:
             drift = _addon_update_drift(
                 baseline, await self._native_addon_record(slug, versions=True)
@@ -1323,16 +1357,25 @@ class OperationalLifecycleGateway:
         slug: str,
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
+        planned_process_instance_id: Any,
         provider: str | None = None,
     ) -> NativeAddonDispatchResult:
         """Send the one Engineering self-restart (D54).
 
         Only ``POST /addons/self/restart`` is ever sent: Supervisor resolves
         it to the calling add-on, so it cannot reach another add-on.
+        Read-back proves the restart by a process other than the planned
+        one, so only the planned process may send it (A2-R1-02): a process
+        change before the send would otherwise read as its restart.
         """
 
         if provider != supervisor_addons.PROVIDER_ID:
             raise LifecycleGatewayError("provider_identity_mismatch")
+        if (
+            not isinstance(planned_process_instance_id, str)
+            or planned_process_instance_id != self.process_instance_id
+        ):
+            raise LifecycleGatewayError("stale_baseline")
         self_identity = await self._bound_self_target(slug, provider)
         assert self.addons is not None
         try:
@@ -1796,7 +1839,11 @@ class OperationalLifecycleGateway:
                 evidence["outcome_class"] = "not_applied"
                 mismatch = ["supervisor_refused"]
             else:
-                evidence["outcome_class"] = "unknown_state"
+                # O6 4 (A2-R1-08): a refusal whose read-back differs from S2,
+                # so the differences are named against S2. No rollback
+                # descriptor: O8 needs an ok POST.
+                evidence["outcome_class"] = "readback_mismatch"
+                evidence["mismatch"] = _options_mismatch(planned, [], classification)
                 mismatch = ["options_changed_after_refusal"]
             return {
                 "status": "failed",
@@ -2974,6 +3021,27 @@ def _pre_update_backup_contract(slug: str) -> dict[str, Any]:
         "include_database": False,
         "restore": "manual_only",
     }
+
+
+def _pre_update_backup_gap(contents: Any, installed_version: Any) -> str | None:
+    """Why a verified pre-update backup cannot restore the add-on, or None."""
+
+    if not contents.found:
+        return "backup_missing"
+    if contents.addon_failed:
+        return "addon_failed"
+    if not contents.addon_versions:
+        return "addon_missing"
+    if (
+        not isinstance(installed_version, str)
+        or contents.addon_versions != (installed_version,)
+    ):
+        return "addon_version_mismatch"
+    if not contents.agent_present or contents.agent_failed:
+        return "agent_missing"
+    if contents.protected is not True:
+        return "unprotected"
+    return None
 
 
 def _pre_update_backup_name(slug: str) -> str:

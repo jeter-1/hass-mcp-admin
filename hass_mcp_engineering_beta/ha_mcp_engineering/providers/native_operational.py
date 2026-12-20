@@ -126,6 +126,29 @@ class NativeAddonBackupResult:
 
 
 @dataclass(frozen=True)
+class NativeAddonBackupContents:
+    """What one backup holds for one add-on, read back from Core (A2-R1-01).
+
+    From ``backup/details`` (Core's ``ManagerBackup``): the versions listed
+    for the add-on, whether it is among the failed add-ons, and the
+    Supervisor agent's copy and its protection. Only these facts are kept.
+    """
+
+    backup_id: str
+    found: bool
+    addon_versions: tuple[str | None, ...] = ()
+    addon_failed: bool = False
+    agent_present: bool = False
+    agent_failed: bool = False
+    protected: bool | None = None
+
+
+# Bounds on one ``backup/details`` answer; more is not a well-formed backup.
+MAX_BACKUP_DETAIL_ADDONS = 1000
+MAX_BACKUP_DETAIL_AGENTS = 64
+
+
+@dataclass(frozen=True)
 class NativeBackupInputs:
     """The two reads a backup send needs: its agent and Core's default key.
 
@@ -279,6 +302,28 @@ def addon_backup_payload(
     }
 
 
+def _bounded_addon_list(value: Any) -> list[tuple[str, str | None]]:
+    """Core's ``AddonInfo`` list as (slug, version) pairs, or a refusal."""
+
+    if not isinstance(value, list) or len(value) > MAX_BACKUP_DETAIL_ADDONS:
+        raise NativeOperationalError("invalid_response")
+    pairs: list[tuple[str, str | None]] = []
+    for item in value:
+        slug = item.get("slug") if isinstance(item, dict) else None
+        version = item.get("version") if isinstance(item, dict) else None
+        if (
+            not isinstance(slug, str)
+            or not 0 < len(slug) <= 128
+            or (
+                version is not None
+                and (not isinstance(version, str) or len(version) > 64)
+            )
+        ):
+            raise NativeOperationalError("invalid_response")
+        pairs.append((slug, version))
+    return pairs
+
+
 class NativeOperationalProvider:
     """Reload, Home Assistant restart and backup create over Core's WebSocket."""
 
@@ -388,6 +433,64 @@ class NativeOperationalProvider:
             raise NativeOperationalError("invalid_response", dispatched=True)
         return NativeAddonBackupResult(operation_id=job_id, name=name)
 
+    async def read_addon_backup_contents(
+        self, backup_id: str, slug: str
+    ) -> NativeAddonBackupContents:
+        """Read one backup's contents for one add-on; nothing is sent.
+
+        A malformed or oversized answer is ``invalid_response``; a backup
+        Core does not know is ``found=False``. Names, sizes, folders and
+        agent errors are never kept.
+        """
+
+        if not isinstance(backup_id, str) or not _SAFE_IDENTIFIER.fullmatch(
+            backup_id
+        ):
+            raise NativeOperationalError("invalid_request")
+        try:
+            slug = validate_slug(slug)
+        except SupervisorAddonError:
+            raise NativeOperationalError("invalid_request") from None
+        raw = await self._read(
+            {"type": "backup/details", "backup_id": backup_id}
+        )
+        if not isinstance(raw, dict):
+            raise NativeOperationalError("invalid_response")
+        backup = raw.get("backup")
+        if backup is None:
+            return NativeAddonBackupContents(backup_id=backup_id, found=False)
+        if not isinstance(backup, dict) or backup.get("backup_id") != backup_id:
+            raise NativeOperationalError("invalid_response")
+        addons = _bounded_addon_list(backup.get("addons"))
+        failed = _bounded_addon_list(backup.get("failed_addons"))
+        agents = backup.get("agents")
+        failed_agents = backup.get("failed_agent_ids")
+        if (
+            not isinstance(agents, dict)
+            or len(agents) > MAX_BACKUP_DETAIL_AGENTS
+            or not isinstance(failed_agents, list)
+            or len(failed_agents) > MAX_BACKUP_DETAIL_AGENTS
+            or not all(isinstance(item, str) for item in failed_agents)
+        ):
+            raise NativeOperationalError("invalid_response")
+        agent = agents.get(BACKUP_AGENT_SUPERVISED)
+        if agent is not None and not isinstance(agent, dict):
+            raise NativeOperationalError("invalid_response")
+        protected = agent.get("protected") if agent is not None else None
+        if protected is not None and not isinstance(protected, bool):
+            raise NativeOperationalError("invalid_response")
+        return NativeAddonBackupContents(
+            backup_id=backup_id,
+            found=True,
+            addon_versions=tuple(
+                version for item_slug, version in addons if item_slug == slug
+            ),
+            addon_failed=any(item_slug == slug for item_slug, _ in failed),
+            agent_present=agent is not None,
+            agent_failed=BACKUP_AGENT_SUPERVISED in failed_agents,
+            protected=protected,
+        )
+
     async def _backup_agent(self) -> str:
         info = await self._read({"type": "backup/agents/info"})
         agents = info.get("agents") if isinstance(info, dict) else None
@@ -471,6 +574,7 @@ __all__ = [
     "NATIVE_PROVIDER_SLUG",
     "NATIVE_RELOAD_DOMAINS",
     "CONFIG_ENTRY_RELOAD_SERVICE",
+    "NativeAddonBackupContents",
     "NativeAddonBackupResult",
     "NativeBackupInputs",
     "NativeBackupResult",

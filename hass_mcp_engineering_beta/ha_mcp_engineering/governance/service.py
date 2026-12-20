@@ -6422,11 +6422,18 @@ class ChangeGovernanceService:
             )
         expiration_minutes = max(5, min(int(expiration_minutes), 1440))
         is_options = operation == ChangeOperation.SET_ADDON_OPTIONS
+        planning_kwargs: dict[str, Any] = {}
+        if is_options:
+            planning_kwargs["changes"] = option_changes
+            if options_rollback is not None:
+                planning_kwargs["before_validation"] = (
+                    lambda read: _refuse_options_rollback_drift(
+                        options_rollback, read
+                    )
+                )
         try:
             evidence = await self.lifecycle_gateway.planning_evidence(
-                operation.value,
-                target_id,
-                **({"changes": option_changes} if is_options else {}),
+                operation.value, target_id, **planning_kwargs
             )
         except (LifecycleGatewayError, KeyError) as exc:
             category = getattr(exc, "category", "invalid_request")
@@ -6487,18 +6494,9 @@ class ChangeGovernanceService:
         if is_options and options_rollback is not None:
             # A1 O8: the reverse plan is bound to the read-back the source
             # plan verified; any later change to the options refuses it.
-            reason = _options_rollback_drift(options_rollback, baseline)
-            if reason is not None:
-                raise GovernanceError(
-                    ErrorCode.ROLLBACK_NOT_AVAILABLE,
-                    details={
-                        "resource_id": options_rollback.get("source_plan_id"),
-                        "reason": reason,
-                        "reason_code": reason,
-                        "plan_created": False,
-                        "provider_dispatch_occurred": False,
-                    },
-                )
+            # The gateway already ran this before validation (A2-R1-07);
+            # the final baseline is checked again.
+            _refuse_options_rollback_drift(options_rollback, baseline)
         validation = baseline.get("configuration_validation")
         if operation in {
             ChangeOperation.CONTROLLED_RELOAD,
@@ -6730,6 +6728,10 @@ class ChangeGovernanceService:
                         ),
                     }
                     if is_options
+                    else {
+                        "changed_fields": _update_review_rows(baseline)
+                    }
+                    if operation == ChangeOperation.UPDATE_ADDON
                     else {}
                 ),
             },
@@ -13788,6 +13790,9 @@ class ChangeGovernanceService:
             return await self.lifecycle_gateway.dispatch_self_addon_restart(
                 plan.target_id,
                 before_dispatch=before_dispatch,
+                planned_process_instance_id=plan.operational.baseline.get(
+                    "process_instance_id"
+                ),
                 **_lifecycle_provider_hint(plan),
             )
         if plan.operation in ADDON_STATE_OPERATIONS:
@@ -22447,14 +22452,35 @@ def _lifecycle_provider_hint(plan: ChangePlan) -> dict[str, Any]:
 def _options_field_name(path: Any) -> str:
     """One options path as the review names it, e.g. ``options["a"][0]``."""
 
-    segments = path if isinstance(path, list) else []
-    return "options" + "".join(
-        f"[{json.dumps(segment, ensure_ascii=False)}]" for segment in segments
+    return addon_options.review_field_name(
+        path if isinstance(path, list) else []
     )
 
 
 def _options_review_text(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return addon_options.review_value_text(value)
+
+
+def _update_review_rows(baseline: dict[str, Any]) -> list[dict[str, str]]:
+    """The review's changed fields for an update plan (A2-R1-03).
+
+    The installed and latest versions and their relation, as Supervisor
+    reported them at planning. The warnings carry the unbound-target
+    disclosure: what is installed is known only from the read-back.
+    """
+
+    return [
+        {
+            "field": "version",
+            "before": str(baseline.get("installed_version"))[:500],
+            "after": str(baseline.get("latest_version"))[:500],
+        },
+        {
+            "field": "version relation (latest to installed)",
+            "before": "",
+            "after": str(baseline.get("version_relation"))[:500],
+        },
+    ]
 
 
 def _options_review_rows(baseline: dict[str, Any]) -> list[dict[str, str]]:
@@ -22482,12 +22508,20 @@ def _options_review_rows(baseline: dict[str, Any]) -> list[dict[str, str]]:
         for entry in withheld.get("named") or []
         if isinstance(entry, dict)
     ]
+    # A2-R1-03: a name the page would cut is counted, not shown cut short.
+    fitting = [
+        entry
+        for entry in named
+        if len(_options_field_name(entry.get("path")))
+        <= addon_options.REVIEW_FIELD_CHARS
+    ]
     unnamed = withheld.get("unnamed")
-    hidden = sum(
+    hidden = len(named) - len(fitting) + sum(
         count
         for count in (unnamed.values() if isinstance(unnamed, dict) else ())
         if isinstance(count, int) and count > 0
     )
+    named = fitting
     room = max(0, ADDON_OPTIONS_MAX_REVIEW_ROWS - len(rows) - 1)
     for entry in named[:room]:
         rows.append(
@@ -22504,6 +22538,25 @@ def _options_review_rows(baseline: dict[str, Any]) -> list[dict[str, str]]:
             {"field": "options (not named)", "before": text, "after": text}
         )
     return rows
+
+
+def _refuse_options_rollback_drift(
+    rollback: dict[str, Any], baseline: dict[str, Any]
+) -> None:
+    """Refuse a reverse options plan whose source read-back has moved."""
+
+    reason = _options_rollback_drift(rollback, baseline)
+    if reason is not None:
+        raise GovernanceError(
+            ErrorCode.ROLLBACK_NOT_AVAILABLE,
+            details={
+                "resource_id": rollback.get("source_plan_id"),
+                "reason": reason,
+                "reason_code": reason,
+                "plan_created": False,
+                "provider_dispatch_occurred": False,
+            },
+        )
 
 
 def _options_rollback_drift(

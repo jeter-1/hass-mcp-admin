@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime
+from html import escape
 from pathlib import Path
 import sys
 import unittest
@@ -23,7 +24,9 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA_DIR))
 sys.path.insert(0, str(ROOT))
 
+from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     MANUAL_RESTORE_TEXT,
@@ -103,6 +106,33 @@ class GovernedAddonUpdateTests(_ServiceHarness):
         # Planning sends nothing and makes no backup.
         self.assertEqual(self.supervisor.posts, [])
         self.assertEqual(self.backups_sent(), [])
+
+    async def test_the_approval_page_shows_the_versions_and_window(self):
+        # A2-R1-03: the page shows what the update is from and to, and why
+        # the installed version is known only from the read-back.
+        service, created = await self.planned()
+        rows = created["plan"]["dry_run_results"]["changed_fields"]
+        self.assertEqual(
+            rows,
+            [
+                {"field": "version", "before": "1.0.0", "after": "1.1.0"},
+                {
+                    "field": "version relation (latest to installed)",
+                    "before": "",
+                    "after": "newer_available",
+                },
+            ],
+        )
+        plan = created["plan"]
+        pending = service.approve(plan["plan_id"], plan["plan_hash"])
+        review, csrf = await service.issue_external_csrf(
+            plan["plan_id"], pending["challenge_id"]
+        )
+        html = _render_review("", review, csrf)
+        self.assertIn("<td>version</td><td>1.0.0</td><td>1.1.0</td>", html)
+        self.assertIn("<td>newer_available</td>", html)
+        for text in (UNBOUND_TARGET_WINDOW_TEXT, MANUAL_RESTORE_TEXT):
+            self.assertIn(escape(text), html)
 
     async def test_the_acknowledgement_is_required_exact_and_update_only(self):
         service = await self.started(self.h.gateway())
@@ -503,13 +533,125 @@ class F3AddonUpdateTests(GovernedAddonUpdateTests):
     def assert_backup_recorded(self, service, plan, result):
         task = service.get_execution_task(result["task_id"])
         self.assertEqual(task["state"], "succeeded_verified", task)
-        # The pre-update backup's identity reaches the child's evidence, so a
-        # recovered read-back still names the backup to restore by hand.
-        children = service.f3_runtime.children
-        (declaration,) = children.declarations_for_task(result["task_id"])
-        evidence = children.runtime(declaration["child_id"])["operation_evidence"]
-        self.assertEqual(evidence["provider_backup_id"], "synthetic-backup-1")
-        self.assertEqual(evidence["provider_operation_id"], "synthetic-job-1")
+        # A2-R1-05: the public task result names the backup to restore by
+        # hand and the four versions read back.
+        outcome = self.public_outcome(service, result)
+        self.assertEqual(outcome["operation"], "update_addon")
+        self.assertEqual(
+            outcome["dispatch"],
+            {
+                "outcome": "update_accepted",
+                "failure_category": None,
+                "update_sent": True,
+                "provider_response_received": True,
+                "pre_update_backup_id": "synthetic-backup-1",
+                "pre_update_backup_content_check": "holds_installed_version",
+            },
+        )
+        readback = outcome["readback"]
+        self.assertEqual(readback["status"], "verified")
+        self.assertEqual(readback["outcome_class"], "updated")
+        self.assertEqual(
+            readback["versions"],
+            {
+                "plan_installed": "1.0.0",
+                "plan_latest": "1.1.0",
+                "post_installed": "1.1.0",
+                "post_latest": "1.1.0",
+            },
+        )
+        self.assertEqual(readback["pre_update_backup_id"], "synthetic-backup-1")
+        self.assertIs(readback["manual_restore_required"], False)
+
+    def public_outcome(self, service, result):
+        """The child's outcome from get_execution_task alone."""
+
+        task = service.get_execution_task(result["task_id"])
+        (child,) = task["f3_children"]
+        return child["operational_outcome"]
+
+    async def test_an_unexpected_version_is_named_in_the_public_result(self):
+        self.supervisor.install = "1.0.5"
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertNotEqual(result["task_state"], "succeeded_verified", result)
+        readback = self.public_outcome(service, result)["readback"]
+        self.assertEqual(readback["status"], "failed")
+        self.assertEqual(readback["outcome_class"], "other_version")
+        self.assertEqual(
+            readback["mismatch_fields"], ["installed_version_unexpected"]
+        )
+        self.assertEqual(readback["versions"]["post_installed"], "1.0.5")
+        self.assertEqual(readback["versions"]["plan_latest"], "1.1.0")
+        self.assertEqual(readback["pre_update_backup_id"], "synthetic-backup-1")
+        self.assertIs(readback["manual_restore_required"], True)
+
+    async def test_a_stop_after_the_backup_names_it_in_the_public_result(self):
+        def move():
+            self.supervisor.addons[SLUG]["version_latest"] = "1.2.0"
+
+        self.h.native.on_send = move
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        dispatch = self.public_outcome(service, result)["dispatch"]
+        self.assertEqual(dispatch["outcome"], "target_drift")
+        self.assertIs(dispatch["update_sent"], False)
+        self.assertEqual(dispatch["pre_update_backup_id"], "synthetic-backup-1")
+
+    async def test_a_lost_update_response_is_public_and_unconfirmed(self):
+        self.supervisor.post_failure = sa.TransportFailure(sent=True, timeout=True)
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        outcome = self.public_outcome(service, result)
+        self.assertIs(outcome["dispatch"]["update_sent"], True)
+        self.assertIs(outcome["dispatch"]["provider_response_received"], False)
+        self.assertEqual(outcome["readback"]["status"], "pending")
+        self.assertEqual(
+            outcome["readback"]["outcome_class"], "unchanged_unconfirmed"
+        )
+        self.assertEqual(
+            outcome["readback"]["pre_update_backup_id"], "synthetic-backup-1"
+        )
+
+    def test_the_public_outcome_holds_only_bounded_facts(self):
+        # The gateway already bounds what it reads; the projection bounds
+        # again, so a foreign value is omitted, never copied.
+        facts = runtime_module._addon_update_readback_facts(
+            {
+                "status": "failed",
+                "mismatch_fields": ["Not A Code", "x" * 80] + ["ok_code"] * 9,
+                "evidence": {
+                    "outcome_class": "other_version",
+                    "read_back": {
+                        "plan_installed": "1.0.0",
+                        "plan_latest": "\x1b[2J",
+                        "post_installed": "9" * 65,
+                        "post_latest": {"nested": "value"},
+                    },
+                    "pre_update_backup_id": "../../escape",
+                    "rollback": MANUAL_RESTORE_TEXT,
+                    "token": "synthetic-secret",
+                },
+            }
+        )
+        self.assertEqual(facts["mismatch_fields"], ["ok_code"] * 8)
+        self.assertEqual(
+            facts["versions"],
+            {
+                "plan_installed": "1.0.0",
+                "plan_latest": "[omitted]",
+                "post_installed": "[omitted]",
+                "post_latest": "[omitted]",
+            },
+        )
+        self.assertEqual(facts["pre_update_backup_id"], "[omitted]")
+        self.assertNotIn("synthetic-secret", repr(facts))
 
     def assert_not_settled(self, service, plan):
         persisted = self.repository.get(plan["plan_id"])

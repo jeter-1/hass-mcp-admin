@@ -521,7 +521,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "ha_get_app": {
         "policy_id": "installed_app_inventory_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /addons only, with the add-on's Supervisor token; GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight; positive field allowlist, options never read; no store reload, no Core call and no upstream dispatch (HAMCP-809)",
+        "scope": "GET /addons only, with the add-on's Supervisor token; GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight; positive field allowlist; options are read only with include_options for one named slug at offset 0 (GET /addons/self/info and GET /addons/<slug>/info once each; Engineering's own add-on and add-ons whose logs are withheld are refused first; only classified values are shown, password-format and unclassified values are withheld by path); no store reload, no Core call and no upstream dispatch (HAMCP-809)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

@@ -664,6 +664,149 @@ class PlanRefusalTests(unittest.TestCase):
         self.assertEqual(current["tags"], ["a", "b"])
 
 
+class ReviewBoundTests(unittest.TestCase):
+    """A2-R1-03: a change the approval page would cut is refused, not cut.
+
+    The page shows a field name in 160 characters and a value in 500. Two
+    long paths sharing a 160-character prefix would look the same there.
+    """
+
+    LONG = "k" * 70
+    EDGE = ("a" * 73, "b" * 72)  # options["a…"]["b…"] is exactly 160
+    SCHEMA = [
+        *PlanRefusalTests.SCHEMA,
+        node("note", "string"),
+        node(LONG, "schema", schema=[
+            node(LONG, "schema", schema=[
+                node("first_leaf", "boolean"), node("second_leaf", "boolean"),
+            ]),
+        ]),
+        node(EDGE[0], "schema", schema=[node(EDGE[1], "boolean")]),
+    ]
+    ENTRIES = (*PlanRefusalTests.ENTRIES, entry(["note"], "string"))
+    assert_refused = PlanRefusalTests.assert_refused
+
+    def options(self, **changes):
+        base = PlanRefusalTests.options(self)
+        base.update({
+            "note": "short",
+            self.LONG: {self.LONG: {"first_leaf": False, "second_leaf": False}},
+            self.EDGE[0]: {self.EDGE[1]: False},
+        })
+        base.update(changes)
+        return base
+
+    def plan(self, changes, options=None, schema=None, entries=None):
+        return PlanRefusalTests.plan(
+            self, changes, options=options,
+            schema=self.SCHEMA if schema is None else schema,
+            entries=self.ENTRIES if entries is None else entries,
+        )
+
+    def test_paths_past_the_field_bound_are_refused_and_named(self):
+        for leaf in ("first_leaf", "second_leaf"):
+            path = [self.LONG, self.LONG, leaf]
+            with self.subTest(leaf=leaf):
+                self.assertGreater(len(o.review_field_name(path)), 160)
+                refusal = self.assert_refused(
+                    "review_too_long", [{"path": path, "value": True}]
+                )
+                self.assertEqual(refusal.as_dict(), {"code": "review_too_long", "path": path})
+
+    def test_values_past_the_value_bound_are_refused(self):
+        cases = {
+            "after": ({}, "x" * 499),
+            "before": ({"note": "y" * 499}, "short again"),
+        }
+        for name, (extra, value) in cases.items():
+            with self.subTest(case=name):
+                self.assert_refused(
+                    "review_too_long", [{"path": ["note"], "value": value}],
+                    options=self.options(**extra),
+                )
+
+    def test_a_change_that_fits_exactly_is_planned(self):
+        path = list(self.EDGE)
+        self.assertEqual(len(o.review_field_name(path)), 160)
+        planned = self.plan([
+            {"path": path, "value": True},
+            {"path": ["note"], "value": "z" * 498},
+        ])
+        self.assertEqual(len(o.review_value_text(planned.changes[1].after)), 500)
+        self.assertEqual(
+            [change.path for change in planned.changes], [path, ["note"]]
+        )
+
+
+class UnchangedValuePreservationTests(unittest.TestCase):
+    """A2-R1-06: Supervisor validates and stores the whole options dict.
+
+    ``vol.Coerce(int)`` turns a stored ``"03"`` into ``3`` and
+    ``vol.Boolean()`` turns ``"true"`` into ``True``, so a replacement that
+    changes one value could rewrite another one. A plan refuses, before any
+    request, when an unchanged value is not already in the form Supervisor
+    stores. A secret reference is kept as written (``resolve_secrets=False``)
+    and passes.
+    """
+
+    SCHEMA = [
+        *PlanRefusalTests.SCHEMA,
+        node("ports", "integer", multiple=True),
+        node("servers", "schema", multiple=True, schema=[node("port", "integer")]),
+        node("nested", "schema", schema=[node("level", "integer")]),
+        node("token", "string"),
+    ]
+
+    def options(self, **changes):
+        base = PlanRefusalTests.options(self)
+        base.update({
+            "ports": [80, 443], "servers": [{"port": 8080}], "nested": {"level": 2},
+            "token": "!secret synthetic_token",
+        })
+        base.update(changes)
+        return base
+
+    ENTRIES = PlanRefusalTests.ENTRIES
+    plan = PlanRefusalTests.plan
+    assert_refused = PlanRefusalTests.assert_refused
+    CHANGE = [{"path": ["verbose"], "value": False}]
+
+    def test_a_coercible_unchanged_value_refuses_the_plan(self):
+        cases = {
+            "root_integer": ({"count": "03"}, ["count"]),
+            "root_boolean": ({"inner": {"flag": "true"}}, ["inner", "flag"]),
+            "root_float_from_int": ({"ratio": 1}, ["ratio"]),
+            "string_from_int": ({"label": 5}, ["label"]),
+            "nested": ({"nested": {"level": "2"}}, ["nested", "level"]),
+            "list": ({"ports": [80, "443"]}, ["ports", 1]),
+            "list_of_dicts": ({"servers": [{"port": 8080}, {"port": "81"}]}, ["servers", 1, "port"]),
+            "bool_in_integer": ({"count": True}, ["count"]),
+        }
+        for name, (extra, path) in cases.items():
+            with self.subTest(case=name):
+                options = self.options(**extra)
+                before = json.dumps(options, sort_keys=True)
+                refusal = self.assert_refused("coercion_change", self.CHANGE, options=options)
+                self.assertEqual(refusal.path, path)
+                self.assertEqual(json.dumps(options, sort_keys=True), before)
+
+    def test_a_withheld_coercible_value_is_refused_without_its_value(self):
+        options = self.options(password=12345)
+        refusal = self.assert_refused("coercion_change", self.CHANGE, options=options)
+        self.assertEqual(refusal.as_dict(), {"code": "coercion_change", "path": ["password"]})
+
+    def test_stored_forms_and_secret_references_pass(self):
+        planned = self.plan(self.CHANGE)
+        self.assertEqual(planned.candidate["token"], "!secret synthetic_token")
+        self.assertEqual(planned.candidate["ports"], [80, 443])
+        self.assertEqual([c.as_dict() for c in planned.changes],
+                         [{"path": ["verbose"], "before": True, "after": False}])
+
+    def test_the_check_is_on_the_whole_candidate(self):
+        self.assertIsNone(o.coerced_path(self.options(), self.SCHEMA))
+        self.assertEqual(o.coerced_path(self.options(count="3"), self.SCHEMA), ["count"])
+
+
 class LocalValueCheckTests(unittest.TestCase):
     """O5: the coercion rule, behind the shape check's finite-float rule."""
 

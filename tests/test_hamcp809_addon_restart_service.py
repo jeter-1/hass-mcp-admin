@@ -488,6 +488,58 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         persisted = self.repository.get(plan["plan_id"])
         self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
 
+    async def apply_from_another_process(self, plan):
+        """Apply a plan made on process one from process two (A2-R1-02)."""
+
+        other = await self.started(self.lifecycle("synthetic-process-two"))
+        with self.assertRaises(GovernanceError):
+            await other.apply(plan["plan_id"], plan["plan_hash"])
+        return other
+
+    async def test_a_process_change_before_dispatch_is_refused(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        other = await self.apply_from_another_process(plan)
+
+        # Nothing was sent, and the new process never reads the earlier
+        # process change as the plan's restart.
+        self.assertEqual(self.supervisor.posts, [])
+        await other.reconcile_operational_plans(trigger="startup")
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertNotEqual(persisted.status.value, "applied")
+        self.assertNotEqual(
+            persisted.operational.verification.status, "verified"
+        )
+        self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
+
+    async def test_a_lost_response_without_a_restart_never_verifies(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        self.supervisor.post_failure = sa.TransportFailure(sent=True)
+
+        try:
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        except GovernanceError:
+            pass
+        await service.reconcile_operational_plans(trigger="periodic")
+
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertNotEqual(
+            persisted.operational.verification.status, "verified"
+        )
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+
+        # A genuine restart after the send then settles it, from one send,
+        # once the read-back is due again.
+        self.supervisor.post_failure = None
+        self.clock.advance(seconds=3600)
+        await self.settle_on_new_process(plan)
+        self.assert_settled(plan["plan_id"])
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+
     async def test_self_restart_plan_without_the_native_client_is_refused(self):
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(addon_slug="self")
@@ -630,6 +682,54 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         self.assertEqual(result["task_state"], "failed_pre_dispatch")
         self.assertIs(result["provider_dispatch_occurred"], False)
         self.assertEqual(self.supervisor.posts, [])
+
+    async def apply_from_another_process(self, plan):
+        other = await self.started(self.lifecycle("synthetic-process-two"))
+        result = await other.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
+        self.assertIs(result["provider_dispatch_occurred"], False)
+        self.f3_result = result
+        return other
+
+    async def test_a_process_change_before_dispatch_is_refused(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+
+        other = await self.apply_from_another_process(plan)
+
+        self.assertEqual(self.supervisor.posts, [])
+        await other.f3_runtime.recover_once("periodic")
+        task = other.get_execution_task(self.f3_result["task_id"])
+        self.assertNotEqual(task["state"], "succeeded_verified", task)
+        self.assertEqual(self.dispatch_count(other, self.f3_result), 0)
+
+    async def test_a_lost_response_without_a_restart_never_verifies(self):
+        service = await self.started(self.lifecycle())
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        self.supervisor.post_failure = sa.TransportFailure(sent=True)
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertIs(result["provider_dispatch_occurred"], True, result)
+        expiry = max(
+            datetime.fromisoformat(item.lease_expires_at)
+            for item in service.f3_runtime.locks.records()
+        )
+        self.clock.advance(seconds=(expiry - self.clock()).total_seconds() + 1)
+        await service.f3_runtime.recover_once("periodic")
+
+        task = service.get_execution_task(result["task_id"])
+        self.assertNotEqual(task["state"], "succeeded_verified", task)
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+
+        # A genuine restart after the send then settles it, from one send.
+        self.supervisor.post_failure = None
+        settled = await self.settle_on_new_process(plan)
+        task = settled.get_execution_task(result["task_id"])
+        self.assertEqual(task["state"], "succeeded_verified", task)
+        self.assertEqual(self.supervisor.posts, [SELF_POST])
+        self.assertEqual(self.dispatch_count(settled, result), 1)
 
     async def test_self_restart_plan_without_the_native_client_is_refused(self):
         service = await self.started(self.lifecycle())

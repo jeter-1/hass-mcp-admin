@@ -702,14 +702,34 @@ class SelfRestartPlanningTests(unittest.TestCase):
 
 
 class SelfRestartDispatchTests(unittest.TestCase):
-    def dispatch(self, supervisor, target, *, provider=sa.PROVIDER_ID, before=None):
+    def dispatch(self, supervisor, target, *, provider=sa.PROVIDER_ID, before=None,
+                 planned="synthetic-hamcp809-process"):
         return run(
             gateway(supervisor).dispatch_self_addon_restart(
                 target,
                 before_dispatch=before or (lambda: None),
                 provider=provider,
+                planned_process_instance_id=planned,
             )
         )
+
+    def test_a_process_other_than_the_planned_one_sends_nothing(self):
+        # A2-R1-02: a plan made on process A is never sent from process B;
+        # a later read on B would otherwise prove a restart that preceded
+        # the send.
+        supervisor = self_supervisor()
+        events = []
+        for planned in ("synthetic-process-one", "", None, 7):
+            with self.subTest(planned=planned):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    self.dispatch(
+                        supervisor, SELF.slug, planned=planned,
+                        before=lambda: events.append("before_dispatch"),
+                    )
+                self.assertEqual(caught.exception.category, "stale_baseline")
+                self.assertFalse(caught.exception.dispatched)
+        self.assertEqual(events, [])
+        self.assertEqual(supervisor.posts, [])
 
     def test_only_the_caller_relative_route_is_posted(self):
         supervisor = self_supervisor()
@@ -755,6 +775,7 @@ class SelfRestartDispatchTests(unittest.TestCase):
                 gateway(supervisor, self_identity=None).dispatch_self_addon_restart(
                     SELF.slug, before_dispatch=lambda: None,
                     provider=sa.PROVIDER_ID,
+                    planned_process_instance_id="synthetic-hamcp809-process",
                 )
             )
         self.assertEqual(caught.exception.category, "self_addon_identity_unavailable")
@@ -767,6 +788,7 @@ class SelfRestartDispatchTests(unittest.TestCase):
                 gateway(supervisor, self_identity=other).dispatch_self_addon_restart(
                     SELF.slug, before_dispatch=lambda: None,
                     provider=sa.PROVIDER_ID,
+                    planned_process_instance_id="synthetic-hamcp809-process",
                 )
             )
         self.assertEqual(caught.exception.category, "invalid_request")

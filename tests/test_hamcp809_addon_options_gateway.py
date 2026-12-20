@@ -671,8 +671,14 @@ class OptionsVerificationTests(unittest.TestCase):
         self.assertEqual(outcome["evidence"]["outcome_class"], "not_applied")
         supervisor.addons[SLUG]["options"]["verbose"] = True
         outcome = verify(supervisor, baseline, result.outcome, result.binding)
+        # O6 (A2-R1-08): a refusal whose read-back differs from S2 is
+        # readback_mismatch, never unknown_state, and prepares no rollback.
+        self.assertEqual(outcome["status"], "failed")
         self.assertEqual(outcome["mismatch_fields"], ["options_changed_after_refusal"])
-        self.assertEqual(outcome["evidence"]["outcome_class"], "unknown_state")
+        self.assertEqual(outcome["evidence"]["outcome_class"], "readback_mismatch")
+        named = outcome["evidence"]["mismatch"]
+        self.assertIn(["verbose"], [entry["path"] for entry in named["named"]], named)
+        self.assertNotIn("rollback_descriptor", outcome["evidence"])
 
     def test_unknown_outcome_value_fails_closed(self):
         baseline, supervisor, result = applied()

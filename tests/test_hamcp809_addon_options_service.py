@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from html import escape
 import json
 from pathlib import Path
 import sys
@@ -24,7 +25,9 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA_DIR))
 sys.path.insert(0, str(ROOT))
 
+from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     CORE_DEPENDENCY_TEXT,
@@ -44,6 +47,7 @@ from tests.test_hamcp809_addon_options_gateway import (  # noqa: E402
     SECRET,
     SLUG,
     OptionsSupervisor,
+    options_record,
 )
 from tests.test_hamcp809_addon_restart_service import (  # noqa: E402
     _ServiceHarness,
@@ -90,6 +94,80 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         for path in Path(self.temp.name).rglob("*"):
             if path.is_file():
                 self.assertNotIn(SECRET, path.read_text(errors="replace"), path)
+
+    async def rendered(self, service, created) -> str:
+        plan = created["plan"]
+        pending = service.approve(plan["plan_id"], plan["plan_hash"])
+        review, csrf = await service.issue_external_csrf(
+            plan["plan_id"], pending["challenge_id"]
+        )
+        return _render_review("", review, csrf)
+
+    LONG = "k" * 70
+
+    def long_record(self):
+        record = options_record()
+        record["schema"].append({
+            "name": self.LONG, "type": "schema", "schema": [
+                {"name": self.LONG, "type": "schema", "schema": [
+                    {"name": "first_leaf", "type": "boolean"},
+                    {"name": "second_leaf", "type": "boolean"},
+                    {"name": "nested_key", "type": "string", "format": "password"},
+                ]},
+            ],
+        })
+        record["options"][self.LONG] = {self.LONG: {
+            "first_leaf": False, "second_leaf": False, "nested_key": SECRET,
+        }}
+        return record
+
+    # Approval page (A2-R1-03) -------------------------------------------
+
+    async def test_the_approval_page_shows_each_changed_path_and_value(self):
+        service, created = await self.planned()
+        html = await self.rendered(service, created)
+        for text in ('options["log_level"]', '"info"', '"debug"'):
+            self.assertIn(f"<td>{escape(text)}</td>", html)
+        self.assertNotIn(SECRET, html)
+
+    async def test_a_change_the_page_would_cut_is_refused_before_validation(self):
+        self.supervisor = OptionsSupervisor({SLUG: self.long_record()})
+        for leaf in ("first_leaf", "second_leaf"):
+            path = [self.LONG, self.LONG, leaf]
+            with self.subTest(leaf=leaf):
+                self.supervisor.requests.clear()
+                with self.assertRaises(GovernanceError) as caught:
+                    await self.planned([{"path": path, "value": True}])
+                self.assertEqual(
+                    caught.exception.code, ErrorCode.OPERATIONAL_VALIDATION_FAILED
+                )
+                self.assertEqual(
+                    caught.exception.details["options_refusal"],
+                    {"code": "review_too_long", "path": path},
+                )
+                self.assertNotIn(
+                    "options_validate",
+                    [request.route_key for request in self.supervisor.requests],
+                )
+                self.assertEqual(self.options_posts(), [])
+
+    async def test_an_unchanged_name_the_page_would_cut_is_counted(self):
+        self.supervisor = OptionsSupervisor({SLUG: self.long_record()})
+        service, created = await self.planned()
+        rows = created["plan"]["dry_run_results"]["changed_fields"]
+        self.assertTrue(all(len(row["field"]) <= 160 for row in rows))
+        self.assertNotIn("nested_key", json.dumps(rows))
+        self.assertEqual(
+            rows[-1],
+            {
+                "field": "options (not named)",
+                "before": "1 more unchanged, values not shown",
+                "after": "1 more unchanged, values not shown",
+            },
+        )
+        html = await self.rendered(service, created)
+        self.assertIn(escape("1 more unchanged, values not shown"), html)
+        self.assertNotIn(SECRET, html)
 
     # Planning -----------------------------------------------------------
 
@@ -500,13 +578,21 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         )
         self.assert_no_secret_anywhere()
 
+    def validations(self):
+        return [r for r in self.supervisor.requests if r.route_key == "options_validate"]
+
     async def test_rollback_refuses_after_the_options_moved(self):
         service, plan = await self.granted()
         await service.apply(plan["plan_id"], plan["plan_hash"])
         self.supervisor.addons[SLUG]["options"]["verbose"] = True
+        validated = len(self.validations())
 
         with self.assertRaises(GovernanceError) as raised:
             await self.rollback(service, plan)
+
+        # A2-R1-07: the binding is checked before the planning validate, so
+        # a stale reverse plan sends no validate and no password check (O14).
+        self.assertEqual(len(self.validations()), validated)
 
         self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
         self.assertEqual(
@@ -560,6 +646,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         service, plan = await self.granted()
         await service.apply(plan["plan_id"], plan["plan_hash"])
         restarted = await self.started(self.lifecycle("synthetic-process-two"))
+        validated = len(self.validations())
 
         with self.assertRaises(GovernanceError) as raised:
             await restarted.create_addon_options_rollback_plan(
@@ -568,6 +655,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
 
         self.assertEqual(raised.exception.code, ErrorCode.ROLLBACK_NOT_AVAILABLE)
         self.assertEqual(raised.exception.details["reason_code"], "process_restarted")
+        self.assertEqual(len(self.validations()), validated)
         self.assertEqual(self.options_posts(), [OPTIONS_POST])
 
     async def rollback(self, service, plan):
@@ -627,6 +715,16 @@ class VanishingSupervisor(OptionsSupervisor):
         return result
 
 
+class PartialSupervisor(OptionsSupervisor):
+    """Answers an options POST ok but keeps ``verbose`` as it was."""
+
+    async def __call__(self, request):
+        result = await super().__call__(request)
+        if request.route_key == "options":
+            self.addons[SLUG]["options"]["verbose"] = False
+        return result
+
+
 class F3AddonOptionsTests(GovernedAddonOptionsTests):
     """The same options plans through the F3 runtime."""
 
@@ -652,6 +750,109 @@ class F3AddonOptionsTests(GovernedAddonOptionsTests):
         self.assertEqual(
             task["legacy_projection"]["execution_outcome"], "not_applied"
         )
+        outcome = self.public_outcome(service, result)
+        self.assertEqual(outcome["dispatch"]["outcome"], "definitive")
+        self.assertEqual(outcome["readback"]["outcome_class"], "not_applied")
+        self.assertEqual(
+            outcome["readback"]["mismatch_fields"], ["supervisor_refused"]
+        )
+
+    def public_outcome(self, service, result):
+        """The child's outcome from get_execution_task alone."""
+
+        task = service.get_execution_task(result["task_id"])
+        (child,) = task["f3_children"]
+        self.assertNotIn(SECRET, json.dumps(task, default=repr))
+        return child["operational_outcome"]
+
+    async def test_a_partly_applied_write_names_its_paths_publicly(self):
+        # A2-R1-05: an ok POST whose read-back kept one planned change.
+        self.supervisor = PartialSupervisor()
+        service, plan = await self.granted(
+            CHANGE + [{"path": ["verbose"], "value": True}]
+        )
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        self.assertNotEqual(result["task_state"], "succeeded_verified", result)
+        outcome = self.public_outcome(service, result)
+        self.assertEqual(outcome["operation"], "set_addon_options")
+        self.assertEqual(outcome["dispatch"]["outcome"], "ok")
+        readback = outcome["readback"]
+        self.assertEqual(readback["status"], "failed")
+        self.assertEqual(readback["outcome_class"], "readback_mismatch")
+        self.assertEqual(
+            readback["mismatch_fields"], ["options_readback_mismatch"]
+        )
+        self.assertEqual(
+            readback["options_mismatch"],
+            {
+                "named": [{"field": 'options["verbose"]', "kind": "shown"}],
+                "named_overflow": 0,
+                "unnamed_count_delta": {},
+                "withheld_digest_changed": False,
+            },
+        )
+        self.assertNotIn("expected", json.dumps(readback))
+
+    async def test_an_ambiguous_write_is_public_and_unknown(self):
+        self.supervisor.options_failure = sa.TransportFailure(
+            sent=True, timeout=True
+        )
+        service, plan = await self.granted()
+
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+
+        outcome = self.public_outcome(service, result)
+        self.assertEqual(outcome["dispatch"]["outcome"], "ambiguous")
+        self.assertIs(outcome["dispatch"]["provider_response_received"], False)
+        readback = outcome["readback"]
+        self.assertEqual(readback["outcome_class"], "unknown_state")
+        self.assertEqual(
+            readback["mismatch_fields"], ["dispatch_outcome_unknown"]
+        )
+        self.assertEqual(
+            readback["ambiguous_read_back"],
+            {
+                "read_back_matches_sent_body": False,
+                "read_back_matches_prior_options": True,
+            },
+        )
+
+    def test_a_withheld_or_unnameable_path_is_counted_not_copied(self):
+        facts = runtime_module._addon_options_mismatch_facts(
+            {
+                "named": [
+                    {
+                        "path": ["password"],
+                        "planned_state": "set",
+                        "observed_state": "changed",
+                        "kind": "withheld",
+                        "value": SECRET,
+                    },
+                    {"path": ["k" * 200], "kind": "shown", "expected": SECRET},
+                    {"path": "not-a-list", "kind": "shown"},
+                    {"path": ["ok"], "kind": "other"},
+                ],
+                "named_overflow": 3,
+                "unnamed_count_delta": {"opaque": 1, "Bad Code": 2},
+                "withheld_digest_changed": True,
+            }
+        )
+        self.assertEqual(
+            facts["named"],
+            [
+                {
+                    "field": 'options["password"]',
+                    "kind": "withheld",
+                    "planned_state": "set",
+                    "observed_state": "changed",
+                }
+            ],
+        )
+        self.assertEqual(facts["named_overflow"], 6)
+        self.assertEqual(facts["unnamed_count_delta"], {"opaque": 1})
+        self.assertNotIn(SECRET, repr(facts))
 
     async def rollback(self, service, plan):
         return await service.rollback_change(plan["plan_id"], plan["plan_hash"])

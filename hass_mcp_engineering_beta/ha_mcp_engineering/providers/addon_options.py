@@ -115,7 +115,27 @@ REFUSAL_CODES = frozenset({
     "unset_key",
     "no_change",
     "would_drop_keys",
+    "review_too_long",
 })
+
+# The approval page shows a field name in at most 160 characters and a value
+# in at most 500 (A2-R1-03). A changed path or value that does not fit is
+# refused, never cut: every approved change must be shown in full.
+REVIEW_FIELD_CHARS = 160
+REVIEW_VALUE_CHARS = 500
+
+
+def review_field_name(path: Any) -> str:
+    """One options path as the review names it, e.g. ``options["a"][0]``."""
+
+    segments = path if isinstance(path, (list, tuple)) else []
+    return "options" + "".join(
+        f"[{json.dumps(segment, ensure_ascii=False)}]" for segment in segments
+    )
+
+
+def review_value_text(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 # Index wildcard for a reviewed entry's path. It matches only an int
 # segment; a dict key that is literally "*" is an ordinary string segment.
@@ -711,6 +731,54 @@ def _drops(values: Mapping[str, Any], nodes: Mapping[str, Node]) -> int:
     return dropped
 
 
+def coerced_path(options: Mapping[str, Any], schema: list[Any]) -> list[Any] | None:
+    """The first leaf Supervisor would store in another form, or None (A2-R1-06).
+
+    Supervisor validates and stores the whole dict: ``vol.Coerce(int)`` makes
+    ``"03"`` ``3``, ``vol.Coerce(float)`` makes ``1`` ``1.0`` and
+    ``vol.Boolean()`` makes ``"true"`` ``True``. A replacement may change only
+    the planned values, so every leaf must already be in its stored form. A
+    ``!secret`` reference is stored as written; an unset (None) value is
+    refused by Supervisor's own validation, so neither is a silent change.
+    """
+
+    return _coerced(options, parse_schema(schema), [])
+
+
+def _coerced(values: Mapping[str, Any], nodes: Mapping[str, Node], path: list[Any]) -> list[Any] | None:
+    for key, value in values.items():
+        node = nodes.get(key)
+        if node is None:
+            continue
+        child = [*path, key]
+        items = list(enumerate(value)) if node.multiple and isinstance(value, list) else [(None, value)]
+        for index, item in items:
+            item_path = child if index is None else [*child, index]
+            if node.type == "schema":
+                if not isinstance(item, dict):
+                    return item_path
+                found = _coerced(item, node.children or {}, item_path)
+                if found is not None:
+                    return found
+            elif not _stored_form(node.type, item):
+                return item_path
+    return None
+
+
+def _stored_form(node_type: str, value: Any) -> bool:
+    if value is None or (isinstance(value, str) and value.startswith("!secret ")):
+        return True
+    if node_type == "boolean":
+        return type(value) is bool
+    if node_type == "integer":
+        return type(value) is int
+    if node_type == "float":
+        return type(value) is float
+    if node_type in ("string", "select"):
+        return type(value) is str
+    return False
+
+
 # --- plan checks (O3) -------------------------------------------------------
 
 
@@ -880,11 +948,20 @@ def plan_changes(
             raise OptionsRefusal("value_withheld", path=path)
         if type(before) is type(value) and before == value:
             raise OptionsRefusal("no_change", path=path)
+        if (
+            len(review_field_name(path)) > REVIEW_FIELD_CHARS
+            or len(review_value_text(before)) > REVIEW_VALUE_CHARS
+            or len(review_value_text(value)) > REVIEW_VALUE_CHARS
+        ):
+            raise OptionsRefusal("review_too_long", path=path)
         _assign(candidate, path, value)
         planned.append(PlannedChange(path, before, value))
     dropped = drops_keys(candidate, schema)
     if dropped:
         raise OptionsRefusal("would_drop_keys", count=dropped)
+    coerced = coerced_path(candidate, schema)
+    if coerced is not None:
+        raise OptionsRefusal("coercion_change", path=coerced if _nameable(nodes, coerced) else None)
     check_options_bounds(candidate)
     planned.sort(key=lambda c: path_sort_key(c.path))
     return OptionsPlanCandidate(tuple(planned), candidate)

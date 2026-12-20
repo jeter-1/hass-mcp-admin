@@ -374,6 +374,66 @@ class StatsTests(unittest.TestCase):
         self.assertTrue(reply["success"])
 
 
+class ListedSlugGrammarTests(unittest.TestCase):
+    """A2-R1-04: a listed slug uses Supervisor's grammar; writes keep theirs.
+
+    Supervisor permits uppercase letters and periods in a slug (RE_SLUG,
+    ``[-_.A-Za-z0-9]+``). The inventory lists such an add-on; stats, options,
+    info and every write still use the narrower governed grammar, so a wide
+    slug never enters a request.
+    """
+
+    WIDE = ("local_sensor.v2", "local_Sensor")
+
+    def mixed(self):
+        return [addon("core_vlc"), *(addon(slug) for slug in self.WIDE)]
+
+    def test_a_mixed_inventory_lists_every_addon(self):
+        reply, _ = call({}, Supervisor(self.mixed()))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual([app["slug"] for app in reply["data"]["apps"]],
+                         ["core_vlc", *self.WIDE])
+        self.assertEqual(reply["data"]["summary"]["total_installed"], 3)
+
+    def test_the_filter_finds_a_narrow_or_a_wide_slug(self):
+        for slug in ("core_vlc", *self.WIDE):
+            with self.subTest(slug=slug):
+                supervisor = Supervisor(self.mixed())
+                reply, _ = call({"slug": slug}, supervisor)
+                self.assertTrue(reply["success"], reply)
+                self.assertEqual([app["slug"] for app in reply["data"]["apps"]], [slug])
+                self.assertEqual(supervisor.keys(), ["list"])
+
+    def test_paging_over_a_mixed_inventory(self):
+        reply, _ = call({"offset": 1, "limit": 1}, Supervisor(self.mixed()))
+        self.assertEqual([app["slug"] for app in reply["data"]["apps"]], [self.WIDE[0]])
+        self.assertEqual(reply["data"]["next_offset"], 2)
+
+    def test_stats_for_a_wide_slug_are_unavailable_and_never_requested(self):
+        supervisor = Supervisor(self.mixed())
+        reply, _ = call({"include_stats": True}, supervisor)
+        self.assertTrue(reply["success"], reply)
+        requested = [r.values[0] for r in supervisor.requests if r.route_key == "stats"]
+        self.assertEqual(requested, ["core_vlc"])
+        for slug in self.WIDE:
+            self.assertIn(f"stats_unavailable:{slug}", reply["data"]["warnings"])
+        self.assertEqual(reply["metadata"]["completeness"], "partial")
+
+    def test_writes_and_reads_by_slug_keep_the_governed_grammar(self):
+        for slug in self.WIDE:
+            with self.subTest(slug=slug):
+                with self.assertRaises(sa.SupervisorAddonError) as caught:
+                    sa.validate_slug(slug)
+                self.assertEqual(caught.exception.code, "invalid_request")
+
+    def test_a_slug_outside_the_supervisor_grammar_is_still_invalid(self):
+        for slug in ("", "a b", "a/b", "a" * 129, "caf\u00e9", 7, None):
+            with self.subTest(slug=slug):
+                reply, _ = call({}, Supervisor([addon("core_vlc"), {**addon("x"), "slug": slug}]))
+                self.assertFalse(reply["success"])
+                self.assertEqual(reply["error_code"], "invalid_response")
+
+
 class FailureTests(unittest.TestCase):
     def test_supervisor_failures_keep_the_closed_vocabulary(self):
         cases = {
@@ -426,6 +486,12 @@ class FailureTests(unittest.TestCase):
         })
 
 
+def sa_operations():
+    from ha_mcp_engineering.tools import governance
+
+    return governance.ADDON_ACTION_OPERATIONS
+
+
 class PolicyAndRouteTests(unittest.TestCase):
     def test_the_route_is_native_with_no_fallback(self):
         self.assertTrue(addons.addons_policy_allows_read())
@@ -437,6 +503,37 @@ class PolicyAndRouteTests(unittest.TestCase):
         self.assertEqual((policy["policy_id"], policy["access"], policy["writes_allowed"],
                           policy["fallback_policy"]),
                          ("installed_app_inventory_read_v1", "read", "none", "none"))
+
+    def test_every_description_names_the_opt_in_options_read(self):
+        # A2-R1-09: the policy scope, capability justification and coverage
+        # matrix describe the include_options read and its limits; none says
+        # options are never read or the slug is never sent, unqualified.
+        from ha_mcp_engineering import capabilities
+
+        scope = provider_routing.ANALYTICAL_PROVIDER_POLICIES["ha_get_app"]["scope"]
+        self.assertNotIn("options never read", scope)
+        for part in ("include_options", "GET /addons/<slug>/info",
+                     "password-format and unclassified values are withheld"):
+            self.assertIn(part, scope)
+        (row,) = [c for c in capabilities.CAPABILITY_PROVIDER_MATRIX if c["tool"] == "ha_get_app"]
+        justification = row["security_justification"]
+        self.assertNotIn("the slug is compared locally and never sent.", justification)
+        self.assertIn("without include_options the slug is compared locally and never sent",
+                      justification)
+        root = Path(__file__).resolve().parents[1]
+        matrix = json.loads((root / "docs/read_coverage_matrix.json").read_text())
+        (source,) = [s for s in matrix["sources"] if s["id"] == "addons" and any(
+            p.get("tool") == "ha_get_app" for p in s.get("read_paths", []))]
+        (read,) = [p for p in source["read_paths"] if p["tool"] == "ha_get_app"]
+        self.assertIn("include_options", read["purpose_binding"])
+        self.assertIn("GET /addons/<slug>/info", read["detail"])
+        self.assertNotIn("only restart is writable", source["completeness_reason"])
+        native = [p for p in source["write_paths"] if p["admission"].startswith("native")]
+        self.assertEqual(len(native), 1)
+        self.assertEqual(native[0]["operations"],
+                         ["restart", "start", "stop", "update", "set_addon_options"])
+        self.assertEqual(set(native[0]["operations"]), set(sa_operations()))
+        self.assertFalse({g["id"] for g in source["gaps"]} & {"RCG-083", "RCG-084"})
 
     def test_each_policy_condition_is_checked(self):
         from dataclasses import replace

@@ -10,6 +10,9 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
 import json
+import os
+from pathlib import Path
+import re
 import threading
 import time
 import uuid
@@ -155,7 +158,7 @@ from ..providers.native_operational import (
     NATIVE_PROVIDER_SLUG,
     native_provider_evidence,
 )
-from ..providers import supervisor_addons
+from ..providers import addon_options, supervisor_addons
 from ..governance import configuration_rollback_eligibility as inverse_eligibility
 from ..governance.policy import POLICY_VERSION
 from ..governance.entity_metadata import (
@@ -2065,6 +2068,277 @@ class _EvidenceCapturingBackupGateway:
         return await self.delegate.verify_full_backup(**kwargs)
 
 
+# HAMCP-809 (A2-R1-05): the add-on outcome facts a public task result must
+# keep, beside the child record and outside its closed runtime schema.
+ADDON_OUTCOME_MODEL = "f3_addon_outcome/v1"
+ADDON_OUTCOME_FIELDS = frozenset(
+    {"model", "child_id", "operation", "dispatch", "readback", "record_hash"}
+)
+ADDON_OUTCOME_OPERATIONS = frozenset({"update_addon", "set_addon_options"})
+ADDON_OUTCOME_OMITTED = "[omitted]"
+_OUTCOME_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_OUTCOME_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_OUTCOME_MAX_CODES = 8
+_OUTCOME_MAX_NAMED = 16
+_OUTCOME_VERSION_CHARS = 64
+
+
+def _outcome_code(value: Any) -> str | None:
+    if isinstance(value, str) and _OUTCOME_CODE.fullmatch(value):
+        return value
+    return None
+
+
+def _outcome_codes(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    codes = [code for code in map(_outcome_code, value) if code is not None]
+    return codes[:_OUTCOME_MAX_CODES]
+
+
+def _outcome_identifier(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and _OUTCOME_IDENTIFIER.fullmatch(value):
+        return value
+    return ADDON_OUTCOME_OMITTED
+
+
+def _outcome_version(value: Any) -> str | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= _OUTCOME_VERSION_CHARS
+        and value.isprintable()
+    ):
+        return value
+    return ADDON_OUTCOME_OMITTED
+
+
+def _outcome_count(value: Any) -> int:
+    return value if type(value) is int and 0 <= value <= 1_000_000 else 0
+
+
+def _addon_update_dispatch_facts(result: Any) -> dict[str, Any]:
+    backup = getattr(result, "backup", None)
+    backup = backup if isinstance(backup, dict) else {}
+    return {
+        "outcome": _outcome_code(getattr(result, "outcome", None)),
+        "failure_category": None,
+        "update_sent": getattr(result, "update_sent", None) is True,
+        "provider_response_received": (
+            getattr(result, "provider_response_received", None) is True
+        ),
+        "pre_update_backup_id": _outcome_identifier(backup.get("backup_id")),
+        "pre_update_backup_content_check": _outcome_code(
+            backup.get("content_check")
+        ),
+    }
+
+
+def _addon_options_dispatch_facts(result: Any) -> dict[str, Any]:
+    return {
+        "outcome": _outcome_code(getattr(result, "outcome", None)),
+        "failure_category": None,
+        "provider_response_received": (
+            getattr(result, "provider_response_received", None) is True
+        ),
+    }
+
+
+def _addon_dispatch_failure_facts(exc: Exception) -> dict[str, Any]:
+    return {
+        "outcome": None,
+        "failure_category": _outcome_code(getattr(exc, "category", None)),
+        "dispatched": getattr(exc, "dispatched", None) is True,
+    }
+
+
+def _addon_update_readback_facts(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    evidence = result.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    read_back = evidence.get("read_back")
+    versions = None
+    if isinstance(read_back, dict):
+        versions = {
+            name: _outcome_version(read_back.get(name))
+            for name in (
+                "plan_installed", "plan_latest", "post_installed", "post_latest"
+            )
+        }
+    return {
+        "status": _outcome_code(result.get("status")),
+        "outcome_class": _outcome_code(evidence.get("outcome_class")),
+        "mismatch_fields": _outcome_codes(result.get("mismatch_fields")),
+        "failure_category": _outcome_code(evidence.get("failure_category")),
+        "versions": versions,
+        "pre_update_backup_id": _outcome_identifier(
+            evidence.get("pre_update_backup_id")
+        ),
+        "manual_restore_required": "rollback" in evidence,
+    }
+
+
+def _addon_options_mismatch_facts(value: Any) -> dict[str, Any] | None:
+    """Changed paths and withheld states only; never an option value."""
+
+    if not isinstance(value, dict):
+        return None
+    named: list[dict[str, Any]] = []
+    overflow = _outcome_count(value.get("named_overflow"))
+    for entry in value.get("named") or []:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        field = None
+        if isinstance(path, list):
+            try:
+                field = addon_options.review_field_name(path)
+            except (TypeError, ValueError):
+                field = None
+        kind = _outcome_code(entry.get("kind")) if isinstance(entry, dict) else None
+        if (
+            field is None
+            or len(field) > addon_options.REVIEW_FIELD_CHARS
+            or not field.isprintable()
+            or kind not in {"shown", "withheld"}
+            or len(named) >= _OUTCOME_MAX_NAMED
+        ):
+            overflow += 1
+            continue
+        row: dict[str, Any] = {"field": field, "kind": kind}
+        if kind == "withheld":
+            row["planned_state"] = _outcome_code(entry.get("planned_state"))
+            row["observed_state"] = _outcome_code(entry.get("observed_state"))
+        named.append(row)
+    delta = value.get("unnamed_count_delta")
+    delta = delta if isinstance(delta, dict) else {}
+    return {
+        "named": named,
+        "named_overflow": overflow,
+        "unnamed_count_delta": {
+            code: count
+            for code, count in sorted(
+                (str(key), item) for key, item in delta.items()
+            )[:_OUTCOME_MAX_CODES]
+            if _outcome_code(code) is not None
+            and type(count) is int
+            and -1_000_000 <= count <= 1_000_000
+        },
+        "withheld_digest_changed": value.get("withheld_digest_changed") is True,
+    }
+
+
+def _addon_options_readback_facts(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    evidence = result.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    advisory = evidence.get("advisory")
+    return {
+        "status": _outcome_code(result.get("status")),
+        "outcome_class": _outcome_code(evidence.get("outcome_class")),
+        "mismatch_fields": _outcome_codes(result.get("mismatch_fields")),
+        "failure_category": _outcome_code(evidence.get("failure_category")),
+        "options_mismatch": _addon_options_mismatch_facts(
+            evidence.get("mismatch")
+        ),
+        "ambiguous_read_back": None
+        if not isinstance(advisory, dict)
+        else {
+            name: advisory.get(name) is True
+            for name in (
+                "read_back_matches_sent_body",
+                "read_back_matches_prior_options",
+            )
+        },
+        "rollback_available": isinstance(
+            evidence.get("rollback_descriptor"), dict
+        ),
+    }
+
+
+class AddonOutcomeStore:
+    """One atomic, hash-checked outcome file per child; latest facts win.
+
+    The facts are the bounded projections above, so nothing here is an
+    option value, a credential or an authority to act.
+    """
+
+    def __init__(self, storage_root: Any) -> None:
+        self.root = Path(storage_root) / "addon_outcome"
+        self._lock = threading.Lock()
+
+    def _path(self, child_id: str) -> Path:
+        name = hashlib.sha256(child_id.encode("utf-8")).hexdigest()
+        return self.root / f"{name}.json"
+
+    def record(
+        self,
+        child_id: str,
+        operation: str,
+        *,
+        dispatch: dict[str, Any] | None = None,
+        readback: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if operation not in ADDON_OUTCOME_OPERATIONS:
+            raise ValueError("add-on outcome operation is not supported")
+        with self._lock:
+            existing = self.get(child_id)
+            if existing is not None and existing["operation"] != operation:
+                raise ValueError("add-on outcome operation changed")
+            value = {
+                "model": ADDON_OUTCOME_MODEL,
+                "child_id": child_id,
+                "operation": operation,
+                "dispatch": dispatch
+                if dispatch is not None
+                else None if existing is None else existing["dispatch"],
+                "readback": readback
+                if readback is not None
+                else None if existing is None else existing["readback"],
+            }
+            value["record_hash"] = stable_hash(value)
+            self.root.mkdir(parents=True, exist_ok=True)
+            path = self._path(child_id)
+            temporary = path.with_name(
+                f".outcome.tmp-{os.getpid()}-{threading.get_ident()}-{time.time_ns()}"
+            )
+            try:
+                with open(temporary, "x", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(value, sort_keys=True, separators=(",", ":"))
+                    )
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return value
+
+    def get(self, child_id: str) -> dict[str, Any] | None:
+        """The stored value only when closed and hash-consistent."""
+
+        try:
+            value = json.loads(self._path(child_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (
+            not isinstance(value, dict)
+            or set(value) != ADDON_OUTCOME_FIELDS
+            or value["model"] != ADDON_OUTCOME_MODEL
+            or value["child_id"] != child_id
+            or value["operation"] not in ADDON_OUTCOME_OPERATIONS
+            or value["record_hash"]
+            != stable_hash(
+                {name: item for name, item in value.items() if name != "record_hash"}
+            )
+        ):
+            return None
+        return value
+
+
 class _EvidenceCapturingLifecycleGateway:
     """Persist bounded disruption/readmission facts before adapter projection."""
 
@@ -2074,11 +2348,27 @@ class _EvidenceCapturingLifecycleGateway:
         recorder: Callable[..., None],
         auditor: Callable[[str], None],
         send_recorder: Callable[[], None],
+        outcome_recorder: Callable[..., None] | None = None,
     ):
         self.delegate = delegate
         self.recorder = recorder
         self.auditor = auditor
         self.send_recorder = send_recorder
+        self.outcome_recorder = outcome_recorder
+
+    def _record_outcome(self, operation: str, **facts: Any) -> None:
+        if self.outcome_recorder is not None:
+            self.outcome_recorder(operation, **facts)
+
+    def _record_failed_dispatch(self, operation: str, exc: Exception) -> None:
+        # The gateway's own error is the authoritative result; a failure to
+        # record its facts must never replace it.
+        try:
+            self._record_outcome(
+                operation, dispatch=_addon_dispatch_failure_facts(exc)
+            )
+        except Exception:
+            pass
 
     async def _dispatch(self, call, *, before_dispatch, frame_written=False):
         async def boundary():
@@ -2141,11 +2431,20 @@ class _EvidenceCapturingLifecycleGateway:
     async def dispatch_addon_update(self, slug, *, before_dispatch, **kwargs):
         # HAMCP-809 (A2 d): the add-on's own backup and the update are one
         # dispatch boundary; the backup's identity is recorded for read-back.
-        result = await self._dispatch(
-            lambda boundary: self.delegate.dispatch_addon_update(
-                slug, before_dispatch=boundary, **kwargs
-            ),
-            before_dispatch=before_dispatch,
+        try:
+            result = await self._dispatch(
+                lambda boundary: self.delegate.dispatch_addon_update(
+                    slug, before_dispatch=boundary, **kwargs
+                ),
+                before_dispatch=before_dispatch,
+            )
+        except LifecycleGatewayError as exc:
+            self._record_failed_dispatch("update_addon", exc)
+            raise
+        # A2-R1-01/R1-05: where the apply stopped and the recovery backup
+        # stay readable from the public task result.
+        self._record_outcome(
+            "update_addon", dispatch=_addon_update_dispatch_facts(result)
         )
         backup = getattr(result, "backup", None)
         if isinstance(backup, dict):
@@ -2157,12 +2456,20 @@ class _EvidenceCapturingLifecycleGateway:
 
     async def dispatch_addon_options(self, slug, *, before_dispatch, **kwargs):
         # HAMCP-809 (A2 h): one options POST; the add-on is not restarted.
-        return await self._dispatch(
-            lambda boundary: self.delegate.dispatch_addon_options(
-                slug, before_dispatch=boundary, **kwargs
-            ),
-            before_dispatch=before_dispatch,
+        try:
+            result = await self._dispatch(
+                lambda boundary: self.delegate.dispatch_addon_options(
+                    slug, before_dispatch=boundary, **kwargs
+                ),
+                before_dispatch=before_dispatch,
+            )
+        except LifecycleGatewayError as exc:
+            self._record_failed_dispatch("set_addon_options", exc)
+            raise
+        self._record_outcome(
+            "set_addon_options", dispatch=_addon_options_dispatch_facts(result)
         )
+        return result
 
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
         return await self._dispatch(
@@ -2198,6 +2505,9 @@ class _EvidenceCapturingLifecycleGateway:
     async def verify_addon_update(self, slug, **kwargs):
         # HAMCP-809 (A2 d): four versions are the evidence; no readmission.
         result = await self.delegate.verify_addon_update(slug, **kwargs)
+        facts = _addon_update_readback_facts(result)
+        if facts is not None:
+            self._record_outcome("update_addon", readback=facts)
         evidence = result.get("evidence") if isinstance(result, dict) else None
         if isinstance(evidence, dict):
             self.recorder(provider_readmission_observed=False)
@@ -2206,6 +2516,9 @@ class _EvidenceCapturingLifecycleGateway:
     async def verify_addon_options(self, slug, **kwargs):
         # HAMCP-809 (A2 h): the exact read-back is the evidence; no restart.
         result = await self.delegate.verify_addon_options(slug, **kwargs)
+        facts = _addon_options_readback_facts(result)
+        if facts is not None:
+            self._record_outcome("set_addon_options", readback=facts)
         evidence = result.get("evidence") if isinstance(result, dict) else None
         if isinstance(evidence, dict):
             self.recorder(provider_readmission_observed=False)
@@ -2279,6 +2592,8 @@ class F3RuntimeIntegration:
         self.created_identities = created_object_identity.CreatedIdentityStore(
             storage_root
         )
+        # HAMCP-809 (A2-R1-05): bounded add-on outcome facts, keyed by child.
+        self.addon_outcomes = AddonOutcomeStore(storage_root)
         self._reconstruct_selective_holds()
         self._finish_pending_hold_releases()
         self.provider_identity_reader = provider_identity_reader
@@ -2416,6 +2731,7 @@ class F3RuntimeIntegration:
                 self._record_operation_evidence,
                 self._audit_provider_boundary,
                 self._record_provider_send,
+                self._record_addon_outcome,
             )
         )
         self.operational_adapter = OperationalAdministrationAdapter(
@@ -2579,6 +2895,12 @@ class F3RuntimeIntegration:
             if task is None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
             self._decorate_task(task)
+
+    def _record_addon_outcome(self, operation: str, **facts: Any) -> None:
+        child_id = _ACTIVE_F3_CHILD.get()
+        if child_id is None:
+            raise RuntimeError("add-on outcome has no active child authority")
+        self.addon_outcomes.record(child_id, operation, **facts)
 
     def _record_operation_evidence(self, **values: Any) -> None:
         child_id = _ACTIVE_F3_CHILD.get()
@@ -7964,6 +8286,9 @@ class F3RuntimeIntegration:
                             declaration, record
                         ),
                         **self._public_created_identity(declaration),
+                        "operational_outcome": self._public_addon_outcome(
+                            declaration
+                        ),
                     },
                     "summary": {
                         "child_execution_id": declaration["child_id"],
@@ -7977,6 +8302,24 @@ class F3RuntimeIntegration:
                 }
             )
         return rows
+
+    def _public_addon_outcome(
+        self, declaration: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """HAMCP-809 (A2-R1-05): the recorded add-on outcome, read-only.
+
+        ``None`` means no add-on dispatch or read-back was recorded for this
+        child. No Home Assistant or Supervisor read is made here.
+        """
+
+        value = self.addon_outcomes.get(declaration["child_id"])
+        if value is None:
+            return None
+        return {
+            "operation": value["operation"],
+            "dispatch": deepcopy(value["dispatch"]),
+            "readback": deepcopy(value["readback"]),
+        }
 
     def _public_created_identity(self, declaration: dict[str, Any]) -> dict[str, Any]:
         """HAMCP-417 (E049): the recorded creation-identity capture, read-only.

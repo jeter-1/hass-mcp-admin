@@ -138,6 +138,12 @@ VERSION_RELATIONS = frozenset({
 })
 
 _SAFE_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}\Z")
+# Supervisor's own slug grammar (RE_SLUG, ``[-_.A-Za-z0-9]+``), for a listed
+# add-on only (A2-R1-04): an installed slug may carry uppercase letters or
+# periods. Every request by slug (info, stats, options, writes) still takes
+# ``_SAFE_SLUG`` through ``validate_slug``, so a wider slug is listed but never
+# sent.
+_LISTED_SLUG = re.compile(r"[-_.A-Za-z0-9]{1,128}\Z")
 _FIELD_NAME = re.compile(r"[a-z0-9_]{1,64}\Z")
 _SAFE_TEXT = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,512}\Z")
 _VERSION_TEXT = re.compile(r"[^\x00-\x20\x7f-\x9f]{1,64}\Z")
@@ -841,7 +847,7 @@ def _project_addon(raw: Any, withheld: _WithheldCollector) -> AddonRecord:
         if key not in _ADDON_FIELDS:
             withheld.add(key)
     slug = raw.get("slug")
-    if type(slug) is not str or not _SAFE_SLUG.fullmatch(slug):
+    if type(slug) is not str or not _LISTED_SLUG.fullmatch(slug):
         raise SupervisorAddonError("invalid_response", response_received=True)
     texts = {}
     for name in _ADDON_TEXT_FIELDS:
