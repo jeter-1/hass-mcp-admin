@@ -85,21 +85,27 @@ def _freeze(path, dashboard, inventories, sources, authority,
     from .models import FrozenReport
 
     frontend_commit, default_rules, profile_basis, profile_core = frontend_profile_basis(authority[1])
-    result = scan(dashboard["configuration"], dashboard["engineering_config_hash"],
+    # HAMCP-430: the auto-generated default has no saved document to walk.
+    saved = dashboard is not None
+    result = scan(dashboard["configuration"] if saved else {},
+                  dashboard["engineering_config_hash"] if saved else "",
                   inventories["states"], inventories["registry"],
                   core_version=authority[1], known_secrets=known_secrets)
     header = {"model": c.MODEL, "requested_path": path, "canonical_path": path,
               "core_version": authority[1], "frontend_commit": frontend_commit,
               "default_rules_applicable": default_rules,
               "frontend_profile_basis": profile_basis, "frontend_profile_core": profile_core,
-              "config_hash": dashboard["config_hash"],
-              "engineering_config_hash": dashboard["engineering_config_hash"],
               "projection_hash": result["projection_hash"], "coverage": result["coverage"],
               "counts": result["counts"], "sources": sources,
               "collection_started_at": started, "collection_finished_at": finished,
               "non_atomic": True, "transport": transport,
               "authority": {"core_generation": authority[0],
                             "core_authority_hash": c.digest(authority[:3])}}
+    if saved:
+        header.update(config_hash=dashboard["config_hash"],
+                      engineering_config_hash=dashboard["engineering_config_hash"])
+    else:
+        header["saved_configuration"] = c.NOTHING_SAVED
     return FrozenReport(c.canonical(header), tuple(c.canonical(x) for x in result["items"]),
                         authority, "")
 
@@ -135,12 +141,20 @@ class DashboardAnalysisProvider:
                 raise c.AnalysisError("authority_drift")
 
         before = _now()
-        dashboard = await self.dashboards.get_analysis_configuration(
-            url_path=path, authorize=authorize, budget=budget)
+        try:
+            dashboard = await self.dashboards.get_analysis_configuration(
+                url_path=path, authorize=authorize, budget=budget)
+        except c.AnalysisError as error:
+            # HAMCP-430/483: only the auto-generated default may have nothing
+            # saved; any other dashboard keeps its refusal.
+            if path != c.DEFAULT_PATH or getattr(error, "failure_category", None) != c.NO_SAVED_CONFIGURATION:
+                raise
+            dashboard = None
         sources.append({"kind": "dashboard", "provider": "direct_ha_api",
-                        "complete": dashboard["partial"] is not True,
+                        "complete": dashboard is None or dashboard["partial"] is not True,
                         "failure": None, "started_at": before, "finished_at": _now(), "sanitized": True,
-                        "examined": 1, "retained": 1, "omitted": 0, "invalid": 0, "duplicate": 0})
+                        "examined": 1, "retained": 0 if dashboard is None else 1,
+                        "omitted": 0, "invalid": 0, "duplicate": 0})
         authorize()
         async with self.client.collection(authority[1], authorize, budget) as peer:
             for kind in ("states", "registry"):

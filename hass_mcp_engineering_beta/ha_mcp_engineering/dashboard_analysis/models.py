@@ -9,7 +9,8 @@ from . import contracts as c
 
 _POINTER = re.compile(r"(?:/(?:views|cards|sections|card|entities|entity|conditions|visibility|"
     r"tap_action|hold_action|double_tap_action|icon_tap_action|icon_hold_action|icon_double_tap_action|"
-    r"target|entity_id|data|service_data|header|footer|badges|features|[0-9]{1,5}))*\Z")
+    r"target|entity_id|data|service_data|header|footer|badges|features|chips|series|[0-9]{1,5}))*\Z")
+_CARD_TYPE = re.compile(r"custom:[a-z0-9_-]{1,64}")
 _HASH = re.compile(r"(?:sha256:)?[0-9a-f]{64}\Z")
 _TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,16}(?:Z|\+00:00)\Z")
 _ENUMS = {
@@ -23,11 +24,12 @@ _ENUMS = {
     "confirmation": {"absent", "present", "unresolved"},
     "rule_id": {"literal_entity", "literal_target", "condition_entity", "button_default", "tile_default",
                 "tile_icon_default", "entities_helper", "entities_header", "entities_service",
-                "explicit_action", "row_default", "coverage"},
+                "explicit_action", "row_default", "coverage", "custom_card_entity", "custom_card_action"},
     "slot": {"tap_action", "hold_action", "double_tap_action", "icon_tap_action",
              "icon_hold_action", "icon_double_tap_action", "inline", "header"},
     "reason": {"unsupported_component", "dynamic_value", "malformed_selector", "source_partial",
-               "structural_limit", "item_limit", "reference_limit", "source_gate_pending"},
+               "structural_limit", "item_limit", "reference_limit", "source_gate_pending",
+               "custom_card_unparsed"},
     "provider": {"direct_ha_api", "upstream_dashboard"},
     "frontend_profile_basis": {"exact", "newest_reviewed_at_or_below", "none_reviewed"},
 }
@@ -37,11 +39,12 @@ _SOURCE_KEYS = {"kind", "provider", "complete", "failure", "started_at", "finish
                 "processing_truncated", *_COUNTS}
 _ITEM_KEYS = {"kind", "id", "pointer", "entity_id", "availability", "provenance", "interaction",
               "service", "target_expansion", "confirmation", "rule_id", "reason", "conditional",
-              "source_projection_exact", "target_references", "slot"}
+              "source_projection_exact", "target_references", "slot", "card_type"}
 _HEADER_KEYS = {"model", "requested_path", "canonical_path", "core_version", "frontend_commit",
                 "default_rules_applicable", "frontend_profile_basis", "frontend_profile_core",
                 "config_hash", "engineering_config_hash", "projection_hash", "coverage", "sources",
-                "collection_started_at", "collection_finished_at", "non_atomic", "counts", "transport", "authority"}
+                "collection_started_at", "collection_finished_at", "non_atomic", "counts", "transport", "authority",
+                "saved_configuration"}
 
 
 def _scalar(key, value, known_secrets):
@@ -67,6 +70,8 @@ def _scalar(key, value, known_secrets):
             or (key == "frontend_commit" and re.fullmatch(r"[0-9a-f]{40}", value))
             or (key == "core_version" and re.fullmatch(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}", value))
             or (key == "pointer" and _POINTER.fullmatch(value))
+            or (key == "card_type" and (value == "other" or _CARD_TYPE.fullmatch(value)))
+            or (key == "saved_configuration" and value == c.NOTHING_SAVED)
             or (key in {"started_at", "finished_at", "collection_started_at", "collection_finished_at"}
                 and _TIME.fullmatch(value)))
     if not valid:
@@ -128,6 +133,12 @@ def validate_projection(header, items, *, known_secrets=()):
     if ("frontend_profile_basis" in header) != ("frontend_profile_core" in header) or (
             "frontend_profile_basis" in header
             and (header["frontend_profile_core"] is None) != (header["frontend_profile_basis"] == "none_reviewed")):
+        raise c.AnalysisError("malformed_response")
+    # HAMCP-430: the nothing-saved note belongs only to the default dashboard,
+    # with no saved document's hashes and no items.
+    if "saved_configuration" in header and (
+            header["requested_path"] != c.DEFAULT_PATH or header["canonical_path"] != c.DEFAULT_PATH
+            or "config_hash" in header or "engineering_config_hash" in header or items):
         raise c.AnalysisError("malformed_response")
     for item in items:
         if type(item) is not dict or set(item) - _ITEM_KEYS or not {"kind", "pointer"} <= set(item):
