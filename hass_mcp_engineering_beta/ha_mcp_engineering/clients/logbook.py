@@ -9,6 +9,7 @@ import time
 
 import aiohttp
 
+from ..bulk_executor import run_bulk
 from ..errors import (
     ErrorCode, GovernanceError, HomeAssistantApiError,
     HomeAssistantUnavailableError, InvalidRequestError,
@@ -626,7 +627,7 @@ class LogbookReader:
 
         async def offload(function, *args):
             # Sequential workers: only the last can still run when the slot ends.
-            workers.append(asyncio.create_task(asyncio.to_thread(function, *args)))
+            workers.append(asyncio.create_task(run_bulk(function, *args)))
             return await asyncio.shield(workers[-1])
 
         try:
@@ -767,7 +768,7 @@ class LogbookReader:
                 "/logbook/{}", interval["start"], kinds=("timestamp",), query=query
             )
             text = await client.request("GET", path, raw=True, logbook_read=True)
-            worker = asyncio.create_task(asyncio.to_thread(project, text, interval, response_limit, secrets))
+            worker = asyncio.create_task(run_bulk(project, text, interval, response_limit, secrets))
             return await asyncio.shield(worker)
         finally:
             if worker is not None and not worker.done():

@@ -461,6 +461,19 @@ class DashboardWalkTests(unittest.TestCase):
         result = collect(FakeReader({}, list_error=RuntimeError("synthetic")))
         self.assertEqual(errors(result), {"dashboard_inventory_unavailable": 1})
 
+    def test_a_malformed_inventory_is_a_failed_list_not_a_read_one(self):
+        # R1-09: the S3 guard reads inventory_read; a list that answered no
+        # dashboards key was never read. Mutant: mark it read before parsing.
+        class Malformed(FakeReader):
+            async def list(self, limit):
+                self.lists += 1
+                return {}
+
+        result = collect(Malformed({}))
+        self.assertIs(result["profile"]["inventory_read"], False)
+        self.assertEqual(result["coverage"].completeness, "unavailable")
+        self.assertEqual(errors(result), {"dashboard_inventory_unavailable": 1})
+
     def test_retired_authority_withholds_cached_dashboard_evidence(self):
         reader = FakeReader({"lovelace": DEFAULT_DASHBOARD})
         dashboards = collect(reader)
