@@ -210,6 +210,12 @@ class HoldRecoveryTests(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual({x.key for x in self.service.locks.records()}, {x.key for x in before})
         self.assertFalse(any(x.conflict_hold for x in self.service.locks.records()))
         self.service.locks._fault_hook = None
+        # HAMCP-834: the rows keep the ended pass's lease, and a sweep cannot
+        # tell that owner from a live one, so it waits out the lease first.
+        await self.service.recover_once()
+        self.assertEqual({x.key for x in self.service.locks.records()}, {x.key for x in before})
+        self.assertFalse(any(x.conflict_hold for x in self.service.locks.records()))
+        self.clock.advance(31)
         await self.service.recover_once()
         self.assertEqual({x.key for x in self.service.locks.records()}, {'entity:fan.synthetic'})
         self.assertTrue(self.service.locks.records()[0].conflict_hold)
