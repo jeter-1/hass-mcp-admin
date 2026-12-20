@@ -811,7 +811,9 @@ class SceneConfigurationGateway:
 
         HAMCP-836: an empty or whitespace-only class from either read is no
         class, so it raises and the member is ``device_class_unresolved``
-        (protected), as on the create gateway (PR777-R1-02).
+        (protected), as on the create gateway (PR777-R1-02).  HAMCP-847: so
+        does a class with leading or trailing whitespace; it is refused, not
+        trimmed, because the protected sets match exactly.
         """
 
         from .entity_metadata import effective_device_class
@@ -820,7 +822,7 @@ class SceneConfigurationGateway:
         if detail is not None:
             value = effective_device_class(detail)
             if value is not None:
-                if not value.strip():
+                if not value or value != value.strip():
                     raise EntityMetadataProviderError("scene_device_class_unresolved")
                 return value
         state = await self.read_entity_state(entity_id)
@@ -828,7 +830,7 @@ class SceneConfigurationGateway:
         value = attributes.get("device_class") if isinstance(attributes, dict) else None
         if not isinstance(value, str):
             return None
-        if not value.strip():
+        if not value or value != value.strip():
             raise EntityMetadataProviderError("scene_device_class_unresolved")
         return value
 
@@ -1027,14 +1029,15 @@ class SceneCreateGateway(SceneConfigurationGateway):
 
         No state, or a state without a class, raises, so the member is
         ``device_class_unresolved`` (protected).  An empty or whitespace-only
-        class is no class (PR777-R1-02).  A class only the registry holds is
-        therefore not used here, unlike the update gateway.
+        class is no class (PR777-R1-02), and a class with leading or trailing
+        whitespace is refused, not trimmed (HAMCP-847).  A class only the
+        registry holds is therefore not used here, unlike the update gateway.
         """
 
         state = await self.read_entity_state(entity_id)
         attributes = state.get("attributes") if state is not None else None
         value = attributes.get("device_class") if isinstance(attributes, dict) else None
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value or value != value.strip():
             raise EntityMetadataProviderError("scene_device_class_unresolved")
         return value
 
