@@ -125,6 +125,25 @@ def _iso(value: datetime | None) -> str | None:
 # Each profile's disposition and reason code remain reconstructable from the
 # record alone, even when no two profiles share an outcome.
 RECONCILED_AUDIT_MODEL = "ha-core-authority-audit-v2"
+# HAMCP-798: every retirement writes one additive ``core_authority_retired``
+# audit record. Its fields come from closed sets only: no exception text and
+# no ``detail``. ``close_cause`` names how the authority ended; anything a
+# source returns outside the set is ``other``. ``heartbeat_timeout`` is only
+# aiohttp's own client-heartbeat error, which today's lifecycle watcher does
+# not produce (it sets no heartbeat).
+RETIREMENT_AUDIT_EVENT = "core_authority_retired"
+RETIREMENT_AUDIT_MODEL = "ha-core-authority-retirement-audit-v1"
+CORE_CLOSE_CAUSES = frozenset({
+    "heartbeat_timeout", "server_closed", "transport_error", "auth_failed", "other",
+})
+_OBSERVATION_CLOSE_CAUSES = {
+    "authentication_failed": "auth_failed",
+    "transport_unavailable": "transport_error",
+}
+
+
+def _close_cause(value: Any) -> str:
+    return value if isinstance(value, str) and value in CORE_CLOSE_CAUSES else "other"
 
 
 def _conventional_profile_id(capability_id: str) -> str:
@@ -332,6 +351,9 @@ class CoreRuntime:
         self._last_failure_detail: str | None = None
         self._last_failure_at: datetime | None = None
         self._retired_at: datetime | None = None
+        # HAMCP-798: the last retirement, whichever site retired it.
+        self._last_retirement_close_cause: str | None = None
+        self._last_retirement_at: datetime | None = None
         self._last_attempt_at: datetime | None = None
         self._next_recovery_attempt_at: datetime | None = None
         self._last_retry_delay_seconds: float | None = None
@@ -675,7 +697,8 @@ class CoreRuntime:
             carried = (
                 self._recovery_active, self._recovery_required, self._flap_count,
                 self._backoff_level, self._retired_at, self._last_restored_at,
-                self._last_restored_monotonic,
+                self._last_restored_monotonic, self._last_retirement_close_cause,
+                self._last_retirement_at,
             )
             self._reset_recovery_locked()
             if self._boot_exception_spent:
@@ -686,6 +709,7 @@ class CoreRuntime:
                     self._recovery_active, self._recovery_required,
                     self._flap_count, self._backoff_level, self._retired_at,
                     self._last_restored_at, self._last_restored_monotonic,
+                    self._last_retirement_close_cause, self._last_retirement_at,
                 ) = carried
                 if was_admitted:
                     self._enter_recovery_locked(datetime.now(timezone.utc))
@@ -720,6 +744,7 @@ class CoreRuntime:
         connection_changed: bool = False,
         reason: str = "core_connection_changed",
         detail: str | None = None,
+        close_cause: str = "other",
     ) -> None:
         source = self._source
         listeners: tuple[Callable[[], None], ...] = ()
@@ -756,7 +781,7 @@ class CoreRuntime:
                         self._enter_recovery_locked(now)
                     records.append(self._retirement_record_locked(
                         reason, retired_generation, now, detail=detail,
-                        admitted=was_admitted,
+                        admitted=was_admitted, close_cause=close_cause,
                     ))
                 elif confirming:
                     # A movement inside the confirmation window restarts the
@@ -903,10 +928,18 @@ class CoreRuntime:
                     and self._monitor_failure_detail is not None
                     else self._failure_detail(collector, observation)
                 )
+                # A watcher that never attached cannot be retiring published
+                # authority here: a version move retired it already, and any
+                # other move retired it through the connection path. Only an
+                # incomplete observation names a close cause on this site.
+                close_cause = _OBSERVATION_CLOSE_CAUSES.get(
+                    observation.reason_code, "other"
+                )
                 self.request_reconciliation(
                     connection_changed=True,
                     reason="core_lifecycle_monitor_unavailable",
                     detail=detail,
+                    close_cause=close_cause,
                 )
                 self._audit_early_failure(
                     trigger, observation, "core_lifecycle_monitor_unavailable",
@@ -1264,6 +1297,7 @@ class CoreRuntime:
             records.append(self._retirement_record_locked(
                 reason, result.previous_generation, now, detail=detail,
                 admitted=True,
+                close_cause=_OBSERVATION_CLOSE_CAUSES.get(reason, "other"),
             ))
         records.append(self._record_failure_locked(reason, detail, now))
         return records
@@ -1376,12 +1410,18 @@ class CoreRuntime:
         *,
         detail: str | None = None,
         admitted: bool,
+        close_cause: str = "other",
     ) -> tuple[int, str, str, dict[str, Any]]:
+        close_cause = _close_cause(close_cause)
+        self._last_retirement_close_cause = close_cause
+        self._last_retirement_at = now
+        # ``_emit`` writes the retirement audit record from this log record.
         return self._recovery_record_locked(
-            "core_authority_retired",
+            RETIREMENT_AUDIT_EVENT,
             "Home Assistant Core authority retired; Core-backed tools are withheld",
             now,
             reason=reason if reason in _RECOVERY_REASONS | _OBSERVATION_REASONS else "other",
+            close_cause=close_cause,
             detail=detail,
             generation=generation,
             admitted=admitted,
@@ -1406,10 +1446,38 @@ class CoreRuntime:
         }
         return level, event, message, context
 
-    @staticmethod
-    def _emit(records: list[tuple[int, str, str, dict[str, Any]]]) -> None:
+    def _emit(self, records: list[tuple[int, str, str, dict[str, Any]]]) -> None:
+        """Log each record; then audit each retirement, outside the lock."""
+
+        retirements = []
         for level, event, message, context in records:
             log_event(logger, level, event, message, context=context)
+            if event == RETIREMENT_AUDIT_EVENT:
+                retirements.append(context)
+        if not retirements:
+            return
+        with self._lock:
+            sink = self._audit_sink
+        for context in retirements:
+            self._write_audit(sink, self._retirement_audit_event(context))
+
+    @staticmethod
+    def _retirement_audit_event(context: dict[str, Any]) -> dict[str, Any]:
+        """The HAMCP-798 audit record: closed fields only, never ``detail``."""
+
+        return {
+            "event": RETIREMENT_AUDIT_EVENT,
+            "result_status": "withheld",
+            "analysis_summary": {
+                "model": RETIREMENT_AUDIT_MODEL,
+                "reason": context["reason"],
+                "close_cause": _close_cause(context.get("close_cause")),
+                "generation": context.get("generation"),
+                "admitted": context.get("admitted") is True,
+                "recovery_state": context["recovery_state"],
+                "at": context["at"],
+            },
+        }
 
     def _write_audit(self, sink: Any, event: dict[str, Any] | None) -> None:
         if sink is None or event is None:
@@ -1715,19 +1783,22 @@ class CoreRuntime:
                 self._connection_monitor_epoch = expected_epoch
                 ready.set()
 
+        cause: Any = "other"
         try:
-            await monitor(expected_version, on_attached)
+            cause = await monitor(expected_version, on_attached)
         except asyncio.CancelledError:
             raise
         except Exception:
             # Exception text is not authority or public evidence. Failure to
             # establish or retain the watcher is a lifecycle movement.
-            pass
+            cause = "transport_error"
         finally:
             if not attached:
                 ready.set()
         if attached:
-            self.request_reconciliation(connection_changed=True)
+            self.request_reconciliation(
+                connection_changed=True, close_cause=_close_cause(cause)
+            )
 
     def _retire_observed_version_change(
         self, version: str, *, admitted_only: bool = False
@@ -2230,6 +2301,8 @@ class CoreRuntime:
             "last_failure_detail": self._last_failure_detail,
             "last_failure_at": _iso(self._last_failure_at),
             "retired_at": _iso(self._retired_at),
+            "last_retirement_close_cause": self._last_retirement_close_cause,
+            "last_retirement_at": _iso(self._last_retirement_at),
             "last_attempt_at": _iso(self._last_attempt_at),
             "next_recovery_attempt_at": _iso(self._next_recovery_attempt_at),
             "retry_delay_seconds": self._last_retry_delay_seconds,

@@ -362,36 +362,35 @@ class RetirementAudit(unittest.IsolatedAsyncioTestCase):
                 self.assert_record(retired[0], reason="core_lifecycle_monitor_unavailable",
                                    close_cause=cause)
 
-    async def test_watcher_auth_refusal_on_reattach_is_auth_failed(self):
-        source = _WatchedSource(core_tests._core_2026_9_snapshot())
-        core = await self.admit(source)
-        moved = core_tests._core_2026_9_snapshot(version="2026.9.1")
-        source.snapshot = moved
-        source.refuse["2026.9.1"] = "auth_failed"
-        await core.reconcile_once("periodic")
-        await _settle()
-        retired = self.retired()
-        self.assertEqual(len(retired), 1)
-        self.assert_record(retired[0], reason="core_lifecycle_monitor_unavailable",
-                           close_cause="auth_failed")
-        recovery = core.health_projection()["recovery"]
-        self.assertEqual(recovery["last_failure_detail"],
-                         "core_lifecycle_monitor_attach_failed")
-        # ``detail`` stays on the log record and the failure fields only.
-        self.assertNotIn("detail", json.dumps(retired[0]))
-
-    async def test_watcher_attach_timeout_is_other(self):
-        source = _WatchedSource(core_tests._core_2026_9_snapshot())
-        core = await self.admit(source)
-        source.snapshot = core_tests._core_2026_9_snapshot(version="2026.9.1")
-        source.hang.add("2026.9.1")
-        with patch.object(runtime_module, "CORE_MONITOR_ATTACHMENT_TIMEOUT_SECONDS", 0.01):
-            await core.reconcile_once("periodic")
-        await _settle()
-        retired = self.retired()
-        self.assertEqual(len(retired), 1)
-        self.assert_record(retired[0], reason="core_lifecycle_monitor_unavailable",
-                           close_cause="other")
+    async def test_a_watcher_that_never_attaches_retires_nothing_more(self):
+        # Before a new watcher attaches, a version move has already retired
+        # the published authority (``core_observed_version_changed``,
+        # ``other``). The watcher's refusal (``auth_failed``) or attach
+        # timeout then finds nothing to retire: exactly one record.
+        for mode in ("refuse", "hang"):
+            with self.subTest(mode=mode):
+                self.events.clear()
+                source = _WatchedSource(core_tests._core_2026_9_snapshot())
+                core = await self.admit(source)
+                source.snapshot = core_tests._core_2026_9_snapshot(version="2026.9.1")
+                if mode == "refuse":
+                    source.refuse["2026.9.1"] = "auth_failed"
+                else:
+                    source.hang.add("2026.9.1")
+                with patch.object(
+                    runtime_module, "CORE_MONITOR_ATTACHMENT_TIMEOUT_SECONDS", 0.01
+                ):
+                    await core.reconcile_once("periodic")
+                await _settle()
+                self.assertIsNone(core.acquire(CAPABILITY))
+                retired = self.retired()
+                self.assertEqual(len(retired), 1)
+                self.assert_record(retired[0], reason="core_observed_version_changed",
+                                   close_cause="other")
+                self.assertEqual(
+                    core.health_projection()["recovery"]["last_retirement_close_cause"],
+                    "other",
+                )
 
     # -- the publication path (:1264, no lifecycle watcher) --
 
