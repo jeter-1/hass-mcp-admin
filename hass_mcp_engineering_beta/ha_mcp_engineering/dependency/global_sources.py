@@ -54,6 +54,7 @@ MAX_MEMBERSHIP_FINDINGS = 10_000
 MAX_DEPENDENCY_DASHBOARDS = 50
 MAX_DASHBOARD_FINDINGS = 10_000
 MAX_CUSTOM_CARD_TYPES = 10
+_CUSTOM_CARD_TYPE = re.compile(r"custom:[a-z0-9_-]{1,64}")
 DASHBOARD_SCAN_SECONDS = 6.0
 # HAMCP-277: one read may take at most this long (and never past the phase
 # deadline), so a slow dashboard cannot hold a worker for the whole phase.
@@ -444,7 +445,8 @@ def _custom_card_warning(types: Counter, secret: str) -> str:
     """HAMCP-430: custom cards read only in part, counted by bounded card type."""
     named: Counter[str] = Counter()
     for card_type, count in types.items():
-        clean = isinstance(card_type, str) and screen(card_type, (secret,) if secret else ()) is None
+        clean = (isinstance(card_type, str) and _CUSTOM_CARD_TYPE.fullmatch(card_type) is not None
+                 and screen(card_type, (secret,) if secret else ()) is None)
         named[card_type if clean else "other"] += count
     ranked = sorted(named.items(), key=lambda pair: (-pair[1], pair[0]))
     shown, others = ranked[:MAX_CUSTOM_CARD_TYPES], len(ranked) - MAX_CUSTOM_CARD_TYPES
@@ -714,11 +716,12 @@ async def collect_dashboard_sources(
         warnings.append(first)
     elif list_failure is not None:
         warnings.append(f"Dashboard list failed ({list_failure}); no dashboard was read.")
+    # Second, ahead of the counters, so the public ten-warning cap keeps it.
+    if custom_types:
+        warnings.append(_custom_card_warning(custom_types, secret))
     warnings.extend(f"{key}: {count}" for key, count in sorted(errors.items()))
     warnings.extend(_outcome_warning(outcome, by_outcome[outcome], secret)
                     for outcome in DASHBOARD_OUTCOMES[1:] if outcome in by_outcome)
-    if custom_types:
-        warnings.append(_custom_card_warning(custom_types, secret))
     if errors.get("dashboard_default_not_listed"):
         warnings.append(
             "The default dashboard (lovelace) was not in the reviewed dashboard list and was not read."

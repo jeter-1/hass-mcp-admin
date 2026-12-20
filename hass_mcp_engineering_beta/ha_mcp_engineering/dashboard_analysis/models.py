@@ -134,6 +134,12 @@ def validate_projection(header, items, *, known_secrets=()):
             "frontend_profile_basis" in header
             and (header["frontend_profile_core"] is None) != (header["frontend_profile_basis"] == "none_reviewed")):
         raise c.AnalysisError("malformed_response")
+    # HAMCP-430: the nothing-saved note belongs only to the default dashboard,
+    # with no saved document's hashes and no items.
+    if "saved_configuration" in header and (
+            header["requested_path"] != c.DEFAULT_PATH or header["canonical_path"] != c.DEFAULT_PATH
+            or "config_hash" in header or "engineering_config_hash" in header or items):
+        raise c.AnalysisError("malformed_response")
     for item in items:
         if type(item) is not dict or set(item) - _ITEM_KEYS or not {"kind", "pointer"} <= set(item):
             raise c.AnalysisError("malformed_response")

@@ -127,6 +127,28 @@ class GenericKeyTests(unittest.TestCase):
                           if x["kind"] == "entity_reference"],
                          [("sensor.hidden", "condition_entity", True), ("light.one", "custom_card_entity", True)])
 
+    def test_visible_and_disabled_custom_cards_are_conditional(self):
+        for extra in ({"visible": False}, {"disabled": True}):
+            with self.subTest(extra=extra):
+                result = run_scan([{"type": "custom:synthetic-card", "entity": "light.one",
+                                    "tap_action": {"action": "toggle"}, **extra}])
+                self.assertEqual({(x["kind"], x["conditional"]) for x in result["items"]},
+                                 {("coverage_gap", True), ("entity_reference", True), ("control", True)})
+        result = run_scan([{"type": "custom:synthetic-card", "entity": "light.one", "disabled": False}])
+        self.assertEqual({x["conditional"] for x in result["items"]}, {False})
+
+    def test_custom_views_and_sections_are_not_custom_cards(self):
+        config = {"views": [{"type": "custom:synthetic-view", "entity": "light.view"},
+                            {"type": "sections", "sections": [
+                                {"type": "custom:synthetic-section", "entity": "light.section"}]}]}
+        result = scan(config, "sha256:" + "a" * 64, project_inventory("states", []),
+                      project_inventory("registry", []), core_version="2026.11.3")
+        self.assertEqual([(x["kind"], x["pointer"], x.get("reason")) for x in result["items"]], [
+            ("coverage_gap", "/views/0", "unsupported_component"),
+            ("coverage_gap", "/views/1/sections/0", "unsupported_component"),
+        ])
+        self.assertNotIn("card_type", json.dumps(result))
+
     def test_nested_cards_inside_a_custom_card_are_not_walked(self):
         result = run_scan([{"type": "custom:synthetic-stack", "cards": [
             {"type": "button", "entity": "light.inner"}]}])
@@ -155,6 +177,14 @@ class CardTypeBoundTests(unittest.TestCase):
     def test_a_bounded_slug_is_named(self):
         self.assertEqual(self.card_type("custom:mushroom-template-card"), "custom:mushroom-template-card")
         self.assertEqual(self.card_type("custom:" + "a" * 64), "custom:" + "a" * 64)
+
+    def test_only_a_custom_prefixed_string_is_named(self):
+        from ha_mcp_engineering.dashboard_analysis.rules import custom_card_type
+
+        for value in ("foobar:mushroom", "mushroom-template-card", "xcustom:a", None, 1, ["custom:a"]):
+            with self.subTest(value=value):
+                self.assertEqual(custom_card_type(value), "other")
+        self.assertEqual(custom_card_type("custom:a"), "custom:a")
 
     def test_long_hostile_and_secret_shaped_slugs_are_other(self):
         for value in ("custom:" + "a" * 65, "custom:", "custom:Upper-Case", "custom:two words",
@@ -205,6 +235,35 @@ class MushroomTests(unittest.TestCase):
                             "icon_tap_action": {"action": "toggle"}}])
         self.assertEqual(references(result), [("light.lamp", "custom_card_entity", "/views/0/cards/0/entity")])
         self.assertEqual(controls(result), [])
+
+    def test_mushroom_semantics_follow_only_the_bounded_type(self):
+        # A type reported as "other" gets no Mushroom semantics: a toggle has no
+        # assumed target and icon actions are not read.
+        for card_type, known in (("custom:mushroom-UPPER", ()), ("custom:mushroom-" + SECRET, (SECRET,))):
+            with self.subTest(card_type=card_type):
+                result = run_scan([{"type": card_type, "entity": "light.lamp",
+                                    "tap_action": {"action": "toggle"},
+                                    "icon_tap_action": {"action": "toggle"}}], known_secrets=known)
+                self.assertEqual(unparsed(result), [("/views/0/cards/0", "other")])
+                self.assertEqual([(x["slot"], x["target_references"], x["target_expansion"])
+                                  for x in controls(result)], [("tap_action", [], "unknown")])
+
+    def test_the_chips_card_itself_is_not_an_action_parent(self):
+        # The chips card holds only chips; its own entity is not an action target.
+        result = run_scan([{"type": "custom:mushroom-chips-card", "entity": "light.lamp",
+                            "tap_action": {"action": "toggle"}}])
+        self.assertEqual([(x["slot"], x["target_references"], x["target_expansion"])
+                          for x in controls(result)], [("tap_action", [], "unknown")])
+
+    def test_a_conditional_chip_is_conditional_on_an_unconditional_card(self):
+        result = run_scan([{"type": "custom:mushroom-chips-card", "chips": [
+            {"type": "conditional", "conditions": [], "chip": {"type": "entity", "entity": "light.x"}},
+            {"type": "entity", "entity": "sensor.shown"}]}])
+        self.assertEqual([(x["kind"], x["pointer"], x["conditional"]) for x in result["items"]
+                          if x["pointer"].startswith("/views/0/cards/0/chips")], [
+            ("coverage_gap", "/views/0/cards/0/chips/0", True),
+            ("entity_reference", "/views/0/cards/0/chips/1/entity", False),
+        ])
 
     def test_chips_entities_and_actions(self):
         result = run_scan([{"type": "custom:mushroom-chips-card", "chips": [
@@ -304,6 +363,36 @@ class CustomCardWarningTests(unittest.TestCase):
         self.assertTrue(line.endswith(", and 4 other types"))
         self.assertTrue(g._custom_card_warning(Counter({"custom:a": 1}), SECRET).endswith(
             "unparsed parts by card type: custom:a 1"))
+
+    def test_an_unbounded_type_is_reported_as_other(self):
+        from collections import Counter
+
+        from ha_mcp_engineering.dependency import global_sources as g
+
+        for value in ("unbounded text", "custom:Upper", "custom:" + "a" * 65, "mushroom", 7):
+            with self.subTest(value=value):
+                self.assertTrue(g._custom_card_warning(Counter({value: 1}), SECRET).endswith(
+                    "unparsed parts by card type: other 1"))
+
+
+class CustomCardWarningOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_custom_card_line_survives_the_ten_warning_cap(self):
+        from ha_mcp_engineering.dependency import global_sources as g
+        from tests.test_hamcp227_global_sources import FakeReader
+
+        documents = {"lovelace": {"views": [{"cards": [{"type": "custom:synthetic-card", "entity": "light.a"}]}]}}
+        failures = {}
+        for index, reason in enumerate(sorted(c.REASONS)[:12]):
+            documents[f"synthetic-{index}"] = {}
+            failures[f"synthetic-{index}"] = reason
+        result = await g.collect_dashboard_sources(FakeReader(documents, failures=failures), secret=SECRET)
+        warnings = result["coverage"].warnings
+        self.assertGreater(len(warnings), 10)
+        self.assertEqual(warnings[0], "Dashboards read: 1 of 13 listed; 12 not read")
+        line = ("Custom cards: references were read only from their entity keys, explicit actions and "
+                "reviewed shapes; unparsed parts by card type: custom:synthetic-card 1")
+        self.assertEqual(warnings[1], line)
+        self.assertIn(line, result["coverage"].public()["warnings"])
 
 
 if __name__ == "__main__":

@@ -85,7 +85,8 @@ def frontend_profile(core_version):
 
 def custom_card_type(value, known_secrets=()):
     """A bounded custom card type, or "other"; never a raw or secret-bearing value."""
-    if not _CUSTOM_SLUG.fullmatch(value[len(CUSTOM_PREFIX):]):
+    if (type(value) is not str or not value.startswith(CUSTOM_PREFIX)
+            or not _CUSTOM_SLUG.fullmatch(value[len(CUSTOM_PREFIX):])):
         return "other"
     cleaned = sanitize_untrusted_data(value, known_secrets=known_secrets, max_string=256)
     return value if cleaned.value == value and not cleaned.failed_closed else "other"
@@ -439,7 +440,9 @@ class Scanner:
     def custom(self, obj, pointer, depth, conditional):
         # Only the generic keys, explicit actions and the pinned shapes are
         # read. No default action is inferred and nested cards are not walked.
-        card_type = obj["type"]
+        # The reviewed shapes are chosen only by the bounded type; a type
+        # reported as "other" gets no card-specific semantics.
+        card_type = custom_card_type(obj["type"], self.secrets)
         if "visibility" in obj:
             conditional = True
             self.array(obj["visibility"], pointer + "/visibility", depth + 1, self.conditions, True)
@@ -447,9 +450,11 @@ class Scanner:
             conditional = True
         self.partial = True
         self.emit("coverage_gap", pointer, "coverage", reason="custom_card_unparsed",
-                  card_type=custom_card_type(card_type, self.secrets), conditional=conditional)
+                  card_type=card_type, conditional=conditional)
         entity = self.custom_keys(obj, pointer, depth, conditional)
-        self.custom_actions(obj, pointer, depth, entity if card_type.startswith(MUSHROOM_PREFIX) else None,
+        # The chips card holds only its chips; each chip handles its own actions.
+        mushroom = card_type.startswith(MUSHROOM_PREFIX) and card_type != MUSHROOM_CHIPS
+        self.custom_actions(obj, pointer, depth, entity if mushroom else None,
                             conditional, ("", "icon_") if card_type == MUSHROOM_TEMPLATE else ("",))
         if card_type == MUSHROOM_CHIPS and "chips" in obj:
             self.array(obj["chips"], pointer + "/chips", depth + 1, self.chip, conditional)

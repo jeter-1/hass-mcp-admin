@@ -122,8 +122,29 @@ class NothingSavedTests(unittest.IsolatedAsyncioTestCase):
         self.socket.body_error = HomeAssistantUnavailableError()
         with self.assertRaises(c.AnalysisError) as caught:
             await self.service.analyze(url_path="lovelace")
-        self.assertNotEqual(caught.exception.reason, "no_saved_configuration")
+        self.assertEqual(caught.exception.reason, "source_unavailable")
         self.assertEqual(self.client.reads, [])
+
+    async def test_the_default_keeps_any_other_rejected_read(self):
+        # Core's own refusal is source_rejected with another category: not nothing saved.
+        self.socket.outcomes[None] = (False, "command_failed")
+        with self.assertRaises(c.AnalysisError) as caught:
+            await self.service.analyze(url_path="lovelace")
+        self.assertEqual(caught.exception.reason, "source_rejected")
+        self.assertEqual(self.client.reads, [])
+
+    async def test_a_partial_saved_default_is_not_a_complete_source(self):
+        self.socket.bodies[None] = {"views": [{"cards": [{"type": "tile", "entity": "light.synthetic_lamp"}]}]}
+        read = self.dashboards.get_analysis_configuration
+
+        async def partial(**kwargs):
+            return {**await read(**kwargs), "partial": True}
+
+        self.dashboards.get_analysis_configuration = partial
+        page = await self.service.analyze(url_path="lovelace")
+        header = page["header"]
+        self.assertNotIn("saved_configuration", header)
+        self.assertEqual((header["sources"][0]["complete"], header["sources"][0]["retained"]), (False, 1))
 
     async def test_the_note_is_a_closed_header_value(self):
         from ha_mcp_engineering.dashboard_analysis.models import validate_projection
@@ -134,6 +155,16 @@ class NothingSavedTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value), self.assertRaises(c.AnalysisError):
                 validate_projection({**base, "saved_configuration": value}, [])
         self.assertNotIn(c.NO_SAVED_CONFIGURATION, c.REASONS)
+        # The note belongs to the default dashboard alone, without hashes or items.
+        note = {**base, "saved_configuration": c.NOTHING_SAVED}
+        item = {"kind": "coverage_gap", "pointer": "", "reason": "source_partial"}
+        for header, items in (({**note, "requested_path": "synthetic-wall"}, []),
+                              ({**note, "canonical_path": "synthetic-wall"}, []),
+                              ({**note, "config_hash": "0" * 16}, []),
+                              ({**note, "engineering_config_hash": "0" * 64}, []),
+                              (note, [item])):
+            with self.subTest(header=header, items=items), self.assertRaises(c.AnalysisError):
+                validate_projection(header, items)
 
 
 if __name__ == "__main__":
