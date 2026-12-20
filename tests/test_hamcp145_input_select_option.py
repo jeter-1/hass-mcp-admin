@@ -1099,21 +1099,9 @@ class ReachabilityTests(unittest.TestCase):
         # Matter triples under core.device_configuration_entity_operation.
         device_configuration = {PACKAGE / "device_configuration" / "contracts.py",
                                 PACKAGE / "tools" / "device_configuration.py"}
-        # HAMCP-809: the add-on action selector value ``set_options`` (and its
-        # operation mapping) is not input_select.set_options; the add-on path
-        # sends only to the Supervisor /addons/<slug>/options routes, never a Core
-        # service call.
-        addon_set_options = {PACKAGE / "capabilities.py",
-                             PACKAGE / "f3" / "operational_models.py",
-                             PACKAGE / "f3_runtime" / "runtime.py",
-                             PACKAGE / "governance" / "operational_lifecycle.py",
-                             PACKAGE / "governance" / "service.py",
-                             PACKAGE / "providers" / "supervisor_addons.py",
-                             PACKAGE / "tools" / "governance.py"}
         expected = {"select_option": {gateway, extraction,
                                       PACKAGE / "ha_core_readmission" / "profiles.py", *helper_value,
-                                      *device_configuration},
-                    "set_options": {gateway, *addon_set_options}}
+                                      *device_configuration}}
         extraction_source = extraction.read_text(encoding="utf-8")
         for transport in ("clients.", "websocket", "rest_path", "mark_provider_send"):
             self.assertNotIn(transport, extraction_source)

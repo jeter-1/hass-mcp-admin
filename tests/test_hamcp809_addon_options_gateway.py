@@ -142,7 +142,7 @@ class OptionsPlanningTests(unittest.TestCase):
     def test_new_plan_binds_state_changes_and_disclosures_without_values(self):
         supervisor = OptionsSupervisor()
         evidence = plan(supervisor)
-        self.assertEqual(evidence["provider"], sa.provider_evidence("set_options"))
+        self.assertEqual(evidence["provider"], sa.provider_evidence("set_addon_options"))
         baseline = evidence["baseline"]
         self.assertEqual(
             baseline["options_changes"],
@@ -363,7 +363,7 @@ class OptionsDispatchTests(unittest.TestCase):
             supervisor.sent_bodies,
             [{"options": {"verbose": False, "log_level": "debug", "password": SECRET}}],
         )
-        self.assertEqual(result.response["provider_operation"], "supervisor_rest_addon_set_options")
+        self.assertEqual(result.response["provider_operation"], "supervisor_rest_addon_set_addon_options")
         self.assertEqual(result.binding["process_instance_id"], "synthetic-hamcp809-process")
         assert_no_secret(self, result.response)
         assert_no_secret(self, result.binding)

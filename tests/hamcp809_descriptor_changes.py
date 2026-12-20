@@ -34,7 +34,7 @@ HAMCP809_ADDED_INPUTS = {
                 "start",
                 "stop",
                 "update",
-                "set_options"
+                "set_addon_options"
             ],
             "title": "Action",
             "type": "string"
@@ -141,7 +141,7 @@ HAMCP809_ADDED_DEFS = {
 HAMCP809_DESCRIPTION = (
     "Propose one action on one exact installed add-on without dispatching it.\n"
     "\n"
-    "    action is restart (the default), start, stop, update or set_options.\n"
+    "    action is restart (the default), start, stop, update or set_addon_options.\n"
     "    Each plan needs external administrator approval and apply_change_plan;\n"
     "    dispatch re-reads the add-on, refuses if it changed since planning,\n"
     "    sends once with no fallback, and verifies by read-back. Install,\n"
@@ -164,7 +164,7 @@ HAMCP809_DESCRIPTION = (
     "    separate step and refuses when Home Assistant cannot make one. Rollback\n"
     "    is by hand from that backup.\n"
     "\n"
-    "    Set add-on options (set_options): writes new values for options of\n"
+    "    Set add-on options (set_addon_options): writes new values for options of\n"
     "    another add-on that ha_get_app include_options shows as writable. It\n"
     "    requires changes, one {path, value} entry per option (at most 32).\n"
     "    Values that may be credentials are never shown or written, and other\n"
@@ -175,7 +175,7 @@ HAMCP809_DESCRIPTION = (
     "    Engineering makes no outbound call itself. rollback_change plans a\n"
     "    separately approved restore of the changed values.\n"
     "\n"
-    "    Only update takes acknowledge_version_relation and only set_options\n"
+    "    Only update takes acknowledge_version_relation and only set_addon_options\n"
     "    takes changes; any other combination is refused before any request.\n"
     "    "
 )

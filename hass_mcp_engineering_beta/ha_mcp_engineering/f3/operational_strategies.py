@@ -1101,7 +1101,7 @@ class AddonOptionsOperationStrategy(OperationalStrategy):
         SET_ADDON_OPTIONS,
         argument_surface=(
             "slug=exact_planned",
-            "action=set_options",
+            "action=set_addon_options",
             "changes=plan_bound",
         ),
         limitations=(

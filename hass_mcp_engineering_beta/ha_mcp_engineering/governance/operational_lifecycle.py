@@ -833,7 +833,7 @@ class OperationalLifecycleGateway:
             },
             "process_instance_id": self.process_instance_id,
         }
-        evidence = supervisor_addons.provider_evidence("set_options")
+        evidence = supervisor_addons.provider_evidence("set_addon_options")
         if provider is not None:
             return {"provider": evidence, "baseline": baseline}
         try:
@@ -1234,9 +1234,9 @@ class OperationalLifecycleGateway:
             "expected_full_digest": addon_options.full_digest(body),
             "process_instance_id": self.process_instance_id,
         }
-        evidence = supervisor_addons.provider_evidence("set_options")
+        evidence = supervisor_addons.provider_evidence("set_addon_options")
         try:
-            sent = await self.addons.set_options(
+            sent = await self.addons.set_addon_options(
                 slug,
                 body,
                 self_slug=self_identity.slug,

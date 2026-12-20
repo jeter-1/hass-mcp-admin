@@ -149,7 +149,7 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
     if operation == UPDATE_ADDON:
         return supervisor_addons.provider_evidence("update")
     if operation == SET_ADDON_OPTIONS:
-        return supervisor_addons.provider_evidence("set_options")
+        return supervisor_addons.provider_evidence("set_addon_options")
     entry = (
         "ha-mcp-v8.0.0-d65630f6"
         if version == "8.0.0"

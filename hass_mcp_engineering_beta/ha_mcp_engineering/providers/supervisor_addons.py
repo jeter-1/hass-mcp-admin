@@ -303,7 +303,7 @@ class AddonDispatch:
 def provider_evidence(action: str) -> dict[str, Any]:
     """Code-owned provider evidence for one lifecycle action."""
 
-    if action not in SLUG_ACTIONS and action not in ("self_restart", "set_options"):
+    if action not in SLUG_ACTIONS and action not in ("self_restart", "set_addon_options"):
         raise ValueError("unknown add-on action")
     return {
         "provider": PROVIDER_ID,
@@ -594,7 +594,7 @@ class SupervisorAddonClient:
             raise SupervisorAddonError("invalid_response", response_received=True)
         return OptionsValidation(valid, pwned)
 
-    async def set_options(
+    async def set_addon_options(
         self,
         slug: Any,
         options: Mapping[str, Any],
@@ -734,7 +734,7 @@ class SupervisorAddonClient:
                     slug=slug,
                     status=status,
                     response_evidence_hash=hashlib.sha256(raw).hexdigest(),
-                    evidence=provider_evidence("set_options" if key == "options" else key),
+                    evidence=provider_evidence("set_addon_options" if key == "options" else key),
                 )
         raise SupervisorAddonError(
             _post_status_code(status, raw, slug_bound=bool(values)),

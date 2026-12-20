@@ -230,7 +230,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                                     START_ADDON: "start",
                                     STOP_ADDON: "stop",
                                     UPDATE_ADDON: "update",
-                                    SET_ADDON_OPTIONS: "set_options",
+                                    SET_ADDON_OPTIONS: "set_addon_options",
                                 }[operation]
                             ),
                         )
@@ -335,7 +335,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 START_ADDON: "supervisor_rest_addon_start",
                 STOP_ADDON: "supervisor_rest_addon_stop",
                 UPDATE_ADDON: "supervisor_rest_addon_update",
-                SET_ADDON_OPTIONS: "supervisor_rest_addon_set_options",
+                SET_ADDON_OPTIONS: "supervisor_rest_addon_set_addon_options",
                 RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",

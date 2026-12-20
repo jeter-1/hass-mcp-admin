@@ -1,6 +1,6 @@
 """HAMCP-809 (2.19.0 A2 h): governed add-on options writes end to end.
 
-``create_addon_restart_plan(action="set_options", changes=...)`` plans one
+``create_addon_restart_plan(action="set_addon_options", changes=...)`` plans one
 write of another add-on's shown options (A1 O3). The plan is externally
 approved and applied through the governance service, with and without the F3
 runtime: one options POST built from a fresh read, then an exact read-back.
@@ -67,7 +67,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         service = await self.started(self.lifecycle())
         created = await service.create_addon_restart_plan(
             addon_slug=SLUG,
-            action="set_options",
+            action="set_addon_options",
             changes=list(CHANGE if changes is None else changes),
         )
         return service, created
@@ -101,7 +101,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         self.assertEqual(persisted.operational.provider, sa.PROVIDER_ID)
         self.assertEqual(
             persisted.operational.provider_capability_evidence,
-            sa.provider_evidence("set_options"),
+            sa.provider_evidence("set_addon_options"),
         )
         baseline = persisted.operational.baseline
         self.assertEqual(
@@ -141,7 +141,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         self.assertEqual(self.options_posts(), [])
         self.assert_no_secret_anywhere()
 
-    async def test_changes_are_required_and_set_options_only(self):
+    async def test_changes_are_required_and_set_addon_options_only(self):
         service = await self.started(self.lifecycle())
         ack = {
             "installed_version": "1.0.0",
@@ -149,8 +149,8 @@ class GovernedAddonOptionsTests(_ServiceHarness):
             "version_relation": "newer_available",
         }
         refused = {
-            "set_options_without_changes": ("set_options", None, None),
-            "set_options_with_ack": ("set_options", CHANGE, ack),
+            "set_addon_options_without_changes": ("set_addon_options", None, None),
+            "set_addon_options_with_ack": ("set_addon_options", CHANGE, ack),
             "restart_with_changes": ("restart", CHANGE, None),
             "start_with_changes": ("start", CHANGE, None),
             "stop_with_changes": ("stop", CHANGE, None),
@@ -190,7 +190,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
             with self.subTest(case=name):
                 with self.assertRaises(GovernanceError) as raised:
                     await service.create_addon_restart_plan(
-                        addon_slug=SLUG, action="set_options", changes=changes
+                        addon_slug=SLUG, action="set_addon_options", changes=changes
                     )
                 self.assertEqual(
                     raised.exception.code,
@@ -211,7 +211,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         service = await self.started(self.lifecycle())
         with self.assertRaises(GovernanceError) as raised:
             await service.create_addon_restart_plan(
-                addon_slug=SLUG, action="set_options", changes=CHANGE
+                addon_slug=SLUG, action="set_addon_options", changes=CHANGE
             )
         self.assertNotIn(SECRET, json.dumps(raised.exception.details, default=repr))
         self.assertEqual(self.supervisor.routes, PLANNING_ROUTES)
@@ -244,7 +244,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
             ):
                 with self.assertRaises(GovernanceError) as raised:
                     await service.create_addon_restart_plan(
-                        addon_slug=SLUG, action="set_options", changes=CHANGE
+                        addon_slug=SLUG, action="set_addon_options", changes=CHANGE
                     )
                 self.assertEqual(
                     raised.exception.code, ErrorCode.INTERNAL_INVARIANT_VIOLATION
@@ -262,7 +262,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
             with self.subTest(target=target):
                 with self.assertRaises(GovernanceError):
                     await service.create_addon_restart_plan(
-                        addon_slug=target, action="set_options", changes=CHANGE
+                        addon_slug=target, action="set_addon_options", changes=CHANGE
                     )
         self.assertNotIn("options_validate", self.supervisor.routes)
         self.assertEqual(self.options_posts(), [])
@@ -285,7 +285,7 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         plan = self.repository.get(created["plan"]["plan_id"])
         service._require_current_normalization(plan)
         baseline = plan.operational.baseline
-        exact = sa.provider_evidence("set_options")
+        exact = sa.provider_evidence("set_addon_options")
         constraints = exact["argument_constraints"]
         variants = {
             "other_after": baseline

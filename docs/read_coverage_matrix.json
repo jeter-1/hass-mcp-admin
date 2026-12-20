@@ -7264,7 +7264,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "cbe6251188c6dc05f62f091c05034aabd8e1cad5b6c00ddc87e80218e3874259",
+   "fingerprint": "eb48d101c15a5dcf4f11749eaf0a1bea4f82e84b86c235b76543ce95f730e724",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7385,7 +7385,7 @@
     "native:control_fan": "9dda0784d2d6680f",
     "native:control_helper": "83fe8ba593a3dd23",
     "native:control_power": "3fa31f0bf72612f6",
-    "native:create_addon_restart_plan": "ee19524771c0b920",
+    "native:create_addon_restart_plan": "bf367df2d9f00fe5",
     "native:create_backup_plan": "236de2b4ce1c211e",
     "native:create_change_plan": "895c397d9123f486",
     "native:create_config_entry_reload_plan": "97da9639a3a0a746",

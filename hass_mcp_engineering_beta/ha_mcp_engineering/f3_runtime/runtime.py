@@ -1114,7 +1114,7 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
         ChangeOperation.START_ADDON: "start",
         ChangeOperation.STOP_ADDON: "stop",
         ChangeOperation.UPDATE_ADDON: "update",
-        ChangeOperation.SET_ADDON_OPTIONS: "set_options",
+        ChangeOperation.SET_ADDON_OPTIONS: "set_addon_options",
     }.get(plan.operation)
     if (
         supervisor_action is not None

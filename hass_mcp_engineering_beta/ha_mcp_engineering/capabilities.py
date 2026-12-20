@@ -530,7 +530,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        # HAMCP-809 (A2): restart, start, stop, update and set_options go
+        # HAMCP-809 (A2): restart, start, stop, update and set_addon_options go
         # through the closed-route Supervisor add-on client; a restart planned
         # with the reviewed upstream contract keeps it, and an update's own
         # backup is a Home Assistant Core backup.
@@ -541,7 +541,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
             "direct_home_assistant_operational",
         ],
         "policy": "governed_exact_addon_action_proposal",
-        "actions": ["restart", "start", "stop", "update", "set_options"],
+        "actions": ["restart", "start", "stop", "update", "set_addon_options"],
         "fallback": "none",
         "external_approval_required": True,
         "readback_required": True,

@@ -1238,7 +1238,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 219 | `cbe6251188c6dc05` |
+| tool_catalog | 219 | `eb48d101c15a5dcf` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 41 | `ebf8da97c4ac2054` |
 | provider_registry | 305 | `5a904ebc3c9fef68` |

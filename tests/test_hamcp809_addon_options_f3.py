@@ -1,7 +1,7 @@
 """HAMCP-809 (A2 h): F3 authority, locks, preflight and outcomes for options.
 
 An options write to another add-on runs only on the Supervisor add-on
-client's ``set_options`` evidence. The add-on is held exclusively under the
+client's ``set_addon_options`` evidence. The add-on is held exclusively under the
 same ``addon:{slug}`` key a restart, start, stop or update uses, both in the
 adapter's lock requests and in the legacy conflict map. Preflight refuses a
 plan whose bound options state or process moved. Dispatch reports
@@ -72,12 +72,12 @@ class _Root(unittest.IsolatedAsyncioTestCase):
 
 
 class AddonOptionsAuthorityTests(_Root):
-    async def test_authority_holds_only_the_set_options_evidence(self):
+    async def test_authority_holds_only_the_set_addon_options_evidence(self):
         _context, prepared = await self.prepared()
         validate_prepared_operational_authority(prepared)
         self.assertEqual(
             json.loads(prepared.provider_arguments_json),
-            {"slug": "local_example", "action": "set_options"},
+            {"slug": "local_example", "action": "set_addon_options"},
         )
         cases = {}
         for action in ("restart", "update"):
@@ -124,7 +124,7 @@ class AddonOptionsLockTests(_Root):
         )
         held = requests["addon:local_example"]
         self.assertEqual(tuple(scope.value for scope in held.scopes), ("resource",))
-        self.assertEqual(held.reason_codes, ("installed_addon_set_options",))
+        self.assertEqual(held.reason_codes, ("installed_addon_set_addon_options",))
         self.assertEqual(held.key, restart_key)
         self.assertEqual(prepared.selective_hold_keys, ("addon:local_example",))
 

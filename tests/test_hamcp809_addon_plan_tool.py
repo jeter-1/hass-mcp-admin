@@ -1,7 +1,7 @@
 """HAMCP-809 (A2): the widened ``create_addon_restart_plan`` tool surface.
 
 The served tool takes a closed ``action`` selector (restart by default,
-start, stop, update, set_options), the update acknowledgement and the options
+start, stop, update, set_addon_options), the update acknowledgement and the options
 changes. This module checks the boundary only; the service and F3 behavior
 of each action is covered by the ``test_hamcp809_addon_*_service`` modules:
 
@@ -70,7 +70,7 @@ class ServedSchemaTests(unittest.TestCase):
     def test_the_action_selector_is_closed_and_defaults_to_restart(self):
         schema = served_tool().parameters
         action = schema["properties"]["action"]
-        self.assertEqual(action["enum"], ["restart", "start", "stop", "update", "set_options"])
+        self.assertEqual(action["enum"], ["restart", "start", "stop", "update", "set_addon_options"])
         self.assertEqual(action["default"], "restart")
         self.assertEqual(schema["required"], ["addon_slug"])
         self.assertIsNone(schema["properties"]["acknowledge_version_relation"]["default"])
@@ -97,7 +97,7 @@ class ServedSchemaTests(unittest.TestCase):
             "Restart add-on (restart)",
             "Start add-on (start) and stop add-on (stop)",
             "Update add-on (update)",
-            "Set add-on options (set_options)",
+            "Set add-on options (set_addon_options)",
         ):
             self.assertIn(heading, text)
         self.assertIn("five-character SHA-1 prefix", text)
@@ -136,7 +136,7 @@ class StrictInputRefusalTests(unittest.TestCase):
             {**CHANGE, "extra": "x"},
         ):
             with self.subTest(change=change):
-                self.assertRefusedBeforeService({"action": "set_options", "changes": [change]})
+                self.assertRefusedBeforeService({"action": "set_addon_options", "changes": [change]})
 
     def test_a_boolean_value_comes_only_from_a_real_boolean(self):
         # The arguments are validated in Python mode, where a lax bool would
@@ -145,13 +145,13 @@ class StrictInputRefusalTests(unittest.TestCase):
         for value in (b"true", b"1", b"false", b"0"):
             with self.subTest(value=value):
                 self.assertRefusedBeforeService(
-                    {"action": "set_options", "changes": [{"path": ["log_level"], "value": value}]}
+                    {"action": "set_addon_options", "changes": [{"path": ["log_level"], "value": value}]}
                 )
 
     def test_the_change_list_is_bounded(self):
         for changes in ([], [CHANGE] * 33, CHANGE, "log_level"):
             with self.subTest(size=len(changes)):
-                self.assertRefusedBeforeService({"action": "set_options", "changes": changes})
+                self.assertRefusedBeforeService({"action": "set_addon_options", "changes": changes})
 
     def test_the_acknowledgement_is_exact_and_closed(self):
         for ack in (
@@ -205,14 +205,14 @@ class PassThroughTests(unittest.TestCase):
         self.assertIs(type(kwargs["acknowledge_version_relation"]), dict)
         self.assertIsNone(kwargs["changes"])
 
-    def test_set_options_passes_each_change_exactly(self):
+    def test_set_addon_options_passes_each_change_exactly(self):
         changes = [
             CHANGE,
             {"path": ["servers", 0, "port"], "value": 8080},
             {"path": ["verbose"], "value": False},
             {"path": ["ratio"], "value": 0.5},
         ]
-        _, kwargs = self.call({"action": "set_options", "changes": changes})
+        _, kwargs = self.call({"action": "set_addon_options", "changes": changes})
         self.assertEqual(kwargs["changes"], changes)
         for sent in kwargs["changes"]:
             self.assertEqual(set(sent), {"path", "value"})

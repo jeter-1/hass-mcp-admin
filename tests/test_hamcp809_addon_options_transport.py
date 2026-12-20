@@ -247,7 +247,7 @@ class SetOptionsTests(unittest.TestCase):
         with observe_provider_send(lambda: sends.append(1)):
             try:
                 result = run(
-                    c.set_options(
+                    c.set_addon_options(
                         SLUG,
                         {"verbose": True, "token": SENTINEL},
                         self_slug=SELF_SLUG,
@@ -268,7 +268,7 @@ class SetOptionsTests(unittest.TestCase):
         self.assertEqual(request.body, {"options": {"verbose": True, "token": SENTINEL}})
         self.assertEqual(request.timeout_seconds, sa.OPTIONS_TIMEOUT_SECONDS)
         self.assertEqual((sends, events), ([1], ["intent"]))
-        self.assertEqual(result.evidence["provider_operation"], "supervisor_rest_addon_set_options")
+        self.assertEqual(result.evidence["provider_operation"], "supervisor_rest_addon_set_addon_options")
         self.assertNotIn(SENTINEL, repr(result))
 
     def test_only_an_enveloped_4xx_is_a_definitive_refusal(self):
@@ -299,7 +299,7 @@ class SetOptionsTests(unittest.TestCase):
         events = []
         for slug, self_slug in ((SELF_SLUG, SELF_SLUG), (SLUG, None), ("SELF", SELF_SLUG)):
             with self.assertRaises(sa.SupervisorAddonError):
-                run(c.set_options(slug, {"verbose": True}, self_slug=self_slug,
+                run(c.set_addon_options(slug, {"verbose": True}, self_slug=self_slug,
                                   before_dispatch=lambda: events.append("intent")))
         self.assertEqual((fake.requests, events), ([], []))
 

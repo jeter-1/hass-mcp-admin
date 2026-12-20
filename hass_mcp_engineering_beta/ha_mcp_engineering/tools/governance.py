@@ -404,7 +404,7 @@ ADDON_ACTION_OPERATIONS = {
     "start": "start_addon",
     "stop": "stop_addon",
     "update": "update_addon",
-    "set_options": "set_addon_options",
+    "set_addon_options": "set_addon_options",
 }
 
 
@@ -418,7 +418,7 @@ async def create_addon_restart_plan(
         ),
     ],
     expiration_minutes: Annotated[int, Field(ge=5, le=1440)] = 120,
-    action: Literal["restart", "start", "stop", "update", "set_options"] = "restart",
+    action: Literal["restart", "start", "stop", "update", "set_addon_options"] = "restart",
     acknowledge_version_relation: AddonVersionAcknowledgement | None = None,
     changes: Annotated[
         list[AddonOptionsChange], Field(min_length=1, max_length=32)
@@ -427,7 +427,7 @@ async def create_addon_restart_plan(
 ) -> str:
     """Propose one action on one exact installed add-on without dispatching it.
 
-    action is restart (the default), start, stop, update or set_options.
+    action is restart (the default), start, stop, update or set_addon_options.
     Each plan needs external administrator approval and apply_change_plan;
     dispatch re-reads the add-on, refuses if it changed since planning,
     sends once with no fallback, and verifies by read-back. Install,
@@ -450,7 +450,7 @@ async def create_addon_restart_plan(
     separate step and refuses when Home Assistant cannot make one. Rollback
     is by hand from that backup.
 
-    Set add-on options (set_options): writes new values for options of
+    Set add-on options (set_addon_options): writes new values for options of
     another add-on that ha_get_app include_options shows as writable. It
     requires changes, one {path, value} entry per option (at most 32).
     Values that may be credentials are never shown or written, and other
@@ -461,7 +461,7 @@ async def create_addon_restart_plan(
     Engineering makes no outbound call itself. rollback_change plans a
     separately approved restore of the changed values.
 
-    Only update takes acknowledge_version_relation and only set_options
+    Only update takes acknowledge_version_relation and only set_addon_options
     takes changes; any other combination is refused before any request.
     """
     return await run_structured(

@@ -195,7 +195,7 @@ PROVIDER_OPERATIONS = {
     UPDATE_ADDON: _supervisor_addons.provider_evidence("update")[
         "provider_operation"
     ],
-    SET_ADDON_OPTIONS: _supervisor_addons.provider_evidence("set_options")[
+    SET_ADDON_OPTIONS: _supervisor_addons.provider_evidence("set_addon_options")[
         "provider_operation"
     ],
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_OPERATION,
@@ -716,7 +716,7 @@ def provider_arguments(
         # the body is built at dispatch from a fresh read (O4).
         if not _SLUG.fullmatch(target_id):
             raise ValueError("add-on slug is invalid")
-        return {"slug": target_id, "action": "set_options"}
+        return {"slug": target_id, "action": "set_addon_options"}
     if operation == RESTART_HOME_ASSISTANT:
         if target_id != "core":
             raise ValueError("Home Assistant target is invalid")
@@ -1055,7 +1055,7 @@ def validate_prepared_operational_authority(
         or operation.authoritative_provider_slug
         != SUPERVISOR_ADDON_PROVIDER_SLUG
         or provider_evidence
-        != _supervisor_addons.provider_evidence("set_options")
+        != _supervisor_addons.provider_evidence("set_addon_options")
         or operation.provider_identity_evidence_hash
         != stable_hash(provider_evidence)
     ):

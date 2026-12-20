@@ -508,7 +508,7 @@ ADDON_PLAN_ACTIONS = {
     "start": ChangeOperation.START_ADDON,
     "stop": ChangeOperation.STOP_ADDON,
     "update": ChangeOperation.UPDATE_ADDON,
-    "set_options": ChangeOperation.SET_ADDON_OPTIONS,
+    "set_addon_options": ChangeOperation.SET_ADDON_OPTIONS,
 }
 # HAMCP-809 (A2 g, h; A1 O14): the closed password-check result, as the
 # sentence the plan and panel show. It is never reported as "not pwned".
@@ -6205,7 +6205,7 @@ class ChangeGovernanceService:
             raise refuse("addon_options_rollback_not_prepared")
         result = await self.create_addon_restart_plan(
             addon_slug=source_plan.target_id,
-            action="set_options",
+            action="set_addon_options",
             changes=deepcopy(descriptor["changes"]),
             caller_context=None,
             _options_rollback={
@@ -6250,7 +6250,7 @@ class ChangeGovernanceService:
         version, latest version and version relation the caller read, which
         must still be what Supervisor reports. No other action takes it.
 
-        ``action`` ``set_options`` plans one write of another add-on's shown
+        ``action`` ``set_addon_options`` plans one write of another add-on's shown
         options (A1 O3). It requires ``changes``, the paths and new values;
         no other action takes it. The add-on is not restarted.
         """
@@ -6260,8 +6260,8 @@ class ChangeGovernanceService:
             or action not in ADDON_PLAN_ACTIONS
             or (action == "update")
             != (acknowledge_version_relation is not None)
-            or (action == "set_options") != (changes is not None)
-            or (_options_rollback is not None and action != "set_options")
+            or (action == "set_addon_options") != (changes is not None)
+            or (_options_rollback is not None and action != "set_addon_options")
             or (
                 action == "update"
                 and not _valid_version_acknowledgement(
@@ -12243,7 +12243,7 @@ class ChangeGovernanceService:
                     if plan.operation == ChangeOperation.UPDATE_ADDON
                     else {
                         "slug": plan.target_id,
-                        "action": "set_options",
+                        "action": "set_addon_options",
                         "changed_paths": [
                             change.get("path")
                             for change in operational.baseline.get(
@@ -18107,7 +18107,7 @@ class ChangeGovernanceService:
                 ChangeOperation.START_ADDON: "start",
                 ChangeOperation.STOP_ADDON: "stop",
                 ChangeOperation.UPDATE_ADDON: "update",
-                ChangeOperation.SET_ADDON_OPTIONS: "set_options",
+                ChangeOperation.SET_ADDON_OPTIONS: "set_addon_options",
             }.get(plan.operation)
             invalid = invalid or (
                 is_supervisor_addon

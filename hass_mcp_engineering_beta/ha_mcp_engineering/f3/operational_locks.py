@@ -339,7 +339,7 @@ class OperationalLockSetCalculator:
                     key=f"addon:{operation.target.target_id}",
                     scopes=(LockScope.RESOURCE,),
                     mode=LockMode.EXCLUSIVE,
-                    reason_codes=("installed_addon_set_options",),
+                    reason_codes=("installed_addon_set_addon_options",),
                 )
             )
         elif operation.operation in HELPER_VALUE_OPERATIONS:
