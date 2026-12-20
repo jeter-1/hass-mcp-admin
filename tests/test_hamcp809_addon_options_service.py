@@ -29,9 +29,6 @@ sys.path.insert(0, str(ROOT))
 from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module  # noqa: E402
-from ha_mcp_engineering.f3.operational_strategies import (  # noqa: E402
-    MAX_OPTIONS_PROCESS_ENTRIES,
-)
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     CORE_DEPENDENCY_TEXT,
@@ -1031,7 +1028,9 @@ class F3AddonOptionsTests(GovernedAddonOptionsTests):
         strategy = service.f3_runtime.operational_adapter._strategy(
             "set_addon_options"
         )
-        for index in range(MAX_OPTIONS_PROCESS_ENTRIES):
+        # The strategy's own bound; no explicit f3 import (packaging boundary).
+        bound = sys.modules[type(strategy).__module__].MAX_OPTIONS_PROCESS_ENTRIES
+        for index in range(bound):
             strategy._remember(
                 strategy._rollback, f"synthetic-other-plan-{index}", {}
             )
