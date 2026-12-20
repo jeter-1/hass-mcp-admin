@@ -16,7 +16,9 @@ These tests prove:
   integration scene) keeps its loaded membership;
 * an external scene with no state, or an incomplete registry, stays partial;
 * the platform name never appears in the output, the external count moves
-  the global sources fingerprint, and the build makes no extra request.
+  the global sources fingerprint, a dependency cursor taken before that
+  change is refused rather than accepted, and the build makes no extra
+  request.
 
 Every value is synthetic. No live dependency is used.
 """
@@ -26,17 +28,22 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT))
 
 from ha_mcp_engineering.dependency import global_sources as g  # noqa: E402
+from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from tests.test_hamcp227_global_sources import (  # noqa: E402
+    BLUEPRINT_READER,
     SCENE,
     SECRET,
     Home,
     build,
+    read_blueprint,
     registry_row,
     state,
 )
@@ -132,7 +139,8 @@ class ExternalSceneTests(unittest.TestCase):
 
     def test_an_unusable_registry_platform_stays_partial(self):
         for platform in ("", None, 7, ["synthetic_cloud"], " ", "   ", "\t\n", "HomeAssistant",
-                         " homeassistant ", "bad platform!", "synthetic-cloud", "x" * 65):
+                         " homeassistant ", "homeassistant\n", "synthetic_cloud\n", "bad platform!",
+                         "synthetic-cloud", "x" * 65):
             with self.subTest(platform=platform):
                 scene = collect([cloud_scene()], [registry_row("scene.synthetic_cloud_evening", platform)])["scene"]
                 self.assertEqual(scene.coverage.completeness, "partial")
@@ -223,7 +231,7 @@ class ExternalSceneBuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(home.ws_counts, baseline.ws_counts)
 
     async def test_the_external_count_moves_the_global_sources_fingerprint(self):
-        prints = []
+        prints, snapshot_prints = [], []
         for count in range(3):
             entities = [f"scene.synthetic_cloud_{i}" for i in range(count)]
             home = PlatformHome({e: CLOUD for e in entities}, extra_states=[cloud_scene(e) for e in entities])
@@ -232,7 +240,46 @@ class ExternalSceneBuildTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.completeness, "complete")
             self.assertEqual(bool(count), f"scene_external_configuration: {count}" in row.warnings)
             prints.append(snapshot.global_sources.fingerprint)
+            snapshot_prints.append(snapshot.fingerprint)
         self.assertEqual(len(set(prints)), 3)
+        self.assertEqual(len(set(snapshot_prints)), 1)
+
+    async def test_a_cursor_from_before_the_external_count_is_refused(self):
+        # The global sources digest as it was before HAMCP-807 counted external
+        # scenes: the same parts without the trailing external_count list.
+        current = g._digest
+
+        def earlier_digest(value):
+            return current(value[:7] if isinstance(value, list) and len(value) == 8 else value)
+
+        target = "light.synthetic_shared"
+
+        def home():
+            extra = [cloud_scene(), *(state(f"scene.synthetic_more_{i}", [target]) for i in range(3))]
+            return PlatformHome({"scene.synthetic_cloud_evening": CLOUD}, extra_states=extra)
+
+        async def page(index, cursor=""):
+            output = await EntityDependencyAnalysisService(index).analyze(
+                entity_id=target, detail_level="evidence", limit=1, cursor=cursor)
+            return output.data
+
+        with patch(BLUEPRINT_READER, side_effect=read_blueprint):
+            with patch.object(g, "_digest", earlier_digest):
+                earlier, *_ = await build(home())
+                old = (await page(earlier))["pagination"]["next_cursor"]
+            index, *_ = await build(home())
+            first = await page(index)
+            with self.assertRaises(GovernanceError) as raised:
+                await page(index, old)
+            self.assertEqual(raised.exception.code, ErrorCode.INVALID_CURSOR)
+            self.assertNotEqual(index.snapshot.global_sources.fingerprint,
+                                earlier.snapshot.global_sources.fingerprint)
+            # A cursor from the current digest on another index of the same home is accepted.
+            other, *_ = await build(home())
+            fresh = (await page(other))["pagination"]["next_cursor"]
+            self.assertTrue(old and fresh)
+            self.assertEqual(len((await page(index, fresh))["findings"]), 1)
+            self.assertNotEqual((await page(index, fresh))["findings"], first["findings"])
 
     async def test_the_build_keeps_an_absent_or_home_assistant_bare_scene_partial(self):
         for platform in (None, "homeassistant"):

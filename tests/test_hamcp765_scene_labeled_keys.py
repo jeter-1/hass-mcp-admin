@@ -89,6 +89,7 @@ class SceneKeysAsCore(MountCase):
             "configuration.yaml": (
                 "scene:\n  - name: a\nscenes: !include other.yaml\n"
                 "scene_extra: !include ../outside.yaml\n"
+                "scenex quirk: !include other.yaml\n"
             ),
             "other.yaml": "- name: x\n",
         }, "scene")
