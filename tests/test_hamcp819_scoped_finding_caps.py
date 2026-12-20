@@ -13,10 +13,15 @@ with no disclosure:
 Each cap is now a named constant. A finding it leaves out is counted and
 disclosed in the same pattern as HAMCP-267 and HAMCP-508: a named
 ``*_limit_exceeded`` limitation, a count-bearing warning placed first so the
-ten-warning bound keeps it, ``items_withheld``, a partial row and a partial
-result. An omitted event or item also marks the timeline or the handoff item
-list truncated. Omissions are limitations, never read failures. Below and at
-each bound nothing changes.
+ten-warning bound keeps it, ``items_withheld`` and a partial row. The
+dependency_index row is required, so its omission alone makes the result
+partial; the configuration_integrity row is not required, so its omissions
+alone do not. An omitted event or item also marks the timeline or the handoff
+item list truncated. Omissions are limitations, never read failures. Below and
+at each bound nothing changes.
+
+The public row keeps ten warnings and counts the rest in ``warnings_omitted``,
+so no provider cuts a row's warnings before that count (PR792-R1-M1).
 
 The real index, the real services and a synthetic home are used; the direct
 findings are synthetic ``DependencyFinding`` rows placed in the index snapshot.
@@ -28,14 +33,16 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT))
 
-from ha_mcp_engineering.dependency.models import DependencyFinding, DynamicReference  # noqa: E402
+from ha_mcp_engineering.dependency.models import DependencyFinding, DynamicReference, SourceCoverageItem  # noqa: E402
 from ha_mcp_engineering.handoff import provider as handoff_provider  # noqa: E402
 from ha_mcp_engineering.incident import provider as incident_provider  # noqa: E402
 from tests import test_hamcp267_reference_store_consumers as t267  # noqa: E402
@@ -91,6 +98,15 @@ class CapHarness(t267.Harness):
         snapshot = self.index.snapshot
         self.index.snapshot = replace(snapshot, coverage=tuple(
             row for row in snapshot.coverage if row.provider != "none"))
+
+    def add_source_row(self, *, failed_items=0, warnings=0):
+        # A synthetic supported source row whose own failures and warnings the
+        # dependency_index row carries.
+        row = SourceCoverageItem(
+            "synthetic_819_source", "engineering", "synthetic_819_reader", "partial",
+            failed_item_count=failed_items,
+            warnings=[f"synthetic 819 source warning {index:02d}" for index in range(warnings)])
+        self.index.snapshot = replace(self.index.snapshot, coverage=(*self.index.snapshot.coverage, row))
 
     def assert_row(self, row, limitation, omitted, available, bound):
         self.assertEqual(row["failed_items"], 0)
@@ -195,6 +211,51 @@ class IncidentSelectionCapTests(CapHarness):
                 self.assertTrue(bundle.timeline_truncated)
 
 
+class IncidentOmissionAloneTests(CapHarness):
+    """PR792-R1-H2: with only supported sources, the omission makes the row and result partial."""
+
+    async def check(self, count, bound, *, dependency, integrity):
+        await self.setup_direct(count, PRESENT)
+        self.supported_sources_only()
+        bundle, output, matrix = await self.incident_bundle(PRESENT, dependency=dependency, integrity=integrity)
+        omitted = count > bound
+        row = matrix["dependency_index"]
+        self.assertEqual(row["completeness"], "partial" if omitted else "complete")
+        self.assertEqual(row["items_withheld"], count - bound if omitted else 0)
+        self.assertEqual(row["failed_items"], 0)
+        self.assertEqual(output.data["result_status"], "partial" if omitted else "success")
+        return bundle
+
+    async def test_the_event_bound_alone(self):
+        for count in (200, 201):
+            with self.subTest(count=count):
+                bundle = await self.check(count, 200, dependency=True, integrity=False)
+                self.assertEqual(bundle.timeline_truncated, count > 200)
+
+    async def test_the_selection_bound_alone(self):
+        for count in (500, 501):
+            with self.subTest(count=count):
+                bundle = await self.check(count, 500, dependency=False, integrity=True)
+                self.assertFalse(bundle.timeline_truncated)
+
+
+class IncidentWarningCountTests(CapHarness):
+    """PR792-R1-M1 class: the incident dependency_index row counts every withheld warning."""
+
+    async def test_every_withheld_warning_is_counted(self):
+        for count, source_warnings, omitted in ((0, 10, 0), (0, 12, 2), (201, 10, 1), (201, 12, 3)):
+            with self.subTest(count=count, source_warnings=source_warnings):
+                await self.setup_direct(count, PRESENT)
+                self.supported_sources_only()
+                self.add_source_row(warnings=source_warnings)
+                _bundle, _output, matrix = await self.incident_bundle(PRESENT, integrity=False)
+                row = matrix["dependency_index"]
+                self.assertEqual(len(row["warnings"]), 10)
+                self.assertEqual(row["warnings_omitted"], omitted)
+                if count:
+                    self.assertTrue(row["warnings"][0].startswith(f"{DEPENDENCY_LIMIT}: 1 of 201 "), row["warnings"])
+
+
 class IncidentDynamicReferenceCapTests(CapHarness):
     """The integrity context's dynamic-reference bound (100)."""
 
@@ -202,7 +263,7 @@ class IncidentDynamicReferenceCapTests(CapHarness):
         for count in (99, 100, 101):
             with self.subTest(count=count):
                 await self.setup_direct(0, PRESENT, dynamic_count=count)
-                bundle, output, matrix = await self.incident_bundle(
+                bundle, _output, matrix = await self.incident_bundle(
                     PRESENT, dependency=False, automation_id=AUTOMATION)
                 dynamic_findings = [item for item in bundle.integrity_findings
                                     if item.get("finding_type") == "unresolved_dynamic_reference"]
@@ -211,9 +272,8 @@ class IncidentDynamicReferenceCapTests(CapHarness):
                 row = matrix["configuration_integrity"]
                 self.assert_row(row, DYNAMIC_LIMIT, not_assessed, count, 100)
                 self.assertEqual(row["completeness"], "partial" if not_assessed else "complete")
+                self.assertEqual(row["items_withheld"], not_assessed)
                 self.assertNotIn(INTEGRITY_LIMIT, row["coverage_limitations"])
-                if not_assessed:
-                    self.assertEqual(output.data["result_status"], "partial")
 
 
 class HandoffStaticFindingCapTests(CapHarness):
@@ -254,6 +314,21 @@ class HandoffStaticFindingCapTests(CapHarness):
                 row = t267.rows(output.data)["dependency_index"]
                 self.assertEqual(row["completeness"], "partial" if count > 200 else "complete")
                 self.assertEqual(row["failed_items"], 0)
+
+    async def test_the_incident_rows_warnings_are_counted(self):
+        # PR792-R1-M1 class: the handoff's incident_correlation row keeps ten
+        # of the incident warnings and counts the rest.
+        await self.setup_direct(0, PRESENT)
+        provider = self.handoff_service.provider
+        for total, omitted in ((10, 0), (15, 5)):
+            with self.subTest(total=total):
+                result = SimpleNamespace(data={}, partial=True,
+                                         warnings=[f"synthetic 819 incident warning {index:02d}" for index in range(total)])
+                with mock.patch.object(provider.incident, "analyze", mock.AsyncMock(return_value=result)):
+                    output = await self.handoff([PRESENT], include_incident_context=True)
+                row = t267.rows(output.data)["incident_correlation"]
+                self.assertEqual(len(row["warnings"]), 10)
+                self.assertEqual(row["warnings_omitted"], omitted)
 
     async def test_the_disclosure_survives_cursor_continuation(self):
         await self.setup_direct(201, PRESENT)

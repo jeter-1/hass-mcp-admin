@@ -282,7 +282,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                 index_row = IncidentSourceCoverage(
                     "dependency_index", "engineering", "dependency_analysis", completeness,
                     True, True, len(index_snapshot.findings) + (len(partition.findings) if partition is not None else 0), failed,
-                    dependency_warnings[:10],
+                    dependency_warnings,
                     lookup_ms, not rebuilt, "item_read_failure" if failed else None,
                     True, limitations, items_withheld=scoped_omitted,
                 )
@@ -313,10 +313,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                         index_row, completeness="partial",
                         failed_items=index_row.failed_items + 1,
                         failure_category="item_read_failure",
-                        warnings=[
-                            DEPENDENCY_ITEM_FAILURE_WARNING,
-                            *index_row.warnings,
-                        ][:10],
+                        warnings=[DEPENDENCY_ITEM_FAILURE_WARNING, *index_row.warnings],
                         coverage_limitations=[*index_row.coverage_limitations, DEPENDENCY_ITEM_FAILURE_ID],
                     )
         else:
@@ -759,7 +756,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     contradicting=tuple(contradictory), limitations=tuple(hypothesis.get("coverage_limitations", [])[:10]),
                     manual=True, key=hypothesis.get("hypothesis_id"),
                 ))
-            coverage = [IncidentSourceCoverage("incident_correlation", "engineering", "incident_correlation", "partial" if result.partial else "complete", True, query["handoff_type"] == "incident", len(items), 0, list(result.warnings)[:10], 0.0, True, None, False, ["incident_context_partial"] if result.partial else [])]
+            coverage = [IncidentSourceCoverage("incident_correlation", "engineering", "incident_correlation", "partial" if result.partial else "complete", True, query["handoff_type"] == "incident", len(items), 0, list(result.warnings), 0.0, True, None, False, ["incident_context_partial"] if result.partial else [])]
             wanted = {"entity_registry", "entity_history", "logbook", "automation_traces", "system_log"}
             for row in result.data.get("source_coverage_matrix", []):
                 if not isinstance(row, dict) or row.get("source_type") not in wanted:

@@ -178,6 +178,13 @@ the limitation `dependency_index_item_projection_failed` and a warning placed
 first. Evidence read before the failure is kept. A failure before the row is
 written still yields a `failed` row.
 
+The dependency and `incident_correlation` rows keep at most 10 warnings, and
+`warnings_omitted` counts the rest; for `incident_correlation` that is the rest
+of the at most 20 warnings the incident result returns. The rows copied from the incident
+analysis (`entity_registry`, `entity_history`, `logbook`, `automation_traces`,
+`system_log`) carry the at most 10 warnings and limitations that analysis
+showed; its omitted counts are not carried over.
+
 ## Pagination and index provenance
 
 Items use a five-minute signed sanitized snapshot, not a general result cache.

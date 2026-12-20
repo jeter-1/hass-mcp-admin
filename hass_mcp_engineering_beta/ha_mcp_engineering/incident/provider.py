@@ -878,7 +878,7 @@ def _index_coverage(snapshot, rebuilt, lookup_ms, partition=None, *, partition_o
     if omitted:
         # HAMCP-267 F1: first, so the ten-warning bound never hides it.
         warnings.insert(0, partition_omission_warning(omitted, kept))
-    warnings = warnings[:10]
+    # PR792-R1-M1: public() keeps ten and counts the rest in warnings_omitted.
     return IncidentSourceCoverage(
         "dependency_index", "engineering", "dependency_analysis",
         normalized.completeness, True, True, examined,

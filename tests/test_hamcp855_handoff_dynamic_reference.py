@@ -35,6 +35,12 @@ from tests import test_hamcp819_scoped_finding_caps as t819  # noqa: E402
 TITLE = "Unresolved dynamic entity selection"
 
 
+def broken_dynamic():
+    # No config_path: building the item key raises after the row is written.
+    return SimpleNamespace(evidence_id="synthetic_855_broken", source_type="automation",
+                           source_id=t819.AUTOMATION)
+
+
 class DynamicReferenceTests(t819.CapHarness):
     async def run_handoff(self, automation_ids, focus=(t819.PRESENT,)):
         values = {"focus_entity_ids": list(focus), "automation_ids": list(automation_ids),
@@ -109,6 +115,39 @@ class DynamicReferenceTests(t819.CapHarness):
         self.assertTrue(row["warnings"][1].startswith(f"{t819.DEPENDENCY_LIMIT}: 1 of 201 "), row["warnings"])
         self.assertEqual(row["failed_items"], 1)
         self.assertEqual(row["items_withheld"], 1)
+        # The row's own limitations stay beside the failure's.
+        self.assertIn(t819.DEPENDENCY_LIMIT, row["coverage_limitations"])
+        self.assertIn(handoff_provider.DEPENDENCY_ITEM_FAILURE_ID, row["coverage_limitations"])
+
+    async def test_the_failure_adds_to_the_rows_failed_items(self):
+        await self.setup_direct(1, t819.PRESENT)
+        self.add_source_row(failed_items=2)
+        self.index.snapshot = replace(self.index.snapshot, dynamic_references=(broken_dynamic(),))
+        _bundle, row, _output, failed = await self.run_handoff([t819.AUTOMATION])
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(row["failed_items"], 3)
+        self.assertEqual(row["failure_category"], "item_read_failure")
+
+    async def test_every_withheld_warning_is_counted(self):
+        # PR792-R1-M1: the public row keeps ten warnings and counts the rest;
+        # the provider must not drop any before that count is taken.
+        for count, broken, source_warnings, omitted in (
+                (199, False, 10, 0), (199, False, 12, 2), (201, False, 10, 1), (201, True, 10, 2)):
+            with self.subTest(count=count, broken=broken, source_warnings=source_warnings):
+                await self.setup_direct(count, t819.PRESENT)
+                self.supported_sources_only()
+                self.add_source_row(warnings=source_warnings)
+                if broken:
+                    self.index.snapshot = replace(self.index.snapshot, dynamic_references=(broken_dynamic(),))
+                _bundle, row, _output, failed = await self.run_handoff([t819.AUTOMATION])
+                self.assertEqual(len(failed), int(broken))
+                self.assertEqual(len(row["warnings"]), 10)
+                self.assertEqual(row["warnings_omitted"], omitted)
+                first = [handoff_provider.DEPENDENCY_ITEM_FAILURE_WARNING] if broken else []
+                self.assertEqual(row["warnings"][:len(first)], first)
+                if count > 200:
+                    self.assertTrue(row["warnings"][len(first)].startswith(f"{t819.DEPENDENCY_LIMIT}: 1 of 201 "),
+                                    row["warnings"])
 
     async def test_a_failure_before_the_row_keeps_the_failed_row(self):
         await self.setup_direct(0, t819.PRESENT, dynamic_count=1)
