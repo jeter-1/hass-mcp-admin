@@ -376,11 +376,44 @@ All constants live in `ha_core_readmission/runtime.py`.
     - `recovery_state`, `consecutive_failures`, `confirmations` and
       `confirmations_required`
   - No exception text, URLs, tokens or session identifiers are logged.
+- **Retirement audit record (HAMCP-798).** Each `core_authority_retired`
+  log record is matched by one `core_authority_retired` audit record (model
+  `ha-core-authority-retirement-audit-v1`, `result_status` `withheld`),
+  written after the lock is released. Its `analysis_summary` holds exactly
+  `model`, `reason`, `close_cause`, `generation`, `admitted`,
+  `recovery_state` and `at`. A sink failure counts in `audit_write_failures`.
+  `close_cause` is closed: `server_closed` (a close frame, or a clean close),
+  `transport_error` (close code 1006, a protocol error or any watcher
+  exception), `heartbeat_timeout` (aiohttp's client heartbeat, which the
+  watcher does not set, so it does not occur today; a peer "No PONG" close
+  shows as `transport_error` or `server_closed`), `auth_failed` (an
+  observation `authentication_failed`, on the publication path or an
+  incomplete lifecycle observation, or a watcher handshake `auth_invalid`)
+  and `other` (any other frame, a version or registry change,
+  incompatibility, an attach timeout, or an unknown value).
+  - When the probe raised, the closed probe detail names the cause:
+    `core_probe_authentication_failed` is `auth_failed`;
+    `core_probe_connection_failed`, `core_probe_timeout` and
+    `core_probe_websocket_reconnect_exhausted` are `transport_error`; any
+    other detail is `other`.
+  - Dependency semantic evidence: a registry move found in the locked
+    authority check is refused and counted as a lease failure; one found
+    when the new evidence is checked refuses it. Both checks that can
+    retire run after the runtime lock is released, so the record is
+    written outside it.
+  - A watcher that never attaches retires a generation only when one is
+    published and no version move retired it first: with the release
+    registry disabled, a published but unadmitted generation is retired with
+    reason `core_lifecycle_monitor_unavailable`, `admitted` false and the
+    watcher's own cause. An attach timeout gives `other`. Admitted authority
+    was already retired by the version move.
+  - `reason` and `close_cause` are re-validated on the log record and the
+    audit record; an unknown value becomes `other`.
 
   | Event | Level | Emitted when |
   |---|---|---|
   | `core_authority_verification_failed` | WARNING | a verification fails, including early refusals and incompatibility (`reason`, `detail`, `phase`) |
-  | `core_authority_retired` | WARNING | a generation is retired (`reason`, `detail`, `generation`, `admitted`) |
+  | `core_authority_retired` | WARNING | a generation is retired (`reason`, `detail`, `generation`, `admitted`, `close_cause`; HAMCP-798) |
   | `core_authority_capabilities_withdrawn` | WARNING | a new generation admits fewer capabilities than the one it replaces (`withdrawn_count`, `admitted_count`) |
   | `core_catalog_tools_withdrawn` / `core_catalog_tools_restored` | WARNING | the gateway changes the Core-withheld tool set (`count`) |
   | `core_authority_recovery_attempt` | WARNING | a recovery verification starts |
@@ -414,6 +447,8 @@ All constants live in `ha_core_readmission/runtime.py`.
     `retry_delay_seconds`
   - `confirmations`, `confirmations_required`
   - `last_restored_at`
+  - `last_retirement_close_cause`, `last_retirement_at` (HAMCP-798; carried
+    across `configure()` like `retired_at`)
 
   All existing counters stay. Five new counters are added:
   `recovery_attempts`, `recovery_confirmations` (accepted background

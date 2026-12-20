@@ -53,6 +53,8 @@ MAX_MEMBERS_PER_SOURCE = 256
 MAX_MEMBERSHIP_FINDINGS = 10_000
 MAX_DEPENDENCY_DASHBOARDS = 50
 MAX_DASHBOARD_FINDINGS = 10_000
+MAX_CUSTOM_CARD_TYPES = 10
+_CUSTOM_CARD_TYPE = re.compile(r"custom:[a-z0-9_-]{1,64}")
 DASHBOARD_SCAN_SECONDS = 6.0
 # HAMCP-277: one read may take at most this long (and never past the phase
 # deadline), so a slow dashboard cannot hold a worker for the whole phase.
@@ -83,6 +85,8 @@ MEMBERSHIP_POLICY = (
 )
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z", re.ASCII)
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
+# HAMCP-807: a registry platform counts only as an integration domain slug.
+_PLATFORM = re.compile(r"[a-z0-9_]{1,64}\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -110,6 +114,11 @@ class GlobalSourceDiagnostics:
     # HAMCP-264: YAML template and script evidence depends on the
     # dependency_index YAML reader's current authority.
     yaml_authority_current: Callable[[], bool] | None = None
+    # HAMCP-806(b): the YAML reader's per-script dynamic location counts and
+    # template digests (``YamlSources.script_dynamic``); no text, no path. It
+    # enters no fingerprint and no profile.
+    script_dynamic: tuple[tuple[str, int, tuple[str, ...]], ...] = field(
+        default=(), compare=False, repr=False)
 
     def provider_for(self, source_type: str) -> str:
         return dict(self.source_providers).get(source_type, "none")
@@ -144,6 +153,7 @@ class GlobalSourceDiagnostics:
             bounded_obligations=tuple(
                 item for item in self.bounded_obligations if item.source_type not in withheld
             ),
+            script_dynamic=() if "script" in withheld else self.script_dynamic,
         )
 
 
@@ -177,14 +187,16 @@ class _MembershipResult:
     coverage: SourceCoverageItem
     terminals: list[GlobalBoundedTerminal]
     documents: list[tuple[str, str]]
+    external_count: int = 0
 
 
 def _membership(
     source_type: str, sources: list[tuple[str, dict | None, str | None]],
     *, errors: Counter, inventory_bounded: bool, registry_complete: bool,
-    secret: str, started: float,
+    secret: str, started: float, external: frozenset[str] = frozenset(),
 ) -> _MembershipResult:
     relation = f"{source_type}_member"
+    external_count = 0
     findings: list[DependencyFinding] = []
     terminals: list[GlobalBoundedTerminal] = []
     documents: list[tuple[str, str]] = []
@@ -196,6 +208,12 @@ def _membership(
             continue
         members = attributes.get("entity_id")
         if not isinstance(members, list):
+            # HAMCP-807: an integration scene has no Home Assistant scene
+            # configuration and exposes no member list. It is counted, not
+            # failed, and no member is invented for it.
+            if "entity_id" not in attributes and entity in external:
+                external_count += 1
+                continue
             errors[f"{source_type}_members_not_exposed"] += 1
             continue
         examined += 1
@@ -252,6 +270,12 @@ def _membership(
         f"{source_type.capitalize()} evidence is {MEMBERSHIP_LABEL}.",
         *(f"{key}: {count}" for key, count in sorted(errors.items())),
     ]
+    if external_count:
+        warnings += [
+            f"{source_type}_external_configuration: {external_count}",
+            f"{external_count} {source_type}(s) have no Home Assistant {source_type} configuration "
+            "(an integration provides them); their members are not exposed, and none are reported.",
+        ]
     if inventory_bounded:
         warnings.append(
             f"The {source_type} inventory was bounded; the exact omitted {source_type} count is unknown."
@@ -265,7 +289,7 @@ def _membership(
         obligation_ledger_failed_item_count=0,
     )
     findings.sort(key=lambda item: item.evidence_id)
-    return _MembershipResult(findings, coverage, terminals, documents)
+    return _MembershipResult(findings, coverage, terminals, documents, external_count)
 
 
 def _bounded_selection(entities, limit: int) -> tuple[list[str], bool]:
@@ -290,6 +314,7 @@ def collect_membership_sources(
     scene_errors: Counter[str] = Counter()
     group_errors: Counter[str] = Counter()
     scene_candidates: set[str] = set()
+    scene_platforms: dict[str, set[str | None]] = {}
     group_candidates: set[str] = set()
     template_count = 0
 
@@ -314,16 +339,25 @@ def collect_membership_sources(
         if platform == "template":
             template_count += 1
         if isinstance(entity, str) and entity.startswith("scene."):
+            scene_platforms.setdefault(entity, set()).add(
+                platform if isinstance(platform, str) and _PLATFORM.match(platform) else None)
             if (safe := candidate(entity, scene_errors, "scene")) is not None:
                 scene_candidates.add(safe)
         elif platform == "group" or (isinstance(entity, str) and entity.startswith("group.")):
             if (safe := candidate(entity, group_errors, "group")) is not None:
                 group_candidates.add(safe)
 
+    # HAMCP-807: a scene is external only when the registry gives it exactly
+    # one platform and that platform is a domain slug other than
+    # "homeassistant" (the platform of UI and YAML scenes).
+    external_scenes = frozenset(
+        entity for entity, platforms in scene_platforms.items()
+        if len(platforms) == 1 and next(iter(platforms)) not in (None, "homeassistant")
+    )
     results = []
-    for source_type, candidates, errors, limit in (
-        ("scene", scene_candidates, scene_errors, MAX_SCENE_SOURCES),
-        ("group", group_candidates, group_errors, MAX_GROUP_SOURCES),
+    for source_type, candidates, errors, limit, external in (
+        ("scene", scene_candidates, scene_errors, MAX_SCENE_SOURCES, external_scenes),
+        ("group", group_candidates, group_errors, MAX_GROUP_SOURCES, frozenset()),
     ):
         selected, bounded = _bounded_selection(candidates, limit)
         sources = []
@@ -338,6 +372,7 @@ def collect_membership_sources(
         results.append(_membership(
             source_type, sources, errors=errors, inventory_bounded=bounded,
             registry_complete=registry_complete, secret=secret, started=started,
+            external=external,
         ))
     return results, template_count
 
@@ -439,6 +474,21 @@ async def _within(
     return "done", seconds, result
 
 
+def _custom_card_warning(types: Counter, secret: str) -> str:
+    """HAMCP-430: custom cards read only in part, counted by bounded card type."""
+    named: Counter[str] = Counter()
+    for card_type, count in types.items():
+        clean = (isinstance(card_type, str) and _CUSTOM_CARD_TYPE.fullmatch(card_type) is not None
+                 and screen(card_type, (secret,) if secret else ()) is None)
+        named[card_type if clean else "other"] += count
+    ranked = sorted(named.items(), key=lambda pair: (-pair[1], pair[0]))
+    shown, others = ranked[:MAX_CUSTOM_CARD_TYPES], len(ranked) - MAX_CUSTOM_CARD_TYPES
+    return ("Custom cards: references were read only from their entity keys, explicit actions "
+            "and reviewed shapes; unparsed parts by card type: "
+            + ", ".join(f"{name} {count}" for name, count in shown)
+            + (f", and {others} other type{'s' if others != 1 else ''}" if others > 0 else ""))
+
+
 def _outcome_warning(outcome: str, paths: list[str], secret: str) -> str:
     shown = [path for path in paths if screen(path, (secret,) if secret else ()) is None]
     shown = shown[:MAX_DASHBOARD_OUTCOME_PATHS]
@@ -465,6 +515,7 @@ async def collect_dashboard_sources(
     started = clock()
     deadline = started + DASHBOARD_SCAN_SECONDS
     errors: Counter[str] = Counter()
+    custom_types: Counter[str] = Counter()
     terminals: list[GlobalBoundedTerminal] = []
     findings: list[DependencyFinding] = []
     documents: list[tuple[str, str]] = []
@@ -576,6 +627,7 @@ async def collect_dashboard_sources(
                 documents.append((path, str(document.get("projection_hash") or "")))
                 for reason, count in document.get("gaps", {}).items():
                     errors[f"dashboard_{reason}"] += count
+                custom_types.update(document.get("custom_types", {}))
                 if document.get("processing_truncated"):
                     errors["dashboard_projection_limit_exceeded"] += 1
                     terminals.append(GlobalBoundedTerminal(
@@ -688,9 +740,18 @@ async def collect_dashboard_sources(
             first += f"; {len(omitted)} not attempted ({MAX_DEPENDENCY_DASHBOARDS}-read limit)"
         if NO_SAVED_CONFIGURATION in by_outcome:
             first += "; 1 with no saved configuration (the auto-generated default)"
+        # HAMCP-430: every listed dashboard not read, not limited and not the
+        # nothing-saved default; each is named by outcome below.
+        unread = sum(1 for outcome in outcomes.values()
+                     if outcome not in ("read", NO_SAVED_CONFIGURATION, "not_attempted_limit"))
+        if unread:
+            first += f"; {unread} not read"
         warnings.append(first)
     elif list_failure is not None:
         warnings.append(f"Dashboard list failed ({list_failure}); no dashboard was read.")
+    # Second, ahead of the counters, so the public ten-warning cap keeps it.
+    if custom_types:
+        warnings.append(_custom_card_warning(custom_types, secret))
     warnings.extend(f"{key}: {count}" for key, count in sorted(errors.items()))
     warnings.extend(_outcome_warning(outcome, by_outcome[outcome], secret)
                     for outcome in DASHBOARD_OUTCOMES[1:] if outcome in by_outcome)
@@ -765,6 +826,7 @@ async def collect_global_sources(
             [(item.source_type, item.completeness, item.failed_item_count) for item in coverage],
             dashboards["documents"], dashboards["errors"],
             [item.evidence_id for item in findings], template_count, yaml_sources.fingerprint,
+            [result.external_count for result in memberships],
         ]),
         dashboards["current"],
         {"scene_sources": sum(1 for _ in memberships[0].documents),
@@ -778,6 +840,7 @@ async def collect_global_sources(
          ("script", yaml_sources.script_coverage.provider)),
         tuple(terminals),
         yaml_sources.authority_current,
+        yaml_sources.script_dynamic,
     )
 
 
