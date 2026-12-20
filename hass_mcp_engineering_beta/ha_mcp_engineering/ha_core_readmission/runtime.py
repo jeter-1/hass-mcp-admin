@@ -125,6 +125,54 @@ def _iso(value: datetime | None) -> str | None:
 # Each profile's disposition and reason code remain reconstructable from the
 # record alone, even when no two profiles share an outcome.
 RECONCILED_AUDIT_MODEL = "ha-core-authority-audit-v2"
+# HAMCP-798: every retirement writes one additive ``core_authority_retired``
+# audit record. Its fields come from closed sets only: no exception text and
+# no ``detail``. ``close_cause`` names how the authority ended; anything a
+# source returns outside the set is ``other``. ``heartbeat_timeout`` is only
+# aiohttp's own client-heartbeat error, which today's lifecycle watcher does
+# not produce (it sets no heartbeat).
+RETIREMENT_AUDIT_EVENT = "core_authority_retired"
+RETIREMENT_AUDIT_MODEL = "ha-core-authority-retirement-audit-v1"
+CORE_CLOSE_CAUSES = frozenset({
+    "heartbeat_timeout", "server_closed", "transport_error", "auth_failed", "other",
+})
+_OBSERVATION_CLOSE_CAUSES = {
+    "authentication_failed": "auth_failed",
+    "transport_unavailable": "transport_error",
+}
+# The production collector turns a raising probe into
+# ``core_observation_unavailable`` and keeps one bounded detail; these details
+# name a close cause. Any other detail (an HTTP or client error, an invalid
+# auth exchange, a malformed response) is ``other``.
+_PROBE_CLOSE_CAUSES = {
+    "core_probe_authentication_failed": "auth_failed",
+    "core_probe_connection_failed": "transport_error",
+    "core_probe_timeout": "transport_error",
+    "core_probe_websocket_reconnect_exhausted": "transport_error",
+}
+
+
+# Internal: the registry moved inside the semantic-evidence lock. A sentinel,
+# not an exception class, so no new name reaches client error replies.
+_REGISTRY_MOVED_DURING_EVIDENCE = object()
+
+
+def _close_cause(value: Any) -> str:
+    return value if isinstance(value, str) and value in CORE_CLOSE_CAUSES else "other"
+
+
+def _retirement_reason(value: Any) -> str:
+    return (
+        value
+        if isinstance(value, str) and value in _RECOVERY_REASONS | _OBSERVATION_REASONS
+        else "other"
+    )
+
+
+def _observation_close_cause(reason: str, detail: str | None) -> str:
+    return _OBSERVATION_CLOSE_CAUSES.get(reason) or _PROBE_CLOSE_CAUSES.get(
+        detail or "", "other"
+    )
 
 
 def _conventional_profile_id(capability_id: str) -> str:
@@ -332,12 +380,16 @@ class CoreRuntime:
         self._last_failure_detail: str | None = None
         self._last_failure_at: datetime | None = None
         self._retired_at: datetime | None = None
+        # HAMCP-798: the last retirement, whichever site retired it.
+        self._last_retirement_close_cause: str | None = None
+        self._last_retirement_at: datetime | None = None
         self._last_attempt_at: datetime | None = None
         self._next_recovery_attempt_at: datetime | None = None
         self._last_retry_delay_seconds: float | None = None
         self._last_restored_at: datetime | None = None
         self._last_restored_monotonic: float | None = None
         self._monitor_failure_detail: str | None = None
+        self._monitor_failure_close_cause: Any = "other"
 
     def _reset_plan_continuity_locked(self) -> None:
         """Clear HAMCP-415 plan continuity state at one configure boundary."""
@@ -675,7 +727,8 @@ class CoreRuntime:
             carried = (
                 self._recovery_active, self._recovery_required, self._flap_count,
                 self._backoff_level, self._retired_at, self._last_restored_at,
-                self._last_restored_monotonic,
+                self._last_restored_monotonic, self._last_retirement_close_cause,
+                self._last_retirement_at,
             )
             self._reset_recovery_locked()
             if self._boot_exception_spent:
@@ -686,6 +739,7 @@ class CoreRuntime:
                     self._recovery_active, self._recovery_required,
                     self._flap_count, self._backoff_level, self._retired_at,
                     self._last_restored_at, self._last_restored_monotonic,
+                    self._last_retirement_close_cause, self._last_retirement_at,
                 ) = carried
                 if was_admitted:
                     self._enter_recovery_locked(datetime.now(timezone.utc))
@@ -720,6 +774,7 @@ class CoreRuntime:
         connection_changed: bool = False,
         reason: str = "core_connection_changed",
         detail: str | None = None,
+        close_cause: str = "other",
     ) -> None:
         source = self._source
         listeners: tuple[Callable[[], None], ...] = ()
@@ -756,7 +811,7 @@ class CoreRuntime:
                         self._enter_recovery_locked(now)
                     records.append(self._retirement_record_locked(
                         reason, retired_generation, now, detail=detail,
-                        admitted=was_admitted,
+                        admitted=was_admitted, close_cause=close_cause,
                     ))
                 elif confirming:
                     # A movement inside the confirmation window restarts the
@@ -903,10 +958,22 @@ class CoreRuntime:
                     and self._monitor_failure_detail is not None
                     else self._failure_detail(collector, observation)
                 )
+                # A complete observation means the watcher never attached. With
+                # admitted authority a version move retired it already; without
+                # a registry an unadmitted published generation is retired
+                # here, with the watcher's own cause (an attach timeout is
+                # ``other``). An incomplete observation names its cause.
+                close_cause = (
+                    self._monitor_failure_close_cause
+                    if observation.reason_code == "observation_complete"
+                    and self._monitor_failure_detail is not None
+                    else _observation_close_cause(observation.reason_code, detail)
+                )
                 self.request_reconciliation(
                     connection_changed=True,
                     reason="core_lifecycle_monitor_unavailable",
                     detail=detail,
+                    close_cause=close_cause,
                 )
                 self._audit_early_failure(
                     trigger, observation, "core_lifecycle_monitor_unavailable",
@@ -1264,6 +1331,7 @@ class CoreRuntime:
             records.append(self._retirement_record_locked(
                 reason, result.previous_generation, now, detail=detail,
                 admitted=True,
+                close_cause=_observation_close_cause(reason, detail),
             ))
         records.append(self._record_failure_locked(reason, detail, now))
         return records
@@ -1376,12 +1444,18 @@ class CoreRuntime:
         *,
         detail: str | None = None,
         admitted: bool,
+        close_cause: str = "other",
     ) -> tuple[int, str, str, dict[str, Any]]:
+        close_cause = _close_cause(close_cause)
+        self._last_retirement_close_cause = close_cause
+        self._last_retirement_at = now
+        # ``_emit`` writes the retirement audit record from this log record.
         return self._recovery_record_locked(
-            "core_authority_retired",
+            RETIREMENT_AUDIT_EVENT,
             "Home Assistant Core authority retired; Core-backed tools are withheld",
             now,
-            reason=reason if reason in _RECOVERY_REASONS | _OBSERVATION_REASONS else "other",
+            reason=_retirement_reason(reason),
+            close_cause=close_cause,
             detail=detail,
             generation=generation,
             admitted=admitted,
@@ -1406,10 +1480,38 @@ class CoreRuntime:
         }
         return level, event, message, context
 
-    @staticmethod
-    def _emit(records: list[tuple[int, str, str, dict[str, Any]]]) -> None:
+    def _emit(self, records: list[tuple[int, str, str, dict[str, Any]]]) -> None:
+        """Log each record; then audit each retirement, outside the lock."""
+
+        retirements = []
         for level, event, message, context in records:
             log_event(logger, level, event, message, context=context)
+            if event == RETIREMENT_AUDIT_EVENT:
+                retirements.append(context)
+        if not retirements:
+            return
+        with self._lock:
+            sink = self._audit_sink
+        for context in retirements:
+            self._write_audit(sink, self._retirement_audit_event(context))
+
+    @staticmethod
+    def _retirement_audit_event(context: dict[str, Any]) -> dict[str, Any]:
+        """The HAMCP-798 audit record: closed fields only, never ``detail``."""
+
+        return {
+            "event": RETIREMENT_AUDIT_EVENT,
+            "result_status": "withheld",
+            "analysis_summary": {
+                "model": RETIREMENT_AUDIT_MODEL,
+                "reason": _retirement_reason(context.get("reason")),
+                "close_cause": _close_cause(context.get("close_cause")),
+                "generation": context.get("generation"),
+                "admitted": context.get("admitted") is True,
+                "recovery_state": context["recovery_state"],
+                "at": context["at"],
+            },
+        }
 
     def _write_audit(self, sink: Any, event: dict[str, Any] | None) -> None:
         if sink is None or event is None:
@@ -1669,6 +1771,14 @@ class CoreRuntime:
             "core_lifecycle_monitor_attach_failed" if done
             else "core_lifecycle_monitor_attach_timeout"
         )
+        # A watcher that ended before attaching returns its cause; an attach
+        # timeout, or one still running, names none. The retirement record
+        # validates the value (``_retirement_record_locked``).
+        self._monitor_failure_close_cause = (
+            task.result()
+            if task.done() and not task.cancelled() and task.exception() is None
+            else "other"
+        )
         if not ready_wait.done():
             ready_wait.cancel()
             await asyncio.gather(ready_wait, return_exceptions=True)
@@ -1697,8 +1807,12 @@ class CoreRuntime:
         expected_epoch: int,
         token: object,
         ready: asyncio.Event,
-    ) -> None:
-        """Bind one exact lifecycle socket and retire it as soon as it moves."""
+    ) -> Any:
+        """Bind one exact lifecycle socket and retire it as soon as it moves.
+
+        A watcher that never attached returns its cause instead. Causes are
+        passed on unvalidated; the retirement record validates them.
+        """
 
         attached = False
 
@@ -1715,19 +1829,22 @@ class CoreRuntime:
                 self._connection_monitor_epoch = expected_epoch
                 ready.set()
 
+        cause: Any = "other"
         try:
-            await monitor(expected_version, on_attached)
+            cause = await monitor(expected_version, on_attached)
         except asyncio.CancelledError:
             raise
         except Exception:
             # Exception text is not authority or public evidence. Failure to
             # establish or retain the watcher is a lifecycle movement.
-            pass
+            cause = "transport_error"
         finally:
             if not attached:
                 ready.set()
         if attached:
-            self.request_reconciliation(connection_changed=True)
+            self.request_reconciliation(connection_changed=True, close_cause=cause)
+            return None
+        return cause
 
     def _retire_observed_version_change(
         self, version: str, *, admitted_only: bool = False
@@ -1783,11 +1900,7 @@ class CoreRuntime:
         if registry is None or not registry.enabled:
             return
         with self._lock:
-            observation = self._observation
-            if (self._published_registry_token is None or observation is None
-                    or observation.version is None):
-                return
-            if registry.selection_token(observation.version) == self._published_registry_token:
+            if not self._registry_moved_locked():
                 return
             retired = self._coordinator.retire_current_generation()
             self._published_registry_token = None
@@ -1805,6 +1918,17 @@ class CoreRuntime:
         self._reprobe_event.set()
         for listener in listeners:
             listener()
+
+    def _registry_moved_locked(self) -> bool:
+        """Whether published authority's registry selection has moved."""
+
+        registry = self._release_registry
+        observation = self._observation
+        if (registry is None or not registry.enabled
+                or self._published_registry_token is None or observation is None
+                or observation.version is None):
+            return False
+        return registry.selection_token(observation.version) != self._published_registry_token
 
     def _probe_profile_for(self, version: str | None):
         if version is None:
@@ -2060,28 +2184,37 @@ class CoreRuntime:
 
         self._sync_registry_authority()
         with self._lock:
-            observation = self._observation
-            generation = self._coordinator.current_generation
-            valid = bool(
-                isinstance(authority, CoreRouteAuthority)
-                and observation is not None
-                and generation is not None
-                and authority.generation == generation.generation
-                and authority.observation_fingerprint == observation.fingerprint
-                and authority.core_version == observation.version
-                and isinstance(commits, tuple)
-                and bool(commits)
-                and all(isinstance(item, CoreDispatchCommit) for item in commits)
-                and tuple(item.lease for item in commits) == authority.leases
-                and self._coordinator.validate_commits(
-                    commits,
-                    observation=observation,
-                    target_fingerprint=authority.target_fingerprint,
-                )
+            return self._revalidate_locked(authority, commits)
+
+    def _revalidate_locked(
+        self,
+        authority: CoreRouteAuthority,
+        commits: tuple[CoreDispatchCommit, ...],
+    ) -> bool:
+        """The authority check alone; the caller holds ``self._lock``."""
+
+        observation = self._observation
+        generation = self._coordinator.current_generation
+        valid = bool(
+            isinstance(authority, CoreRouteAuthority)
+            and observation is not None
+            and generation is not None
+            and authority.generation == generation.generation
+            and authority.observation_fingerprint == observation.fingerprint
+            and authority.core_version == observation.version
+            and isinstance(commits, tuple)
+            and bool(commits)
+            and all(isinstance(item, CoreDispatchCommit) for item in commits)
+            and tuple(item.lease for item in commits) == authority.leases
+            and self._coordinator.validate_commits(
+                commits,
+                observation=observation,
+                target_fingerprint=authority.target_fingerprint,
             )
-            if not valid:
-                self._counters["lease_failures"] += 1
-            return valid
+        )
+        if not valid:
+            self._counters["lease_failures"] += 1
+        return valid
 
     def release(self, authority: CoreRouteAuthority | None) -> bool:
         return bool(
@@ -2099,14 +2232,30 @@ class CoreRuntime:
         The selected compiled probe fingerprint binds the semantic registry hash.
         """
 
+        self._sync_registry_authority()
+        evidence = self._bound_semantic_evidence(authority, commits)
+        if evidence is _REGISTRY_MOVED_DURING_EVIDENCE:
+            # The lock is released: retire, log and audit outside it.
+            self._sync_registry_authority()
+            return None
+        return evidence
+
+    def _bound_semantic_evidence(
+        self, authority: CoreRouteAuthority, commits: tuple[CoreDispatchCommit, ...]
+    ):
         from ..dependency.semantic_registry import (
             ReviewedCoreSemantics, semantic_registry_identity,
         )
 
-        self._sync_registry_authority()
         with self._lock:
-            if (authority.capability_ids != ("core.dependency_helper_planning",)
-                    or not self.revalidate(authority, commits)):
+            if authority.capability_ids != ("core.dependency_helper_planning",):
+                return None
+            if self._registry_moved_locked():
+                # Refused and counted as before; the caller retires the moved
+                # authority once the lock is released (HAMCP-798).
+                self._counters["lease_failures"] += 1
+                return _REGISTRY_MOVED_DURING_EVIDENCE
+            if not self._revalidate_locked(authority, commits):
                 return None
             generation = self._coordinator.current_generation
             observation = self._observation
@@ -2144,7 +2293,9 @@ class CoreRuntime:
 
             evidence = ReviewedCoreSemantics(
                 observation.version, material, current)
-            return evidence if evidence.matches(observation.version) else None
+        # Checked after the lock is released: ``current`` syncs the registry,
+        # which may retire, log and audit (HAMCP-798).
+        return evidence if evidence.matches(observation.version) else None
 
     def finish(self, commits: tuple[CoreDispatchCommit, ...] | None) -> bool:
         return bool(commits and self._coordinator.finish_commits(commits))
@@ -2230,6 +2381,8 @@ class CoreRuntime:
             "last_failure_detail": self._last_failure_detail,
             "last_failure_at": _iso(self._last_failure_at),
             "retired_at": _iso(self._retired_at),
+            "last_retirement_close_cause": self._last_retirement_close_cause,
+            "last_retirement_at": _iso(self._last_retirement_at),
             "last_attempt_at": _iso(self._last_attempt_at),
             "next_recovery_attempt_at": _iso(self._next_recovery_attempt_at),
             "retry_delay_seconds": self._last_retry_delay_seconds,
