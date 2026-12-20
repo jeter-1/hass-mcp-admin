@@ -248,6 +248,24 @@ class MushroomTests(unittest.TestCase):
                 self.assertEqual([(x["slot"], x["target_references"], x["target_expansion"])
                                   for x in controls(result)], [("tap_action", [], "unknown")])
 
+    def test_a_pinned_name_that_holds_a_secret_gets_no_pinned_shape(self):
+        # A pinned card name that holds a known secret is reported as "other",
+        # so none of its pinned shapes is read: no icon actions, chips or series.
+        cases = (
+            ("custom:mushroom-template-card", "template-card",
+             {"entity": "light.lamp", "icon_tap_action": {"action": "toggle"}}),
+            ("custom:mushroom-chips-card", "chips-card",
+             {"chips": [{"type": "entity", "entity": "sensor.chip"}]}),
+            ("custom:apexcharts-card", "apexcharts", {"series": [{"entity": "sensor.series"}]}),
+        )
+        for card_type, known, body in cases:
+            with self.subTest(card_type=card_type):
+                result = run_scan([{"type": card_type, **body}], known_secrets=(known,))
+                self.assertEqual(unparsed(result), [("/views/0/cards/0", "other")])
+                self.assertEqual(controls(result), [])
+                self.assertEqual(references(result), [
+                    ("light.lamp", "custom_card_entity", "/views/0/cards/0/entity")] if "entity" in body else [])
+
     def test_the_chips_card_itself_is_not_an_action_parent(self):
         # The chips card holds only chips; its own entity is not an action target.
         result = run_scan([{"type": "custom:mushroom-chips-card", "entity": "light.lamp",
@@ -291,8 +309,11 @@ class MushroomTests(unittest.TestCase):
         self.assertNotIn("sensor.gate", json.dumps(result))
 
     def test_chips_are_read_only_on_the_chips_card(self):
-        result = run_scan([{"type": "custom:synthetic-card", "chips": [{"type": "entity", "entity": "light.x"}]}])
-        self.assertEqual(references(result), [])
+        # Another Mushroom card is not a chips card either.
+        for card_type in ("custom:synthetic-card", "custom:mushroom-light-card"):
+            with self.subTest(card_type=card_type):
+                result = run_scan([{"type": card_type, "chips": [{"type": "entity", "entity": "light.x"}]}])
+                self.assertEqual(references(result), [])
 
 
 class ApexChartsTests(unittest.TestCase):
