@@ -51,10 +51,10 @@ accepted.
 | D0 | HAMCP-816 | Version declaration 2.4.2-beta.24 | landed: #766 (a8cb78a5) |
 | E1, E3 | HAMCP-801, HAMCP-804, HAMCP-805 | Load starvation under heavy reads: bounded executor, no degraded dashboard generation, phase timings; the 2026-12-16 authority retirement's cause | landed: HAMCP-801 and HAMCP-804 (E1) #778 (614f4d2c); HAMCP-805 (E3) #783 (32d1ad43) |
 | E2 | HAMCP-798 | Diagnosable Core authority retirement (`close_cause`) | landed: #784 (be99c471) |
-| C1 | HAMCP-802, HAMCP-806, HAMCP-766 | Script coverage: one true warning, coverage counters | pending; no pull request yet |
-| C2 | HAMCP-430, HAMCP-483 | Custom-card dashboard references; auto-generated default dashboard | pending: #786 (draft) |
-| C3 | HAMCP-807, HAMCP-765 | Scenes with no configuration in Home Assistant; labeled scene keys | pending; no pull request yet |
-| C4 | HAMCP-308, HAMCP-764, HAMCP-819 | Bounds disclosure; integrity audit fields; undisclosed caps on direct dependency findings | pending; no pull request yet |
+| C1 | HAMCP-802, HAMCP-806, HAMCP-766 | Script coverage: one true warning, coverage counters | landed: #787 (8c46eaec) |
+| C2 | HAMCP-430, HAMCP-483 | Custom-card dashboard references; auto-generated default dashboard | landed: #786 (d31f8bda) |
+| C3 | HAMCP-807, HAMCP-765 | Scenes with no configuration in Home Assistant; labeled scene keys | landed: #790 (ae34735e) |
+| C4 | HAMCP-308, HAMCP-764, HAMCP-819 | Bounds disclosure; integrity audit fields; undisclosed caps on direct dependency findings | landed: HAMCP-308 and HAMCP-764 #791 (61795840); HAMCP-819 #792 (0f40078b) |
 | W1 | HAMCP-808 | Durable trace-watch design (design only) | moved to 2.20 (D99b); plan outcome 3 not met |
 | W2 | HAMCP-781 | Trace-watch poller supervision | landed: #773 (9239e06a) |
 | A0 | HAMCP-668 | Capability provider matrix headroom | landed: #768 (63354c15) |
@@ -70,11 +70,12 @@ accepted.
 | - | HAMCP-834 | Recovery lease check fails closed at the bound | landed: #779 (92dd9b69) |
 | - | HAMCP-845 | Test harness and cursor-clock fixes (test only) | landed: #780 (c2d07a03) |
 | - | HAMCP-836 | Blank device class on scene update is unresolved (D110b) | landed: #781 (308f3c30) |
-| - | HAMCP-847 | Padded device class on the two scene gateways is unresolved (D112b) | pending: #785 (draft) |
-| - | HAMCP-818 | The same whole-list sanitize-on-loop block in the handoff and incident providers | pending; no pull request yet |
+| - | HAMCP-847 | Padded device class on the two scene gateways is unresolved (D112b) | landed: #785 (367a79e2) |
+| - | HAMCP-818 | The same whole-list sanitize-on-loop block in the handoff and incident providers | landed: #789 (2b72e3b0) |
+| - | HAMCP-855 | Handoff dynamic entity selection open questions restored | landed: #792 (0f40078b) |
 | - | HAMCP-817 | Release documentation | pending: this documentation pull request |
 
-States are as of `release/2.19.0` at be99c471. The release notes state
+States are as of `release/2.19.0` at 0f40078b. The release notes state
 each landed item's changes and the known limitations.
 
 ## 1. Source and offline acceptance

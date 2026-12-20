@@ -34,7 +34,24 @@ this entry with its Evidence, release CI, catalog and rollback.
   both manual-review counts (HAMCP-811, 813, #771); the task index sees
   in-place rewrites and a changed record identity fails closed (HAMCP-792,
   814, #774); a blank scene-update device class is unresolved (HAMCP-836,
-  #781).
+  #781); a padded device class on scene create and update is unresolved
+  (HAMCP-847, #785).
+- Integrity coverage: script coverage with closed source-level partial-read
+  keys replacing `script_read_partial`, dynamic references counted once per
+  location, and no `definitions_in_packages_not_read` when packages were
+  read in full (HAMCP-802, 806, 766, #787); custom dashboard cards read
+  from their entity keys, explicit actions, visibility and reviewed
+  Mushroom and ApexCharts shapes, and the unedited default dashboard
+  reported complete (HAMCP-430, 483, #786); integration scenes counted as
+  `scene_external_configuration` and labeled scene keys read, with
+  dependency cursors from before beta.24 refused once (HAMCP-807, 765,
+  #790); `bound_cause` and `extraction_reason` on `bounded_sources` and
+  validated integrity audit fields (HAMCP-308, 764, #791).
+- Handoff and incident: inventories projected to the read keys and
+  sanitized in yielding 250-row slices (HAMCP-818, #789); scoped finding
+  and dynamic-reference caps disclosed, truthful `warnings_omitted` on the
+  dependency and correlation rows, and dynamic entity selection open
+  questions restored (HAMCP-819, 855, #792).
 - Sanitizer subset: a mapping whose keys collide after redaction is
   withheld whole in the strict sanitizer and the stored-plan re-scan
   (HAMCP-790 in part, 794, 761 in part, #776).

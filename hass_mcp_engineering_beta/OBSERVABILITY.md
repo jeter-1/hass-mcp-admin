@@ -3,7 +3,7 @@
 ## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
 
 Written against `release/2.19.0` at
-be99c471b98cc22a05bc0c185078482568f9b6aa. Source paths are under
+0f40078bc66d88ee2a22aeabd7486371dd873a44. Source paths are under
 `hass_mcp_engineering_beta/ha_mcp_engineering/`; line numbers are at that
 commit. Every field is additive, and no tool description or schema changed.
 Fields from items that have not landed are added when they land.
@@ -39,11 +39,11 @@ context names the exception type only, never its text:
   four-thread pool that bulk parses, decodes and reads use.
 
 The YAML source profile counts `options_reads_abandoned`
-(`dependency/yaml_sources.py:379` counts, `:645` reports): an options read
+(`dependency/yaml_sources.py:480` counts, `:754` reports): an options read
 that started on a thread and passed its timeout. A queued read that was
 cancelled before it started is not counted. The profile is
 `last_build_profile.global_sources.yaml` (`dependency/provider.py:2435`,
-`dependency/global_sources.py:774`). The withheld refresh, the phase timings
+`dependency/global_sources.py:836`). The withheld refresh, the phase timings
 and the dashboard profile are described in
 [`docs/ENTITY_DEPENDENCY_ANALYSIS.md`](../docs/ENTITY_DEPENDENCY_ANALYSIS.md).
 
@@ -64,6 +64,18 @@ The `recovery` object of `home_assistant_core_authority` (`health.py:212`;
 (`ha_core_readmission/runtime.py:2384-2385`), set at each retirement
 (`:1450-1451`). The recovery design is in
 [`docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md`](../docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md).
+
+**Integrity analysis audit parameters (HAMCP-764, #791).** A
+`configuration_integrity_analysis` audit row records `counts_only`,
+`group_by` and `severities` when they are passed, in validated forms only
+(`routing.py:266-307`, applied at `:1778`): `counts_only` only as a boolean,
+`group_by` only as a supported value or `""`, and `severities`, when a list,
+filtered to the supported severities in their declared order. Any other
+`counts_only` or `group_by` value, including a string `"true"`, and a
+`severities` value that is not a list are recorded as `"unsupported"` and
+never copied. Before 2.19 a `counts_only` read was
+audited like a findings page. The output value changes of the integrity
+coverage items are listed in [`TOOL_AUDIT.md`](../TOOL_AUDIT.md).
 
 ## 2.19.0 compact health: pending governance and manual-review counts (HAMCP-811, HAMCP-813)
 

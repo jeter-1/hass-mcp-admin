@@ -18,23 +18,37 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized at the base of `release/2.19.0` (`main` at
 14469502; HAMCP-816, #766). These notes describe `release/2.19.0` at
-be99c471b98cc22a05bc0c185078482568f9b6aa, the merge of #784. Each item
+0f40078b, the merge of #792. Each item
 listed under Items has landed there; each item marked **pending** has not,
 and these notes make no claim about its behavior. Nothing is published or
 deployed: the installed version stays 2.4.2-beta.23 until the release pull
 request merges and is published, and deploying it is a separate decision.
 The repository tracker for these notes is HAMCP-817.
 
-Still pending at be99c471: native add-on management (A1 #770 and A2 #782,
-HAMCP-809), the integrity coverage units C1 (HAMCP-802, 806, 766), C2
-(HAMCP-430, 483, #786), C3 (HAMCP-807, 765) and C4 (HAMCP-308, 764, 819),
-HAMCP-818, HAMCP-847 (#785), and the test-only rows HAMCP-784 and HAMCP-785.
+Still pending at 0f40078b: native add-on management (A1 #770 and A2 #782,
+HAMCP-809) and the test-only rows HAMCP-784 and HAMCP-785.
 
 ## Before you upgrade
 
 - **No landed item adds, removes or renames a tool,** and none changes a
-  tool description or public schema. The final release pull request states
+  tool description or input schema. The final release pull request states
   the CI-observed catalog (see Tool catalog).
+- **Outputs gain values.** Dashboard integrity and dependency output gain
+  custom-card rule ids, reasons and keys (#786); bounded-source entries gain
+  `bound_cause` and `extraction_reason` (#791); incident and handoff output
+  gain scoped-finding and dynamic-reference limitations (#792). These are
+  additions to closed vocabularies: a client that rejects an unknown value
+  must accept the new ones. They are listed in
+  [`TOOL_AUDIT.md`](../TOOL_AUDIT.md).
+- **`script_read_partial` is replaced** (#787) by eight closed keys:
+  `script_include_not_followed`, `script_value_truncated`,
+  `script_yaml_package_merge_conflict`, `script_yaml_path_through_list`,
+  `script_yaml_section_not_mergeable`, `script_yaml_redacted_fields`,
+  `script_yaml_file_not_read` and `script_yaml_read_partial_other`. A client
+  that matches `script_read_partial` must match these instead.
+- **Dependency cursors from before beta.24 are refused once after upgrade**
+  (#790): the request gets `invalid_cursor`; query again without the
+  cursor.
 - **`search_entities` and `list_automations` now also need
   `core.basic_rest_read`** (#777). A Core that does not admit it refuses
   them before any read.
@@ -85,6 +99,13 @@ HAMCP-818, HAMCP-847 (#785), and the test-only rows HAMCP-784 and HAMCP-785.
 | HAMCP-836 | A blank device class on the scene update gateway is unresolved (D110b) | #781 (308f3c30) |
 | HAMCP-805 | E3: integrity inventories projected and sliced; the admit loop and dependency scan yield | #783 (32d1ad43) |
 | HAMCP-798 | E2: `core_authority_retired` audit record and `close_cause` | #784 (be99c471) |
+| HAMCP-847 | A padded device class on the two scene gateways is unresolved (D112b) | #785 (367a79e2) |
+| HAMCP-430, HAMCP-483 | C2: custom-card dashboard references; the auto-generated default dashboard | #786 (d31f8bda) |
+| HAMCP-802, HAMCP-806, HAMCP-766 | C1: script coverage, one true warning, coverage counters | #787 (8c46eaec) |
+| HAMCP-818 | Handoff and incident inventories projected and sanitized in slices | #789 (2b72e3b0) |
+| HAMCP-807, HAMCP-765 | C3: scenes with no Home Assistant configuration; labeled scene keys | #790 (ae34735e) |
+| HAMCP-308, HAMCP-764 | C4: bounds disclosure; integrity audit fields | #791 (61795840) |
+| HAMCP-819, HAMCP-855 | Scoped finding caps disclosed; dynamic entity selection open questions restored | #792 (0f40078b) |
 
 Not in 2.19 (owner decisions, each with its own row):
 - W1, the durable trace-watch design (HAMCP-808), moved to 2.20 (D99b).
@@ -153,7 +174,7 @@ The health fields and events are listed, with their source lines, in
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md) and
 [`TOOL_AUDIT.md`](../TOOL_AUDIT.md).
 
-### Leases, recovery and scenes (HAMCP-691 to 695, 834, 836; #777, #779, #781)
+### Leases, recovery and scenes (HAMCP-691 to 695, 834, 836, 847; #777, #779, #781, #785)
 
 - Every Core read sits under a lease that declares it (#777); see Before
   you upgrade for the profile changes.
@@ -165,6 +186,11 @@ The health fields and events are listed, with their source lines, in
 - Scene update: an empty or whitespace-only `device_class` on a cover or
   binary_sensor member, in the registry entry or the state, is unresolved
   and therefore protected (#781).
+- Scene create and update: a cover or binary_sensor `device_class` with
+  leading or trailing whitespace, such as `" garage"`, is unresolved and
+  therefore protected. It is refused, not trimmed, so a padded unprotected
+  class is protected too. This applies to the registry entry and the state
+  on update, and to the state on create (#785).
 
 ### Sanitizer subset (HAMCP-790, 794, 761; #776)
 
@@ -187,6 +213,61 @@ The health fields and events are listed, with their source lines, in
   gate (#775), every lane revalidate site (15 sites in 14 lane scripts;
   #769 reports 81 of 81 mutants killed), and two harness fixes (#780). `provider_matrix` rows are held to 4,000
   compact characters by test, so a page always fits (#768).
+
+### Integrity coverage (HAMCP-802, 806, 766, 430, 483, 807, 765, 308, 764, 818, 819, 855; #786, #787, #789, #790, #791, #792)
+
+- **Scripts (#787).** The script coverage row states what the YAML reader
+  read: the stale fixed script gap is gone, and partial reads are named by
+  eight closed source-level keys (see Before you upgrade), with the warning
+  "script_yaml_* gaps are source-level, not attributed to any script."
+  Dynamic references are counted once per location: "N dynamic
+  reference(s) at N location(s), K distinct template(s)". The integrity
+  script row says what `items_examined` counts. `get_configuration_definitions`
+  no longer reports `definitions_in_packages_not_read` when packages were
+  read in full (HAMCP-766).
+- **Custom dashboard cards (#786).** Their `entity`, `entity_id` and
+  `entities` keys, explicit tap, hold and double-tap actions, `visibility`
+  conditions, and the reviewed Mushroom v5.4.0 (`icon_*` actions on the
+  template card, `chips`) and ApexCharts v3.2.0 (`series[].entity`) shapes
+  are read. Everything else stays a `custom_card_unparsed` gap with its
+  `card_type` (`custom:<slug>` or `other`), so coverage stays partial while
+  a custom card is present. The dependency index adds a second warning,
+  "Custom cards: references were read only from their entity keys, explicit
+  actions and reviewed shapes; unparsed parts by card type: …", and the
+  first warning appends "; F not read" when a listed dashboard was not
+  read (timeouts and budget outcomes included).
+- **The unedited default dashboard (#786).** `dashboard_integrity_analysis`
+  on `lovelace` with nothing saved returns complete, with 0 items and the
+  header `saved_configuration`: "none; Home Assistant generates this
+  dashboard from current entities", instead of refusing.
+- **Scenes (#790).** A scene an integration provides is counted as
+  `scene_external_configuration: N` instead of a failed item; its members
+  are not exposed and none are reported. Scenes under a labeled key
+  (`scene manual:`) or a labeled package key are read in Core's order, and
+  `get_scene_config` finds them.
+- **Bounds disclosure (#791).** Each `bounded_sources` entry names what lost
+  detail and how: `bound_cause` (`field`, `kind` `value`, `aggregate` or
+  `sanitized`, and for size losses the bound constant, its value and the
+  observed bytes) and `extraction_reason`. Approval material does not carry
+  the cause, so plan hashes are byte-identical to 2.18.
+- **Integrity audit (#791).** `configuration_integrity_analysis` audit rows
+  record `counts_only`, `group_by` and `severities` in validated forms; any
+  other value is recorded as `unsupported`.
+- **Handoff and incident inventories (#789).** They are projected to the
+  keys the read uses and sanitized in 250-row slices that yield to the
+  event loop. A key the read never uses no longer withholds a row.
+- **Scoped finding caps (#792).** Incident correlation and handoff
+  generation disclose each bound instead of dropping scoped direct
+  dependency findings silently: 500 selected findings, 200 relationship
+  events or handoff items, 100 integrity dynamic references, with the
+  limitation ids `dependency_index_scoped_finding_limit_exceeded`,
+  `configuration_integrity_scoped_finding_limit_exceeded` and
+  `configuration_integrity_dynamic_reference_limit_exceeded`.
+  `warnings_omitted` is now truthful on the handoff `dependency_index` and
+  `incident_correlation` rows and on the incident `dependency_index` row.
+  Handoffs again list each scoped dynamic entity selection as an open
+  question (HAMCP-855), and a dependency evidence failure after the index
+  loads shows as `dependency_index_item_projection_failed`.
 
 ## Known limitations
 
@@ -257,13 +338,15 @@ Load and integrity:
   loop for several seconds on a large house, which can repeat a
   2026-12-16-style Core authority retirement. E3 (#783) addresses it by
   projecting and slicing the inventories (see What changed). The dependency
-  YAML path is not yet in the loop-block probe (HAMCP-785, **pending**).
+  YAML path is not yet in the loop-block probe (HAMCP-785, **pending**; no
+  pull request yet).
 - **Inventory withholding narrowed to the keys a read uses (D115b).** E3
   (#783) landed: a value that fails closed in a key the integrity read never
   uses no longer withholds the whole current-state or registry inventory,
-  and every value the read outputs is still screened. The same narrowing
-  for the handoff and incident providers is HAMCP-818 (**pending**). E3 and
-  HAMCP-818 also narrow HAMCP-790's whole-mapping withholding (#776) to the
+  and every value the read outputs is still screened. HAMCP-818 (#789)
+  landed the same narrowing for the handoff and incident providers. The
+  other readers are HAMCP-851, and the integrity and provider
+  `_sanitized_inventory` is a 2.20 row. E3 and HAMCP-818 also narrow HAMCP-790's whole-mapping withholding (#776) to the
   keys the read uses: a row whose unread keys sanitize to the same text is
   no longer withheld, and no unread value is emitted.
 - **Dependency index (#778).** Bulk work uses a four-thread pool. A
@@ -278,23 +361,47 @@ Trace watches:
   `OBSERVABILITY.md`; the code change is HAMCP-831.
 
 Scenes and device classes:
-- **Padded device classes** (HAMCP-847, #785, **pending**; HAMCP-849, 2.20;
-  D112b). A non-blank cover or binary_sensor `device_class` with leading
-  or trailing whitespace, such as `" garage"`, is matched exactly, so a
-  padded protected class is not recognised as protected. D112b fixes this
-  only in the two scene gateways (scene create and update), in HAMCP-847,
-  which has not landed. Every other device_class reader, including
+- **Padded device classes outside scenes** (#785; HAMCP-849, 2.20;
+  D112b). #785 refuses a padded class only in the two scene gateways.
+  Every other device_class reader, including
   `entity_availability_exposure_planning.py` and
-  `entity_metadata_planning.py`, still matches exactly; the sweep is
-  HAMCP-849 (2.20).
+  `entity_metadata_planning.py`, still matches exactly, so a padded
+  protected class read through them is not recognised as protected. Case
+  differences (`"Garage"`) and zero-width characters are not refused
+  anywhere; they match no protected class, as before.
 - **Create and update can classify the same classless binary_sensor
   differently (#777, #781).** Update reads the registry class and takes no
   class as `None`, which is not protected for a binary_sensor; create takes
   no class as unresolved, which is protected. A registry `device_class` of
   `""` alone means "no override".
-- **Scene labeled keys** (HAMCP-765, C3, **pending**). As in beta.23,
-  `scene <label>:` keys are not read by the integrity and dependency YAML
-  readers. When C3 lands they are read as Core reads them.
+- **Scenes not in the entity registry stay partial** (#790). A scene the
+  registry does not list, a `homeassistant`-platform scene, one with
+  conflicting platforms and one with a malformed member value cannot be
+  told apart from a scene whose members were not read, so the scene row
+  stays partial for them.
+
+Integrity coverage:
+- **`!include_dir_named packages`** (#787; HAMCP-854, 2.20). With a
+  directory literally named `packages`, the reader reads the packages node
+  as partial, so such a setup still sees `definitions_in_packages_not_read`.
+  The `!include` disclosure text in `get_configuration_definitions`
+  ("!include targets and package contents are disclosed but never followed
+  or read") predates the merged reader and was not changed.
+- **Template reads** (#787). The template path still reports
+  `template_read_partial`; the closed keys cover scripts only. The
+  distinct-template count K is an upper bound.
+- **Custom cards** (#786). Only the reviewed parts are read; nested cards
+  and other shapes stay a `custom_card_unparsed` gap, so a dashboard with a
+  custom card stays partial.
+- **Handoff omission counts on copied rows** (#792; HAMCP-856, 2.20). The
+  handoff rows copied from incident analysis (`entity_registry`,
+  `entity_history`, `logbook`, `automation_traces`, `system_log`) keep 10
+  warnings and 10 coverage limitations and report `warnings_omitted` and
+  `coverage_limitations_omitted` as 0 even when the incident row omitted
+  some. See [`HANDOFF_GENERATION.md`](HANDOFF_GENERATION.md).
+- **Result-level warnings** (#792). The result's first 20 warnings can now
+  include a row's 11th and later warnings, so a later row's warning may fall
+  outside those 20.
 
 Add-on management (A2, #782, **pending**):
 - **Public outcome read-back after a failed store replacement (A2-R3-01,
@@ -343,9 +450,9 @@ Carried from beta.23:
   (HAMCP-798, #784), task files edited on disk (HAMCP-792, #774), the
   mapping-key collision in the strict sanitizer and the stored-plan re-scan
   (HAMCP-790, in part, #776; `secret_paths.redact_tree` itself is unchanged,
-  see above) and the `get_system_health` policy text (HAMCP-800, #772).
-- **Pending:** the stale script warning (HAMCP-802, C1) and scene labeled
-  keys (HAMCP-765, C3).
+  see above), the `get_system_health` policy text (HAMCP-800, #772), the
+  stale script warning (HAMCP-802, #787) and scene labeled keys
+  (HAMCP-765, #790).
 - Not changed by a landed 2.19 item; their rows target 2.20: plan creation
   time (HAMCP-767), governance record projections (HAMCP-788),
   `list_change_plans` walk completeness (HAMCP-791) and startup time
