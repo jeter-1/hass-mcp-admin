@@ -507,6 +507,24 @@ requested-scope bounded source, whatever the target) and in the helper
 dependency binding, where they are disclosure only and outside
 `evidence_fingerprint`.
 
+HAMCP-308: each entry also carries `bound_cause` and `extraction_reason`.
+When an obligation's own evidence lost target detail and its own reason names
+no bound, `bound_cause` is `{field, kind, constant, bound_value,
+observed_bytes}`. `field` is the evidence list that lost detail
+(`exact_entity_ids`, `literal_selectors`, `context_provenance` or
+`possible_entity_domains`). `kind` is `value` (one value over
+`MAX_OBLIGATION_VALUE_BYTES`; `observed_bytes` is its size), `aggregate` (the
+list over its aggregate bound; `observed_bytes` is the total it would have
+reached) or `sanitized` (a value the sanitizer replaced whole). A sanitized
+loss is not a bound, so its `constant`, `bound_value` and `observed_bytes`
+are `null`. `constant` and `bound_value` come from the same bound table as
+`bound`. `bound_cause` is `null` when the entry's reason already names its
+bound or no evidence was lost. `extraction_reason` is the obligation's own
+reason code (`unclassified` when it cannot be shown). The warning counts
+size-bound pairs and sanitized pairs separately. The helper dependency
+binding leaves both fields out, so its approval material and plan hash are
+unchanged.
+
 ## Credential screen for Home Assistant names
 
 Home Assistant's own identifiers and names (automation and script IDs and
