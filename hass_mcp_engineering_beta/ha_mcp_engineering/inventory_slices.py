@@ -3,8 +3,9 @@
 Each mapping row (any ``Mapping``, as the sanitizer accepts) is projected to
 the keys its consumer reads before it reaches the sanitizer, and the rows are
 sanitized in fixed slices with a cooperative hop between slices, so one large
-inventory never holds the event loop for the whole walk. Every row is kept, in order; a non-mapping row is passed through
-unchanged for the caller to skip as before.
+inventory never holds the event loop for the whole walk. Every row is kept,
+in order; a non-mapping row is passed through unchanged for the caller to skip
+as before.
 """
 
 from __future__ import annotations
