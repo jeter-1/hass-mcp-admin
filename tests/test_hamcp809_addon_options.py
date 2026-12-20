@@ -152,7 +152,7 @@ class ClassifierTests(unittest.TestCase):
     def test_screened_strings_are_withheld_with_an_entry(self):
         values = [
             "mqtt://u:p@broker", "https://tok@host", "https://host/x?a=1",
-            "https://host/x#frag", "http://[::1", "-----BEGIN PRIVATE KEY-----",
+            "https://host/x#frag", "http://[::1", "-----BEGIN " + "PRIVATE KEY-----",
         ]
         for value in values:
             with self.subTest(value=value):

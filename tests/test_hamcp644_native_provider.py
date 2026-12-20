@@ -424,7 +424,10 @@ class ClosedSurfaceTests(unittest.TestCase):
             {"websocket_client", "health_snapshot", "probe", "reload",
              "restart_home_assistant", "create_full_backup",
              # HAMCP-713: the backup's two reads, split out for the F3 window.
-             "read_backup_inputs"},
+             "read_backup_inputs",
+             # HAMCP-809: the add-on-only backup before an add-on update; one
+             # closed backup/generate payload naming the exact slug.
+             "create_addon_backup"},
         )
 
     def test_source_names_no_ha_mcp_machinery(self):
