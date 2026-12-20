@@ -1695,6 +1695,11 @@ def _bounded_sources(
     material and are outside ``evidence_fingerprint``. Each entry is screened
     as it is built; the whole disclosure is screened again as a backstop
     (HAMCP-226/228 review 1, H1).
+
+    HAMCP-308 (Q-C4a = A): ``bound_cause`` and ``extraction_reason`` are
+    left out here, so the binding, the plan baseline and the plan hash stay
+    as they were. The read tools show them; approval material changes only
+    by a deliberate decision.
     """
 
     scripts = getattr(snapshot, "script_diagnostics", None)
@@ -1706,7 +1711,15 @@ def _bounded_sources(
         ),
         known_secrets=known_secrets,
     ).public()
+    public["bounded_sources"] = [
+        {key: value for key, value in entry.items() if key not in _READ_ONLY_ENTRY_KEYS}
+        for entry in public["bounded_sources"]
+    ]
     return screen_envelope(public, known_secrets)[0]
+
+
+# HAMCP-308: bounded-source entry fields shown by the read tools only.
+_READ_ONLY_ENTRY_KEYS = frozenset({"bound_cause", "extraction_reason"})
 
 
 # B39-136-R3b: reason codes for the runtime version admission gate.  Three
