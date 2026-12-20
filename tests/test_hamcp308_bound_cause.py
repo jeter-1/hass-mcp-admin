@@ -148,6 +148,15 @@ class ModelCauseTests(unittest.TestCase):
         item = obligation(literal_selectors=(SANITIZED, LONG_SELECTOR))
         self.assertEqual(("literal_selectors", "value", 140), item.evidence_bound_cause)
 
+    def test_a_later_aggregate_loss_in_a_sanitized_field_is_a_size_loss(self):
+        item = obligation(literal_selectors=(SANITIZED,) + SELECTORS_100)
+        self.assertEqual(
+            "obligation_selector_aggregate_limit_exceeded", item.evidence_bound
+        )
+        field, kind, observed = item.evidence_bound_cause
+        self.assertEqual(("literal_selectors", "aggregate"), (field, kind))
+        self.assertGreater(observed, MAX_OBLIGATION_SELECTOR_AGGREGATE_BYTES)
+
     def test_no_target_detail_lost_means_no_cause(self):
         self.assertIsNone(obligation().evidence_bound_cause)
         named = obligation(source_name="n" * 300)
@@ -288,6 +297,51 @@ class EntryCauseTests(unittest.TestCase):
             {"bounded_sources", "bounded_sources_omitted", "bounded_sources_withheld",
              "bounded_source_total"},
             set(built.public()),
+        )
+
+
+def carrying(cause):
+    """A terminal carrying a cause the model never writes, to test the guards."""
+
+    return SimpleNamespace(
+        outcome="coverage_failure", reason_code=ORIGINAL, source_type="automation",
+        source_id="x", source_entity_id="automation.x", evidence_bound_cause=cause,
+    )
+
+
+class CauseGuardTests(unittest.TestCase):
+    """Each layer refuses a malformed cause on its own (O10)."""
+
+    def test_an_unknown_field_or_kind_is_no_cause(self):
+        for cause in (
+            ("source_name", "value", 10),
+            ("exact_entity_ids", "truncated", 10),
+            ("exact_entity_ids", None, 10),
+        ):
+            with self.subTest(cause=cause):
+                self.assertIsNone(bs._evidence_cause(carrying(cause), ORIGINAL))
+                (entry,) = entries(carrying(cause))
+                self.assertIsNone(entry["bound_cause"])
+
+    def test_a_sanitized_cause_drops_any_byte_count_when_read(self):
+        self.assertEqual(
+            ("literal_selectors", "sanitized", None),
+            bs._evidence_cause(carrying(("literal_selectors", "sanitized", 77)), ORIGINAL),
+        )
+
+    def test_a_sanitized_cause_publishes_no_bound_or_byte_count(self):
+        self.assertEqual(
+            {"field": "literal_selectors", "kind": "sanitized", "constant": None,
+             "bound_value": None, "observed_bytes": None},
+            bs._public_cause(("literal_selectors", "sanitized", 77)),
+        )
+        (entry,) = entries(carrying(("literal_selectors", "sanitized", 77)))
+        self.assertIsNone(entry["bound_cause"]["observed_bytes"])
+
+    def test_a_size_cause_without_an_integer_byte_count_publishes_none(self):
+        self.assertEqual(
+            ("exact_entity_ids", "value", None),
+            bs._evidence_cause(carrying(("exact_entity_ids", "value", "146")), ORIGINAL),
         )
 
 
