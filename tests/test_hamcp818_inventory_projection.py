@@ -571,6 +571,31 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
                 [{"a": "x"}, RaisingRepr()], lambda row: dict(row), known_secrets=(), max_string=500, label="synthetic",
             )
 
+    async def test_a_slice_that_is_not_a_list_raises_with_the_label(self):
+        # A sanitizer result that is not a list fails the read even when it did
+        # not report failing closed, in the first slice or a later one.
+        module = slices_module()
+        real = module.sanitize_untrusted_data
+        for bad_call in (1, 2):
+            with self.subTest(bad_call=bad_call):
+                calls = []
+
+                def odd(value, **kwargs):
+                    calls.append(len(value))
+                    result = real(value, **kwargs)
+                    if len(calls) == bad_call:
+                        return SimpleNamespace(value=tuple(result.value), failed_closed=False,
+                                               redaction_applied=False)
+                    return result
+
+                rows = [{"a": "x"} for _ in range(SLICE_ROWS + 1)]
+                with patch.object(module, "sanitize_untrusted_data", odd), \
+                        self.assertRaisesRegex(TypeError, "^synthetic inventory sanitation failed$"):
+                    await module.sanitized_slices(
+                        rows, lambda row: dict(row), known_secrets=(SECRET,), max_string=500, label="synthetic",
+                    )
+                self.assertEqual(len(calls), bad_call)
+
 
 # ---------------------------------------------------------------- differentials
 
