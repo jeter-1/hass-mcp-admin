@@ -807,7 +807,12 @@ class SceneConfigurationGateway:
         return unknown
 
     async def device_class(self, entity_id: str) -> str | None:
-        """The effective device class used by the protection classification."""
+        """The effective device class used by the protection classification.
+
+        HAMCP-836: an empty or whitespace-only class from either read is no
+        class, so it raises and the member is ``device_class_unresolved``
+        (protected), as on the create gateway (PR777-R1-02).
+        """
 
         from .entity_metadata import effective_device_class
 
@@ -815,11 +820,17 @@ class SceneConfigurationGateway:
         if detail is not None:
             value = effective_device_class(detail)
             if value is not None:
+                if not value.strip():
+                    raise EntityMetadataProviderError("scene_device_class_unresolved")
                 return value
         state = await self.read_entity_state(entity_id)
         attributes = state.get("attributes") if state is not None else None
         value = attributes.get("device_class") if isinstance(attributes, dict) else None
-        return value if isinstance(value, str) else None
+        if not isinstance(value, str):
+            return None
+        if not value.strip():
+            raise EntityMetadataProviderError("scene_device_class_unresolved")
+        return value
 
     async def consumer_evidence(self, entity_id: str) -> dict[str, Any] | None:
         """Automations and scripts that reference the scene, from the index.
