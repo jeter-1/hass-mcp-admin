@@ -106,5 +106,34 @@ release. **Pending.** The final release pull request names each read.
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+The rollback target is 2.4.2-beta.23. The final release pull request states
+whether rolling back is safe for the other stored formats.
+
+### Rollback to beta.23
+
+The release notes, Rollback, give the procedure. This contract records its
+conditions:
+
+- **Precondition.** Before a downgrade, no execution task may be in a
+  non-terminal state for `restart_self_addon`, `start_addon`, `stop_addon`,
+  `update_addon` or `set_addon_options`, nor for a `restart_addon` whose
+  plan was made on beta.24 (provider `direct_supervisor_addon_lifecycle`).
+  The check uses `get_server_health` (`governance.execution_tasks.nonterminal_tasks`
+  and `governance.f3.nonterminal_execution_count`) and `list_execution_tasks`
+  by state.
+- **Otherwise.** The #793 integration review (agy, round 1, H3) reports
+  that, if such a task is open, beta.23 does not start (new operations) or
+  F3 is faulted with `execution_ready: false` (native restart).
+  Recovery is to return to beta.24 and let the task end.
+- **Quarantine.** beta.23 moves every plan record of the five new operations
+  to `plans/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`,
+  and deletes it if the move fails. beta.24 restores each verified record
+  at its next startup, and reports the result in
+  `governance.storage.quarantine_restoration`. A retained record is
+  recovered from the backup taken before the downgrade.
+- **Follow-up.** HAMCP-857 (2.20) makes the new operations' tasks safe to
+  downgrade over.
+
+The release notes, Rollback, Evidence, say which of these claims come from
+source, from the review's executed probe, or from this pull request's
+offline probe, and what was not checked.
