@@ -29,7 +29,7 @@
      "tool": "list_automations",
      "provider": "direct_ha_api",
      "purpose_binding": "bounded_automation_inventory_read (DIRECT_HA_READ_POLICIES)",
-     "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
+     "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)); HAMCP-692: + core.basic_rest_read, the profile that attests its GET /states",
      "completeness": "partial",
      "detail": "GET /states filtered to automation.*; returns entity_id, friendly_name, state, last_triggered, id only - no stored config. Runtime state, not configuration; automations absent from the state machine are not listed. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
      "refs": [
@@ -4279,7 +4279,7 @@
      "tool": "search_entities",
      "provider": "direct_ha_api (GET /api/states)",
      "purpose_binding": "bounded_entity_state_search",
-     "admission": "transitional_direct exception; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "admission": "transitional_direct exception; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); HAMCP-691: + core.basic_rest_read, the profile that attests its GET /states",
      "completeness": "partial",
      "detail": "Substring match on entity_id/friendly_name, optional domain; limit 1-100; returns entity_id, state, friendly_name only; matrix completeness complete_or_explicitly_truncated.",
      "refs": [
@@ -6086,7 +6086,7 @@
       "reload"
      ],
      "policy": "governed plan; exact config entry id; unknown, disabled and ignored entries refused",
-     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry; HAMCP-695: the row and the F3 lease add core.config_entry_read for the config_entries/get_single; without F3 the apply refuses core_authority_unavailable before the approval check",
      "detail": "One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source.",
      "refs": [
       {
@@ -7207,6 +7207,13 @@
     "entity_states"
    ],
    "note": "Runtime-only, admitted by verified capability checks (ADR-025) on the same WebSocket config check as core.template_semantics; no signed registry sequence names it. HAMCP-710: render_template's condition argument runs Core's test_condition, which is admin-only; a plain template never requires it."
+  },
+  "core.config_entry_read": {
+   "probe_profile": false,
+   "used_by": [
+    "home_assistant_restart_reload"
+   ],
+   "note": "Runtime-only, admitted by verified capability checks (ADR-025) on WebSocket transport readiness while the signed registry authority is current; no signed registry sequence names it. HAMCP-695: declares the one exact config_entries/get_single of create_config_entry_reload_plan and of a config-entry reload's F3 lease; no probe is dispatched for it."
   }
  },
  "reader_purpose_index": {
@@ -7494,7 +7501,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "ebf8da97c4ac205406fdfb73c98a1bb5d63905fccf54c49ff93769f17600e6e8",
+   "fingerprint": "b4ea383e9df2d628e9e38c7506c609488411b677f483bae094381a59cb923d1e",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7502,6 +7509,7 @@
     "core.basic_rest_read": "ebe601e194618bce",
     "core.basic_websocket_read": "133ee51b4d6d7255",
     "core.config_entry_helper_options_operation": "ba96ed68ade83b74",
+    "core.config_entry_read": "b4a80dbfa2cc21b5",
     "core.configuration_delete_operation": "3de5308dccc42c70",
     "core.configuration_validation": "2bf58e3f4f990f6f",
     "core.created_helper_delete_operation": "01397d6c0e4071a1",

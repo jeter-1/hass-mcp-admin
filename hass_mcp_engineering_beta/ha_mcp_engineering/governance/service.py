@@ -17152,8 +17152,19 @@ class ChangeGovernanceService:
         Label and HAMCP-069B availability/exposure plans need current Core
         admission that only the F3 runtime checks.  Without that route the
         apply refuses before any plan event, task, or Home Assistant request.
+
+        HAMCP-695 (L-E3 C, P1): a config-entry reload joins them.  Only the
+        F3 lease declares its ``config_entries/get_single``, so it refuses
+        here, before the approval check; a domain reload is unchanged.
         """
 
+        details = {
+            "reason": "core_authority_unavailable",
+            "reason_code": "core_authority_unavailable",
+            "required_action": "active_f3_execution_required",
+            "execution_state_persisted": False,
+            "provider_dispatch_occurred": False,
+        }
         dormant = sorted(
             {
                 operation.resource_type
@@ -17164,15 +17175,12 @@ class ChangeGovernanceService:
         if dormant:
             raise GovernanceError(
                 ErrorCode.PROVIDER_UNAVAILABLE,
-                details={
-                    "reason": "core_authority_unavailable",
-                    "reason_code": "core_authority_unavailable",
-                    "resource_types": dormant,
-                    "required_action": "active_f3_execution_required",
-                    "execution_state_persisted": False,
-                    "provider_dispatch_occurred": False,
-                },
+                details={**details, "resource_types": dormant},
             )
+        if plan.operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+            plan.target_id
+        ):
+            raise GovernanceError(ErrorCode.PROVIDER_UNAVAILABLE, details=details)
 
     def _reject_apply(
         self,

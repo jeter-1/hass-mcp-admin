@@ -2785,6 +2785,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
             CORE_THREAD_MATTER_TOPOLOGY_PROFILES,  # HAMCP-231
             CORE_STORAGE_HELPER_CONFIGURATION_PROFILES,  # HAMCP-346
             CORE_TEMPLATE_CONDITION_PROFILES,  # HAMCP-710
+            CORE_CONFIG_ENTRY_READ_PROFILES,  # HAMCP-695
         )
         source = _MutableSource(_core_2026_9_snapshot())
         events: list[dict] = []
@@ -2825,7 +2826,9 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                             # HAMCP-346: the dormant storage-helper settings.
                                                             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
                                                             # HAMCP-710: the condition test (no exact authority names it).
-                                                            + CORE_TEMPLATE_CONDITION_PROFILES))
+                                                            + CORE_TEMPLATE_CONDITION_PROFILES
+                                                            # HAMCP-695: the config entry read, likewise.
+                                                            + CORE_CONFIG_ENTRY_READ_PROFILES))
         self.assertEqual(
             {p["capability_id"] for p in runtime.health_snapshot()["authority_profiles"]
              if not p["disposition"].startswith("admitted_")},
@@ -2838,7 +2841,8 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
              + CORE_CREATED_OBJECT_PROFILES  # HAMCP-329/298
              + CORE_THREAD_MATTER_TOPOLOGY_PROFILES  # HAMCP-231
              + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES  # HAMCP-346
-             + CORE_TEMPLATE_CONDITION_PROFILES},  # HAMCP-710
+             + CORE_TEMPLATE_CONDITION_PROFILES  # HAMCP-710
+             + CORE_CONFIG_ENTRY_READ_PROFILES},  # HAMCP-695
         )
         self.assertEqual(summary["fallback_count"], 0)
         encoded = json.dumps(event, sort_keys=True)
