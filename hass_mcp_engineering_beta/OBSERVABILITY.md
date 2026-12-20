@@ -1551,12 +1551,14 @@ at the bound. Below the bound an unreadable lock store is still counted in
 `recovery_failures`, as before.
 
 The 30-second sweep and `reconcile` no longer promote a terminal
-`manual_review_required` task's lock rows while any of those rows' leases is
-live; the next sweep after the leases expire promotes them (entity row kept as
-the conflict hold, shared rows released). The promotion checks those leases
-again inside its own lock-store transaction, so a renewal by the rows' owner
-that commits after the sweep or `reconcile` read the rows still keeps them; a
-renewal that commits after the promotion is refused. A pass that settles with its own lock
+`manual_review_required` task's lock rows while any of the task's rows that is
+not yet the conflict hold has a live lease; the next sweep after the leases
+expire promotes them (entity row kept as the conflict hold, shared rows
+released). The lease check runs inside the promotion's own lock-store
+transaction, so a renewal by the rows' owner that commits after the sweep or
+`reconcile` read the rows still keeps them; a renewal that commits after the
+promotion is refused. A skipped promotion appends no event and is not counted
+in `recovery_failures`. A pass that settles with its own lock
 handle still promotes its rows at once. If that pass's own promotion fails,
 its rows keep its lease after it ends, so the sweep holds them (the shared
 `home_assistant:core` row included) up to one lease (30 seconds) longer before

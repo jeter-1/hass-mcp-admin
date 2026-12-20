@@ -846,11 +846,9 @@ class FanService:
             # adapter or provider path is entered for a released hold.
             self._finish_hold_release(task_id)
             return self.receipt(task_id)
-        if (record.terminal and record.normalized_outcome == "manual_review_required"
-                and self._task_lease_live(task_id, self.locks.records())):
-            return self.receipt(task_id)
         # HAMCP-834: the rows' owner is rebuilt from the record, so the
-        # leases are checked again inside the promotion's transaction.
+        # promotion changes nothing while any of the task's non-hold leases
+        # is live. The check runs inside the promotion's transaction.
         self.locks.reconcile_terminal_hold(record, require_expired_non_hold=self.now)
         if not record.terminal and parse_timestamp(record.claim_expires_at, field_name="claim_expires_at") > self.now():
             return self.receipt(task_id)
@@ -864,20 +862,6 @@ class FanService:
         await executor.execute(adapter=self.adapter, prepared=prepared, identity=identity,
                                approval_consumption=refuse, dispatch_authority=self.core)
         return self.receipt(task_id)
-
-    def _task_lease_live(self, task_id, rows):
-        """HAMCP-834: a lock lease on this task's rows has not expired.
-
-        A terminal manual-review task's rows are promoted here (by the rows'
-        own owner, not by a pass that holds them) only once every lease has
-        expired, so a live owner never loses a dependency row to promotion.
-        The settling pass's own promotion (the executor's handle) is not
-        gated by this.
-        """
-        now = self.now()
-        return any(item.task_id == task_id and not item.conflict_hold
-                   and parse_timestamp(item.lease_expires_at, field_name="lease_expires_at") > now
-                   for item in rows)
 
     def _hold_settled(self, record, owned):
         try:
@@ -938,12 +922,11 @@ class FanService:
                 # entity row stays as the conflict hold and every dependency
                 # row is released. Only this task's rows are named. No event
                 # is appended; a failed promotion is counted and retried by
-                # the next sweep. HAMCP-834: not while any of the rows' leases
-                # is live; a later sweep promotes once they have expired. The
-                # promotion checks the leases again inside its transaction, so
-                # a renewal committed after this read is not overridden.
-                if self._task_lease_live(path.stem, owned):
-                    continue
+                # the next sweep. HAMCP-834: not while any of the task's
+                # non-hold leases is live; the promotion checks them inside
+                # its transaction (so a renewal committed after this read is
+                # kept) and changes nothing. A later sweep promotes once they
+                # have expired.
                 for handle in row_handles(path.stem, owned):
                     try:
                         self.locks.promote_to_conflict_hold(
