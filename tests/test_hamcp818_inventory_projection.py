@@ -955,6 +955,31 @@ class UnreadSecretTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("synthetic-api-key-", text)
             self.assertNotIn('"context"', text)
 
+    async def test_every_site_screens_both_secrets_at_the_500_bound(self):
+        # The handoff output carries only matched automation ids, so a dropped
+        # secret or bound there is invisible in it; pin each call's arguments.
+        module = slices_module()
+        calls = []
+        real = module.sanitize_untrusted_data
+
+        def spy(value, **kwargs):
+            calls.append(kwargs)
+            return real(value, **kwargs)
+
+        sites = (
+            ("states", lambda: read_states(state_rows(SLICE_ROWS + 20))),
+            ("registry", lambda: read_registry(registry_rows(SLICE_ROWS + 20))),
+            ("handoff", lambda: read_configs(automation_state_rows(SLICE_ROWS + 20), automation_ids(20))),
+        )
+        for name, read in sites:
+            with self.subTest(site=name):
+                calls.clear()
+                with patch.object(module, "sanitize_untrusted_data", spy):
+                    await read()
+                self.assertEqual(len(calls), 2)
+                for kwargs in calls:
+                    self.assertEqual(kwargs, {"known_secrets": (SECRET, TOKEN), "max_string": 500})
+
 
 # ---------------------------------------------------------------- slicing
 
