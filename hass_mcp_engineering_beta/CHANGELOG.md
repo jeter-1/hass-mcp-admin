@@ -10,8 +10,39 @@ this entry with its Evidence, release CI, catalog and rollback.
   14469502, so item pull requests carry no version change. The release
   transition is from 2.4.2-beta.23 to 2.4.2-beta.24 (HAMCP-816; owner
   decisions D91b and D96b).
-- New in-progress `V2_4_2_BETA24` release notes and acceptance contract.
-  None of the 2.19.0 items has landed yet.
+- New in-progress `V2_4_2_BETA24` release notes and acceptance contract
+  (HAMCP-817 states what has landed, by pull request, and the known
+  limitations).
+- Load starvation: bulk work on its own four-thread pool, and a background
+  dependency refresh that read no dashboards is withheld (HAMCP-801, 804,
+  #778); integrity and dependency scans yield in bounded slices, and an
+  attribute the integrity read never uses no longer withholds a whole
+  inventory (HAMCP-805, #783).
+- Core authority retirement: the `core_authority_retired` audit event with
+  a closed `close_cause`, and `recovery.last_retirement_close_cause` and
+  `last_retirement_at` in health (HAMCP-798, #784).
+- Trace watches: the poller survives a raise on its wait path, with
+  `poller_running` and `catch_up_failures` in health (HAMCP-781, #773).
+- `list_capabilities` `provider_matrix` pages at live size (HAMCP-668,
+  #768); the Z-Wave and Zigbee readers run on real Core through stubs in CI
+  (HAMCP-778, 800, #772).
+- Leases: every Core read sits under a lease that declares it; new runtime
+  profile `core.config_entry_read` (42 profiles, was 41) (HAMCP-691 to 695,
+  #777). Recovery at the bound waits for an unreadable lock store and never
+  promotes under a live lease (HAMCP-834, #779).
+- Review-found fixes: compact health keeps pending governance and labels
+  both manual-review counts (HAMCP-811, 813, #771); the task index sees
+  in-place rewrites and a changed record identity fails closed (HAMCP-792,
+  814, #774); a blank scene-update device class is unresolved (HAMCP-836,
+  #781).
+- Sanitizer subset: a mapping whose keys collide after redaction is
+  withheld whole in the strict sanitizer and the stored-plan re-scan
+  (HAMCP-790 in part, 794, 761 in part, #776).
+- Test only: HAMCP-812 (#767), HAMCP-782 (#769), HAMCP-822 (#775),
+  HAMCP-845 (#780).
+- Known limitations: see the release notes. Moved to 2.20: W1 (HAMCP-808),
+  G1 (HAMCP-662), F1 (HAMCP-789, 797, 777), HAMCP-779 and the rest of
+  HAMCP-761.
 - Rollback: pending; stated by the final release pull request.
 
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
@@ -20,8 +51,9 @@ Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). Items landed in
 `release/2.18.0`. The release pull request #764 merged to `main` as
 45958a39 and bound the final head's integration review, Evidence tier and
 release CI. Published as GitHub pre-release `v2.4.2-beta.23` (tag object
-8786a53c) on 2026-12-15 (23:49 CST, 2026-12-16 05:49 UTC). Accepted as
-installed with notes (D83b).
+8786a53c) on 2026-12-15 (23:49 CST, 2026-12-16 05:49 UTC; GitHub Release
+`publishedAt` 2026-12-16T05:49:03Z). Accepted as installed with notes
+(D83b).
 
 - Version materialized on `release/2.18.0`, created from `main` at
   6e7f7acf, so item pull requests carry no version change. The release

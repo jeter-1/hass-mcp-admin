@@ -2,6 +2,41 @@
 
 Date: 2026-07-10
 
+## `get_server_health` fields and audit events from landed items (2.19.0 build, HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
+
+Written against `release/2.19.0` at
+be99c471b98cc22a05bc0c185078482568f9b6aa; source paths are under
+`hass_mcp_engineering_beta/ha_mcp_engineering/`, with line numbers at that
+commit. No tool is added, removed or renamed, and no tool description or
+schema changes. Keys are added only. The full contract is in
+[`hass_mcp_engineering_beta/OBSERVABILITY.md`](hass_mcp_engineering_beta/OBSERVABILITY.md).
+Fields from items that have not landed are added when they land.
+
+- **`trace_watches` (HAMCP-781, #773).** Full `get_server_health` adds
+  `poller_running` and `catch_up_failures` (`trace_snapshots/runtime.py:55-56`,
+  surfaced at `tools/compatibility.py:419`). `poller_running: false` while
+  watching is configured means the poller ended and watching is stopped
+  until restart. The poller logs `trace_watch_catch_up_failed`
+  (`trace_snapshots/poller.py:157`) or `trace_watch_wait_failed` (`:192`),
+  type name only, and keeps polling.
+- **`dependency_analysis.index` (HAMCP-801, HAMCP-804, #778).** Adds
+  `withheld_refresh_count`, `last_withheld_refresh` and `bulk_executor`
+  (`dependency/index.py:974-978`); the YAML source profile under
+  `last_build_profile.global_sources.yaml` adds `options_reads_abandoned`
+  (`dependency/yaml_sources.py:645`). A raising dashboard collection now
+  reports reader `failed`.
+- **`home_assistant_core_authority.recovery` (HAMCP-798, #784).** Adds
+  `last_retirement_close_cause` and `last_retirement_at`
+  (`ha_core_readmission/runtime.py:2384-2385`).
+- **Audit event `core_authority_retired` (HAMCP-798, #784).** One record per
+  Core authority retirement, model `ha-core-authority-retirement-audit-v1`
+  (`ha_core_readmission/runtime.py:134-135`, built at `:1499-1514`), with a
+  closed `close_cause`: `server_closed`, `transport_error`,
+  `heartbeat_timeout`, `auth_failed` or `other`. `heartbeat_timeout` does not
+  occur with today's watcher. Before 2.19 the name appeared only as a
+  trace-watch skip reason (see "Trace watch connection, skips and
+  eviction" below), which is unchanged.
+
 ## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
 
 2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens

@@ -1,5 +1,70 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
+
+Written against `release/2.19.0` at
+be99c471b98cc22a05bc0c185078482568f9b6aa. Source paths are under
+`hass_mcp_engineering_beta/ha_mcp_engineering/`; line numbers are at that
+commit. Every field is additive, and no tool description or schema changed.
+Fields from items that have not landed are added when they land.
+
+**Trace-watch poller (HAMCP-781, #773).** Full `get_server_health` has two
+new fields in `trace_watches` (`tools/compatibility.py:419` sets
+`trace_watches` from `TRACE_SNAPSHOTS.watch_health()`, which includes
+`health()`; `trace_snapshots/runtime.py:55-56`):
+- `poller_running`: `true` only while the poller task runs. `false` while
+  trace watching is configured means the poller ended, and watching is
+  stopped until the add-on restarts.
+- `catch_up_failures`: how many catch-up checks raised.
+
+The poller no longer stops when its catch-up check or interval wait raises.
+It logs a WARNING event and keeps polling at the next interval. The log
+context names the exception type only, never its text:
+- `trace_watch_catch_up_failed` (`trace_snapshots/poller.py:157`); it adds
+  one to `catch_up_failures`;
+- `trace_watch_wait_failed` (`trace_snapshots/poller.py:192`). After it,
+  the poller sleeps one full interval with no one-second floor (HAMCP-831,
+  2.20).
+
+**Dependency index refresh and bulk executor (HAMCP-801, HAMCP-804,
+#778).** The dependency index health (`get_server_health`
+`dependency_analysis.index`, `health.py:223-225`, from
+`dependency/runtime.py:140`) adds, at `dependency/index.py:974-978`:
+- `withheld_refresh_count`: background refreshes withheld because they read
+  no dashboards while the current generation had read some;
+- `last_withheld_refresh`: `null`, or the last one, with `reason`,
+  `dashboards_listed`, `dashboards_read`, `current_dashboards_read`,
+  `dashboard_phase` and `withheld_at`;
+- `bulk_executor`: `max_workers`, `in_flight` and `submitted_total` for the
+  four-thread pool that bulk parses, decodes and reads use.
+
+The YAML source profile counts `options_reads_abandoned`
+(`dependency/yaml_sources.py:379` counts, `:645` reports): an options read
+that started on a thread and passed its timeout. A queued read that was
+cancelled before it started is not counted. The profile is
+`last_build_profile.global_sources.yaml` (`dependency/provider.py:2435`,
+`dependency/global_sources.py:774`). The withheld refresh, the phase timings
+and the dashboard profile are described in
+[`docs/ENTITY_DEPENDENCY_ANALYSIS.md`](../docs/ENTITY_DEPENDENCY_ANALYSIS.md).
+
+**Core authority retirement (HAMCP-798, #784).** Every Core authority
+retirement writes the audit event `core_authority_retired`
+(`ha_core_readmission/runtime.py:134`; model
+`ha-core-authority-retirement-audit-v1`, `:135`; record built at
+`:1499-1514`). Its `analysis_summary` carries closed fields only: `model`,
+`reason`, `close_cause`, `generation`, `admitted`, `recovery_state` and
+`at`; never the detail text. `close_cause` is one of `server_closed`,
+`transport_error`, `heartbeat_timeout`, `auth_failed` or `other`
+(`:136-138`); any other value reads `other`. `heartbeat_timeout` does not
+occur with today's watcher, which sets no heartbeat.
+
+The `recovery` object of `home_assistant_core_authority` (`health.py:212`;
+`ha_core_readmission/runtime.py:2423` and `:2447`) adds
+`last_retirement_close_cause` and `last_retirement_at`
+(`ha_core_readmission/runtime.py:2384-2385`), set at each retirement
+(`:1450-1451`). The recovery design is in
+[`docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md`](../docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md).
+
 ## 2.19.0 compact health: pending governance and manual-review counts (HAMCP-811, HAMCP-813)
 
 `get_server_health(detail="compact")` now keeps why governance is pending.
