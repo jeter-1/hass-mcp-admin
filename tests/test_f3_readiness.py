@@ -13,6 +13,7 @@ from unittest.mock import patch
 from tests import test_f3_orphan_child_recovery as history_fixtures
 from tests import test_beta24_pre_rc_hardening as gateway_fixtures
 from ha_mcp_engineering import application
+from ha_mcp_engineering import bulk_executor
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from tests.test_beta_observability import preserve_create_application_state
 from tests.test_catalog_readiness import application_gateway
@@ -55,6 +56,10 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
                                 self.fixture.service.task_repository, 'list',
                                 wraps=self.fixture.service.task_repository.list))
                             worker = stack.enter_context(patch('asyncio.to_thread', side_effect=AssertionError('readiness enqueued work')))
+                            # HAMCP-801: bulk work runs on its own pool, not to_thread.
+                            bulk = stack.enter_context(patch.object(
+                                bulk_executor.BULK_EXECUTOR, 'run',
+                                side_effect=AssertionError('readiness enqueued bulk work')))
                             # Measure readiness CPU work, not collection of the
                             # retained-history fixtures or earlier suite state.
                             gc.collect()
@@ -73,6 +78,7 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({name: call.call_count for name, call in counts.items()},
                                          {name: 0 for name in counts})
                         worker.assert_not_called()
+                        bulk.assert_not_called()
                         self.assertEqual(set(observation['http_statuses']), {200 if reconciled else 503})
                         self.assertLess(observation['maximum_thread_cpu_gap_seconds'], .25,
                                         'Routine calls exhausted the loop-thread CPU budget.')

@@ -20,7 +20,6 @@ response is built.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import heapq
@@ -30,6 +29,7 @@ import os
 import re
 from typing import Any, Callable
 
+from ..bulk_executor import run_bulk
 from .. import secret_paths
 from ..configuration_definitions import credentials
 from ..request_context import current_caller_id, current_telemetry
@@ -360,7 +360,7 @@ class IncidentLogService:
         await self._bind_zone(scans, args, states)
         # HAMCP-751: sanitizing, filtering and building the reply run in a
         # worker thread; the event loop only awaits the result.
-        result = await asyncio.to_thread(self._finish, scans, args, budget)
+        result = await run_bulk(self._finish, scans, args, budget)
         telemetry = current_telemetry()
         if telemetry:
             telemetry.result_status = "success" if result["complete"] else "partial"
@@ -395,7 +395,7 @@ class IncidentLogService:
             for scan in wanted
         ]
         try:
-            read = await asyncio.to_thread(self.journal_reader.read, plans, self.codec.digest,
+            read = await run_bulk(self.journal_reader.read, plans, self.codec.digest,
                                            budget.deadline - 1.0)
         except Exception:
             read = hj.JournalRead(unavailable="journal_read_failed")
@@ -460,7 +460,7 @@ class IncidentLogService:
             return
         # HAMCP-751: a 7-day window is about 10,000 samples, compared in a
         # worker thread so the event loop is not held.
-        at = await asyncio.to_thread(first_offset_difference, zone, addon, args["start_ms"], args["end_ms"],
+        at = await run_bulk(first_offset_difference, zone, addon, args["start_ms"], args["end_ms"],
                                      c.ZONE_SAMPLE_SECONDS * 1000)
         if at is None:
             args["addon_zone_status"] = "same_offsets_in_window"

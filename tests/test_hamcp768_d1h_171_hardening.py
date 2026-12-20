@@ -2070,7 +2070,8 @@ class StaticPinTests(unittest.TestCase):
         ("application.py", "main"),
         ("application.py", "configure_secret_set"),
     }
-    OFF_LOOP = {"to_thread", "run_in_executor", "Thread", "submit", "start_new_thread"}
+    # run_bulk: the bounded bulk pool (HAMCP-801/804).
+    OFF_LOOP = {"to_thread", "run_in_executor", "run_bulk", "Thread", "submit", "start_new_thread"}
 
     def test_reconfiguration_never_runs_off_the_loop_thread(self):
         sites: set[tuple[str, str]] = set()
