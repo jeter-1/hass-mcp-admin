@@ -27,7 +27,7 @@ from ha_mcp_engineering.dashboard_analysis.service import DashboardAnalysisServi
 from ha_mcp_engineering.providers.core_dashboard import CoreDashboardProvider  # noqa: E402
 from ha_mcp_engineering.request_context import end_request  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
-from tests.hamcp640_support import NOW, SECRET, TOKEN, Socket, begin_core_request  # noqa: E402
+from tests.hamcp640_support import NOW, SECRET, TOKEN, Socket, begin_core_request, row  # noqa: E402
 
 STATES = [{"entity_id": "light.synthetic_lamp", "state": "on"}]
 REGISTRY = [{"entity_id": "light.synthetic_lamp", "disabled_by": None}]
@@ -60,6 +60,16 @@ class Client:
         yield Peer()
 
 
+def yaml_result(value, **values):
+    """The shape of the configuration-mount YAML reader's result."""
+    base = dict(outcome="read", cause=None, basis="mount", found=True, value=value, partial=False,
+                limitations=(), redacted_field_count=0, redaction_categories=(), sanitization_failed=False,
+                files_read=("ui-lovelace.yaml",), includes_followed=False, packages_merged=(),
+                not_read=(), audit=None)
+    base.update(values)
+    return SimpleNamespace(**base)
+
+
 class NothingSavedTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.socket = Socket()
@@ -69,7 +79,9 @@ class NothingSavedTests(unittest.IsolatedAsyncioTestCase):
         self.dashboards.configure(
             SimpleNamespace(access_secret=SECRET, ha_token=TOKEN),
             lambda reads: CoreReadSession(None, self.socket, self.core, reads, clock=lambda: NOW),
+            yaml_reader=lambda **kwargs: self.yaml_result,
         )
+        self.yaml_result = None
         self.client = Client()
         self.provider = DashboardAnalysisProvider(self.client, self.core, self.dashboards,
                                                   known_secrets=(SECRET,))
@@ -133,14 +145,25 @@ class NothingSavedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.reason, "source_rejected")
         self.assertEqual(self.client.reads, [])
 
+    async def test_a_yaml_default_whose_file_is_not_read_keeps_its_refusal(self):
+        # Core's YAML-mode default: an unreadable file and a missing filename
+        # are source_rejected with category upstream_error, not nothing saved.
+        for listed, result in ((row("lovelace", mode="yaml", filename="ui-lovelace.yaml"),
+                                yaml_result(None, outcome="source_failed", found=False, cause="unreadable")),
+                               (row("lovelace", mode="yaml"), None)):
+            with self.subTest(listed=listed):
+                self.socket.listing, self.yaml_result = [listed], result
+                with self.assertRaises(c.AnalysisError) as caught:
+                    await self.service.analyze(url_path="lovelace")
+                self.assertEqual(caught.exception.reason, "source_rejected")
+                self.assertEqual(self.client.reads, [])
+
     async def test_a_partial_saved_default_is_not_a_complete_source(self):
-        self.socket.bodies[None] = {"views": [{"cards": [{"type": "tile", "entity": "light.synthetic_lamp"}]}]}
-        read = self.dashboards.get_analysis_configuration
-
-        async def partial(**kwargs):
-            return {**await read(**kwargs), "partial": True}
-
-        self.dashboards.get_analysis_configuration = partial
+        # A YAML-mode default read only in part (a file not read).
+        self.socket.listing = [row("lovelace", mode="yaml", filename="ui-lovelace.yaml")]
+        self.yaml_result = yaml_result(
+            {"views": [{"cards": [{"type": "tile", "entity": "light.synthetic_lamp"}]}]},
+            not_read=("secrets_yaml_not_opened",))
         page = await self.service.analyze(url_path="lovelace")
         header = page["header"]
         self.assertNotIn("saved_configuration", header)
