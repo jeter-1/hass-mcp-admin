@@ -2,6 +2,154 @@
 
 Date: 2026-07-10
 
+## Add-on tools (2.19.0 build, HAMCP-809 A2, #782)
+
+Written against `release/2.19.0` at
+6ae176f1 (the merge of #782), with the source paths below under
+`hass_mcp_engineering_beta/ha_mcp_engineering/` and line numbers at that
+commit. No tool is added, removed or renamed; two tools change their input
+schema and description.
+
+- **`create_addon_restart_plan`.** Gains `action`
+  (`tools/governance.py:421`: `restart`, the default, `start`, `stop`,
+  `update`, `set_addon_options`), `acknowledge_version_relation` (`:422`,
+  `AddonVersionAcknowledgement` at `:380`: `installed_version`,
+  `latest_version`, `version_relation`, strict strings of 1 to 64
+  characters; update only) and `changes` (`:423-426`, 1 to 32
+  `AddonOptionsChange` entries at `:392`: `path` of 1 to 8 strict strings
+  or integers and a `value`; `set_addon_options` only). The description is
+  rewritten (`:428-466`). Response metadata names the operation per action
+  (`ADDON_ACTION_OPERATIONS`, `:402`). New persisted operation values:
+  `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon`,
+  `set_addon_options` (`governance/models.py:37-41`), each classed elevated
+  administration, high risk (`governance/policy.py:2012-2053`). Planning is
+  Supervisor-only (`ha_core_readmission/routes.py:669`).
+- **`ha_get_app`.** Now a native tool (`tools/addons.py:57`), registered in
+  place of the delegated read (`tools/registry.py`; retired delegated read
+  at `ha_core_readmission/routes.py:334`). Routing
+  `ProviderCapability.CONFIGURATION_DEFINITIONS`
+  (`providers/routing.py:185`), policy `installed_app_inventory_read_v1`
+  (`:523`), writes `none`, fallback `none`; Core-independent
+  (`ha_core_readmission/routes.py:660`). Its input schema
+  (`tools/addons.py:72`, pinned by `PUBLIC_SCHEMA_SHA256` at `:116`) keeps
+  `slug` and `include_stats` from the delegated tool and adds
+  `include_options` (`:89`; needs `slug` and offset 0), `offset` (0 to
+  1000, `MAX_ADDONS` at `providers/supervisor_addons.py:107`) and `limit`
+  (1 to 100, default 50); `additionalProperties` is false. Output keys
+  include `installed_version`, `latest_version`, `version_relation`
+  (`newer_available`, `equal`, `store_older`, `not_comparable`, `unknown`),
+  `data.next_offset`, `data.store_freshness` (`unknown`),
+  `data.fields_withheld`, `data.stats_withheld`, and with `include_options`
+  `options_shown` and `options_withheld` (state `unset`, `reference` or
+  `set`, `providers/addon_options.py:90`). Stats: at most 32 started
+  add-ons, at most 4 in flight (`providers/supervisor_addons.py:108-109`).
+  Options output shares a 32 KiB budget and names at most 100 withheld
+  paths (`providers/addon_options.py:62-64`).
+
+## `get_server_health` fields and audit events from landed items (2.19.0 build, HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
+
+Written against `release/2.19.0` at
+0f40078bc66d88ee2a22aeabd7486371dd873a44; source paths are under
+`hass_mcp_engineering_beta/ha_mcp_engineering/`, with line numbers at that
+commit (none of the files cited here changed at 6ae176f1). These items add,
+remove or rename no tool and change no tool description or input schema;
+A2 changes two (see the section above). Health keys are added only; output value changes are
+in the next section. The full contract is in
+[`hass_mcp_engineering_beta/OBSERVABILITY.md`](hass_mcp_engineering_beta/OBSERVABILITY.md).
+Fields from items that have not landed are added when they land.
+
+- **`trace_watches` (HAMCP-781, #773).** Full `get_server_health` adds
+  `poller_running` and `catch_up_failures` (`trace_snapshots/runtime.py:55-56`,
+  surfaced at `tools/compatibility.py:419`). `poller_running: false` while
+  watching is configured means the poller ended and watching is stopped
+  until restart. The poller logs `trace_watch_catch_up_failed`
+  (`trace_snapshots/poller.py:157`) or `trace_watch_wait_failed` (`:192`),
+  type name only, and keeps polling.
+- **`dependency_analysis.index` (HAMCP-801, HAMCP-804, #778).** Adds
+  `withheld_refresh_count`, `last_withheld_refresh` and `bulk_executor`
+  (`dependency/index.py:974-978`); the YAML source profile under
+  `last_build_profile.global_sources.yaml` adds `options_reads_abandoned`
+  (`dependency/yaml_sources.py:754`). When the admitted dashboard reader
+  raises, `last_build_profile.global_sources.dashboard.reader` is `failed`
+  (`dependency/provider.py:2362`; otherwise `admitted` or `none`,
+  `dependency/global_sources.py:773`); the coverage row is still the
+  no-reader row (`dependency/provider.py:2361`).
+- **`home_assistant_core_authority.recovery` (HAMCP-798, #784).** Adds
+  `last_retirement_close_cause` and `last_retirement_at`
+  (`ha_core_readmission/runtime.py:2384-2385`).
+- **Audit event `core_authority_retired` (HAMCP-798, #784).** One record per
+  Core authority retirement, model `ha-core-authority-retirement-audit-v1`
+  (`ha_core_readmission/runtime.py:134-135`, built at `:1499-1514`), with a
+  closed `close_cause`: `server_closed`, `transport_error`,
+  `heartbeat_timeout`, `auth_failed` or `other`. `heartbeat_timeout` does not
+  occur with today's watcher. Before 2.19 the name was already the Core
+  authority recovery WARNING log event (`ha_core_readmission/runtime.py:1454`),
+  not an audit record; in this file it appeared only as a trace-watch skip
+  reason (see "Trace watch connection, skips and eviction" below). That skip
+  reason is unchanged; the WARNING log event keeps its name, level and
+  earlier fields and now also carries `close_cause` (`:1458`).
+
+## Output values from landed integrity coverage items (2.19.0 build, HAMCP-802, HAMCP-430, HAMCP-807, HAMCP-308, HAMCP-764, HAMCP-819, HAMCP-855)
+
+Written against `release/2.19.0` at
+0f40078bc66d88ee2a22aeabd7486371dd873a44, with the same paths and line
+basis as the section above. These items change no tool, tool description
+or input schema. Each entry adds values to a closed output vocabulary, except
+`script_read_partial`, which is replaced; a client that rejects an unknown
+value must accept the new ones.
+
+- **Dashboard integrity (HAMCP-430, HAMCP-483, #786).**
+  `dashboard_integrity_analysis` adds `rule_id` `custom_card_entity` and
+  `custom_card_action` (`dashboard_analysis/models.py:27`), `reason`
+  `custom_card_unparsed` (`:32`), item key `card_type` (`:42`; `custom:<slug>`
+  or `other`, `:73`), header key `saved_configuration` (`:47`; one fixed
+  value, `dashboard_analysis/contracts.py:57`, emitted only for the
+  unedited `lovelace` default), and `/chips` and `/series` pointer segments
+  (`dashboard_analysis/models.py:10-12`). Custom cards are walked by
+  `dashboard_analysis/rules.py:440`.
+- **Dependency dashboards (#786).** Findings may carry relation
+  `dashboard_custom_card_entity` (`dependency/global_sources.py:407`, from
+  the rule id) and error counts `dashboard_custom_card_unparsed` (`:629`).
+  The dashboard row adds the second warning "Custom cards: references were
+  read only from their entity keys, explicit actions and reviewed shapes;
+  unparsed parts by card type: …" (`:486`), and "Dashboards read: N of M
+  listed" appends "; F not read" when F > 0 (`:737-748`).
+- **Scripts (HAMCP-802, HAMCP-806, HAMCP-766, #787).** The script source row
+  replaces `script_read_partial` with the closed keys
+  `script_include_not_followed`, `script_value_truncated`,
+  `script_yaml_package_merge_conflict`, `script_yaml_path_through_list`,
+  `script_yaml_section_not_mergeable`, `script_yaml_redacted_fields`,
+  `script_yaml_file_not_read` and `script_yaml_read_partial_other`
+  (`dependency/yaml_sources.py:120-125`), with the warning "script_yaml_*
+  gaps are source-level, not attributed to any script." (`:126`). Dynamic
+  references are summarized once per location (`dependency/service.py:47`).
+  The integrity script row warns what `items_examined` counts
+  (`integrity/provider.py:68`). `get_configuration_definitions` reports
+  `definitions_in_packages_not_read` only when packages were not read in
+  full (`configuration_definitions/service.py:288`).
+- **Scenes (HAMCP-807, HAMCP-765, #790).** The scene row adds the count
+  `scene_external_configuration: N` and a note
+  (`dependency/global_sources.py:275-277`). The global sources fingerprint
+  includes that count, so a dependency cursor from before beta.24 gets
+  `invalid_cursor` once (pinned by
+  `tests/test_hamcp807_external_scenes.py:247`).
+- **Bounded sources (HAMCP-308, #791).** Each `bounded_sources` entry adds
+  `bound_cause` (`field`, `kind` `value`, `aggregate` or `sanitized`,
+  `constant`, `bound_value`, `observed_bytes`;
+  `dependency/bounded_sources.py:274-291`) and `extraction_reason`
+  (`:328-329`; an unknown reason is `unclassified`, `:51`). Approval
+  material strips both (`governance/helper_dependency.py:1715-1722`), so
+  plan hashes are unchanged from 2.18.
+- **Incident and handoff (HAMCP-819, HAMCP-855, #792).** New limitation ids
+  `dependency_index_scoped_finding_limit_exceeded`
+  (`incident/provider.py:360`, `handoff/provider.py:275`),
+  `configuration_integrity_scoped_finding_limit_exceeded` and
+  `configuration_integrity_dynamic_reference_limit_exceeded`
+  (`incident/provider.py:434-439`), at the bounds 500, 200 and 100
+  (`incident/provider.py:65-67`) and 200 handoff findings
+  (`handoff/provider.py:45`). The handoff dependency row can report
+  `dependency_index_item_projection_failed` (`handoff/provider.py:48`).
+
 ## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
 
 2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens

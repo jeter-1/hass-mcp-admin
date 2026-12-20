@@ -1,5 +1,112 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
+
+Written against `release/2.19.0` at
+0f40078bc66d88ee2a22aeabd7486371dd873a44. Source paths are under
+`hass_mcp_engineering_beta/ha_mcp_engineering/`; line numbers are at that
+commit (none of the files cited in this section changed at 6ae176f1).
+Every field is additive, and these items change no tool description or
+schema; A2 (#782) changes two, see `TOOL_AUDIT.md`. Fields from items that
+have not landed are added when they land.
+
+**Add-on operations (HAMCP-809 A2, #782).** Line numbers for this entry
+are at 6ae176f1, the merge of #782:
+- The governance health operation list adds `restart_self_addon`,
+  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options`
+  (`governance/runtime.py:384-388`), each with the same per-operation
+  fields as the existing operations.
+- These five operations report the native provider
+  `direct_supervisor_addon_lifecycle` (`governance/service.py:20800`);
+  `restart_addon` reports it whenever it is configured and otherwise the
+  ha-mcp lifecycle provider. Its health is code-owned and probes nothing
+  remote: `provider_contract`, `configured`, `operational_status`
+  (`available` or `unavailable`), `fallback` `none`, `fallback_count` 0
+  (`providers/supervisor_addons.py:329-341`).
+- F3 operational metrics add per-operation counters
+  (`f3/operational_observability.py:57-79`): `restart_self_addon`
+  `identity_bindings`, `reconnect_observations`,
+  `readmission_observations`; `start_addon` and `stop_addon`
+  `identity_bindings`, `state_reads`; `update_addon` `identity_bindings`,
+  `version_reads`, `pre_update_backups`; `set_addon_options`
+  `identity_bindings`, `options_reads`.
+- The F3 result of an add-on action carries `operational_outcome`
+  (`f3_runtime/runtime.py:8535`, built at `:8552`), from the hashed
+  `AddonOutcomeStore` under the F3 storage root (`:2493`). It holds closed
+  codes and facts only, never a value. After a failed record write the
+  read-back can show the earlier record (A2-R3-01, HAMCP-853, 2.20).
+- `ha_get_app` `include_options` reads are not counted in the top-level
+  audit counts.
+
+**Trace-watch poller (HAMCP-781, #773).** Full `get_server_health` has two
+new fields in `trace_watches` (`tools/compatibility.py:419` sets
+`trace_watches` from `TRACE_SNAPSHOTS.watch_health()`, which includes
+`health()`; `trace_snapshots/runtime.py:55-56`):
+- `poller_running`: `true` only while the poller task runs. `false` while
+  trace watching is configured means the poller ended, and watching is
+  stopped until the add-on restarts.
+- `catch_up_failures`: how many catch-up checks raised.
+
+The poller no longer stops when its catch-up check or interval wait raises.
+It logs a WARNING event and keeps polling at the next interval. The log
+context names the exception type only, never its text:
+- `trace_watch_catch_up_failed` (`trace_snapshots/poller.py:157`); it adds
+  one to `catch_up_failures`;
+- `trace_watch_wait_failed` (`trace_snapshots/poller.py:192`). After it,
+  the poller sleeps one full interval with no one-second floor (HAMCP-831,
+  2.20).
+
+**Dependency index refresh and bulk executor (HAMCP-801, HAMCP-804,
+#778).** The dependency index health (`get_server_health`
+`dependency_analysis.index`, `health.py:223-225`, from
+`dependency/runtime.py:140`) adds, at `dependency/index.py:974-978`:
+- `withheld_refresh_count`: background refreshes withheld because they read
+  no dashboards while the current generation had read some;
+- `last_withheld_refresh`: `null`, or the last one, with `reason`,
+  `dashboards_listed`, `dashboards_read`, `current_dashboards_read`,
+  `dashboard_phase` and `withheld_at`;
+- `bulk_executor`: `max_workers`, `in_flight` and `submitted_total` for the
+  four-thread pool that bulk parses, decodes and reads use.
+
+The YAML source profile counts `options_reads_abandoned`
+(`dependency/yaml_sources.py:480` counts, `:754` reports): an options read
+that started on a thread and passed its timeout. A queued read that was
+cancelled before it started is not counted. The profile is
+`last_build_profile.global_sources.yaml` (`dependency/provider.py:2435`,
+`dependency/global_sources.py:836`). The withheld refresh, the phase timings
+and the dashboard profile are described in
+[`docs/ENTITY_DEPENDENCY_ANALYSIS.md`](../docs/ENTITY_DEPENDENCY_ANALYSIS.md).
+
+**Core authority retirement (HAMCP-798, #784).** Every Core authority
+retirement writes the audit event `core_authority_retired`
+(`ha_core_readmission/runtime.py:134`; model
+`ha-core-authority-retirement-audit-v1`, `:135`; record built at
+`:1499-1514`). Its `analysis_summary` carries closed fields only: `model`,
+`reason`, `close_cause`, `generation`, `admitted`, `recovery_state` and
+`at`; never the detail text. `close_cause` is one of `server_closed`,
+`transport_error`, `heartbeat_timeout`, `auth_failed` or `other`
+(`:136-138`); any other value reads `other`. `heartbeat_timeout` does not
+occur with today's watcher, which sets no heartbeat.
+
+The `recovery` object of `home_assistant_core_authority` (`health.py:212`;
+`ha_core_readmission/runtime.py:2423` and `:2447`) adds
+`last_retirement_close_cause` and `last_retirement_at`
+(`ha_core_readmission/runtime.py:2384-2385`), set at each retirement
+(`:1450-1451`). The recovery design is in
+[`docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md`](../docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md).
+
+**Integrity analysis audit parameters (HAMCP-764, #791).** A
+`configuration_integrity_analysis` audit row records `counts_only`,
+`group_by` and `severities` when they are passed, in validated forms only
+(`routing.py:266-307`, applied at `:1778`): `counts_only` only as a boolean,
+`group_by` only as a supported value or `""`, and `severities`, when a list,
+filtered to the supported severities in their declared order. Any other
+`counts_only` or `group_by` value, including a string `"true"`, and a
+`severities` value that is not a list are recorded as `"unsupported"` and
+never copied. Before 2.19 a `counts_only` read was
+audited like a findings page. The output value changes of the integrity
+coverage items are listed in [`TOOL_AUDIT.md`](../TOOL_AUDIT.md).
+
 ## 2.19.0 compact health: pending governance and manual-review counts (HAMCP-811, HAMCP-813)
 
 `get_server_health(detail="compact")` now keeps why governance is pending.
