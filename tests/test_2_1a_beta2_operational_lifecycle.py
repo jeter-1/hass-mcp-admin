@@ -5167,10 +5167,15 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         addon_schema = tools["create_addon_restart_plan"].parameters
+        # HAMCP-809: + the reviewed action selector and its two optional inputs.
+        from tests.hamcp809_descriptor_changes import HAMCP809_ADDED_INPUTS
+        added = HAMCP809_ADDED_INPUTS["create_addon_restart_plan"]
         self.assertEqual(
             set(addon_schema["properties"]),
-            {"addon_slug", "expiration_minutes"},
+            {"addon_slug", "expiration_minutes", *added},
         )
+        for name, schema in added.items():
+            self.assertEqual(addon_schema["properties"][name], schema)
         restart_schema = tools[
             "create_home_assistant_restart_plan"
         ].parameters

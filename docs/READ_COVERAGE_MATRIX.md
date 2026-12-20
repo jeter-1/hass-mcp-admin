@@ -860,13 +860,13 @@ Completeness: **partial**. Readable only through the host journal mount, bounded
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `get_incident_logs` | incident_logs host_journal (source 'supervisor') | incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER | native | partial | Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (needs manager role). | `host_journal.py` `SUPERVISOR_IDENTIFIER = "hassio_supervisor"`<br>`host_journal.py` `MOUNT_POINTS =`<br>`config.yaml` `journald: true` |
+| `get_incident_logs` | incident_logs host_journal (source 'supervisor') | incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER | native | partial | Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (no reviewed reader purpose; the manager role from HAMCP-809 does not add one). | `host_journal.py` `SUPERVISOR_IDENTIFIER = "hassio_supervisor"`<br>`host_journal.py` `MOUNT_POINTS =`<br>`config.yaml` `journald: true` |
 
 Write paths: none.
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-068 | Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats) | owner_decision | Requires raising hassio_role to manager (config.yaml) which also widens add-on, host and backup control surface; owner must decide, then add a read-only reader purpose with route allowlist. | - |
+| RCG-068 | Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats) | owner_decision | hassio_role is manager since HAMCP-809 (D94b, 2.19.0), which admits these routes; a read-only reader purpose with a route allowlist is still an owner decision. | - |
 | RCG-069 | Supervisor version/health beyond the hassio baseline keys | feature_work | Only baseline keys (supervisor_version, healthy, supported ...) arrive via ha_get_system_health; any more needs a new projection. | - |
 
 <a id="logs-addon"></a>
@@ -899,7 +899,7 @@ Write paths: none.
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
 | RCG-071 | Additional journal units / unit-name queries | feature_work | Extend HOST_MATCHES with reviewed units plus negative tests; open filters rejected today. | - |
-| RCG-072 | Supervisor host info/stats/services (/host/*) | owner_decision | Needs manager role; owner decision. | - |
+| RCG-072 | Supervisor host info/stats/services (/host/*) | owner_decision | Admitted by the manager role since HAMCP-809 (D94b, 2.19.0); a reviewed read-only reader is still an owner decision. | - |
 
 <a id="traces-automation"></a>
 #### Automation traces (`traces_automation`)

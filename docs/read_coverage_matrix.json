@@ -4838,7 +4838,7 @@
      "purpose_binding": "incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER",
      "admission": "native",
      "completeness": "partial",
-     "detail": "Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (needs manager role).",
+     "detail": "Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (no reviewed reader purpose; the manager role from HAMCP-809 does not add one).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/incident_logs/host_journal.py",
@@ -4861,7 +4861,7 @@
      "id": "RCG-068",
      "missing": "Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats)",
      "requirement_type": "owner_decision",
-     "requirement": "Requires raising hassio_role to manager (config.yaml) which also widens add-on, host and backup control surface; owner must decide, then add a read-only reader purpose with route allowlist.",
+     "requirement": "hassio_role is manager since HAMCP-809 (D94b, 2.19.0), which admits these routes; a read-only reader purpose with a route allowlist is still an owner decision.",
      "register": [],
      "refs": [
       {
@@ -4870,7 +4870,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/config.yaml",
-       "anchor": "hassio_role: homeassistant"
+       "anchor": "hassio_role: manager"
       }
      ]
     },
@@ -4995,12 +4995,12 @@
      "id": "RCG-072",
      "missing": "Supervisor host info/stats/services (/host/*)",
      "requirement_type": "owner_decision",
-     "requirement": "Needs manager role; owner decision.",
+     "requirement": "Admitted by the manager role since HAMCP-809 (D94b, 2.19.0); a reviewed read-only reader is still an owner decision.",
      "register": [],
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/config.yaml",
-       "anchor": "hassio_role: homeassistant"
+       "anchor": "hassio_role: manager"
       }
      ]
     }
