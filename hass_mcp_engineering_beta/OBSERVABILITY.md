@@ -27,6 +27,55 @@ was added and no value changed. Compact remains a projection of full: every
 value it carries is full's value at the same path. The tool description is
 unchanged.
 
+## 2.19.0 task-index rewrites and F3 dispatch-outcome basis (HAMCP-792, HAMCP-814)
+
+The execution-task navigation index now notices a task record rewritten in
+place (same file, no rename). Each index row keeps the file's inode, size,
+mtime and ctime from just before it was read. A row for a record the store has
+just saved takes its stamp right after the save, and only when the file at the
+path is still the one written (same inode, size and mtime); otherwise the row
+has no stamp and its record is read again at the next check. A rewrite between
+the save's rename and that check which keeps the size and restores the mtime is
+not detected.
+
+Only `indexed_tasks` checks stamps. When a caller asks it for only some rows
+(for example, nonterminal tasks for the F3 legacy-conflict check), each row it
+leaves out is checked with one `stat`. If the stamp moved, the record is read
+again and the row follows it; a record that no longer loads is quarantined, as
+`list` does. A record read this way must still be its row's task and plan;
+otherwise the store raises "Execution-task record identity changed", as paged
+task listing already did. Other index readers (selected listings, the
+nonterminal, F3 and manual-review id lists, uniqueness checks, navigation
+metrics and cleanup) do not check stamps.
+
+Three consequences are visible:
+
+- An F3 apply whose legacy-conflict check meets that error refuses the child
+  before dispatch. The child ends `preflight_rejected` with the diagnostic code
+  `execution_task_storage_error`. On a plan's first child the task ends
+  `failed_pre_dispatch` and nothing is written; on a later child of a
+  multi-operation plan only that child is refused, and children already
+  completed stay written. `pre_dispatch_refusal` and the stored `last_error`
+  still classify this refusal as `unclassified_pre_dispatch_refusal`
+  (`adapter_preflight`); the diagnostic code is the reliable signal
+  (classification is tracked as HAMCP-832).
+- The F3 runtime's own health (`governance.f3` when health is not collected)
+  then reports `dispatch_outcome_counts` as `null`, not zero, and
+  `dispatch_outcome_count_basis` as `"unavailable_task_storage_error"`.
+  Readiness does not fault for this. The normal basis is unchanged:
+  `"f3_parent_aggregate_phase"`. `dispatch_outcome_count_basis` is now also in
+  compact `get_server_health` (`governance.f3`), but `get_server_health` reads
+  collected health (`async_health_summary`), which this release does not
+  change: a task-storage error there raises `execution_task_storage_error` and
+  faults F3 readiness, so it does not report
+  `"unavailable_task_storage_error"`.
+- The governance summary's `execution_tasks.dispatch_outcome_count_basis`
+  is then `"legacy_tasks_only_f3_unavailable"`: its outcome counts cover
+  legacy tasks only. With F3 counts available it stays
+  `"parent_aggregate_phase"`, and without an F3 runtime `"legacy_tasks_only"`.
+  This holds when the summary is served from its warm cache; a cold
+  `health_summary` that meets corrupt plan ownership raises (HAMCP-829).
+
 ## 2.18.0 `list_change_plans` projection index (HAMCP-738)
 
 `list_change_plans` never rebuilds a stale plan index while it answers a tool

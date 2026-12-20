@@ -318,6 +318,7 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "status", "execution_ready", "readiness",
                 "nonterminal_execution_count", "manual_review_count",
                 "manual_review_count_basis", "corrupt_record_count",
+                "dispatch_outcome_count_basis",
             )
         },
         # HAMCP-813: every task record in manual review (F3 parents and
