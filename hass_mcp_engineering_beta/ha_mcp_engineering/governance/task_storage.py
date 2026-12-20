@@ -7,7 +7,7 @@ from copy import copy
 from bisect import insort
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fcntl
 import json
 import os
@@ -68,6 +68,11 @@ class TaskNavigationEntry:
     event_count: int
     execution_authority: str | None
     terminal_outcome: str | None = None
+    # HAMCP-792: (inode, size, mtime_ns, ctime_ns) of the record file, taken
+    # before the read this row came from. ``None`` is never current.
+    stamp: tuple[int, int, int, int] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @property
     def order_key(self) -> tuple[float, str]:
@@ -140,7 +145,10 @@ class ExecutionTaskRepository:
         self.rebuild_navigation_index()
 
     @staticmethod
-    def _navigation_entry(task: ExecutionTask) -> TaskNavigationEntry:
+    def _navigation_entry(
+        task: ExecutionTask,
+        stamp: tuple[int, int, int, int] | None = None,
+    ) -> TaskNavigationEntry:
         return TaskNavigationEntry(
             task_id=task.task_id,
             plan_id=task.plan_id,
@@ -158,6 +166,49 @@ class ExecutionTaskRepository:
                 else None
             ),
             terminal_outcome=task.terminal_outcome,
+            stamp=stamp,
+        )
+
+    @staticmethod
+    def _record_stamp(path: Path) -> tuple[int, int, int, int] | None:
+        """HAMCP-792: the record file's identity and change stamp, or None."""
+
+        try:
+            status = os.stat(path)
+        except OSError:
+            return None
+        return (
+            status.st_ino, status.st_size, status.st_mtime_ns,
+            status.st_ctime_ns,
+        )
+
+    @staticmethod
+    def _saved_stamp(
+        written: os.stat_result | None, path: Path
+    ) -> tuple[int, int, int, int] | None:
+        """HAMCP-792 R774-06: the stamp of the record ``save`` just wrote.
+
+        Taken right after the replace and kept only when the file at the
+        path is still the one written: same inode, size and mtime as the
+        temporary file's ``fstat``. Otherwise, or when either stat failed,
+        None: the next ``indexed_tasks`` reads the record again. A same-size
+        rewrite that restores the mtime between the replace and this stat
+        is not detected.
+        """
+
+        if written is None:
+            return None
+        try:
+            after = os.stat(path)
+        except OSError:
+            return None
+        if (after.st_ino, after.st_size, after.st_mtime_ns) != (
+            written.st_ino, written.st_size, written.st_mtime_ns
+        ):
+            return None
+        return (
+            after.st_ino, after.st_size, after.st_mtime_ns,
+            after.st_ctime_ns,
         )
 
     @staticmethod
@@ -208,9 +259,10 @@ class ExecutionTaskRepository:
     def _put_entry(
         self, task: ExecutionTask, *, count_update: bool = True,
         name: str | None = None,
+        stamp: tuple[int, int, int, int] | None = None,
     ) -> None:
         self._remove_entry(task.task_id)
-        entry = self._navigation_entry(task)
+        entry = self._navigation_entry(task, stamp)
         self._entries[task.task_id] = entry
         self._indexed_names[task.task_id] = (
             name or f"{task.plan_id}.{task.task_id}.json"
@@ -299,6 +351,7 @@ class ExecutionTaskRepository:
             paths = self._record_paths()
             idempotency_keys: set[str] = set()
             for path in paths:
+                stamp = self._record_stamp(path)
                 try:
                     task = self._load(path)
                 except ExecutionTaskStorageError:
@@ -312,7 +365,9 @@ class ExecutionTaskRepository:
                     raise ExecutionTaskStorageError(
                         "Execution-task ownership is ambiguous"
                     )
-                self._put_entry(task, count_update=False, name=path.name)
+                self._put_entry(
+                    task, count_update=False, name=path.name, stamp=stamp
+                )
                 idempotency_keys.add(task.idempotency_key)
             self.generation += 1
             self.index_rebuild_count += 1
@@ -450,33 +505,66 @@ class ExecutionTaskRepository:
         record that no longer reads is skipped as ``list()`` skips it: a
         corrupt one is quarantined, an unreadable or vanished one is left
         out. Callers keep their own filters on the tasks read.
+
+        HAMCP-792: a record rewritten in place moves neither the directory
+        stamp nor the file names, so each row the filters exclude is stat-ed
+        and read again when its file stamp moved; the row then follows the
+        record before filtering. An unchanged excluded row costs one stat.
+        HAMCP-814: a record read here whose task or plan identifier is not
+        its row's raises, as ``load_listed`` does.
         """
+
+        def wanted(entry: TaskNavigationEntry) -> bool:
+            return (
+                not f3 or entry.execution_authority == F3_EXECUTION_AUTHORITY
+            ) and (not nonterminal or not entry.terminal)
 
         with self._lock:
             self._ensure_navigation_index()
-            entries = sorted(
-                (
-                    entry for entry in self._entries.values()
-                    if (
-                        not f3
-                        or entry.execution_authority == F3_EXECUTION_AUTHORITY
-                    )
-                    and (not nonterminal or not entry.terminal)
-                ),
-                key=lambda entry: entry.task_id,
-            )
-            tasks = []
-            for entry in entries:
-                self.rehydration_attempts += 1
-                try:
-                    task = self._load(
-                        self._path(entry.task_id, plan_id=entry.plan_id)
-                    )
-                except ExecutionTaskStorageError:
+            tasks: dict[str, ExecutionTask] = {}
+            for entry in tuple(self._entries.values()):
+                if wanted(entry):
                     continue
+                path = self._path(entry.task_id, plan_id=entry.plan_id)
+                stamp = self._record_stamp(path)
+                if stamp is not None and stamp == entry.stamp:
+                    continue
+                task = self._read_indexed(entry, path)
+                if task is None:
+                    continue
+                current = self._navigation_entry(task, stamp)
+                if current == entry:
+                    self._entries[entry.task_id] = current
+                else:
+                    self._put_entry(task, name=path.name, stamp=stamp)
+                    self.index_invalidation_count += 1
+                if wanted(current):
+                    tasks[task.task_id] = task
+            for entry in tuple(self._entries.values()):
+                if not wanted(entry) or entry.task_id in tasks:
+                    continue
+                task = self._read_indexed(
+                    entry, self._path(entry.task_id, plan_id=entry.plan_id)
+                )
                 if task is not None:
-                    tasks.append(task)
-            return tasks
+                    tasks[task.task_id] = task
+            return [tasks[task_id] for task_id in sorted(tasks)]
+
+    def _read_indexed(
+        self, entry: TaskNavigationEntry, path: Path
+    ) -> ExecutionTask | None:
+        self.rehydration_attempts += 1
+        try:
+            task = self._load(path)
+        except ExecutionTaskStorageError:
+            return None
+        if task is not None and (
+            task.task_id != entry.task_id or task.plan_id != entry.plan_id
+        ):
+            raise ExecutionTaskStorageError(
+                "Execution-task record identity changed"
+            )
+        return task
 
     def select_listed(
         self, *, state: str = "", terminal_outcome: str = "",
@@ -653,15 +741,20 @@ class ExecutionTaskRepository:
                     handle.write(payload)
                     handle.flush()
                     os.fsync(handle.fileno())
+                    try:
+                        written = os.fstat(handle.fileno())
+                    except OSError:
+                        written = None
                 self._inject("before_task_replace")
                 os.replace(temporary, path)
+                stamp = self._saved_stamp(written, path)
                 directory_fd = os.open(self.root, os.O_RDONLY)
                 try:
                     os.fsync(directory_fd)
                 finally:
                     os.close(directory_fd)
                 self._inject("after_task_replace")
-                self._put_entry(task, name=path.name)
+                self._put_entry(task, name=path.name, stamp=stamp)
                 self._mark_navigation_current()
         except ExecutionTaskStorageError as exc:
             if isinstance(exc.__cause__, OSError):
@@ -1057,6 +1150,7 @@ class ExecutionTaskRepository:
                     continue
                 path = Path(entry.path)
                 watch(path)
+                stamp = self._record_stamp(path)
                 with self._lock:
                     task = self._load(
                         path, before_quarantine=check, evidence=evidence,
@@ -1070,7 +1164,9 @@ class ExecutionTaskRepository:
                 if (task.task_id in staged._entries or task.plan_id in staged._task_by_plan
                         or task.idempotency_key in staged._task_by_idempotency):
                     raise ExecutionTaskStorageError("Execution-task ownership is ambiguous")
-                staged._put_entry(task, count_update=False, name=entry.name)
+                staged._put_entry(
+                    task, count_update=False, name=entry.name, stamp=stamp
+                )
                 tasks.append(task)
         if evidence is not None:
             self.health_record_memo.prune(
