@@ -194,7 +194,9 @@ def bounded_source_entries(
     """
 
     wanted = set(source_types) if source_types is not None else None
-    keys: dict[tuple[str, str, str, str], tuple[set, set]] = {}
+    # Per pair, each obligation's (cause, original reason), so the cause and
+    # the extraction reason reported always describe one obligation.
+    keys: dict[tuple[str, str, str, str], set] = {}
     for item in obligations:
         if not coverage_failure(item):
             continue
@@ -211,23 +213,18 @@ def bounded_source_entries(
             str(getattr(item, "source_entity_id", "") or ""),
             reason,
         )
-        causes, originals = keys.setdefault(key, (set(), set()))
-        originals.add(original)
-        cause = _evidence_cause(item, original)
-        if cause is not None:
-            causes.add(cause)
+        keys.setdefault(key, set()).add((_evidence_cause(item, original), original))
     entries: list[dict[str, Any]] = []
     withheld = 0
     sanitized = 0
     for key in sorted(keys):
         source_type, source_id, source_entity_id, reason = key
-        causes, originals = keys[key]
-        cause = min(causes, key=_cause_order) if causes else None
+        cause, extraction = min(keys[key], key=_pair_order)
         if cause is not None and cause[1] == LOSS_SANITIZED:
             sanitized += 1
         entry = _entry(
             source_type, source_id, source_entity_id, reason, known_secrets,
-            cause=cause, extraction=min(originals),
+            cause=cause, extraction=extraction,
         )
         if entry is None:
             withheld += 1
@@ -253,7 +250,7 @@ def _evidence_cause(item: Any, original: str) -> tuple[str, str, int | None] | N
     field, kind, observed = cause
     if field not in EVIDENCE_BOUND_REASONS or kind not in _CAUSE_KINDS:
         return None
-    if kind == LOSS_SANITIZED or not isinstance(observed, int):
+    if kind == LOSS_SANITIZED or isinstance(observed, bool) or not isinstance(observed, int):
         observed = None
     return field, kind, observed
 
@@ -265,6 +262,13 @@ _CAUSE_KINDS = (LOSS_VALUE, LOSS_AGGREGATE, LOSS_SANITIZED)
 def _cause_order(cause: tuple[str, str, int | None]) -> tuple[int, int, int]:
     field, kind, observed = cause
     return _FIELDS.index(field), _CAUSE_KINDS.index(kind), observed or 0
+
+
+def _pair_order(pair: tuple[tuple[str, str, int | None] | None, str]) -> tuple:
+    """An obligation with a cause first, then the cause order, then the reason."""
+
+    cause, original = pair
+    return (cause is None, _cause_order(cause) if cause is not None else (), original)
 
 
 def _public_cause(cause: tuple[str, str, int | None] | None) -> dict[str, Any] | None:

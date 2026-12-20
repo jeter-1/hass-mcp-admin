@@ -20,6 +20,7 @@ behaviour does not change. The governance binding leaves both fields out
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ from ha_mcp_engineering.dependency.models import (  # noqa: E402
     obligation_material,
 )
 
+import hamcp226_credential_cases as cases  # noqa: E402
 import test_hamcp226_named_sources as h  # noqa: E402
 
 LONG_COVER = "cover." + "z" * 140  # 146 bytes
@@ -48,6 +50,8 @@ LONG_SELECTOR = "x" * 140
 # 30 selectors of 100 bytes: 20 fit (2000 bytes), the 21st would make 2100.
 SELECTORS_100 = tuple(f"v{index:04d}" + "q" * 95 for index in range(30))
 SANITIZED = "Bearer abcdefghijklmnopqrstuvwxyz0123456789"
+# PR791-R1-H2: a sanitized value past MAX_OBLIGATION_VALUE_BYTES (187 bytes).
+LONG_SANITIZED = "Bearer " + "a" * 180
 ORIGINAL = "structured_exact_entity_reference"
 ENTRY_KEYS = {
     "source_type", "source_id", "source_entity_id", "reason_code", "bound",
@@ -280,6 +284,50 @@ class EntryCauseTests(unittest.TestCase):
         self.assertEqual(bs.UNCLASSIFIED, entry["extraction_reason"])
         self.assertEqual("value", entry["bound_cause"]["kind"])
 
+    def test_an_extraction_reason_carrying_a_known_secret_is_unclassified(self):
+        # PR791-R1-H1: a short reason is screened against the configured
+        # secrets, not only by length. The control shows the same reason is
+        # shown when no secret is configured.
+        reason = "prefix_" + cases.KNOWN_SECRET + "_suffix"
+        self.assertLessEqual(len(reason), 256)
+        item = obligation(reason_code=reason, exact_entity_ids=(LONG_COVER,))
+        self.assertEqual(reason, entries(item)[0]["extraction_reason"])
+        built = bs.bounded_source_entries([item], known_secrets=(cases.KNOWN_SECRET,))
+        (entry,) = built.entries
+        self.assertEqual("obligation_value_limit_exceeded", entry["reason_code"])
+        self.assertEqual(bs.UNCLASSIFIED, entry["extraction_reason"])
+        self.assertNotIn(cases.KNOWN_SECRET, json.dumps(built.public()))
+
+    def test_an_extraction_reason_shaped_like_a_credential_is_unclassified(self):
+        reason = cases.credential_url()
+        self.assertLessEqual(len(reason), 256)
+        item = obligation(reason_code=reason, exact_entity_ids=(LONG_COVER,))
+        for known in ((), (cases.KNOWN_SECRET,)):
+            with self.subTest(known_secrets=bool(known)):
+                built = bs.bounded_source_entries([item], known_secrets=known)
+                (entry,) = built.entries
+                self.assertEqual(bs.UNCLASSIFIED, entry["extraction_reason"])
+                self.assertNotIn(cases.DB_PASSWORD, json.dumps(built.public()))
+
+    def test_a_long_sanitized_value_leaks_no_size_and_fabricates_no_bound(self):
+        # PR791-R1-H2: the size is measured after sanitization, so a secret
+        # longer than the value bound is still a sanitized loss.
+        self.assertGreater(len(LONG_SANITIZED.encode("utf-8")), MAX_OBLIGATION_VALUE_BYTES)
+        item = obligation(literal_selectors=(LONG_SANITIZED,))
+        self.assertIsNone(item.evidence_bound)
+        self.assertEqual(("literal_selectors", "sanitized", None), item.evidence_bound_cause)
+        built = bs.bounded_source_entries([item])
+        (entry,) = built.entries
+        self.assertEqual(bs.UNCLASSIFIED, entry["bound"])
+        self.assertIsNone(entry["bound_value"])
+        self.assertEqual(
+            {"field": "literal_selectors", "kind": "sanitized", "constant": None,
+             "bound_value": None, "observed_bytes": None},
+            entry["bound_cause"],
+        )
+        self.assertEqual([SANITIZED_WARNING.format(n=1)], bs.screening_warnings(built))
+        self.assertNotIn(str(len(LONG_SANITIZED.encode("utf-8"))), json.dumps(built.public()))
+
     def test_one_entry_per_pair_with_a_deterministic_cause(self):
         first = obligation(literal_selectors=(LONG_SELECTOR,), reason_code="z_reason")
         second = obligation(exact_entity_ids=(LONG_COVER,))
@@ -288,6 +336,29 @@ class EntryCauseTests(unittest.TestCase):
                 built = bs.bounded_source_entries(order)
                 (entry,) = built.entries
                 self.assertEqual(1, built.total)
+                self.assertEqual("exact_entity_ids", entry["bound_cause"]["field"])
+                self.assertEqual(ORIGINAL, entry["extraction_reason"])
+
+    def test_the_cause_and_extraction_reason_come_from_one_obligation(self):
+        # PR791-R1-L2: both describe the obligation whose cause is reported,
+        # whatever order the reasons sort in.
+        selector = obligation(literal_selectors=(LONG_SELECTOR,), reason_code="a_reason_from_selector")
+        exact = obligation(exact_entity_ids=(LONG_COVER,), reason_code="z_reason_from_exact")
+        for order in ((selector, exact), (exact, selector)):
+            with self.subTest(first=order[0].reason_code):
+                (entry,) = bs.bounded_source_entries(order).entries
+                self.assertEqual("exact_entity_ids", entry["bound_cause"]["field"])
+                self.assertEqual("z_reason_from_exact", entry["extraction_reason"])
+
+    def test_an_obligation_with_a_cause_is_reported_before_one_without(self):
+        # A reason the table knows carries no cause; beside an obligation
+        # that has one on the same pair, the cause and its reason are shown.
+        known = obligation(
+            reason_code="obligation_value_limit_exceeded", exact_entity_ids=(LONG_COVER,))
+        caused = obligation(exact_entity_ids=(LONG_COVER,))
+        for order in ((known, caused), (caused, known)):
+            with self.subTest(first=order[0].reason_code):
+                (entry,) = bs.bounded_source_entries(order).entries
                 self.assertEqual("exact_entity_ids", entry["bound_cause"]["field"])
                 self.assertEqual(ORIGINAL, entry["extraction_reason"])
 
@@ -343,6 +414,15 @@ class CauseGuardTests(unittest.TestCase):
             ("exact_entity_ids", "value", None),
             bs._evidence_cause(carrying(("exact_entity_ids", "value", "146")), ORIGINAL),
         )
+        # PR791-R1-L1: a bool is an int in Python, but never a byte count.
+        for flag in (True, False):
+            with self.subTest(observed=flag):
+                self.assertEqual(
+                    ("exact_entity_ids", "value", None),
+                    bs._evidence_cause(carrying(("exact_entity_ids", "value", flag)), ORIGINAL),
+                )
+                (entry,) = entries(carrying(("exact_entity_ids", "value", flag)))
+                self.assertIsNone(entry["bound_cause"]["observed_bytes"])
 
 
 class WarningSplitTests(unittest.TestCase):
@@ -369,6 +449,20 @@ class WarningSplitTests(unittest.TestCase):
                 obligation("a2", literal_selectors=SELECTORS_100),
                 obligation("a3", literal_selectors=(SANITIZED,)),
             ),
+        )
+
+    def test_a_withheld_sanitized_pair_is_not_called_a_bound(self):
+        # PR791-R1-M1: a pair whose identifier the screen withholds still
+        # counts as sanitized, so it is never reported as a size overrun.
+        built = bs.bounded_source_entries(
+            [obligation("a_" + cases.KNOWN_SECRET, literal_selectors=(SANITIZED,))],
+            known_secrets=(cases.KNOWN_SECRET,),
+        )
+        self.assertEqual((1, 1, 1), (built.total, built.withheld, built.sanitized))
+        self.assertEqual(
+            [SANITIZED_WARNING.format(n=1),
+             "1 bounded source(s) could not be named: the credential screen withheld their identifier."],
+            bs.screening_warnings(built),
         )
 
     def test_sanitized_pairs_are_counted_before_the_list_bound(self):
