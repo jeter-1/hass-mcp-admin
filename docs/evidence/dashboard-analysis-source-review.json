@@ -992,5 +992,139 @@
       "judgment": "navigate fires a cancelable hass-navigate event before navigating; no control, service or default changes, so no rule changes from 20261028.4"
     },
     "known_gap_follow_up": "a Core-form entity_id in a state or numeric_state condition stays a gap"
+  },
+  "hamcp430_custom_card_sources": {
+    "register": "HAMCP-430",
+    "scope": "Common custom dashboard cards (D96b, C2-1 features-first): every custom:<slug> card keeps one custom_card_unparsed gap with a bounded card_type and partial coverage; its entity, entity_id and entities keys, its explicit actions (target.entity_id, data.entity_id and service) and the reviewed shapes below are read. No default action is inferred and nested cards are not walked.",
+    "source_handling": "the tagged sources were cloned outside the worktree and read only; nothing was built or run. Each file's git blob id was checked against the tag's tree.",
+    "frontend_visibility": {
+      "frontend_commits": [
+        "a67b691a451e0b3fc469679b07158f963a61842c",
+        "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa"
+      ],
+      "identical_at_both": true,
+      "files": [
+        {
+          "path": "src/panels/lovelace/cards/hui-card.ts",
+          "sha256": "f713ad3810979d85b1e38af51328b681beaf91d5d3848c4dd4a855b67ae32c71",
+          "git_blob": "fdf96a697ea223109e7eae5a143aef537423b15a",
+          "lines": "24-26,140-143,253-274",
+          "behavior": "hui-card wraps every card config, custom types included (tryCreateCardElement), and hides it when its visibility conditions fail"
+        },
+        {
+          "path": "src/mixins/conditional-listener-mixin.ts",
+          "sha256": "147866387af0d34d9b38363532a3f1278cb7a247626967d88bad9a2baab18988",
+          "git_blob": "df4bb40c50882f16da2af620a65e1e83764e37f9",
+          "lines": "125-128,149-154",
+          "behavior": "the conditions come from config.visibility, whatever the card type"
+        }
+      ],
+      "judgment": "a custom card's visibility conditions are walked like a standard card's and its references are conditional"
+    },
+    "mushroom": {
+      "repository": "https://github.com/piitaya/lovelace-mushroom",
+      "tag": "v5.4.0",
+      "commit": "2758bc6c94b7d2bbdf9b6b4a057b326828075243",
+      "files": [
+        {
+          "path": "src/ha/panels/lovelace/common/handle-actions.ts",
+          "sha256": "4060eac1ea295928593e361c62954105256a31ecf04b0bc04326d9961306000c",
+          "git_blob": "157dd81f0a2814b39c13b37116fc96eeb8f1e617",
+          "lines": "13-20",
+          "behavior": "actions fire hass-action with the card's own config, so the frontend handler takes the target from config.entity"
+        },
+        {
+          "path": "src/cards/entity-card/entity-card.ts",
+          "sha256": "dcc5b5090c507e23f1547bf0d29339e1481aa0bb6248025c2bf543afb8e45578",
+          "git_blob": "5e2ada77f4c4ccec7db3832a2f003adad6b7a2e0",
+          "lines": "61-62",
+          "behavior": "the card passes its config to handleAction"
+        },
+        {
+          "path": "src/cards/light-card/light-card.ts",
+          "sha256": "991f9d9771d345103161ee99c0e277899e73b178d52d5f393dd6e609ca05d47c",
+          "git_blob": "30ee6a75628c3e61a16f43d435209f1f7fc96555",
+          "lines": "176-177",
+          "behavior": "the card passes its config to handleAction"
+        },
+        {
+          "path": "src/cards/template-card/template-card.ts",
+          "sha256": "724960a302a3c5ddfb602a9e7f1e77d97e3e83ca2c89244352e52e99bc5cf071",
+          "git_blob": "2295879e06e8e68cbc381b91328c80e4add88ee4",
+          "lines": "337-350",
+          "behavior": "tap/hold/double-tap use the card config; icon_tap/hold/double_tap actions are passed with the card entity"
+        },
+        {
+          "path": "src/cards/template-card/template-card-config.ts",
+          "sha256": "46d60ee447ca1456e6c6cd9cba49d3b6c4fc9416c1da3cbd20e7a538d69f1d65",
+          "git_blob": "5afac639d309747dc5e138b2d32d110272a6bb85",
+          "lines": "44,90",
+          "behavior": "entity_id is a string or a list of strings"
+        },
+        {
+          "path": "src/utils/lovelace/chip/types.ts",
+          "sha256": "02cba7413f5f0552c757a62d82c28e46e02c7da8b7e359ff6dee1745a1685d40",
+          "git_blob": "5ad490e7704538f4f3d00f707e0540cc5186fa2f",
+          "lines": "39-49,79-95,127-139",
+          "behavior": "entity and template chips carry entity and actions; a conditional chip holds a chip shown only under its conditions"
+        },
+        {
+          "path": "src/cards/chips-card/chips-card.ts",
+          "sha256": "a5a3ad724e7d8332627b51c11c0757e526138edab311834b78622c41598d1444",
+          "git_blob": "e6a7e6be38155b36d347b3a581620a5d26859357",
+          "lines": "24",
+          "behavior": "the chips card holds a chips list"
+        },
+        {
+          "path": "src/cards/chips-card/chips/entity-chip.ts",
+          "sha256": "07ea81f9159247d7831dce3ce96fc4a05c932dafa86c615a6491dde6652b37cf",
+          "git_blob": "453cbd11500af7cd79b1c0839348dc7eff2a328b",
+          "lines": "63-64",
+          "behavior": "a chip passes its own config to handleAction"
+        },
+        {
+          "path": "src/cards/chips-card/chips/weather-chip.ts",
+          "sha256": "f317fd7849f61c4acf0effb3c2a1b42bb099f25176eee0688bd442194e61d293",
+          "git_blob": "f4174d0d59b6e9152b614120c4fcb79effe60d4d",
+          "lines": "52-53",
+          "behavior": "a chip passes its own config to handleAction"
+        },
+        {
+          "path": "src/cards/chips-card/chips/template-chip.ts",
+          "sha256": "f5ca31b4944efaa9a938c6b581c1890315bcb5d020d7435f765ab0fd8ed0230f",
+          "git_blob": "1c052e05a396f52c8bd513530fc3d5b0ca797d6e",
+          "lines": "130-131",
+          "behavior": "a chip passes its own config to handleAction"
+        }
+      ],
+      "not_inferred": "defaults the cards apply when an action is absent are not inferred; only explicit action keys are read"
+    },
+    "apexcharts": {
+      "repository": "https://github.com/RomRider/apexcharts-card",
+      "tag": "v3.2.0",
+      "commit": "42d0de7336ef2b7c62e74ab562d2fe692047c1bb",
+      "files": [
+        {
+          "path": "src/apexcharts-card.ts",
+          "sha256": "7f86f915ca5b39b73ca5f6ef18f4d6248b41846d947cce86c1a1755581166544",
+          "git_blob": "2acd3887e2004b57e05765a0d7d00fdbe60e40c3",
+          "lines": "309",
+          "behavior": "custom element apexcharts-card"
+        },
+        {
+          "path": "src/types/types-config.ts",
+          "sha256": "165def70358a25701f2ce4f36c832cc92e9c4c1f6b0fec857ecc6d637e23ef70",
+          "git_blob": "df859bbfacb9b2142ca8b10f8e3519ed7fb10e92",
+          "lines": "55,240-242,314-318",
+          "behavior": "series is a list; a series entity is optional (a rangeArea series may name only its edges); header_actions and series actions are not read"
+        }
+      ],
+      "judgment": "each series entity is read; a series without one is an unsupported gap, a series that is not an object is malformed"
+    },
+    "card_type_bound": "custom:<slug> only when the slug is 1-64 characters of [a-z0-9_-] and unchanged by the shared screen; otherwise other",
+    "tests": [
+      "tests/test_hamcp430_custom_cards.py",
+      "tests/test_hamcp483_default_dashboard_e2e.py"
+    ]
   }
 }
