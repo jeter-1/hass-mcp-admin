@@ -6,7 +6,8 @@ lands through item pull requests into the `release/2.19.0` integration
 branch, and the final release pull request completes these notes.
 
 The owner approved the 2.19.0 plan (D96b). It covers native add-on
-management, the load starvation seen under heavy reads, integrity coverage
+management (built, but not enabled in 2.19 under D124b; see Current
+state), the load starvation seen under heavy reads, integrity coverage
 for scripts, dashboards and scenes, proof of the Z-Wave and Zigbee readers
 on real Core through stubs, a durable trace-watch design (design only;
 moved to 2.20, see Items), and fixes found by review.
@@ -18,42 +19,47 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized at the base of `release/2.19.0` (`main` at
 14469502; HAMCP-816, #766). These notes describe `release/2.19.0` at
-6ae176f1, the merge of #782. Each item
-listed under Items has landed there, except A1 (#770, design only), which
-merges first in the same train; each item marked **pending** has not,
+1cce18fc, the merge of #796. Each item listed under Items has landed
+there; each item marked **pending** has not,
 and these notes make no claim about its behavior. Nothing is published or
 deployed: the installed version stays 2.4.2-beta.23 until the release pull
 request merges and is published, and deploying it is a separate decision.
 The repository tracker for these notes is HAMCP-817.
 
-The add-on management build (A2, #782) has landed. The add-on options
-design (A1, HAMCP-809, #770) lands in the same train as these notes,
-merged first; it is design only. The test-only rows HAMCP-784, HAMCP-785
+**A2 is built but not enabled in 2.19 (D124b, #796).** The add-on
+management build (A2, #782) and its review fixes (#795) have landed, but
+2.19 ships the beta.23 add-on surface:
+- no native add-on tool is registered. `create_addon_restart_plan` is the
+  beta.23 tool (no `action` input), and start, stop, update and options
+  are refused at planning, before any request;
+- `restart_addon` stays on the legacy ha-mcp provider
+  `upstream_operational_lifecycle`, Engineering's own add-on included. No
+  native Supervisor add-on client is wired;
+- `ha_get_app` is the beta.23 delegated ha-mcp read (read-coverage matrix
+  provider `upstream_read_gateway`);
+- `hassio_role` stays `homeassistant`. The manager role is not shipped.
+
+The A2 code stays in source, unreachable. Three additive traces of it are
+visible: health rows for the five A2 operations, an `operational_outcome`
+field that is always `null` on F3 child rows, and an F3
+`activated_capability_count` of 40 (35 in beta.23); see Add-on
+management, **Visible in 2.19**. Native add-on management, the manager
+role and the secret-handling redesign move to 2.20 (HAMCP-860).
+The add-on options design (A1, HAMCP-809, #770) has landed; it is design
+only. The test-only rows HAMCP-784, HAMCP-785
 and HAMCP-827 moved to 2.20 (D121b).
 
 ## Before you upgrade
 
-- **Two tools change; none is added, removed or renamed** (#782). The
-  final release pull request states the CI-observed catalog (see Tool
-  catalog). A client that pins either tool's input schema or description
-  must accept the new ones:
-  - `create_addon_restart_plan` gains `action` (`restart`, the default and
-    unchanged; `start`, `stop`, `update`, `set_addon_options`),
-    `acknowledge_version_relation` (update only) and `changes`
-    (`set_addon_options` only, 1 to 32), and its description is rewritten.
-  - `ha_get_app` is now Engineering's own Supervisor read instead of the
-    delegated ha-mcp tool. Its input schema keeps `slug` and
-    `include_stats` and adds `include_options`, `offset` (0 to 1000) and
-    `limit` (1 to 100, default 50); its description is new.
-- **The add-on runs with `hassio_role: manager`** (#782; was
-  `homeassistant`; D94b). The manager role also admits Supervisor's
-  `/host`, `/backups` and `/os` endpoints; see Known limitations.
-- **Five new stored operation values** (#782): `restart_self_addon`,
-  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options`.
-  beta.23 refuses a plan record that carries one as "Governance record is
-  corrupt". The add-on dispatch and read-back facts are kept in a new
-  hashed store under the F3 storage root. Before you roll back to beta.23,
-  read Rollback: no add-on task may be open.
+- **No add-on tool changes** (D124b, #796). `create_addon_restart_plan`
+  and `ha_get_app` keep their beta.23 input schemas and descriptions, and
+  the add-on work adds, removes or renames no tool. The final release pull
+  request states the CI-observed catalog (see Tool catalog).
+- **The add-on keeps `hassio_role: homeassistant`**, beta.23's role.
+- **No new stored operation value can be written.** beta.24 knows the five
+  A2 operation values (`restart_self_addon`, `start_addon`, `stop_addon`,
+  `update_addon` and `set_addon_options`) but cannot plan any of them, and
+  it writes no add-on outcome record. See Rollback.
 - **Outputs gain values.** Dashboard integrity and dependency output gain
   custom-card rule ids, reasons and keys (#786); bounded-source entries gain
   `bound_cause` and `extraction_reason` (#791); incident and handoff output
@@ -96,8 +102,8 @@ and HAMCP-827 moved to 2.20 (D121b).
   now says `failed` instead of `none`, and the `dashboards` phase records
   `failed`.
 - **Stored formats.** The final release pull request states which plan and
-  task store files beta.24 adds or changes (the five operation values and
-  the add-on outcome store above included), and whether rolling back to
+  task store files beta.24 adds or changes (no A2 plan, task or add-on
+  outcome record can be written), and whether rolling back to
   beta.23 over them is safe (see Rollback).
 
 ## Items
@@ -128,10 +134,15 @@ and HAMCP-827 moved to 2.20 (D121b).
 | HAMCP-807, HAMCP-765 | C3: scenes with no Home Assistant configuration; labeled scene keys | #790 (ae34735e) |
 | HAMCP-308, HAMCP-764 | C4: bounds disclosure; integrity audit fields | #791 (61795840) |
 | HAMCP-819, HAMCP-855 | Scoped finding caps disclosed; dynamic entity selection open questions restored | #792 (0f40078b) |
-| HAMCP-809 | A2: governed add-on start, stop, update and options; native `ha_get_app`; manager role | #782 (6ae176f1) |
-| HAMCP-809 | A1: add-on options design, section 7 of `HAMCP_649_ADDON_INVENTORY_MANAGEMENT_DESIGN.md` (design only, no runtime change) | #770 (in this train, merged first) |
+| HAMCP-809 | A2: governed add-on start, stop, update and options; native `ha_get_app`; manager role (built, not enabled in 2.19: D124b) | #782 (6ae176f1) |
+| HAMCP-809 | A1: add-on options design, section 7 of `HAMCP_649_ADDON_INVENTORY_MANAGEMENT_DESIGN.md` (design only, no runtime change) | #770 (4cba291c) |
+| HAMCP-809 | #793 integration review round-1 fixes to the native `ha_get_app` (audit, Supervisor text sanitized); its three top-level `routing.py` hunks reverted by #796 | #795 (64d59851) |
+| HAMCP-809 | D124b: 2.19 ships the beta.23 add-on surface; A2 stays in source, not registered or wired | #796 (1cce18fc) |
 
 Not in 2.19 (owner decisions, each with its own row):
+- Native add-on management (A2 enablement), the manager role and the
+  secret-handling redesign, moved to 2.20 (HAMCP-860; D124b). A2's code is
+  in the build but not registered or wired.
 - W1, the durable trace-watch design (HAMCP-808), moved to 2.20 (D99b).
   The approved plan's outcome 3 (the design passes review and Josh
   decides) is not met in 2.19.
@@ -299,7 +310,14 @@ The health fields and events are listed, with their source lines, in
   question (HAMCP-855), and a dependency evidence failure after the index
   loads shows as `dependency_index_item_projection_failed`.
 
-### Add-on management (HAMCP-809 A2; #782)
+### Add-on management (HAMCP-809 A2; #782, #795): built, not enabled
+
+D124b (#796) keeps this code in source but registers no native add-on
+tool, wires no native Supervisor add-on client and refuses every add-on
+action but `restart` at planning, so 2.19 serves the beta.23 add-on
+surface (see Current state). Nothing in this section is reachable in 2.19
+except what **Visible in 2.19** lists. It records what was built, for 2.20
+(HAMCP-860).
 
 - **Governed add-on actions.** `create_addon_restart_plan` takes `action`:
   `restart` (the default, unchanged), `start`, `stop`, `update` or
@@ -347,9 +365,27 @@ The health fields and events are listed, with their source lines, in
   `operational_outcome`: closed codes, versions, the backup id,
   `manual_restore_required`, up to 16 mismatched paths and whether a
   rollback is available, never a value.
-- **Health.** The governance operation list adds the five new operations;
-  they report the native provider `direct_supervisor_addon_lifecycle`, and
-  F3 metrics gain per-operation counters (see `OBSERVABILITY.md`).
+- **Visible in 2.19.** Three additive fields, none of which changes
+  behavior (see `OBSERVABILITY.md`):
+  - `get_server_health` with `detail="full"`: under
+    `governance.operational_administration.operations` the five A2
+    operations each have a row naming `provider_identity`
+    `direct_supervisor_addon_lifecycle` (`provider_contract`
+    `direct-supervisor-addon-v1`) with `provider_availability`
+    `"unavailable"`, `provider_contract_status`
+    `"unavailable_or_unverified"`, `fallback` `"none"`, `fallback_count`
+    0 and zero counters, because no client is wired; `plans_by_type` lists
+    them at 0. `restart_addon` names the ha-mcp lifecycle provider
+    (`upstream_operational_lifecycle`), as in beta.23. `detail="compact"`
+    has no per-operation rows.
+  - Every F3 child row in an execution task (`f3_children[]`) carries
+    `operational_outcome`, which is `null` in 2.19 because no add-on
+    outcome is recorded.
+  - `governance.f3.activated_capability_count` is 40 (35 in beta.23): the
+    F3 registry lists the five A2 capabilities, which no 2.19 plan uses.
+
+  The F3 per-operation add-on counters (`OperationalMetrics`) are internal:
+  they are not in `get_server_health`, and no 2.19 path increments them.
 
 ## Known limitations
 
@@ -485,44 +521,33 @@ Integrity coverage:
   include a row's 11th and later warnings, so a later row's warning may fall
   outside those 20.
 
-Add-on management (A2, #782):
-- **Public outcome read-back after a failed store replacement (A2-R3-01,
-  Medium; D117b; fix HAMCP-853, 2.20).** After a failed `AddonOutcomeStore`
-  replacement during recovery, the public add-on outcome read-back still
-  shows the earlier pending record. The gateway result itself is correct.
-- **Dual-manager window (D94b).** A2 sets `hassio_role: manager`. Until
-  HAMCP-810 (N6) lands, both this add-on and the upstream ha-mcp add-on hold
-  the manager role. The role also admits Supervisor's `/host`, `/backups`
-  and `/os` endpoints; a role test pins what stays refused (the blacklist,
-  `sys_options`, security, datadisk wipe and SSH keys).
-- **Testing.** Update is covered by fakes only; there is no live update
-  test. #782 states live acceptance on `core_vlc` only. The role behaviour
-  is checked by running Supervisor 2026.09.1 and 2026.12.0 security code
-  fragments, not a running Supervisor.
-- **Rollback to beta.23.** beta.23 refuses a plan record carrying any of
-  the five new operation values as "Governance record is corrupt" and
-  moves it to quarantine. An open add-on task stops beta.23 from starting,
-  or stops F3 applies on it. See Rollback for the precondition and the
-  recovery. These rules hold for any rollback to beta.23. HAMCP-857 is the
-  2.20 follow-up for downgrade safety of these tasks in later releases.
-- **Options rollback after a restart.** Options digest keys and the F3
-  options descriptor are held per process. After a restart, or once the
-  descriptor is evicted, `rollback_available` is false; `rollback_descriptor_prepared` still
-  records that one was prepared.
-- **Audit and reads.** `include_options` reads are not counted in the
-  top-level audit counts. Planning makes one extra Supervisor self-info
-  read, and dispatch two add-on info reads.
-- **Withheld option names.** The first 100 withheld names are shown; a
-  count-only overflow past 100 names does not set `truncated`.
-- **`ha_get_app` description.** It says withheld options are "set/empty";
-  the states returned are unset, reference and set (agy A1-09, not
-  changed).
-- **Restart health attribution (A1-04).** `restart_addon` health names the
-  native provider whenever it is configured, including for the ha-mcp
-  add-on, which still restarts through the legacy ha-mcp path (e8).
-- **Probe script.** `scripts/core_log_supervisor_probe.py` still asserts
-  `hassio_role` `homeassistant`. It is a manual historical probe and was
-  not changed.
+Add-on management (A2 built, not enabled; D124b, #796):
+- **Native add-on management is not in 2.19.** Start, stop, update,
+  options, the native self-restart, the native `restart_addon` and the
+  native `ha_get_app` read return in 2.20 with the manager role and the
+  secret-handling redesign (HAMCP-860). Until then the add-on surface is
+  beta.23's.
+- **Dual-manager window (D94b): superseded by D124b.** 2.19 does not ship
+  `hassio_role: manager`, so there is no window in which this add-on and
+  the upstream ha-mcp add-on both hold the manager role.
+- **Health lists operations that cannot run.** In `get_server_health`
+  (`detail="full"`) the five A2 operations have rows under
+  `governance.operational_administration.operations`, naming
+  `direct_supervisor_addon_lifecycle` with `provider_availability`
+  `"unavailable"`, `provider_contract_status`
+  `"unavailable_or_unverified"`, `fallback` `"none"` and `fallback_count`
+  0. A client that reads every operation row as plannable sees five
+  operations that no 2.19 plan can carry.
+- **Review findings on the dormant code.** A2-R3-01 (D117b, HAMCP-853),
+  agy A1-09 and the integration review findings on the native read and
+  writes listed on HAMCP-860 rest on code that 2.19 does not reach. They
+  return with A2 in 2.20. A1-04 no longer applies in 2.19: with no native
+  client, `restart_addon` health names the ha-mcp lifecycle provider, the
+  provider every restart uses.
+- **Rollback to beta.23.** No beta.24 add-on plan, task or outcome record
+  constrains a rollback (see Rollback). The precondition written for an
+  A2-enabled build applies again when 2.20 enables A2 (HAMCP-857,
+  HAMCP-860).
 
 Leases and recovery:
 - **Config-entry reload depends on registry currency (#777).** It needs
@@ -550,11 +575,20 @@ Radio lane (#772):
   (HAMCP-824); the read-coverage matrix prose for `system_health` does not
   mention `include_radios` (HAMCP-828). All three are 2.19 triage rows.
 
+Audit:
+- **A secret in an argument a tool does not advertise can reach the audit
+  log (HAMCP-861, since beta.23).** For a tool with no dedicated audit
+  shape, the gateway audit records the call's raw parameters
+  (`routing.py:1665` at 1cce18fc), including keys the tool does not
+  advertise and ignores, so a secret passed in such a key can be written
+  to `audit.jsonl`. This is unchanged from beta.23 and broader than add-on
+  management; the fix is planned for 2.20. Do not pass secrets in
+  arguments a tool does not advertise.
+
 Clients:
 - **HA Admin and `provider_matrix` paging (#768).** The external HA Admin
   skill must follow the `detail_cursor` page requests; reading the matrix
-  as one list misses rows once it pages. A2 (#782) adds the native add-on
-  provider to it.
+  as one list misses rows once it pages.
 
 Carried from beta.23:
 - Lifted or changed by a landed item: the dashboards-on-rebuild timeouts
@@ -587,124 +621,46 @@ Carried from beta.23:
 
 The rollback target is 2.4.2-beta.23. The final release pull request states
 whether rolling back is safe for the other stored formats. The integration
-review of #793 (agy, round 1, finding H3) gives a matrix of them. The rules
-below cover the add-on operations from #782. beta.23 is shipped and does
-not change, so they hold for any rollback to beta.23. HAMCP-857 is the 2.20
-follow-up for downgrade safety of these tasks in later releases; it does not
-change these rules.
+review of #793 (agy, round 1, finding H3) gives a matrix of them.
 
-### Rollback to beta.23
+### Rollback to beta.23 and the add-on operations
 
-**1. Precondition: no add-on task may be open.** Before you downgrade,
-check that no execution task is in a non-terminal state for any of these
-operations:
+A2 is not enabled in 2.19 (D124b, #796), so the add-on operations put no
+condition on a rollback from beta.24 to beta.23, and `AddonOutcomeStore`
+and A2 records carry no rollback burden:
 
-- `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon` or
-  `set_addon_options`, the five operation values new in beta.24;
-- `restart_addon`, when its plan names the native
-  `direct_supervisor_addon_lifecycle` provider. beta.24 makes a new restart
-  plan with that provider when the Supervisor provider is configured,
-  except for the upstream ha-mcp add-on, which keeps
-  `upstream_operational_lifecycle`. beta.23 knows only
-  `upstream_operational_lifecycle` for a restart.
+- beta.24 cannot plan `restart_self_addon`, `start_addon`, `stop_addon`,
+  `update_addon` or `set_addon_options`. Start, stop, update and options
+  are refused at planning with no plan stored. With no native client, the
+  self-restart target is never resolved, so Engineering's own add-on plans
+  as `restart_addon`.
+- Every `restart_addon` plan names `upstream_operational_lifecycle`, the
+  provider beta.23 uses.
+- No add-on outcome record is written, so
+  `<governance_path>/addon_outcome/` holds nothing for beta.23 to read.
+- No published build enabled A2 (`main` is beta.23, which has no A2
+  operation values), so no installed store holds an A2 plan, task or
+  outcome record.
 
-To check, on beta.24, before you downgrade:
+The rollback precondition and quarantine recovery written for these
+operations (#794: an open add-on task stops beta.23, and beta.23
+quarantines plans of the five new operations) held only with A2 enabled.
+D124b supersedes them for 2.19. They apply again when 2.20 enables A2
+(HAMCP-860); HAMCP-857 tracks downgrade safety for those tasks.
 
-1. Call `get_server_health` with the default `detail="full"`. The fields
-   below are under `governance`. While `governance.status` is `pending`
-   (startup validation still running), they are `null`: wait and call
-   again.
-2. When `governance.execution_tasks.nonterminal_tasks` and
-   `governance.f3.nonterminal_execution_count` are both 0, no task of any
-   operation is open and you may proceed.
-3. Otherwise, call `list_execution_tasks` for each non-terminal `state`:
-   `created`, `preflight`, `dispatching`, `observing` and `verifying`. A
-   page holds at most `limit` rows (default 20, at most 100): while
-   `has_more` is true, call again with `cursor` set to `next_cursor` and
-   the same filters. Read each task named in `omitted_ids` with
-   `get_execution_task`. Each row shows its `operation` and `plan_id`. Look
-   for the operations above.
-4. A task row does not name the restart provider. For an open
-   `restart_addon` task, read its plan with `get_change_plan` and check
-   `operational.provider`, or wait for every open `restart_addon` task to
-   end.
-5. If `governance.f3.nonterminal_execution_count` is above 0 while every
-   non-terminal list is empty, F3 work is still open. Wait for the count to
-   reach 0; `governance.f3.recovery_backlog.pending_children` lists some
-   of it.
+**Evidence.**
 
-The terminal states are `succeeded_verified`, `failed_pre_dispatch`,
-`failed_post_dispatch`, `manual_review_required` and
-`cancelled_pre_dispatch`. A task that has not dispatched can be ended with
-`cancel_execution_task`. Once dispatch was attempted, the task ends only
-through verification (`succeeded_verified` or `failed_post_dispatch`) or
-`manual_review_required`, so wait for that, then check again.
-
-If an add-on task is open when beta.23 starts, the review reports that:
-
-- for one of the five new operations, beta.23 does not start. Its startup
-  recovery fails with `GovernanceError: The change plan was not found.`, no
-  listener opens, and F3 health shows `status: unavailable`,
-  `execution_ready: false` and faults `recovery_child` and
-  `recovery_pass`;
-- for a native `restart_addon`, beta.23 starts, but F3 health shows
-  `status: unavailable`, `execution_ready: false` and fault
-  `recovery_child`. No F3 apply runs on beta.23 until that is resolved.
-
-To recover from either, return to beta.24 and let the task end there, then
-downgrade again.
-
-**2. beta.23 moves the new operations' plans to quarantine.** beta.23
-cannot read a plan record that carries one of the five new operation
-values. It reports "Governance record is corrupt" and moves the file,
-unchanged, to
-`<governance_path>/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`.
-`<governance_path>` is the `GOVERNANCE_PATH` setting, by default
-`/data/governance/change_plans`.
-Each move adds one to `governance.storage_corruption_count` in
-`get_server_health`. This happens to created, approved and terminal plans
-alike. The review reports that beta.23 starts normally when no task of
-those plans is open. If the move fails, beta.23 deletes the file instead,
-so take a backup before you downgrade. The add-on outcome store,
-`<governance_path>/addon_outcome/`, is new in beta.24; beta.23 never reads
-it.
-
-The plans cannot be used on beta.23. Do not move the files back while
-beta.23 runs: beta.23 quarantines them again.
-
-**To recover the plans, return to beta.24.** At startup, beta.24 returns
-each quarantined plan to
-`<governance_path>/operational-administration-v3/<plan_id>.json` when it can verify the file (HAMCP-213 restoration). It must parse, its
-bytes must equal the record beta.24 would write, its name must match its
-plan, and it must pass the stored-plan content screen. It never replaces
-an existing record. `get_server_health` reports the result under
-`governance.storage.quarantine_restoration` once `governance.status` is
-not `pending`: `restored`, `retained`, `scan_truncated`, and
-`retained_records` with the reason each was kept. The scan reads at most
-4096 entries per quarantine directory (`scan_truncated` is then true), and
-at most 32 retained records are listed. Recover a retained plan from the
-backup taken before the downgrade.
-
-**3. Evidence.**
-
-- The behavior with an open task (step 1) and the F3 fault values are
-  from the review's executed probe. It ran beta.23 runtime code (14469502)
-  over stores written by beta.24 (f339498a). This pull request did not
-  repeat that probe.
-- The operation values, the quarantine move and name, the delete when the
-  move fails, the count, and the beta.24 restoration are read from source
-  at both commits.
-- An offline probe for this pull request used synthetic plans, one per new
-  operation, written by beta.24 code. beta.23's plan repository moved all
-  five to quarantine and counted five. beta.24's restoration then returned
-  all five. It did not run the service, F3 or a task, and it did not use a
-  native `restart_addon` plan.
-- The review of this pull request (#794, agy, round 1) reports an
-  offline probe of real beta.24 service and F3 stores booted on beta.23
-  and back. It reports the same quarantine and restoration for plans in
-  several states. It also reports that beta.24 recovered with
-  `execution_ready: true` after a beta.23 start failed on an open
-  `restart_self_addon` task, restoring its plan, or after F3 faulted on an
-  open native `restart_addon` task, whose plan beta.23 never quarantines.
-  This pull request did not repeat that probe.
-- Not checked: a live install, and a real downgrade or re-upgrade.
+- From source at 1cce18fc: `NATIVE_ADDON_WRITES_OFFERED = False`
+  (`governance/service.py:518`) and its planning refusal (`:6270`); no
+  native Supervisor add-on client while it is False
+  (`governance/runtime.py:190-198`); the self-restart is chosen only when
+  the gateway resolves a self target, and it resolves none without that
+  client (`governance/operational_lifecycle.py:544-545`).
+- Tests added by #796 and run by the Fast tier of #797:
+  `tests/test_hamcp809_d123b_read_only.py` (writes refused at planning on
+  the direct and F3 paths with no plan stored, no add-on outcome record,
+  every restart on the legacy provider, no native self-restart target) and
+  `tests/test_hamcp809_d124b_beta23_addons.py` (the beta.23 add-on
+  catalog, role and delegated `ha_get_app`).
+- Not checked: no rollback probe was run for D124b; a live install, a real
+  downgrade or re-upgrade.

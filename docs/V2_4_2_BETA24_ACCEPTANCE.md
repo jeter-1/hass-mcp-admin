@@ -58,7 +58,7 @@ accepted.
 | W1 | HAMCP-808 | Durable trace-watch design (design only) | moved to 2.20 (D99b); plan outcome 3 not met |
 | W2 | HAMCP-781 | Trace-watch poller supervision | landed: #773 (9239e06a) |
 | A0 | HAMCP-668 | Capability provider matrix headroom | landed: #768 (63354c15) |
-| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | A2 landed: #782 (6ae176f1); A1 (design only) lands with #770 in this train, #770 first |
+| A1, A2 | HAMCP-809 | Native add-on management (options design, then build) | A1 (design only) landed: #770 (4cba291c). A2 built but not enabled in 2.19 (D124b): #782 (6ae176f1), #795 (64d59851), #796 (1cce18fc); enablement, the manager role and the secret-handling redesign moved to 2.20 (HAMCP-860) |
 | R1 | HAMCP-778, HAMCP-800 | Z-Wave and Zigbee readers on real Core through stubs | landed: #772 (9484d56c) |
 | G1 | HAMCP-662 | Config-flow schema reads | moved to 2.20 (D99b) |
 | V1-V3 | HAMCP-811, HAMCP-812, HAMCP-813, HAMCP-814, HAMCP-792 | Review-found fixes and test gaps | landed: V1 HAMCP-811 and HAMCP-813 #771 (5bd6b620); V2 HAMCP-812 #767 (501a6d7e, test only); V3 HAMCP-792 and HAMCP-814 #774 (30f69465) |
@@ -75,8 +75,7 @@ accepted.
 | - | HAMCP-855 | Handoff dynamic entity selection open questions restored | landed: #792 (0f40078b) |
 | - | HAMCP-817 | Release documentation | pending: this documentation pull request |
 
-States are as of `release/2.19.0` at 6ae176f1, with #770 (A1) merged
-first in the same train as this pull request. The release notes state
+States are as of `release/2.19.0` at 1cce18fc, the merge of #796. The release notes state
 each landed item's changes and the known limitations.
 
 ## 1. Source and offline acceptance
@@ -111,35 +110,21 @@ whether rolling back is safe for the other stored formats.
 
 ### Rollback to beta.23
 
-The release notes, Rollback, give the procedure. This contract records its
-conditions:
+A2 is built but not enabled in 2.19 (D124b, #796). This contract records
+the conditions that follow:
 
-- **Precondition.** Before a downgrade, no execution task may be in a
-  non-terminal state for `restart_self_addon`, `start_addon`, `stop_addon`,
-  `update_addon` or `set_addon_options`, nor for a `restart_addon` whose
-  plan names the provider `direct_supervisor_addon_lifecycle`
-  (`operational.provider` in `get_change_plan`). The check uses
-  `get_server_health` once `governance.status` is not `pending`
-  (`governance.execution_tasks.nonterminal_tasks` and
-  `governance.f3.nonterminal_execution_count` both 0), else
-  `list_execution_tasks` by state, following `next_cursor` while
-  `has_more` is true and reading each of `omitted_ids`. F3 work counted
-  with no open task is waited out.
-- **Otherwise.** The #793 integration review (agy, round 1, H3) reports
-  that, if such a task is open, beta.23 does not start (new operations) or
-  F3 is faulted with `execution_ready: false` (native restart).
-  Recovery is to return to beta.24 and let the task end.
-- **Quarantine.** beta.23 moves every plan record of the five new operations
-  to `<governance_path>/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`
-  (`GOVERNANCE_PATH`, by default `/data/governance/change_plans`),
-  and deletes it if the move fails. beta.24 restores each verified record
-  at its next startup, and reports the result in
-  `governance.storage.quarantine_restoration`. A retained record is
-  recovered from the backup taken before the downgrade.
-- **Follow-up.** beta.23 is shipped, so these conditions hold for any
-  rollback to it. HAMCP-857 is the 2.20 follow-up for downgrade safety of
-  these tasks in later releases; it does not change these conditions.
+- **No add-on precondition.** No beta.24 plan or task can carry
+  `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon` or
+  `set_addon_options`, every `restart_addon` plan names
+  `upstream_operational_lifecycle` (beta.23's provider), and no add-on
+  outcome record is written. The add-on operations put no precondition on
+  a rollback to beta.23, and `AddonOutcomeStore`
+  (`<governance_path>/addon_outcome/`) and A2 records carry no rollback
+  burden.
+- **Superseded.** The precondition, the open-task recovery and the
+  quarantine conditions recorded here for an A2-enabled build (#794) are
+  superseded by D124b for 2.19. They apply again when 2.20 enables A2
+  (HAMCP-860); HAMCP-857 tracks downgrade safety for those tasks.
 
 The release notes, Rollback, Evidence, say which of these claims come from
-source, from the reviews' executed probes, or from this pull request's
-offline probe, and what was not checked.
+source and tests, and what was not checked.
