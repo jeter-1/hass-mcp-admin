@@ -726,6 +726,11 @@ SANITIZER_SITES = {
     # before the cut (same family: Core content shown to the caller).
     ("tools/compatibility.py", "_template_rejection_details.screened", "sanitize_untrusted_data"): (1, "analysis"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
+    # HAMCP-809 (#793 r1 H2): the native ha_get_app, which serves the beta.23
+    # delegated read's contract, screens its whole page and the option paths
+    # it audits (same family as the native ha_search reply).
+    ("tools/addons.py", "_page_data", "sanitize_untrusted_data"): (1, "delegated"),
+    ("tools/addons.py", "_read_options", "sanitize_untrusted_data"): (1, "delegated"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
     ("trace_normalization.py", "sanitize_trace_detail", "sanitize_untrusted_data"): (1, "analysis"),
 }

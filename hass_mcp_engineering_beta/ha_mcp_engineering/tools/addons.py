@@ -17,6 +17,14 @@ reads options in full. Values are shown only where the reviewed classifier
 in ``providers/addon_options.py`` allows; the rest are withheld by path or
 count, and ``secret_set.redact_tree`` runs over the whole response.
 
+Every field taken from Supervisor is untrusted text (#793 r1 H2, beta.23
+parity): the whole response passes ``sanitize_untrusted_data`` with
+Engineering's known secrets, with or without options. A redaction makes the
+read partial, is summarized in ``metadata.redaction`` and adds the gateway's
+redaction warning; a field the sanitizer cannot screen fails the read with
+``invalid_response``. The raw values stay inside the read for the
+self-identity comparison and are never returned.
+
 The read needs no Core lease (``supervisor_api_only``), so add-ons can be
 listed while Core is down. Engineering sends no store reload, so
 ``latest_version`` is what Supervisor last saw (``store_freshness: unknown``).
@@ -49,6 +57,7 @@ from ..providers import routing as provider_routing
 from ..providers import supervisor_addons
 from ..providers.models import ProviderCapability
 from ..request_context import current_request_id, current_telemetry
+from ..sanitization import redaction_summary, sanitize_untrusted_data
 from ..tool_framework import run_structured, timing_since
 from . import compatibility
 
@@ -145,6 +154,11 @@ DESCRIPTION = (
 PAGE_SHORTENED_WARNING = (
     "The page was shortened to fit the response bound; continue from next_offset."
 )
+# The upstream read gateway's text (beta.23 parity, #793 r1 H2).
+REDACTION_WARNING = (
+    "Sensitive values in the untrusted upstream response were redacted; "
+    "the result is not complete."
+)
 # The response envelope (timing, metadata, warnings) is far below this.
 _ENVELOPE_RESERVE = 4_000
 
@@ -205,6 +219,11 @@ RETRYABLE_CODES = frozenset({SUPERVISOR_UNAVAILABLE})
 
 def _supervisor_token() -> str:
     return os.environ.get("SUPERVISOR_TOKEN", "")
+
+
+def _known_secrets() -> tuple[str, ...]:
+    token = _supervisor_token()
+    return secret_set.union((token,) if token else ())
 
 
 def _client_factory() -> supervisor_addons.SupervisorAddonClient:
@@ -292,6 +311,9 @@ def _failure(code: str, started: float) -> str:
         telemetry.error_code = code
         telemetry.result_status = "failure"
         telemetry.completeness = "failed"
+        if code == ADDON_NOT_FOUND:
+            # The gateway's audit class for a missing add-on (#793 r1 H1).
+            telemetry.audit_context["outcome_class"] = "domain_outcome"
     return FailureResponse(
         operation=NAME,
         error=FAILURE_ERROR,
@@ -350,11 +372,16 @@ async def _read_options(client, listed: supervisor_addons.AddonRecord) -> dict[s
     except addon_options.OptionsRefusal as exc:
         return OPTIONS_BOUNDS_EXCEEDED if exc.code == "options_bounds_exceeded" else INVALID_RESPONSE
     output = classification.output()
+    # Path names come from the Supervisor schema: untrusted text (#793 r1 H2).
+    paths = sanitize_untrusted_data([entry["path"] for entry in output["options_shown"]],
+                                    known_secrets=_known_secrets())
+    if paths.failed_closed:
+        return INVALID_RESPONSE
     telemetry = current_telemetry()
     if telemetry:
         # Counts and shown paths only; never a value (O2).
         telemetry.audit_context["addon_options_read"] = {
-            "shown_paths": [entry["path"] for entry in output["options_shown"]],
+            "shown_paths": paths.value,
             "shown_omitted": output.get("options_shown_omitted", 0),
             "withheld_named": len(output["options_withheld"]),
             "withheld_overflow": sum(output["options_withheld_overflow"].values()),
@@ -375,7 +402,7 @@ def _app(record: supervisor_addons.AddonRecord) -> dict[str, Any]:
 
 
 def _page_data(page, listing, values, total, summary, stats, warnings_for,
-               options=None) -> dict[str, Any]:
+               options=None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
     offset = values["offset"]
     end = offset + len(page)
     next_offset = end if end < total else None
@@ -404,13 +431,20 @@ def _page_data(page, listing, values, total, summary, stats, warnings_for,
         data["stats_withheld"] = [slug for slug in stats.withheld if slug in on_page]
     data["warnings"] = sorted(warnings_for(on_page))
     data["store_freshness"] = STORE_FRESHNESS
+    # Every Supervisor field is untrusted text (#793 r1 H2).
+    screened = sanitize_untrusted_data(data, known_secrets=_known_secrets())
+    if screened.failed_closed or type(screened.value) is not dict:
+        return None  # Fail closed: the caller reports invalid_response.
+    data = screened.value
+    redaction = redaction_summary(screened)
     partial = (bool(data["warnings"]) or bool(data.get("stats_withheld"))
-               or (options is not None and options.get("truncated") is not False))
+               or (options is not None and options.get("truncated") is not False)
+               or redaction is not None)
     data["completeness"] = "partial" if partial else "complete"
     if options is not None:
         # The backstop over the whole options response (O2).
         data = secret_set.redact_tree(data)
-    return data
+    return data, redaction
 
 
 async def ha_get_app(arguments: Any) -> str:
@@ -471,32 +505,41 @@ async def ha_get_app(arguments: Any) -> str:
 
     budget = _response_limit() - _ENVELOPE_RESERVE
 
-    def build(count: int) -> dict[str, Any]:
+    def build(count: int) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
         return _page_data(page[:count], listing, values, total, summary, stats, warnings_for,
                           options)
 
     def fits(data: dict[str, Any]) -> bool:
         return not dump_json_with_truncation(data, budget)[1]
 
-    data = build(len(page))
+    built = build(len(page))
+    if built is None:
+        return _failure(INVALID_RESPONSE, started)
+    data, redaction = built
     shortened = False
     if not fits(data):
         # Keep whole add-ons only: the largest prefix of the page that fits.
-        low, high = 0, len(page) - 1
+        low, high, fitting = 0, len(page) - 1, None
         while low < high:
             middle = (low + high + 1) // 2
-            if fits(build(middle)):
-                low = middle
+            built = build(middle)
+            if built is None:
+                return _failure(INVALID_RESPONSE, started)
+            if fits(built[0]):
+                low, fitting = middle, built
             else:
                 high = middle - 1
-        if low == 0:
+        if fitting is None:
             return _failure(BOUNDED_OUTPUT_EXCEEDED, started)
-        data = build(low)
+        data, redaction = fitting
         shortened = True
         # A shortened page never claims to be complete.
         data["completeness"] = "partial"
 
     warnings = [PAGE_SHORTENED_WARNING] if shortened else []
+    if redaction is not None:
+        metadata["redaction"] = redaction
+        warnings.append(REDACTION_WARNING)
     completeness = data["completeness"]
     telemetry = current_telemetry()
     if telemetry:
