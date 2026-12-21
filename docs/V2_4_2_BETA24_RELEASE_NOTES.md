@@ -1,9 +1,16 @@
 # Engineering 2.4.2-beta.24 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.24 is the 2.19.0 build. It
-builds on 2.4.2-beta.23 (the 2.18.0 build, HAMCP-758, #764). Its content
-lands through item pull requests into the `release/2.19.0` integration
-branch, and the final release pull request completes these notes.
+**Status: released and accepted with notes (D125b, 2026-12-21).**
+Engineering 2.4.2-beta.24 is the 2.19.0 build. It builds on 2.4.2-beta.23
+(the 2.18.0 build, HAMCP-758, #764). Its content landed through item pull
+requests into the `release/2.19.0` integration branch, created from `main`
+at 14469502. Release pull request #793 merged it to `main` as 713e6c03 on
+2026-12-21. It is published as tag `v2.4.2-beta.24` (a prerelease) and
+image
+`sha256:5d0772e6a367b8ce96e082e7b351327ceca7afd3f2de38a2bedc6a288b37f1ab`.
+The Home Assistant admin session observed it installed on Core 2026.12.2,
+and Josh accepted it with notes (D125b); two issues found after release
+are listed under Known limitations.
 
 The owner approved the 2.19.0 plan (D96b). It covers native add-on
 management (built, but not enabled in 2.19 under D124b; see Current
@@ -18,13 +25,13 @@ Per-release records: [release index](RELEASES.md).
 ## Current state
 
 The version is materialized at the base of `release/2.19.0` (`main` at
-14469502; HAMCP-816, #766). These notes describe `release/2.19.0` at
-1cce18fc, the merge of #796. Each item listed under Items has landed
-there; each item marked **pending** has not,
-and these notes make no claim about its behavior. Nothing is published or
-deployed: the installed version stays 2.4.2-beta.23 until the release pull
-request merges and is published, and deploying it is a separate decision.
-The repository tracker for these notes is HAMCP-817.
+14469502; HAMCP-816, #766). Each item listed under Items landed there.
+Release pull request #793 merged `release/2.19.0` (head 52cc2841, the
+merge of #797) to `main` as 713e6c03259868ab58eb477728c16462e6c64984. The
+tag `v2.4.2-beta.24` points at that commit. Source line numbers in these
+notes are at 1cce18fc, the merge of #796; the release head differs from it
+by the documentation of #797 only. The repository tracker for these notes
+is HAMCP-817.
 
 **A2 is built but not enabled in 2.19 (D124b, #796).** The add-on
 management build (A2, #782) and its review fixes (#795) have landed, but
@@ -53,8 +60,7 @@ and HAMCP-827 moved to 2.20 (D121b).
 
 - **No add-on tool changes** (D124b, #796). `create_addon_restart_plan`
   and `ha_get_app` keep their beta.23 input schemas and descriptions, and
-  the add-on work adds, removes or renames no tool. The final release pull
-  request states the CI-observed catalog (see Tool catalog).
+  the add-on work adds, removes or renames no tool (see Tool catalog).
 - **The add-on keeps `hassio_role: homeassistant`**, beta.23's role.
 - **No new stored operation value can be written.** beta.24 knows the five
   A2 operation values (`restart_self_addon`, `start_addon`, `stop_addon`,
@@ -101,10 +107,11 @@ and HAMCP-827 moved to 2.20 (D121b).
   the dashboard profile, `last_build_profile.global_sources.dashboard.reader`,
   now says `failed` instead of `none`, and the `dashboards` phase records
   `failed`.
-- **Stored formats.** The final release pull request states which plan and
-  task store files beta.24 adds or changes (no A2 plan, task or add-on
-  outcome record can be written), and whether rolling back to
-  beta.23 over them is safe (see Rollback).
+- **Stored formats.** No A2 plan, task or add-on outcome record can be
+  written (see Rollback). The release pull request #793 states rollback
+  for the add-on operations only; it does not state which other plan and
+  task store files beta.24 changes, or whether rolling back to beta.23
+  over them is safe.
 
 ## Items
 
@@ -389,10 +396,35 @@ except what **Visible in 2.19** lists. It records what was built, for 2.20
 
 ## Known limitations
 
-Each entry names the pull request it rests on or is marked **pending**. A
-pending entry describes an item that has not landed in `release/2.19.0`;
-the final release pull request updates it when the item lands or leaves
-the release.
+Each entry names the pull request it rests on, or the row that tracks it.
+
+Found after release (installed acceptance, D125b; target 2.20):
+- **The script dynamic-reference warning overcounts locations
+  (HAMCP-862, Low).** The C1 coverage warning ("N dynamic reference(s) at
+  N location(s), K distinct template(s)", #787) fills both numbers from
+  one count (`dependency/service.py:46-47`, `:507`). The installed read
+  reported "6 dynamic reference(s) at 6 location(s), 4 distinct
+  template(s)" for 4 distinct paths: two paths were counted twice under
+  different finding ids. So the Scripts entry above ("counted once per
+  location") does not hold in that case. Read the paths in the findings,
+  not the location count.
+- **Plans stored under earlier releases count as policy drift
+  (HAMCP-863, Medium; not a 2.19 regression).** The installed health read
+  reported `governance.projection_failure_count` 27: 26
+  `current_policy_decision_drift` and 1 superseded. 2.19 does not change
+  the policy-decision hash or the evaluation of any stored operation: the
+  policy version stays `f2-v3` (`governance/policy.py:89`), and the only
+  `policy.py` change adds the A2 operations, which no 2.19 plan can carry.
+  A drifted plan is refused with `policy_snapshot_mismatch` when it is
+  read with `get_change_plan`, approved or applied; create a fresh plan
+  instead of re-approving. `list_change_plans` says `partial: true` and
+  lists such plans as projection failures; new plans are not affected. The
+  count does not clear by itself: retention removes terminal plans 90 days
+  after their last update, and a drifted plan that is not terminal may
+  stay. When the drift started is not established: the beta.23 installed
+  acceptance (2026-12-16) already saw 27 plans that fail projection, with
+  no breakdown by reason; the first step on HAMCP-863 is a read-only
+  breakdown of these plans by state and creation date.
 
 Not delivered in 2.19 (owner decisions):
 - **Durable trace watches (W1, HAMCP-808, 2.20; D99b).** The approved
@@ -607,21 +639,73 @@ Carried from beta.23:
 
 ## Evidence
 
-**Pending.** The Evidence tier runs once, on the final release head.
+The release Evidence ran on the final release head (52cc2841). The
+acceptance, sections 1 and 2, binds each item pull request's merge commit
+and review record. On that head:
+- integration review: agy, two rounds over #793. Round 1 (14469502 to
+  f339498a) found H1, H2 and H3, fixed by #795 and #794. Round 2 (delta to
+  fc8b0fa2) found three Highs in A2; owner decisions D123b and D124b
+  resolved them by shipping A2 dormant through #796, not by a third round.
+  The follow-ups are HAMCP-857 to HAMCP-861;
+- Evidence tier: passed, 11 shards, 21,821 tests run and 24 skipped, 74
+  authorized protected paths (2026-12-21, 00:54 to 02:17 CST). It
+  includes the house loop-block probe: the E3 and HAMCP-818 rows are within
+  the hard bound; startup (22,285.6 ms) and plan creation (5,998.8 ms) are over the hard
+  bound, as in 2.18 (HAMCP-793, HAMCP-767; see Known limitations);
+- release pull request CI 50746644865: 21 of 21 jobs; Core evidence
+  50746644857 succeeded (coverage on Core 2026.12.2, the fixture case on
+  Core 2026.11.3, and the radio stub receipt on Core 2026.12.2);
+- full-tier `ci.yml` dispatch 50746684333: 22 of 22 jobs, including the
+  Real HA lanes on Core 2026.12.2 (current) and 2026.12.1 (rollback);
+- startup comparison against beta.23: ready after startup 2 of 2 on both,
+  no startup-budget hit, mean open wall time +2.7%, under the 20% gate
+  (evidence only);
+- readiness sweep: 3 of 3 (support window, contract matrix and Core
+  evidence ready).
+
+Publication: push publisher run 50798647853 (32 of 32 jobs),
+annotated tag `v2.4.2-beta.24` (tag object c386e31c) on 713e6c03, GitHub
+Release published as a prerelease on 2026-12-21 06:48:45 CST, images
+`ghcr.io/jeter-1/hass-mcp-engineering-beta:2.4.2-beta.24` and
+`:sha-713e6c03259868ab58eb477728c16462e6c64984` with digest
+`sha256:5d0772e6a367b8ce96e082e7b351327ceca7afd3f2de38a2bedc6a288b37f1ab`,
+watchdog runs 50799525000, 50804193684 and 50804283239 succeeded
+(acceptance, section 3).
+
+Installed acceptance: the Home Assistant admin session observed it
+installed on Core 2026.12.2, and Josh accepted it with notes (D125b,
+2026-12-21). HAMCP-801 is fixed live, L1 admits 42 runtime profiles, and
+A2 is dormant as designed. F005 is not closable, and the retirement health
+fields could not be tested (acceptance, section 4).
 
 ## Tool catalog
 
-**Pending.** The final release pull request states the CI-observed catalog.
+The source catalog is 118 tools (115 registered by Engineering and 3
+delegated reads), the same as beta.23, as `scripts/codex-context.py` reads
+it at 713e6c03 (no inconsistencies). The release pull request made no
+separate CI observation of the catalog. The catalog and read-coverage
+matrix pins
+(`tests.test_tool_audit_catalog_counts`, `tests.test_read_coverage_matrix`)
+passed in the release Evidence unit suite, and the add-on tools equal
+beta.23's (D124b, #796, `tests/test_hamcp809_d124b_beta23_addons.py`).
+The installed read found no native add-on start, stop, update or options
+tool, and `ha_get_app` served through `upstream_read_gateway`.
 
 ## Deploy
 
-**Pending.** See the acceptance contract.
+The Home Assistant admin session observed build 713e6c03 (2.4.2-beta.24)
+installed on Core 2026.12.2 (acceptance, section 4). These notes do not
+record the install time or method.
 
 ## Rollback
 
-The rollback target is 2.4.2-beta.23. The final release pull request states
-whether rolling back is safe for the other stored formats. The integration
-review of #793 (agy, round 1, finding H3) gives a matrix of them.
+The rollback target is 2.4.2-beta.23 (tag `v2.4.2-beta.23` on 45958a39,
+image digest
+`sha256:17db6ea53f26365d792697aa19d25e16d05a612ce1e303b1a68716aa12a2bbb5`).
+The release pull request #793 states
+rollback for the add-on operations only (below); it does not state whether
+rolling back is safe for the other stored formats. The integration review
+of #793 (agy, round 1, finding H3) gives a matrix of them.
 
 ### Rollback to beta.23 and the add-on operations
 
