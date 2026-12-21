@@ -399,13 +399,15 @@ except what **Visible in 2.19** lists. It records what was built, for 2.20
 Each entry names the pull request it rests on, or the row that tracks it.
 
 Found after release (installed acceptance, D125b; target 2.20):
-- **The script dynamic-reference warning counts locations as references
+- **The script dynamic-reference warning overcounts locations
   (HAMCP-862, Low).** The C1 coverage warning ("N dynamic reference(s) at
-  N location(s)", #787) uses one count for both, so a path that holds two
-  dynamic references is counted as two locations. The installed read
-  reported 6 locations for 4 distinct paths. The reference count and the
-  distinct-template count are right. Read the paths in the findings, not
-  the location count.
+  N location(s), K distinct template(s)", #787) fills both numbers from
+  one count (`dependency/service.py:46-47`, `:507`). The installed read
+  reported "6 dynamic reference(s) at 6 location(s), 4 distinct
+  template(s)" for 4 distinct paths: two paths were counted twice under
+  different finding ids. So the Scripts entry above ("counted once per
+  location") does not hold in that case. Read the paths in the findings,
+  not the location count.
 - **Plans stored under earlier releases count as policy drift
   (HAMCP-863, Medium; not a 2.19 regression).** The installed health read
   reported `governance.projection_failure_count` 27: 26
