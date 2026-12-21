@@ -37,7 +37,6 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_reviewed_upstream_release_registry,
 )
 from support.retired_2_17 import RETIRED_2_17  # noqa: E402
-from support.retired_2_19 import RETIRED_2_19  # noqa: E402
 from test_hamcp652_retired_delegated_reads import RETIRED as RETIRED_2_16  # noqa: E402
 from test_readonly_upstream_gateway import FakeTransport, settings  # noqa: E402
 from test_upstream_release_registry import (  # noqa: E402
@@ -50,6 +49,7 @@ from test_upstream_release_registry import (  # noqa: E402
 # retirement moves its name from here to RETIRED_2_17 in its own commit.
 STILL_DELEGATED = frozenset({
     "ha_get_blueprint",  # B9, HAMCP-686
+    "ha_get_app",  # 2.18
     "ha_get_system_health",  # 2.18
 })
 # Kept delegated routes that are not published under their own name: the
@@ -83,10 +83,8 @@ _SPEC.loader.exec_module(acceptance)
 
 class RetiredSet(unittest.TestCase):
     def test_the_retired_set_is_the_2_16_set_plus_the_2_17_set(self):
-        # HAMCP-809: plus the 2.19 set (ha_get_app, native Supervisor read).
-        self.assertEqual(RETIRED_DELEGATED_READS, RETIRED_2_16 | RETIRED_2_17 | RETIRED_2_19)
+        self.assertEqual(RETIRED_DELEGATED_READS, RETIRED_2_16 | RETIRED_2_17)
         self.assertEqual(len(RETIRED_2_16 & RETIRED_2_17), 0)
-        self.assertEqual(len((RETIRED_2_16 | RETIRED_2_17) & RETIRED_2_19), 0)
         self.assertEqual(len(RETIRED_2_17), 14)
         self.assertEqual(len(RETIRED_DELEGATED_READ_TOOLS), len(RETIRED_DELEGATED_READS))
 

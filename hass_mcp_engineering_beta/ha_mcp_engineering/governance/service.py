@@ -510,6 +510,12 @@ ADDON_PLAN_ACTIONS = {
     "update": ChangeOperation.UPDATE_ADDON,
     "set_addon_options": ChangeOperation.SET_ADDON_OPTIONS,
 }
+# HAMCP-809 (D123b): 2.19 ships the add-on read side only.  While this is
+# False, no native add-on write is offered: every action but ``restart`` is
+# refused before any request, and the runtime wires no native Supervisor
+# client, so a restart stays on the beta.23 ha-mcp provider.  The native
+# writes return with HAMCP-860.
+NATIVE_ADDON_WRITES_OFFERED = False
 # HAMCP-809 (A2 g, h; A1 O14): the closed password-check result, as the
 # sentence the plan and panel show. It is never reported as "not pwned".
 ADDON_OPTIONS_PASSWORD_RESULT_TEXT = {
@@ -6260,6 +6266,8 @@ class ChangeGovernanceService:
         if (
             not isinstance(action, str)
             or action not in ADDON_PLAN_ACTIONS
+            # D123b: only the restart is offered in 2.19.
+            or (action != "restart" and not NATIVE_ADDON_WRITES_OFFERED)
             or (action == "update")
             != (acknowledge_version_relation is not None)
             or (action == "set_addon_options") != (changes is not None)

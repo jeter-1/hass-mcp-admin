@@ -41,9 +41,7 @@ class RetiredMatrixRows(unittest.TestCase):
         # The rule must have something to bite on: the reviewer's case is in it.
         self.assertIn("ha_get_integration", RETIRED_WITHOUT_NATIVE)
         self.assertEqual(
-            RETIRED_WITH_NATIVE,
-            # HAMCP-809: ha_get_app retired in 2.19 (A2) and served natively.
-            frozenset({"ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app"}),
+            RETIRED_WITH_NATIVE, frozenset({"ha_config_get_yaml", "ha_get_skill_guide"})
         )
 
     def test_matrix_has_no_retired_delegated_row(self):

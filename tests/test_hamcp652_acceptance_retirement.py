@@ -52,7 +52,7 @@ def automatic() -> set[str]:
 
 
 class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
-    def test_retired_reads_are_matched_and_two_remain_delegated(self):
+    def test_twenty_three_retired_reads_are_matched_and_three_remain_delegated(self):
         retired = acceptance.retired_exposed_names(POLICY, frozenset(RETIRED_DELEGATED_READS))
         # ha_get_hacs_info is not an automatic read in 9.2.0 and the YAML reader is the optional reader.
         # HAMCP-690: ha_get_operation_status is retired but held for a canary, not an automatic read.
@@ -61,23 +61,18 @@ class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
             set(RETIRED_DELEGATED_READS) - {"ha_get_hacs_info", "ha_config_get_yaml", "ha_get_operation_status"},
         )
         # HAMCP-730 (2.17): 9 retired in 2.16 (HAMCP-652) plus 14 in 2.17 (the 11 gap-row
-        # reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-809 (2.19):
-        # plus ha_get_app (A2), so 24 matched and 2 remain delegated.
-        self.assertEqual(len(retired), 24)
-        self.assertEqual(len(automatic()), 2)
+        # reads, ha_eval_template, ha_get_overview and ha_get_integration).
+        self.assertEqual(len(retired), 23)
+        self.assertEqual(len(automatic()), 3)
         self.assertEqual(automatic() & set(RETIRED_DELEGATED_READS), set())
 
     def test_no_retired_read_has_a_wire_name_but_its_native_twin_still_serves(self):
         wire = acceptance.automatic_wire_names(automatic(), BASE)
         self.assertEqual(set(wire) & set(RETIRED_DELEGATED_READS), set())
         self.assertNotIn(f"{acceptance.ALIAS_PREFIX}ha_get_skill_guide", set(wire.values()))
-        # Only these three retired names are also an Engineering-native tool's own name; they
+        # Only these two retired names are also an Engineering-native tool's own name; they
         # stay listed as that native tool, and every other retired name must be absent.
-        # HAMCP-809: ha_get_app joins in 2.19 (A2).
-        self.assertEqual(
-            set(RETIRED_DELEGATED_READS) & BASE,
-            {"ha_get_skill_guide", "ha_config_get_yaml", "ha_get_app"},
-        )
+        self.assertEqual(set(RETIRED_DELEGATED_READS) & BASE, {"ha_get_skill_guide", "ha_config_get_yaml"})
 
     def test_the_reader_that_is_exposed_optionally_is_none(self):
         self.assertIn(acceptance.upstream_yaml_reader.TOOL_NAME, RETIRED_DELEGATED_READS)
@@ -113,14 +108,13 @@ class RealHealthProjectionMatchesTheLaneExpectations(adm.Harness):
         self.assertEqual(view["core_withheld_tools"], [])
         self.assertEqual(view["exposed_tools"], [])
         reads = view["reviewed_automatic_read_count"]
-        # 27 policy reads - 1 internal-only (ha_search) - 24 retired = 2 exposed; 24 withheld
-        # (9 retired in 2.16, HAMCP-652, 14 in 2.17, HAMCP-730: the 11 gap-row reads,
-        # ha_eval_template, ha_get_overview and ha_get_integration, and ha_get_app in 2.19,
-        # HAMCP-809).
-        self.assertEqual((reads, len(internal), len(matched)), (27, 1, 24))
+        # 27 policy reads - 1 internal-only (ha_search) - 23 retired = 3 exposed; 23 withheld
+        # (9 retired in 2.16, HAMCP-652, and 14 in 2.17, HAMCP-730: the 11 gap-row reads,
+        # ha_eval_template, ha_get_overview and ha_get_integration).
+        self.assertEqual((reads, len(internal), len(matched)), (27, 1, 23))
         self.assertEqual(view["exact_matched_automatic_read_count"], reads)
         self.assertEqual(view["dynamically_exposed_count"], reads - len(internal) - len(matched))
-        self.assertEqual(view["dynamically_exposed_count"], 2)
+        self.assertEqual(view["dynamically_exposed_count"], 3)
         self.assertEqual(view["core_withheld_read_count"], len(matched))
         # The acceptance script derives the same exposed count from the policy.
         self.assertEqual(view["dynamically_exposed_count"], len(automatic()))

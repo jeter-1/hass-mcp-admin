@@ -173,30 +173,28 @@ class SupervisorCoreLogContractTests(unittest.IsolatedAsyncioTestCase):
         return True
 
     async def test_permission_expansion_is_visible_and_not_misrepresented_as_read_only(self):
-        # HAMCP-809 (A2, D94b, e4): 2.19 ships hassio_role manager. The exact
-        # Supervisor role patterns, not a summary, decide what the token reaches.
+        # HAMCP-809 (D124b): 2.19 ships hassio_role homeassistant, the beta.23
+        # value. The exact Supervisor role patterns, not a summary, decide what
+        # the token reaches: Core control, which is never described as read-only.
         root = Path(__file__).resolve().parents[1]
         manifest = yaml.safe_load((root / "hass_mcp_engineering_beta/config.yaml").read_text())
         self.assertIs(manifest["hassio_api"], True)
-        self.assertEqual(manifest["hassio_role"], "manager")
+        self.assertEqual(manifest["hassio_role"], "homeassistant")
         self.app_identity.hassio_role = manifest["hassio_role"]
         for path in ("/core/restart", "/core/stop", "/core/update"):
             self.assertTrue(await self.secured_outcome("POST", path), path)
-        # The manager role reaches far more than the add-on actions Engineering
-        # uses; that wider reach is disclosed, never described as read-only.
-        for path in ("/host/reboot", "/addons/other/restart", "/backups/new/full",
-                     "/os/update", "/store/addons/other/update"):
-            self.assertTrue(await self.secured_outcome("POST", path), path)
-        # Still refused under manager: the blacklist, Core-only routes, and the
-        # manager exclusions.
-        for path in ("/core/api/hassio/core/logs", "/addons/other/sys_options",
+        # The shipped role reaches no add-on, store, host, OS or backup route,
+        # and never the blacklist.
+        for path in ("/host/reboot", "/addons/other/restart", "/addons/other/options",
+                     "/backups/new/full", "/os/update", "/store/addons/other/update",
+                     "/core/api/hassio/core/logs", "/addons/other/sys_options",
                      "/addons/other/security", "/os/datadisk/wipe",
                      "/os/ssh/authorized_keys"):
             self.assertFalse(await self.secured_outcome("POST", path), path)
 
     async def test_the_previous_role_could_not_reach_the_addon_actions(self):
-        # HAMCP-809 (A2, e4): the role change is what admits the governed add-on
-        # actions; homeassistant reaches Core only.
+        # HAMCP-809 (A2, e4; D124b): homeassistant, the role 2.19 ships, reaches
+        # Core only, so no add-on action is reachable.
         self.app_identity.hassio_role = "homeassistant"
         for path in ("/addons/other/restart", "/addons/other/options",
                      "/store/addons/other/update", "/host/reboot", "/backups/new/full"):
@@ -206,7 +204,8 @@ class SupervisorCoreLogContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_engineering_addon_route_is_admitted_by_the_manager_role(self):
         # HAMCP-809 (A2, e4): each entry of the closed Supervisor add-on route
         # table crosses the exact middleware under manager, and the table names
-        # no host, OS, backup or security route.
+        # no host, OS, backup or security route. D124b: the table is dormant in
+        # 2.19 (role homeassistant); it needs manager when HAMCP-860 serves it.
         from ha_mcp_engineering.providers import supervisor_addons as sa
 
         self.app_identity.hassio_role = "manager"

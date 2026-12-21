@@ -1679,7 +1679,7 @@ class AuthenticatedMcpGateway:
                         "upstream_attempted": False,
                     }
                     resource_ids = {}
-                elif tool_name not in {"get_integration_inspection", "get_backup_inventory", "get_recorder_settings", "get_unregistered_entities", "get_configuration_definitions", "get_incident_logs", "get_history_slices", "get_automation_run_counts", "ha_search", "capture_automation_baseline", "compare_automation_baselines", "dashboard_integrity_analysis", "ha_get_app", *TRACE_SNAPSHOT_TOOLS} and telemetry.error_code in {
+                elif tool_name not in {"get_integration_inspection", "get_backup_inventory", "get_recorder_settings", "get_unregistered_entities", "get_configuration_definitions", "get_incident_logs", "get_history_slices", "get_automation_run_counts", "ha_search", "capture_automation_baseline", "compare_automation_baselines", "dashboard_integrity_analysis", *TRACE_SNAPSHOT_TOOLS} and telemetry.error_code in {
                     ErrorCode.INVALID_REQUEST.value,
                     ErrorCode.VALIDATION_FAILURE.value,
                 }:
@@ -2024,13 +2024,6 @@ class AuthenticatedMcpGateway:
                     from .tools.skill_guide import audit_parameters as native_skill_audit
                     audit_parameters = native_skill_audit(parameters)
                     resource_ids = {}
-                elif tool_name == "ha_get_app":
-                    # HAMCP-809 (#793 r1 H1, D122b): validated values only; a
-                    # refused call records known field names and whether an
-                    # unknown one was present, never the unknown key itself.
-                    from .tools.addons import audit_parameters as native_addons_audit
-                    audit_parameters = native_addons_audit(parameters)
-                    resource_ids = {}
                 elif capability.get("category") == "upstream_read_gateway":
                     # Generic reads may carry search text, templates, or other
                     # untrusted content.  Audit only the reviewed route,
@@ -2112,7 +2105,6 @@ class AuthenticatedMcpGateway:
                             "compare_automation_baselines",
                             "dashboard_integrity_analysis",
                             "get_security_metadata",
-                            "ha_get_app",
                             *TRACE_SNAPSHOT_TOOLS,
                         }
                         else {
