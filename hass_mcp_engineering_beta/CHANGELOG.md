@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.2-beta.24 - 2.19.0 build: native add-on management, load starvation, integrity coverage, radio proof on real Core, review-found fixes (HAMCP-816)
+## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
 
 Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). In progress: its
 items land in `release/2.19.0`; the final release pull request completes
@@ -52,16 +52,16 @@ this entry with its Evidence, release CI, catalog and rollback.
   and dynamic-reference caps disclosed, truthful `warnings_omitted` on the
   dependency and correlation rows, and dynamic entity selection open
   questions restored (HAMCP-819, 855, #792).
-- Native add-on management (HAMCP-809 A2, #782): `create_addon_restart_plan`
-  gains `action` (`start`, `stop`, `update`, `set_addon_options`; `restart`
-  stays the default), each a governed plan with exact-hash external
-  approval; update takes a checked add-on backup first and rolls back by
-  hand; options writes only classified writable values and plans a
-  separately approved restore. `ha_get_app` is a native Supervisor read
-  with `include_options`, `offset` and `limit`. The add-on runs with
-  `hassio_role: manager` (D94b). Five new stored operation values, which
-  beta.23 refuses. The A1 options design lands with it (#770, design
-  only).
+- Native add-on management (HAMCP-809 A2, #782, #795): built but not
+  enabled in 2.19 (D124b, #796). 2.19 ships the beta.23 add-on surface:
+  no native add-on tool is registered, `create_addon_restart_plan` is the
+  beta.23 tool, `restart_addon` stays on the ha-mcp provider, `ha_get_app`
+  is the delegated read (`upstream_read_gateway`), and `hassio_role` stays
+  `homeassistant`; the manager role is not shipped. Start, stop, update
+  and options are refused at planning, and no A2 plan, task or add-on
+  outcome record can be written. Native add-on management, the manager
+  role and the secret-handling redesign move to 2.20 (HAMCP-860). The A1
+  options design landed (#770, design only).
 - Sanitizer subset: a mapping whose keys collide after redaction is
   withheld whole in the strict sanitizer and the stored-plan re-scan
   (HAMCP-790 in part, 794, 761 in part, #776).
@@ -69,8 +69,11 @@ this entry with its Evidence, release CI, catalog and rollback.
   HAMCP-845 (#780).
 - Known limitations: see the release notes. Moved to 2.20: W1 (HAMCP-808),
   G1 (HAMCP-662), F1 (HAMCP-789, 797, 777, 829), HAMCP-779 and the rest of
-  HAMCP-761, and T1 (HAMCP-784, 785, 827; D121b).
-- Rollback: pending; stated by the final release pull request.
+  HAMCP-761, T1 (HAMCP-784, 785, 827; D121b), and A2 enablement
+  (HAMCP-860; D124b).
+- Rollback: the target is 2.4.2-beta.23. With A2 not enabled, the add-on
+  operations put no condition on it (D124b); the final release pull
+  request states the other stored formats.
 
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
 

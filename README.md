@@ -18,9 +18,10 @@ the owner, applied once and verified by read-back.
 
 The current source version is **2.4.2-beta.24**, the 2.19.0 build. It is
 in progress: its items land through reviewed pull requests into the
-`release/2.19.0` integration branch (native add-on management, load
-starvation under heavy reads, integrity coverage for scripts, dashboards
-and scenes, radio proof on real Core, and fixes found by review). Read the
+`release/2.19.0` integration branch (load starvation under heavy reads,
+integrity coverage for scripts, dashboards and scenes, radio proof on real
+Core, and fixes found by review; native add-on management is built but
+not enabled in 2.19, D124b). Read the
 [2.4.2-beta.24 release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and the
 [2.4.2-beta.24 acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md).
 The most recent merged release is 2.4.2-beta.23, the 2.18.0 build.

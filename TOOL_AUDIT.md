@@ -4,6 +4,14 @@ Date: 2026-07-10
 
 ## Add-on tools (2.19.0 build, HAMCP-809 A2, #782)
 
+**Not enabled in 2.19 (D124b, #796).** 2.19 ships the beta.23 add-on
+tools: `create_addon_restart_plan` keeps its beta.23 input schema and
+description (no `action`, `acknowledge_version_relation` or `changes`),
+and `ha_get_app` is the beta.23 delegated read. The native `ha_get_app`
+is not registered, and the new operation values below cannot be planned.
+`hassio_role` stays `homeassistant`. This section records the A2 build at
+6ae176f1 for 2.20 (HAMCP-860); it is not the 2.19 catalog.
+
 Written against `release/2.19.0` at
 6ae176f1 (the merge of #782), with the source paths below under
 `hass_mcp_engineering_beta/ha_mcp_engineering/` and line numbers at that
@@ -53,7 +61,7 @@ Written against `release/2.19.0` at
 `hass_mcp_engineering_beta/ha_mcp_engineering/`, with line numbers at that
 commit (none of the files cited here changed at 6ae176f1). These items add,
 remove or rename no tool and change no tool description or input schema;
-A2 changes two (see the section above). Health keys are added only; output value changes are
+nor does A2 in 2.19 (see the section above). Health keys are added only; output value changes are
 in the next section. The full contract is in
 [`hass_mcp_engineering_beta/OBSERVABILITY.md`](hass_mcp_engineering_beta/OBSERVABILITY.md).
 Fields from items that have not landed are added when they land.
