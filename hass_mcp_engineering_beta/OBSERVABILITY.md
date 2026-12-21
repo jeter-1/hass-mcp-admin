@@ -17,28 +17,40 @@ add-on client is wired (`governance/runtime.py:190-198`), and every add-on
 action but `restart` is refused at planning (`NATIVE_ADDON_WRITES_OFFERED`,
 `governance/service.py:518`, `:6270`). Line numbers for this entry are at
 1cce18fc, the merge of #796. What health shows in 2.19:
-- The governance health operation list includes `restart_self_addon`,
-  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options`
-  (`governance/runtime.py:392-396`), each with the same per-operation
-  fields as the existing operations. None of them can be planned in 2.19.
-- These five name the native provider `direct_supervisor_addon_lifecycle`
-  (`governance/service.py:20796-20828`). Its health is code-owned and
-  probes nothing remote (`providers/supervisor_addons.py:330-341`); with
-  no client wired it reports `configured: false`, `operational_status`
-  `unavailable`, `fallback` `none` and `fallback_count` 0. `restart_addon`
-  reports the ha-mcp lifecycle provider (`upstream_operational_lifecycle`),
-  as in beta.23.
+- `get_server_health` with `detail="full"` has a row for each of
+  `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon` and
+  `set_addon_options` under
+  `governance.operational_administration.operations`, and counts them in
+  `plans_by_type` (0). The operation list is
+  `governance/service.py:21867-21881`; the per-operation provider fields
+  are set at `:20664-20688`. None of these operations can be planned in
+  2.19. `detail="compact"` has no per-operation rows.
+- These five rows name `provider_identity`
+  `direct_supervisor_addon_lifecycle` and `provider_contract`
+  `direct-supervisor-addon-v1`. The provider's health is code-owned and
+  probes nothing remote (`governance/service.py:20796-20828`,
+  `providers/supervisor_addons.py:330-341`); with no client wired each row
+  reports `provider_availability` `"unavailable"`,
+  `provider_contract_status` `"unavailable_or_unverified"`, `fallback`
+  `"none"`, `fallback_count` 0 and zero counters. `restart_addon` names the
+  ha-mcp lifecycle provider (`upstream_operational_lifecycle`), as in
+  beta.23.
+- `governance.f3.activated_capability_count` is 40 (35 in beta.23): the F3
+  registry lists the five A2 capabilities (`f3_runtime/registry.py:192-200`),
+  which no 2.19 plan uses.
 - F3 operational metrics carry per-operation counters
   (`f3/operational_observability.py:57-79`): `restart_self_addon`
   `identity_bindings`, `reconnect_observations`,
   `readmission_observations`; `start_addon` and `stop_addon`
   `identity_bindings`, `state_reads`; `update_addon` `identity_bindings`,
   `version_reads`, `pre_update_backups`; `set_addon_options`
-  `identity_bindings`, `options_reads`. No 2.19 path reaches these
-  operations.
-- The F3 `operational_outcome` field (`f3_runtime/runtime.py:8535`) and
-  the hashed `AddonOutcomeStore` under the F3 storage root (`:2493`) are in
-  source but receive no record in 2.19. A2-R3-01 (HAMCP-853) returns with
+  `identity_bindings`, `options_reads`. These `OperationalMetrics`
+  counters are internal: they are not in `get_server_health`, and no 2.19
+  path increments them.
+- Every F3 child row in an execution task (`f3_children[]`) carries
+  `operational_outcome` (`f3_runtime/runtime.py:8535`), which is `null` in
+  2.19. The hashed `AddonOutcomeStore` under the F3 storage root (`:2493`)
+  is in source but receives no record in 2.19. A2-R3-01 (HAMCP-853) returns with
   A2 in 2.20 (HAMCP-860).
 - `ha_get_app` is the beta.23 delegated read; its audit record names the
   provider `upstream_read_gateway`, as in beta.23. The native

@@ -39,8 +39,12 @@ management build (A2, #782) and its review fixes (#795) have landed, but
   provider `upstream_read_gateway`);
 - `hassio_role` stays `homeassistant`. The manager role is not shipped.
 
-The A2 code stays in source, unreachable. Native add-on management, the
-manager role and the secret-handling redesign move to 2.20 (HAMCP-860).
+The A2 code stays in source, unreachable. Three additive traces of it are
+visible: health rows for the five A2 operations, an `operational_outcome`
+field that is always `null` on F3 child rows, and an F3
+`activated_capability_count` of 40 (35 in beta.23); see Add-on
+management, **Visible in 2.19**. Native add-on management, the manager
+role and the secret-handling redesign move to 2.20 (HAMCP-860).
 The add-on options design (A1, HAMCP-809, #770) has landed; it is design
 only. The test-only rows HAMCP-784, HAMCP-785
 and HAMCP-827 moved to 2.20 (D121b).
@@ -312,8 +316,8 @@ D124b (#796) keeps this code in source but registers no native add-on
 tool, wires no native Supervisor add-on client and refuses every add-on
 action but `restart` at planning, so 2.19 serves the beta.23 add-on
 surface (see Current state). Nothing in this section is reachable in 2.19
-except the health fields under **Health**. It records what was built,
-for 2.20 (HAMCP-860).
+except what **Visible in 2.19** lists. It records what was built, for 2.20
+(HAMCP-860).
 
 - **Governed add-on actions.** `create_addon_restart_plan` takes `action`:
   `restart` (the default, unchanged), `start`, `stop`, `update` or
@@ -361,13 +365,27 @@ for 2.20 (HAMCP-860).
   `operational_outcome`: closed codes, versions, the backup id,
   `manual_restore_required`, up to 16 mismatched paths and whether a
   rollback is available, never a value.
-- **Health (reachable in 2.19).** The governance operation list adds the
-  five new operations. They name the native provider
-  `direct_supervisor_addon_lifecycle`, which reports `configured: false`
-  and `operational_status: unavailable` in 2.19 because no client is wired;
-  `restart_addon` names the ha-mcp lifecycle provider, as in beta.23. F3
-  metrics gain per-operation counters, which no 2.19 path reaches (see
-  `OBSERVABILITY.md`).
+- **Visible in 2.19.** Three additive fields, none of which changes
+  behavior (see `OBSERVABILITY.md`):
+  - `get_server_health` with `detail="full"`: under
+    `governance.operational_administration.operations` the five A2
+    operations each have a row naming `provider_identity`
+    `direct_supervisor_addon_lifecycle` (`provider_contract`
+    `direct-supervisor-addon-v1`) with `provider_availability`
+    `"unavailable"`, `provider_contract_status`
+    `"unavailable_or_unverified"`, `fallback` `"none"`, `fallback_count`
+    0 and zero counters, because no client is wired; `plans_by_type` lists
+    them at 0. `restart_addon` names the ha-mcp lifecycle provider
+    (`upstream_operational_lifecycle`), as in beta.23. `detail="compact"`
+    has no per-operation rows.
+  - Every F3 child row in an execution task (`f3_children[]`) carries
+    `operational_outcome`, which is `null` in 2.19 because no add-on
+    outcome is recorded.
+  - `governance.f3.activated_capability_count` is 40 (35 in beta.23): the
+    F3 registry lists the five A2 capabilities, which no 2.19 plan uses.
+
+  The F3 per-operation add-on counters (`OperationalMetrics`) are internal:
+  they are not in `get_server_health`, and no 2.19 path increments them.
 
 ## Known limitations
 
@@ -512,9 +530,14 @@ Add-on management (A2 built, not enabled; D124b, #796):
 - **Dual-manager window (D94b): superseded by D124b.** 2.19 does not ship
   `hassio_role: manager`, so there is no window in which this add-on and
   the upstream ha-mcp add-on both hold the manager role.
-- **Health lists operations that cannot run.** The five A2 operations are
-  in the governance operation list, naming the native provider with
-  `configured: false` and `operational_status: unavailable`.
+- **Health lists operations that cannot run.** In `get_server_health`
+  (`detail="full"`) the five A2 operations have rows under
+  `governance.operational_administration.operations`, naming
+  `direct_supervisor_addon_lifecycle` with `provider_availability`
+  `"unavailable"`, `provider_contract_status`
+  `"unavailable_or_unverified"`, `fallback` `"none"` and `fallback_count`
+  0. A client that reads every operation row as plannable sees five
+  operations that no 2.19 plan can carry.
 - **Review findings on the dormant code.** A2-R3-01 (D117b, HAMCP-853),
   agy A1-09 and the integration review findings on the native read and
   writes listed on HAMCP-860 rest on code that 2.19 does not reach. They
@@ -551,6 +574,16 @@ Radio lane (#772):
   `core-release-evidence.yml` path filter does not list the new lane files
   (HAMCP-824); the read-coverage matrix prose for `system_health` does not
   mention `include_radios` (HAMCP-828). All three are 2.19 triage rows.
+
+Audit:
+- **A secret in an argument a tool does not advertise can reach the audit
+  log (HAMCP-861, since beta.23).** For a tool with no dedicated audit
+  shape, the gateway audit records the call's raw parameters
+  (`routing.py:1665` at 1cce18fc), including keys the tool does not
+  advertise and ignores, so a secret passed in such a key can be written
+  to `audit.jsonl`. This is unchanged from beta.23 and broader than add-on
+  management; the fix is planned for 2.20. Do not pass secrets in
+  arguments a tool does not advertise.
 
 Clients:
 - **HA Admin and `provider_matrix` paging (#768).** The external HA Admin
@@ -623,7 +656,7 @@ D124b supersedes them for 2.19. They apply again when 2.20 enables A2
   (`governance/runtime.py:190-198`); the self-restart is chosen only when
   the gateway resolves a self target, and it resolves none without that
   client (`governance/operational_lifecycle.py:544-545`).
-- Tests run by this pull request's Fast tier:
+- Tests added by #796 and run by the Fast tier of #797:
   `tests/test_hamcp809_d123b_read_only.py` (writes refused at planning on
   the direct and F3 paths with no plan stored, no add-on outcome record,
   every restart on the legacy provider, no native self-restart target) and
