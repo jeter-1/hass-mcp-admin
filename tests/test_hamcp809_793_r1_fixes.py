@@ -30,7 +30,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering import secret_set  # noqa: E402
+from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
@@ -453,7 +453,9 @@ class GatewayAuditTests(unittest.TestCase):
 
 
 def tearDownModule():
-    # HAMCP-726: create_application configures the process-wide secret set.
+    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
+    # secret-path redaction and known-secret set; reset both.
+    secret_paths.reset()
     secret_set.reset()
 
 
