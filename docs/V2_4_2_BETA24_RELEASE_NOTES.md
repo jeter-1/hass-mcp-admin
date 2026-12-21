@@ -702,8 +702,9 @@ backup taken before the downgrade.
 - The review of this pull request (#794, agy, round 1) reports an
   offline probe of real beta.24 service and F3 stores booted on beta.23
   and back. It reports the same quarantine and restoration for plans in
-  several states. It also reports that after a beta.23 start failed on an
-  open `restart_self_addon` task, or F3 faulted on an open native
-  `restart_addon` task, beta.24 restored the plan and recovered with
-  `execution_ready: true`. This pull request did not repeat that probe.
+  several states. It also reports that beta.24 recovered with
+  `execution_ready: true` after a beta.23 start failed on an open
+  `restart_self_addon` task, restoring its plan, or after F3 faulted on an
+  open native `restart_addon` task, whose plan beta.23 never quarantines.
+  This pull request did not repeat that probe.
 - Not checked: a live install, and a real downgrade or re-upgrade.
