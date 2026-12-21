@@ -1,5 +1,206 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
+
+Written against `release/2.19.0` at
+0f40078bc66d88ee2a22aeabd7486371dd873a44. Source paths are under
+`hass_mcp_engineering_beta/ha_mcp_engineering/`; line numbers are at that
+commit (none of the files cited in this section changed at 6ae176f1).
+Every field is additive, and these items change no tool description or
+schema. Nor does A2 in 2.19: D124b (#796) ships the beta.23 add-on
+tools. Fields from items that
+have not landed are added when they land.
+
+**Add-on operations (HAMCP-809 A2, #782; built, not enabled in 2.19,
+D124b, #796).** No native add-on tool is registered, no native Supervisor
+add-on client is wired (`governance/runtime.py:190-198`), and every add-on
+action but `restart` is refused at planning (`NATIVE_ADDON_WRITES_OFFERED`,
+`governance/service.py:518`, `:6270`). Line numbers for this entry are at
+1cce18fc, the merge of #796. What health shows in 2.19:
+- `get_server_health` with `detail="full"` has a row for each of
+  `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon` and
+  `set_addon_options` under
+  `governance.operational_administration.operations`, and counts them in
+  `plans_by_type` (0). The operation list is
+  `governance/service.py:21867-21881`; the per-operation provider fields
+  are set at `:20664-20688`. None of these operations can be planned in
+  2.19. `detail="compact"` has no per-operation rows.
+- These five rows name `provider_identity`
+  `direct_supervisor_addon_lifecycle` and `provider_contract`
+  `direct-supervisor-addon-v1`. The provider's health is code-owned and
+  probes nothing remote (`governance/service.py:20796-20828`,
+  `providers/supervisor_addons.py:330-341`); with no client wired each row
+  reports `provider_availability` `"unavailable"`,
+  `provider_contract_status` `"unavailable_or_unverified"`, `fallback`
+  `"none"`, `fallback_count` 0 and zero counters. `restart_addon` names the
+  ha-mcp lifecycle provider (`upstream_operational_lifecycle`), as in
+  beta.23.
+- `governance.f3.activated_capability_count` is 40 (35 in beta.23): the F3
+  registry lists the five A2 capabilities (`f3_runtime/registry.py:192-200`),
+  which no 2.19 plan uses.
+- F3 operational metrics carry per-operation counters
+  (`f3/operational_observability.py:57-79`): `restart_self_addon`
+  `identity_bindings`, `reconnect_observations`,
+  `readmission_observations`; `start_addon` and `stop_addon`
+  `identity_bindings`, `state_reads`; `update_addon` `identity_bindings`,
+  `version_reads`, `pre_update_backups`; `set_addon_options`
+  `identity_bindings`, `options_reads`. These `OperationalMetrics`
+  counters are internal: they are not in `get_server_health`, and no 2.19
+  path increments them.
+- Every F3 child row in an execution task (`f3_children[]`) carries
+  `operational_outcome` (`f3_runtime/runtime.py:8535`), which is `null` in
+  2.19. The hashed `AddonOutcomeStore` under the F3 storage root (`:2493`)
+  is in source but receives no record in 2.19. A2-R3-01 (HAMCP-853) returns with
+  A2 in 2.20 (HAMCP-860).
+- `ha_get_app` is the beta.23 delegated read; its audit record names the
+  provider `upstream_read_gateway`, as in beta.23. The native
+  `include_options` read is not registered.
+
+**Trace-watch poller (HAMCP-781, #773).** Full `get_server_health` has two
+new fields in `trace_watches` (`tools/compatibility.py:419` sets
+`trace_watches` from `TRACE_SNAPSHOTS.watch_health()`, which includes
+`health()`; `trace_snapshots/runtime.py:55-56`):
+- `poller_running`: `true` only while the poller task runs. `false` while
+  trace watching is configured means the poller ended, and watching is
+  stopped until the add-on restarts.
+- `catch_up_failures`: how many catch-up checks raised.
+
+The poller no longer stops when its catch-up check or interval wait raises.
+It logs a WARNING event and keeps polling at the next interval. The log
+context names the exception type only, never its text:
+- `trace_watch_catch_up_failed` (`trace_snapshots/poller.py:157`); it adds
+  one to `catch_up_failures`;
+- `trace_watch_wait_failed` (`trace_snapshots/poller.py:192`). After it,
+  the poller sleeps one full interval with no one-second floor (HAMCP-831,
+  2.20).
+
+**Dependency index refresh and bulk executor (HAMCP-801, HAMCP-804,
+#778).** The dependency index health (`get_server_health`
+`dependency_analysis.index`, `health.py:223-225`, from
+`dependency/runtime.py:140`) adds, at `dependency/index.py:974-978`:
+- `withheld_refresh_count`: background refreshes withheld because they read
+  no dashboards while the current generation had read some;
+- `last_withheld_refresh`: `null`, or the last one, with `reason`,
+  `dashboards_listed`, `dashboards_read`, `current_dashboards_read`,
+  `dashboard_phase` and `withheld_at`;
+- `bulk_executor`: `max_workers`, `in_flight` and `submitted_total` for the
+  four-thread pool that bulk parses, decodes and reads use.
+
+The YAML source profile counts `options_reads_abandoned`
+(`dependency/yaml_sources.py:480` counts, `:754` reports): an options read
+that started on a thread and passed its timeout. A queued read that was
+cancelled before it started is not counted. The profile is
+`last_build_profile.global_sources.yaml` (`dependency/provider.py:2435`,
+`dependency/global_sources.py:836`). The withheld refresh, the phase timings
+and the dashboard profile are described in
+[`docs/ENTITY_DEPENDENCY_ANALYSIS.md`](../docs/ENTITY_DEPENDENCY_ANALYSIS.md).
+
+**Core authority retirement (HAMCP-798, #784).** Every Core authority
+retirement writes the audit event `core_authority_retired`
+(`ha_core_readmission/runtime.py:134`; model
+`ha-core-authority-retirement-audit-v1`, `:135`; record built at
+`:1499-1514`). Its `analysis_summary` carries closed fields only: `model`,
+`reason`, `close_cause`, `generation`, `admitted`, `recovery_state` and
+`at`; never the detail text. `close_cause` is one of `server_closed`,
+`transport_error`, `heartbeat_timeout`, `auth_failed` or `other`
+(`:136-138`); any other value reads `other`. `heartbeat_timeout` does not
+occur with today's watcher, which sets no heartbeat.
+
+The `recovery` object of `home_assistant_core_authority` (`health.py:212`;
+`ha_core_readmission/runtime.py:2423` and `:2447`) adds
+`last_retirement_close_cause` and `last_retirement_at`
+(`ha_core_readmission/runtime.py:2384-2385`), set at each retirement
+(`:1450-1451`). The recovery design is in
+[`docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md`](../docs/HAMCP_215_CORE_AUTHORITY_RECOVERY_DESIGN.md).
+
+**Integrity analysis audit parameters (HAMCP-764, #791).** A
+`configuration_integrity_analysis` audit row records `counts_only`,
+`group_by` and `severities` when they are passed, in validated forms only
+(`routing.py:266-307`, applied at `:1778`): `counts_only` only as a boolean,
+`group_by` only as a supported value or `""`, and `severities`, when a list,
+filtered to the supported severities in their declared order. Any other
+`counts_only` or `group_by` value, including a string `"true"`, and a
+`severities` value that is not a list are recorded as `"unsupported"` and
+never copied. Before 2.19 a `counts_only` read was
+audited like a findings page. The output value changes of the integrity
+coverage items are listed in [`TOOL_AUDIT.md`](../TOOL_AUDIT.md).
+
+## 2.19.0 compact health: pending governance and manual-review counts (HAMCP-811, HAMCP-813)
+
+`get_server_health(detail="compact")` now keeps why governance is pending.
+While the startup historical validation runs (HAMCP-097), compact governance
+carries `status: "pending"`, `pending_reason`, `pending_fields` and the whole
+`historical_validation` object (state, counts and `waited_ms`; no paths or
+record content). Every pending field it keeps is `null`, as in full. A
+complete summary has no `status`, `pending_reason` or `pending_fields`, so
+compact has none either; `historical_validation` is always kept.
+
+Two counts are named `manual_review_count`. They count different records:
+
+- `governance.f3.manual_review_count`, labelled by
+  `governance.f3.manual_review_count_basis: "f3_materialized_children"`:
+  materialized F3 child executions whose outcome is
+  `manual_review_required`.
+- `governance.execution_tasks.storage.manual_review_count`: every
+  execution-task record in `manual_review_required`, F3 parents and legacy
+  tasks alike.
+
+One F3 apply that ends in manual review can therefore add one to each. Only
+the F3 count has a basis field; it is in full and compact, and compact also
+keeps the storage count, whose path names what it counts. No counter
+was added and no value changed. Compact remains a projection of full: every
+value it carries is full's value at the same path. The tool description is
+unchanged.
+
+## 2.19.0 task-index rewrites and F3 dispatch-outcome basis (HAMCP-792, HAMCP-814)
+
+The execution-task navigation index now notices a task record rewritten in
+place (same file, no rename). Each index row keeps the file's inode, size,
+mtime and ctime from just before it was read. A row for a record the store has
+just saved takes its stamp right after the save, and only when the file at the
+path is still the one written (same inode, size and mtime); otherwise the row
+has no stamp and its record is read again at the next check. A rewrite between
+the save's rename and that check which keeps the size and restores the mtime is
+not detected.
+
+Only `indexed_tasks` checks stamps. When a caller asks it for only some rows
+(for example, nonterminal tasks for the F3 legacy-conflict check), each row it
+leaves out is checked with one `stat`. If the stamp moved, the record is read
+again and the row follows it; a record that no longer loads is quarantined, as
+`list` does. A record read this way must still be its row's task and plan;
+otherwise the store raises "Execution-task record identity changed", as paged
+task listing already did. Other index readers (selected listings, the
+nonterminal, F3 and manual-review id lists, uniqueness checks, navigation
+metrics and cleanup) do not check stamps.
+
+Three consequences are visible:
+
+- An F3 apply whose legacy-conflict check meets that error refuses the child
+  before dispatch. The child ends `preflight_rejected` with the diagnostic code
+  `execution_task_storage_error`. On a plan's first child the task ends
+  `failed_pre_dispatch` and nothing is written; on a later child of a
+  multi-operation plan only that child is refused, and children already
+  completed stay written. `pre_dispatch_refusal` and the stored `last_error`
+  still classify this refusal as `unclassified_pre_dispatch_refusal`
+  (`adapter_preflight`); the diagnostic code is the reliable signal
+  (classification is tracked as HAMCP-832).
+- The F3 runtime's own health (`governance.f3` when health is not collected)
+  then reports `dispatch_outcome_counts` as `null`, not zero, and
+  `dispatch_outcome_count_basis` as `"unavailable_task_storage_error"`.
+  Readiness does not fault for this. The normal basis is unchanged:
+  `"f3_parent_aggregate_phase"`. `dispatch_outcome_count_basis` is now also in
+  compact `get_server_health` (`governance.f3`), but `get_server_health` reads
+  collected health (`async_health_summary`), which this release does not
+  change: a task-storage error there raises `execution_task_storage_error` and
+  faults F3 readiness, so it does not report
+  `"unavailable_task_storage_error"`.
+- The governance summary's `execution_tasks.dispatch_outcome_count_basis`
+  is then `"legacy_tasks_only_f3_unavailable"`: its outcome counts cover
+  legacy tasks only. With F3 counts available it stays
+  `"parent_aggregate_phase"`, and without an F3 runtime `"legacy_tasks_only"`.
+  This holds when the summary is served from its warm cache; a cold
+  `health_summary` that meets corrupt plan ownership raises (HAMCP-829).
+
 ## 2.18.0 `list_change_plans` projection index (HAMCP-738)
 
 `list_change_plans` never rebuilds a stale plan index while it answers a tool
@@ -1486,3 +1687,31 @@ dashboard Core holds no configuration for) is refused as
 `upstream_dashboard_no_saved_configuration` ("Home Assistant has no saved
 configuration for this dashboard (it may be auto-generated)."), which is not
 retryable.
+
+## 2.19.0 typed-write recovery at the bound (HAMCP-834)
+
+For the four typed write families (fan, power, helper value, device
+configuration), a recovery pass at the recovery bound that cannot read the
+lock store to check for a live lock lease now waits instead of settling. The
+pass yields its claim with `recovery_waiting_for_lock_lease`, the same code as
+a readable live lease, and the task stays in recovery holding all its lock
+rows. That code is the executor's internal result: the task's receipt does
+not carry it and shows only that the task is still in recovery. Waiting at
+the bound appends no events. A long wait shows only as
+repeated waiting; there is no separate signal for an unreadable lock store
+at the bound. Below the bound an unreadable lock store is still counted in
+`recovery_failures`, as before.
+
+The 30-second sweep and `reconcile` no longer promote a terminal
+`manual_review_required` task's lock rows while any of the task's rows that is
+not yet the conflict hold has a live lease; the next sweep after the leases
+expire promotes them (entity row kept as the conflict hold, shared rows
+released). The lease check runs inside the promotion's own lock-store
+transaction, so a renewal by the rows' owner that commits after the sweep or
+`reconcile` read the rows still keeps them; a renewal that commits after the
+promotion is refused. A skipped promotion appends no event and is not counted
+in `recovery_failures`. A pass that settles with its own lock
+handle still promotes its rows at once. If that pass's own promotion fails,
+its rows keep its lease after it ends, so the sweep holds them (the shared
+`home_assistant:core` row included) up to one lease (30 seconds) longer before
+it promotes them; before 2.19.0 the next sweep promoted them at once.

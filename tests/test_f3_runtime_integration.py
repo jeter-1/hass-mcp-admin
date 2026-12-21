@@ -155,8 +155,8 @@ class _UnusedExactConfigurationGateway(ConfigurationResourceGateway):
 class _F3LifecycleGateway(FakeLifecycleGateway):
     """Extend the legacy lifecycle fake with the accepted C2 add-on identity."""
 
-    async def planning_evidence(self, operation, target):
-        result = await super().planning_evidence(operation, target)
+    async def planning_evidence(self, operation, target, **kwargs):
+        result = await super().planning_evidence(operation, target, **kwargs)
         if operation != "restart_addon":
             return result
         baseline = result["baseline"]
@@ -1079,7 +1079,9 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
         # +1 HAMCP-071 dormant scene configuration identity,
         # +4 HAMCP-329/298 dormant scene create and created-object deletes,
         # +6 HAMCP-346 dormant storage-helper settings updates
-        self.assertEqual(len(identities), 35)
+        # +5 HAMCP-809 Engineering add-on self-restart, add-on start, stop,
+        # update and options
+        self.assertEqual(len(identities), 40)
         # One full dashboard update; HAMCP-106 adds only the metadata update.
         self.assertEqual(
             sorted(item for item in identities if "dashboard" in item),
@@ -1092,8 +1094,9 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
         self.assertTrue(health["execution_ready"])
         # +2 HAMCP-165, +2 HAMCP-155, +2 HAMCP-232/145, +1 HAMCP-106,
         # +1 HAMCP-071, +4 HAMCP-329/298, +6 HAMCP-346 (registered, dormant
-        # until admitted)
-        self.assertEqual(health["activated_capability_count"], 35)
+        # until admitted), +5 HAMCP-809 self-restart, add-on start, stop,
+        # update and options
+        self.assertEqual(health["activated_capability_count"], 40)
         self.assertEqual(health["dashboard_capability_count"], 1)
         self.assertEqual(health["fallback_count"], 0)
         self.assertEqual(health["recovery_cadence_seconds"], 30)

@@ -38,6 +38,7 @@ from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
+from ha_mcp_engineering import capabilities as capability_catalog  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     CAPABILITIES,
     PLANNED_CAPABILITIES,
@@ -894,11 +895,31 @@ class ToolParityTests(unittest.TestCase):
         )
 
         def section(name):
-            response = json.loads(
-                asyncio.run(compatibility.list_capabilities(detail_section=name))
-            )
-            self.assertTrue(response["success"])
-            return response["data"][name]
+            # HAMCP-668: a section over one reply is served in pages of its
+            # rows; every detail_cursor is followed and the rows rejoined.
+            arguments = {"detail_section": name}
+            rows = []
+            issued = set()
+            while True:
+                key = json.dumps(arguments, sort_keys=True)
+                self.assertNotIn(key, issued, "repeated request")
+                issued.add(key)
+                response = json.loads(
+                    asyncio.run(compatibility.list_capabilities(**arguments))
+                )
+                self.assertTrue(response["success"])
+                value = response["data"][name]
+                if isinstance(value, list):
+                    self.assertEqual(rows, [], "a full section after a page")
+                    return value
+                self.assertTrue(value["paged"], value)
+                self.assertTrue(value["rows"], "empty page")
+                self.assertEqual(value["page"]["offset"], len(rows))
+                rows.extend(value["rows"])
+                if not value["retrieval"]:
+                    return rows
+                (request,) = value["retrieval"]
+                arguments = request["arguments"]
 
         self.assertEqual(
             Counter(item["status"] for item in section("tools")),
@@ -913,6 +934,29 @@ class ToolParityTests(unittest.TestCase):
              "direct_home_assistant_device_configuration",  # + HAMCP-297
              "upstream_platform_reads"},  # HAMCP-642: ha_config_get_yaml was the last ha_mcp_delegated row; HAMCP-640: no row selects upstream_dashboard any more
         )
+        # HAMCP-668: grown past one reply, the matrix pages and the same
+        # reader recovers every row, in order.
+        synthetic = tuple(
+            {**row, "tool": f"synthetic_paged_row_{index}", "required_semantics": "s" * 1_500}
+            for index, row in enumerate(capability_catalog.CAPABILITY_PROVIDER_MATRIX[:12])
+        )
+        with patch.object(
+            capability_catalog,
+            "CAPABILITY_PROVIDER_MATRIX",
+            capability_catalog.CAPABILITY_PROVIDER_MATRIX + synthetic,
+        ):
+            first = json.loads(
+                asyncio.run(
+                    compatibility.list_capabilities(detail_section="provider_matrix")
+                )
+            )["data"]
+            self.assertEqual(first["sections"]["provider_matrix"]["included"], "paged")
+            paged = section("provider_matrix")
+            self.assertEqual(
+                paged,
+                capability_catalog.build_capability_catalog()["provider_matrix"],
+            )
+            self.assertEqual(len(paged), len(provider_matrix) + len(synthetic))
 
 
 class BetaApplicationTests(unittest.TestCase):
@@ -2054,7 +2098,7 @@ class BetaApplicationTests(unittest.TestCase):
 
     def test_ambiguous_self_addon_proposal_audit_fails_closed(self):
         class AmbiguousSelfGateway:
-            async def planning_evidence(self, _operation, _target):
+            async def planning_evidence(self, _operation, _target, **_kwargs):
                 raise LifecycleGatewayError(
                     "self_addon_identity_unavailable"
                 )

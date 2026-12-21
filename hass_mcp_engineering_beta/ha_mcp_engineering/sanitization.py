@@ -814,6 +814,7 @@ class _Sanitizer:
             return self._engineering_marker(value)
         if isinstance(value, Mapping):
             safe: dict[str, Any] = {}
+            collided = False
             for raw_key, item in value.items():
                 key = self._normalize_key(raw_key)
                 safe_key: str | None = None
@@ -821,19 +822,27 @@ class _Sanitizer:
                     key_category = self._category_for_key(key, path)
                     safe_key = self._key_text(raw_key)
                     if self._preserved(item):
-                        safe[safe_key] = self._reference_marker(item)
-                        continue
-                    if key_category:
-                        safe[safe_key] = self._own(self._marker(key_category))
+                        entry = self._reference_marker(item)
+                    elif key_category:
+                        entry = self._own(self._marker(key_category))
                         self._record_field({key_category})
                     else:
-                        safe[safe_key] = self.sanitize(item, (*path, key))
+                        entry = self.sanitize(item, (*path, key))
                 except Exception:
                     # HAMCP-191: the key is written only as its scanned text;
                     # a key that never finished its scan is withheld.
                     if safe_key is None:
                         safe_key = self._own(SANITIZATION_FAILURE_MARKER)
-                    safe[safe_key] = self._failure()
+                    entry = self._failure()
+                # HAMCP-790: two keys that now read alike would keep one
+                # entry and drop the other unseen. Every value is still
+                # sanitized, so the counts stay at least base's, and the
+                # whole mapping is withheld after the loop.
+                collided = collided or safe_key in safe
+                safe[safe_key] = entry
+            if collided:
+                self._record_field({"token"})
+                return self._own(self._marker("token"))
             return safe
         if isinstance(value, list):
             return [self._sanitize_item(item, (*path, "item")) for item in value]

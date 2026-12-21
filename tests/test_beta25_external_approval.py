@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from approval_identity_support import admin_verifier  # noqa: E402
 import hamcp162_synthetic as syn  # noqa: E402
+from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.application import _serve, validate_settings  # noqa: E402
@@ -683,6 +684,8 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
         ), patch("ha_mcp_engineering.application.create_application", return_value=mcp_app), patch(
             "ha_mcp_engineering.application.create_approval_application", return_value=approval_app
         ):
+            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+            self.addCleanup(BULK_EXECUTOR.start)
             await _serve(self.configured())
         self.assertEqual({item.config.port for item in instances}, {8100, 8110})
         self.assertTrue(all(item.started for item in instances))
@@ -727,6 +730,8 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
             "ha_mcp_engineering.application.UPSTREAM_READ_GATEWAY.supervise_reconciliation",
             side_effect=reconcile,
         ):
+            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+            self.addCleanup(BULK_EXECUTOR.start)
             await asyncio.wait_for(_serve(self.configured()), timeout=1)
         self.assertTrue(reconciliation_started.is_set())
         self.assertTrue(reconciliation_cancelled.is_set())
@@ -754,6 +759,8 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
             "ha_mcp_engineering.application.create_approval_application", return_value=object()
         ):
             with self.assertRaisesRegex(OSError, "approval listener unavailable"):
+                # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+                self.addCleanup(BULK_EXECUTOR.start)
                 await _serve(self.configured())
 
     async def test_reconciliation_failure_stops_both_listeners(self):
@@ -793,6 +800,8 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(
                 RuntimeError, "reconciliation supervisor failure"
             ):
+                # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+                self.addCleanup(BULK_EXECUTOR.start)
                 await asyncio.wait_for(_serve(self.configured()), timeout=1)
         self.assertEqual(len(instances), 2)
         self.assertTrue(all(server.should_exit for server in instances))

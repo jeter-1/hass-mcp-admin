@@ -5,10 +5,16 @@ and script whose obligation ledger ended in ``coverage_failure``; before
 HAMCP-226 the outputs reported only a count. ``bounded_source_entries``
 turns those obligations into a bounded, deterministic list::
 
-    {source_type, source_id, source_entity_id, reason_code, bound, bound_value}
+    {source_type, source_id, source_entity_id, reason_code, bound, bound_value,
+     bound_cause, extraction_reason}
 
 ``bound`` names the limit from ``bound_table()``, whose values are read from
-the constants the analysers enforce, never restated. A reason code the table
+the constants the analysers enforce, never restated. HAMCP-308: when an
+obligation's own evidence lost detail and its own reason names no bound,
+``bound_cause`` says which evidence field lost it and how
+(``{field, kind, constant, bound_value, observed_bytes}``; a ``sanitized``
+loss is not a bound and carries no constant, value or byte count), and
+``extraction_reason`` keeps the obligation's own reason. A reason code the table
 does not know (the set is open: bounded evidence keeps an obligation's
 original reason, and some reasons are built from template text) maps to
 ``bound: "unclassified"`` and is still listed: an unknown reason never hides
@@ -29,6 +35,13 @@ from typing import Any, Iterable
 
 from ..sanitization import sanitize_untrusted_data
 from ..untrusted_text import screen
+from .models import (
+    EVIDENCE_BOUND_REASONS,
+    EVIDENCE_VALUE_BOUND_REASON,
+    LOSS_AGGREGATE,
+    LOSS_SANITIZED,
+    LOSS_VALUE,
+)
 
 MAX_BOUNDED_SOURCES = 50
 # Distinct (source, reason) pairs kept from one script document (scripts are
@@ -57,6 +70,9 @@ class BoundedSources:
     omitted: int
     withheld: int
     total: int
+    # HAMCP-308: pairs (listed, omitted or withheld) whose loss was
+    # sanitization, not a size bound. Used for the warnings only.
+    sanitized: int = 0
 
     def public(self) -> dict[str, Any]:
         return {
@@ -178,30 +194,37 @@ def bounded_source_entries(
     """
 
     wanted = set(source_types) if source_types is not None else None
-    keys: set[tuple[str, str, str, str]] = set()
+    # Per pair, each obligation's (cause, original reason), so the cause and
+    # the extraction reason reported always describe one obligation.
+    keys: dict[tuple[str, str, str, str], set] = {}
     for item in obligations:
         if not coverage_failure(item):
             continue
-        reason = str(getattr(item, "reason_code", "") or "")
-        if reason in READ_FAILURE_REASON_CODES:
+        original = str(getattr(item, "reason_code", "") or "")
+        if original in READ_FAILURE_REASON_CODES:
             continue
-        reason = _reported_reason(item, reason)
+        reason = _reported_reason(item, original)
         source_type = str(getattr(item, "source_type", "") or "unknown")
         if wanted is not None and source_type not in wanted:
             continue
-        keys.add(
-            (
-                source_type,
-                str(getattr(item, "source_id", "") or ""),
-                str(getattr(item, "source_entity_id", "") or ""),
-                reason,
-            )
+        key = (
+            source_type,
+            str(getattr(item, "source_id", "") or ""),
+            str(getattr(item, "source_entity_id", "") or ""),
+            reason,
         )
+        keys.setdefault(key, set()).add((_evidence_cause(item, original), original))
     entries: list[dict[str, Any]] = []
     withheld = 0
-    for source_type, source_id, source_entity_id, reason in sorted(keys):
+    sanitized = 0
+    for key in sorted(keys):
+        source_type, source_id, source_entity_id, reason = key
+        cause, extraction = min(keys[key], key=_pair_order)
+        if cause is not None and cause[1] == LOSS_SANITIZED:
+            sanitized += 1
         entry = _entry(
-            source_type, source_id, source_entity_id, reason, known_secrets
+            source_type, source_id, source_entity_id, reason, known_secrets,
+            cause=cause, extraction=extraction,
         )
         if entry is None:
             withheld += 1
@@ -209,8 +232,64 @@ def bounded_source_entries(
         entries.append(entry)
     listed = tuple(entries[:MAX_BOUNDED_SOURCES])
     return BoundedSources(
-        listed, len(entries) - len(listed), withheld, len(entries) + withheld
+        listed, len(entries) - len(listed), withheld, len(entries) + withheld,
+        sanitized,
     )
+
+
+def _evidence_cause(item: Any, original: str) -> tuple[str, str, int | None] | None:
+    """The obligation's own evidence loss, when its own reason names no bound.
+
+    A reason the table knows already names the bound that failed coverage,
+    so a loss of evidence beside it is not reported as the cause.
+    """
+
+    cause = getattr(item, "evidence_bound_cause", None)
+    if original in bound_table() or not isinstance(cause, tuple) or len(cause) != 3:
+        return None
+    field, kind, observed = cause
+    if field not in EVIDENCE_BOUND_REASONS or kind not in _CAUSE_KINDS:
+        return None
+    if kind == LOSS_SANITIZED or isinstance(observed, bool) or not isinstance(observed, int):
+        observed = None
+    return field, kind, observed
+
+
+_FIELDS = tuple(EVIDENCE_BOUND_REASONS)
+_CAUSE_KINDS = (LOSS_VALUE, LOSS_AGGREGATE, LOSS_SANITIZED)
+
+
+def _cause_order(cause: tuple[str, str, int | None]) -> tuple[int, int, int]:
+    field, kind, observed = cause
+    return _FIELDS.index(field), _CAUSE_KINDS.index(kind), observed or 0
+
+
+def _pair_order(pair: tuple[tuple[str, str, int | None] | None, str]) -> tuple:
+    """An obligation with a cause first, then the cause order, then the reason."""
+
+    cause, original = pair
+    return (cause is None, _cause_order(cause) if cause is not None else (), original)
+
+
+def _public_cause(cause: tuple[str, str, int | None] | None) -> dict[str, Any] | None:
+    if cause is None:
+        return None
+    field, kind, observed = cause
+    if kind == LOSS_SANITIZED:
+        # Sanitization replaced the value whole; it is not a bound.
+        constant, value, observed = None, None, None
+    else:
+        constant, value = bound_for(
+            EVIDENCE_VALUE_BOUND_REASON if kind == LOSS_VALUE
+            else EVIDENCE_BOUND_REASONS[field]
+        )
+    return {
+        "field": field,
+        "kind": kind,
+        "constant": constant,
+        "bound_value": value,
+        "observed_bytes": observed,
+    }
 
 
 def _reported_reason(item: Any, reason: str) -> str:
@@ -226,7 +305,10 @@ def _reported_reason(item: Any, reason: str) -> str:
     return reason
 
 
-def _entry(source_type, source_id, source_entity_id, reason, known_secrets):
+def _entry(
+    source_type, source_id, source_entity_id, reason, known_secrets,
+    *, cause=None, extraction="",
+):
     for value in (source_type, source_id, source_entity_id):
         if value and not _shown(value, known_secrets):
             return None
@@ -243,6 +325,12 @@ def _entry(source_type, source_id, source_entity_id, reason, known_secrets):
         "reason_code": reason,
         "bound": bound,
         "bound_value": bound_value,
+        "bound_cause": _public_cause(cause),
+        "extraction_reason": (
+            extraction
+            if extraction and _shown(extraction, known_secrets)
+            else UNCLASSIFIED
+        ),
     }
 
 
@@ -264,9 +352,14 @@ def screening_warnings(bounded: BoundedSources, screened_text: int = 0) -> list[
     """The fixed warnings for named bound overruns and withheld text."""
 
     warnings = []
-    if bounded.total:
+    sized = bounded.total - bounded.sanitized
+    if sized:
         warnings.append(
-            f"{bounded.total} source/reason pair(s) exceeded dependency-analysis bounds and could not be ruled out; see bounded_sources."
+            f"{sized} source/reason pair(s) exceeded dependency-analysis bounds and could not be ruled out; see bounded_sources."
+        )
+    if bounded.sanitized:
+        warnings.append(
+            f"{bounded.sanitized} source/reason pair(s) lost dependency evidence to sanitization (no size bound) and could not be ruled out; see bounded_sources."
         )
     if bounded.omitted:
         warnings.append(

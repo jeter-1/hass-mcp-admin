@@ -1088,7 +1088,9 @@ class SharedOperationExecutor:
         """HAMCP-379: a previous pass still holds this task's lock lease.
 
         The bound settlement then waits for that lease (appending nothing) so
-        the settling pass owns the locks it retains or releases.
+        the settling pass owns the locks it retains or releases. HAMCP-834: a
+        lock store this check cannot read counts as a live lease (fails
+        closed), so the task waits instead of settling over rows it cannot see.
         """
         now = self.now()
         try:
@@ -1102,7 +1104,7 @@ class SharedOperationExecutor:
                 for item in self.lock_store.records()
             )
         except DurableLockError:
-            return False
+            return True
 
     def _recovery_handle(
         self,

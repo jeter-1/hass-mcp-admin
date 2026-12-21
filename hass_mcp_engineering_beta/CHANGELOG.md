@@ -1,10 +1,89 @@
 # Changelog
 
+## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
+
+Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). In progress: its
+items land in `release/2.19.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.19.0`, created from `main` at
+  14469502, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.23 to 2.4.2-beta.24 (HAMCP-816; owner
+  decisions D91b and D96b).
+- New in-progress `V2_4_2_BETA24` release notes and acceptance contract
+  (HAMCP-817 states what has landed, by pull request, and the known
+  limitations).
+- Load starvation: bulk work on its own four-thread pool, and a background
+  dependency refresh that read no dashboards is withheld (HAMCP-801, 804,
+  #778); integrity and dependency scans yield in bounded slices, and an
+  attribute the integrity read never uses no longer withholds a whole
+  inventory (HAMCP-805, #783).
+- Core authority retirement: the `core_authority_retired` audit event with
+  a closed `close_cause`, and `recovery.last_retirement_close_cause` and
+  `last_retirement_at` in health (HAMCP-798, #784).
+- Trace watches: the poller survives a raise on its wait path, with
+  `poller_running` and `catch_up_failures` in health (HAMCP-781, #773).
+- `list_capabilities` `provider_matrix` pages at live size (HAMCP-668,
+  #768); the Z-Wave and Zigbee readers run on real Core through stubs in CI
+  (HAMCP-778, 800, #772).
+- Leases: every Core read sits under a lease that declares it; new runtime
+  profile `core.config_entry_read` (42 profiles, was 41) (HAMCP-691 to 695,
+  #777). Recovery at the bound waits for an unreadable lock store and never
+  promotes under a live lease (HAMCP-834, #779).
+- Review-found fixes: compact health keeps pending governance and labels
+  both manual-review counts (HAMCP-811, 813, #771); the task index sees
+  in-place rewrites and a changed record identity fails closed (HAMCP-792,
+  814, #774); a blank scene-update device class is unresolved (HAMCP-836,
+  #781); a padded device class on scene create and update is unresolved
+  (HAMCP-847, #785).
+- Integrity coverage: script coverage with closed source-level partial-read
+  keys replacing `script_read_partial`, dynamic references counted once per
+  location, and no `definitions_in_packages_not_read` when packages were
+  read in full (HAMCP-802, 806, 766, #787); custom dashboard cards read
+  from their entity keys, explicit actions, visibility and reviewed
+  Mushroom and ApexCharts shapes, and the unedited default dashboard
+  reported complete (HAMCP-430, 483, #786); integration scenes counted as
+  `scene_external_configuration` and labeled scene keys read, with
+  dependency cursors from before beta.24 refused once (HAMCP-807, 765,
+  #790); `bound_cause` and `extraction_reason` on `bounded_sources` and
+  validated integrity audit fields (HAMCP-308, 764, #791).
+- Handoff and incident: inventories projected to the read keys and
+  sanitized in yielding 250-row slices (HAMCP-818, #789); scoped finding
+  and dynamic-reference caps disclosed, truthful `warnings_omitted` on the
+  dependency and correlation rows, and dynamic entity selection open
+  questions restored (HAMCP-819, 855, #792).
+- Native add-on management (HAMCP-809 A2, #782, #795): built but not
+  enabled in 2.19 (D124b, #796). 2.19 ships the beta.23 add-on surface:
+  no native add-on tool is registered, `create_addon_restart_plan` is the
+  beta.23 tool, `restart_addon` stays on the ha-mcp provider, `ha_get_app`
+  is the delegated read (`upstream_read_gateway`), and `hassio_role` stays
+  `homeassistant`; the manager role is not shipped. Start, stop, update
+  and options are refused at planning, and no A2 plan, task or add-on
+  outcome record can be written. Native add-on management, the manager
+  role and the secret-handling redesign move to 2.20 (HAMCP-860). The A1
+  options design landed (#770, design only).
+- Sanitizer subset: a mapping whose keys collide after redaction is
+  withheld whole in the strict sanitizer and the stored-plan re-scan
+  (HAMCP-790 in part, 794, 761 in part, #776).
+- Test only: HAMCP-812 (#767), HAMCP-782 (#769), HAMCP-822 (#775),
+  HAMCP-845 (#780).
+- Known limitations: see the release notes. Moved to 2.20: W1 (HAMCP-808),
+  G1 (HAMCP-662), F1 (HAMCP-789, 797, 777, 829), HAMCP-779 and the rest of
+  HAMCP-761, T1 (HAMCP-784, 785, 827; D121b), and A2 enablement
+  (HAMCP-860; D124b).
+- Rollback: the target is 2.4.2-beta.23. With A2 not enabled, the add-on
+  operations put no condition on it (D124b); the final release pull
+  request states the other stored formats.
+
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
 
-Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). In progress: its
-items land in `release/2.18.0`; the final release pull request completes
-this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.22 (2.17.1 hotfix, HAMCP-744, #729). Items landed in
+`release/2.18.0`. The release pull request #764 merged to `main` as
+45958a39 and bound the final head's integration review, Evidence tier and
+release CI. Published as GitHub pre-release `v2.4.2-beta.23` (tag object
+8786a53c) on 2026-12-15 (23:49 CST, 2026-12-16 05:49 UTC; GitHub Release
+`publishedAt` 2026-12-16T05:49:03Z). Accepted as installed with notes
+(D83b).
 
 - Version materialized on `release/2.18.0`, created from `main` at
   6e7f7acf, so item pull requests carry no version change. The release
@@ -41,7 +120,11 @@ this entry with its Evidence, release CI, catalog and rollback.
   792, 793, 797, 798, 765 and 800; `list_change_plans` timing and
   `moved_candidates`; the records page after the first acknowledgement
   (D81b).
-- Rollback: pending; stated by the final release pull request.
+- Tool catalog unchanged: 118 tools (115 registered by Engineering and 3
+  delegated reads).
+- Rollback: restore the pre-deploy backup or VM snapshot to 2.4.2-beta.22
+  (`v2.4.2-beta.22`, 01da738d); in-place downgrade is not supported (see
+  the 2.4.2-beta.23 release notes, Rollback).
 
 ## 2.4.2-beta.22 - 2.17.1 hotfix: bounded governance read for `handoff_generation` (HAMCP-736) and no projection rebuild on approval-panel loads (HAMCP-739)
 

@@ -20,12 +20,19 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     CREATE_FULL_BACKUP,
     OPERATIONAL_PLAN_CONTRACT_VERSION,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
+    LEGACY_PROVIDER_IDENTITIES,
+    OPERATIONAL_PROVIDER_CONTRACT_MODEL,
     PROVIDER_CONTRACT_MODELS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
     SET_INPUT_SELECT_OPTION,
+    START_ADDON,
+    STOP_ADDON,
     SUPPORTED_OPERATIONS,
+    UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
     canonical_json,
     operational_prepared_authority_payload,
     recompute_operational_prepared_hash,
@@ -39,6 +46,7 @@ from ha_mcp_engineering.f3.operational_observability import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.models import ChangeOperation  # noqa: E402
 from ha_mcp_engineering.providers.native_operational import NATIVE_OPERATIONS  # noqa: E402
+from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
 from ha_mcp_engineering.governance.task_models import TASK_SCHEMA_VERSION  # noqa: E402
 from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
@@ -130,6 +138,11 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
                 "create_full_backup",
                 "controlled_reload",
                 "restart_addon",
+                "restart_self_addon",
+                "start_addon",
+                "stop_addon",
+                "update_addon",
+                "set_addon_options",
                 "restart_home_assistant",
                 "set_input_boolean_state",
                 "set_input_select_option",
@@ -200,6 +213,29 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                         )
                         self.assertEqual(evidence["fallback"], "none")
                         continue
+                    if operation in {
+                        RESTART_SELF_ADDON,
+                        START_ADDON,
+                        STOP_ADDON,
+                        UPDATE_ADDON,
+                        SET_ADDON_OPTIONS,
+                    }:
+                        # HAMCP-809 (D54, A2 c): the Supervisor add-on client
+                        # only; no ha-mcp version binds it.
+                        self.assertEqual(
+                            evidence,
+                            supervisor_addons.provider_evidence(
+                                {
+                                    RESTART_SELF_ADDON: "self_restart",
+                                    START_ADDON: "start",
+                                    STOP_ADDON: "stop",
+                                    UPDATE_ADDON: "update",
+                                    SET_ADDON_OPTIONS: "set_addon_options",
+                                }[operation]
+                            ),
+                        )
+                        self.assertNotIn("server_version", evidence)
+                        continue
                     if operation in NATIVE_OPERATIONS:
                         # HAMCP-644: code-owned, no ha-mcp version binds it.
                         self.assertEqual(
@@ -268,9 +304,15 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(prepared.warnings, tuple(plan.warnings))
             self.assertEqual(prepared.limitations, tuple(operational.limitations))
             self.assertEqual(prepared.provider_id, operational.provider)
+            # HAMCP-809: the fixture's add-on restart plan names the
+            # reviewed ha-mcp provider, which keeps its own contract model.
             self.assertEqual(
                 prepared.provider_contract_model,
-                PROVIDER_CONTRACT_MODELS[operation],
+                OPERATIONAL_PROVIDER_CONTRACT_MODEL
+                if operational.provider
+                == LEGACY_PROVIDER_IDENTITIES.get(operation)
+                and operation == RESTART_ADDON
+                else PROVIDER_CONTRACT_MODELS[operation],
             )
             self.assertEqual(
                 prepared.provider_evidence,
@@ -289,6 +331,11 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 CREATE_FULL_BACKUP: "ha_ws_backup_generate",
                 CONTROLLED_RELOAD: "ha_ws_call_service_reload",
                 RESTART_ADDON: "ha_manage_addon",
+                RESTART_SELF_ADDON: "supervisor_rest_addon_self_restart",
+                START_ADDON: "supervisor_rest_addon_start",
+                STOP_ADDON: "supervisor_rest_addon_stop",
+                UPDATE_ADDON: "supervisor_rest_addon_update",
+                SET_ADDON_OPTIONS: "supervisor_rest_addon_set_addon_options",
                 RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",
@@ -420,7 +467,9 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
 
     def test_capability_and_operation_sets_are_bijective(self):
         self.assertEqual(set(CAPABILITY_IDENTITIES), set(SUPPORTED_OPERATIONS))
-        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 6)
+        # +1 HAMCP-809 restart_engineering_addon_self; +2 add-on start, stop;
+        # +1 add-on update; +1 add-on options (A2 g, h).
+        self.assertEqual(len(set(CAPABILITY_IDENTITIES.values())), 11)
 
 
 class OperationalObservabilityTests(unittest.TestCase):

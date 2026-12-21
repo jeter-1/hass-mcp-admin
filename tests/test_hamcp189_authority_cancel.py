@@ -644,9 +644,9 @@ class _OutageLifecycleGateway(integration._F3LifecycleGateway):
         if self.outage:
             raise AssertionError("provider contacted during simulated outage")
 
-    async def planning_evidence(self, operation, target):
+    async def planning_evidence(self, operation, target, **kwargs):
         self._check()
-        return await super().planning_evidence(operation, target)
+        return await super().planning_evidence(operation, target, **kwargs)
 
     async def dispatch_reload(self, target, *, before_dispatch):
         self._check()

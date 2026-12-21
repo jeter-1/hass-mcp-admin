@@ -103,12 +103,18 @@ def _bounded_evidence_loss(
     values: tuple[str, ...] | list[str],
     *,
     aggregate_bytes: int,
-) -> tuple[tuple[str, ...], str | None]:
-    """``_bounded_evidence_values`` naming the first loss: value, aggregate or sanitized."""
+) -> tuple[tuple[str, ...], str | None, int | None]:
+    """``_bounded_evidence_values`` naming the first loss: value, aggregate or sanitized.
+
+    HAMCP-308: the third item is the byte count that tripped a size bound
+    (the original value's size, or the total the field would have reached),
+    and ``None`` for a sanitized or no loss.
+    """
 
     retained: list[str] = []
     total = 0
     loss: str | None = None
+    observed: int | None = None
     dropped: list[str] = []
     for index, value in enumerate(values):
         original = value if isinstance(value, str) else str(value)
@@ -119,15 +125,17 @@ def _bounded_evidence_loss(
             safe = _evidence_digest(original)
             loss = loss or LOSS_SANITIZED
         if len(safe.encode("utf-8")) > MAX_OBLIGATION_VALUE_BYTES:
+            if loss in (None, LOSS_SANITIZED):
+                loss, observed = LOSS_VALUE, len(safe.encode("utf-8"))
             safe = _evidence_digest(original)
-            loss = LOSS_VALUE if loss in (None, LOSS_SANITIZED) else loss
         encoded = len(safe.encode("utf-8"))
         if total + encoded > aggregate_bytes:
             dropped = [
                 item if isinstance(item, str) else str(item)
                 for item in list(values)[index:]
             ]
-            loss = LOSS_AGGREGATE if loss in (None, LOSS_SANITIZED) else loss
+            if loss in (None, LOSS_SANITIZED):
+                loss, observed = LOSS_AGGREGATE, total + encoded
             break
         total += encoded
         retained.append(safe)
@@ -135,7 +143,7 @@ def _bounded_evidence_loss(
         # One terminal digest keeps the dropped set observable for drift
         # detection instead of letting truncation look like absence.
         retained.append("omitted:" + _evidence_digest("\x1f".join(dropped)))
-    return tuple(retained), loss
+    return tuple(retained), loss, observed
 
 
 def _bounded_evidence_text(value: str | None) -> tuple[str | None, bool]:
@@ -210,6 +218,25 @@ def _evidence_bound_reason(
     return None
 
 
+def _evidence_bound_cause(
+    losses: tuple[tuple[str, str | None, int | None], ...],
+) -> tuple[str, str, int | None] | None:
+    """HAMCP-308: ``(field, kind, observed bytes)`` for the loss that failed coverage.
+
+    The size loss ``_evidence_bound_reason`` names (the first field in order
+    with a value or aggregate loss), else the first sanitized field, which
+    has no bound and no byte count.
+    """
+
+    for name, loss, observed in losses:
+        if loss in (LOSS_VALUE, LOSS_AGGREGATE):
+            return name, loss, observed
+    for name, loss, _observed in losses:
+        if loss == LOSS_SANITIZED:
+            return name, loss, None
+    return None
+
+
 # HAMCP-609 C3: the ``reason_code`` an over-bound obligation reports in
 # ``bounded_sources`` when its own reason names no bound. ``bound_table()``
 # maps each to the constant it enforces.
@@ -271,6 +298,12 @@ class DependencyObligation:
     # sanitized value rather than a bound.
     context_digested: bool = field(default=False, init=False)
     evidence_bound: str | None = field(default=None, init=False)
+    # HAMCP-308: ``(field, kind, observed bytes)`` of the loss that made the
+    # obligation a coverage failure; derived, never fingerprinted and never
+    # governance approval material.
+    evidence_bound_cause: tuple[str, str, int | None] | None = field(
+        default=None, init=False
+    )
 
     @property
     def coverage_failure_authority(self) -> bool:
@@ -347,23 +380,24 @@ class DependencyObligation:
         own_path_context, context_digested = _digest_own_path_context(
             self.context_provenance, self.config_path
         )
-        exact, exact_loss = _bounded_evidence_loss(
+        exact, exact_loss, exact_bytes = _bounded_evidence_loss(
             self.exact_entity_ids,
             aggregate_bytes=MAX_OBLIGATION_EXACT_AGGREGATE_BYTES,
         )
-        selectors, selector_loss = _bounded_evidence_loss(
+        selectors, selector_loss, selector_bytes = _bounded_evidence_loss(
             self.literal_selectors,
             aggregate_bytes=MAX_OBLIGATION_SELECTOR_AGGREGATE_BYTES,
         )
-        context, context_loss = _bounded_evidence_loss(
+        context, context_loss, context_bytes = _bounded_evidence_loss(
             own_path_context,
             aggregate_bytes=MAX_OBLIGATION_CONTEXT_AGGREGATE_BYTES,
         )
         if self.possible_entity_domains is None:
             domains: tuple[str, ...] | None = None
             domain_loss = None
+            domain_bytes = None
         else:
-            domains, domain_loss = _bounded_evidence_loss(
+            domains, domain_loss, domain_bytes = _bounded_evidence_loss(
                 self.possible_entity_domains,
                 aggregate_bytes=MAX_OBLIGATION_DOMAIN_AGGREGATE_BYTES,
             )
@@ -414,6 +448,18 @@ class DependencyObligation:
                         ("literal_selectors", selector_loss),
                         ("context_provenance", context_loss),
                         ("possible_entity_domains", domain_loss),
+                    )
+                ),
+            )
+            object.__setattr__(
+                self,
+                "evidence_bound_cause",
+                _evidence_bound_cause(
+                    (
+                        ("exact_entity_ids", exact_loss, exact_bytes),
+                        ("literal_selectors", selector_loss, selector_bytes),
+                        ("context_provenance", context_loss, context_bytes),
+                        ("possible_entity_domains", domain_loss, domain_bytes),
                     )
                 ),
             )

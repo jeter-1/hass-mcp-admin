@@ -324,8 +324,11 @@ class MembershipSourceTests(unittest.TestCase):
         none, _ = yaml_sources.unavailable_rows("yaml_reader_not_admitted")
         self.assertEqual(none.warnings, [yaml_sources.UNAVAILABLE_WARNINGS["yaml_reader_not_admitted"]])
 
-    def test_script_enumeration_is_reported_as_deferred(self):
-        self.assertTrue(any("HAMCP-264" in gap and "script enumeration" in gap.lower() for gap in SCRIPT_GAPS))
+    def test_script_gaps_do_not_restate_the_yaml_read(self):
+        # HAMCP-802: the YAML script row's own scope or unavailable line says
+        # what was read; the retired "inline packages only" line is gone.
+        self.assertFalse([gap for gap in SCRIPT_GAPS
+                          if "HAMCP-264" in gap or "not followed" in gap or "inline packages" in gap])
 
 
 class DashboardWalkTests(unittest.TestCase):
@@ -362,8 +365,11 @@ class DashboardWalkTests(unittest.TestCase):
             {"type": "tile", "entity": "light.synthetic_ok"},
         ]}]}}))
         self.assertEqual(result["coverage"].completeness, "partial")
-        self.assertEqual(errors(result), {"dashboard_unsupported_component": 1})
-        self.assertEqual([item.target_entity_id for item in result["findings"]], ["light.synthetic_ok"])
+        # HAMCP-430 (C2-1): a custom card's entity key is read; the rest of
+        # the card stays a named gap and coverage stays partial.
+        self.assertEqual(errors(result), {"dashboard_custom_card_unparsed": 1})
+        self.assertEqual(sorted(item.target_entity_id for item in result["findings"]),
+                         ["light.synthetic_custom", "light.synthetic_ok"])
 
     def test_dashboard_strategy_is_partial(self):
         result = collect(FakeReader({"lovelace": {"strategy": {"type": "original-states"}}}))
@@ -459,6 +465,19 @@ class DashboardWalkTests(unittest.TestCase):
         self.assertEqual(result["coverage"].completeness, "unavailable")
         self.assertEqual(errors(result), {"dashboard_inventory_authority_unavailable": 1})
         result = collect(FakeReader({}, list_error=RuntimeError("synthetic")))
+        self.assertEqual(errors(result), {"dashboard_inventory_unavailable": 1})
+
+    def test_a_malformed_inventory_is_a_failed_list_not_a_read_one(self):
+        # R1-09: the S3 guard reads inventory_read; a list that answered no
+        # dashboards key was never read. Mutant: mark it read before parsing.
+        class Malformed(FakeReader):
+            async def list(self, limit):
+                self.lists += 1
+                return {}
+
+        result = collect(Malformed({}))
+        self.assertIs(result["profile"]["inventory_read"], False)
+        self.assertEqual(result["coverage"].completeness, "unavailable")
         self.assertEqual(errors(result), {"dashboard_inventory_unavailable": 1})
 
     def test_retired_authority_withholds_cached_dashboard_evidence(self):

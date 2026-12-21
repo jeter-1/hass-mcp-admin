@@ -106,7 +106,7 @@ follow `next_cursor` until it is `null`. Narrow the walk with `severities`,
   filtered `finding_count` and `findings_by_severity`, not the classified
   totals. The tool's audit arguments keep `detail_level` but not
   `severities`. Changing either needs a file outside this item's authorized
-  set.
+  set. HAMCP-764 (2.19.0) records `severities`; see Observability and audit.
 - **Cursor binding.** `severities` and `detail_level` are part of the query
   fingerprint. Changing either during a walk returns `stale_cursor`; the
   original arguments resume the walk.
@@ -232,7 +232,7 @@ Release 2.18.0 adds two optional inputs and makes compact walks shorter
 - **Audit.** The tool's audit arguments do not record `counts_only` or
   `group_by` (nor `severities`, as before). The allowlist lives in
   `ha_mcp_engineering/routing.py`, outside this item's file scope; this is a
-  follow-up.
+  follow-up. HAMCP-764 (2.19.0) records both; see Observability and audit.
 - **Catalog and descriptors.** Tool count, category, risk, route, provider
   and policy are unchanged. The descriptor gains the two inputs and four
   description lines; the historical descriptor pins remove exactly those
@@ -507,6 +507,24 @@ requested-scope bounded source, whatever the target) and in the helper
 dependency binding, where they are disclosure only and outside
 `evidence_fingerprint`.
 
+HAMCP-308: each entry also carries `bound_cause` and `extraction_reason`.
+When an obligation's own evidence lost target detail and its own reason names
+no bound, `bound_cause` is `{field, kind, constant, bound_value,
+observed_bytes}`. `field` is the evidence list that lost detail
+(`exact_entity_ids`, `literal_selectors`, `context_provenance` or
+`possible_entity_domains`). `kind` is `value` (one value over
+`MAX_OBLIGATION_VALUE_BYTES`; `observed_bytes` is its size), `aggregate` (the
+list over its aggregate bound; `observed_bytes` is the total it would have
+reached) or `sanitized` (a value the sanitizer replaced whole). A sanitized
+loss is not a bound, so its `constant`, `bound_value` and `observed_bytes`
+are `null`. `constant` and `bound_value` come from the same bound table as
+`bound`. `bound_cause` is `null` when the entry's reason already names its
+bound or no evidence was lost. `extraction_reason` is the obligation's own
+reason code (`unclassified` when it cannot be shown). The warning counts
+size-bound pairs and sanitized pairs separately. The helper dependency
+binding leaves both fields out, so its approval material and plan hash are
+unchanged.
+
 ## Credential screen for Home Assistant names
 
 Home Assistant's own identifiers and names (automation and script IDs and
@@ -619,9 +637,19 @@ failed new analyses. Validation failures add a failed request but no findings.
 Audit records contain the tool and read/Engineering classifications, requested
 source and finding types, orphan flag, detail, limit, refresh flag, cursor
 presence as a Boolean, bounded terminal summary, endpoint categories, request
-ID, and server version. The `severities` filter is not recorded: the audit
-argument allowlist is in `routing.py`, which HAMCP-473 did not change. They never contain raw cursor material, configuration,
+ID, and server version. They never contain raw cursor material, configuration,
 unbounded evidence, authentication material, or secrets.
+
+HAMCP-764 (2.19.0) adds `counts_only`, `group_by` and `severities` to the
+audit arguments. Each is recorded only when the caller passed it, and only in
+a validated form: `counts_only` as a Boolean, `group_by` as `target_entity`,
+`source_object` or `""`, and `severities` filtered to `high`, `medium`, `low`
+and `info`, without duplicates, in that order. Any other value is recorded as
+`"unsupported"` and never copied. A read that fails for another reason (for
+example Home Assistant unavailable) is audited with the same keys. As before, a
+request refused as invalid is audited by field name only, and a request whose
+arguments the MCP argument schema rejects never reaches the tool. Before 2.19.0
+a `counts_only` read was audited like a findings page.
 
 ## What is not checked (HAMCP-579)
 

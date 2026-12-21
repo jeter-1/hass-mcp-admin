@@ -270,6 +270,9 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "get_script_config": script_config_tool(),
                     "ha_config_get_yaml": yaml_config_tool(),
                     "ha_get_skill_guide": skill_guide_tool(),
+                    # HAMCP-809 (D124b): the native ha_get_app (tools/addons.py) is
+                    # built but not registered in 2.19; ha_get_app stays the
+                    # beta.23 delegated read (HAMCP-860).
                     "get_statistics": statistics_tool(),
                     "get_state_runs": state_runs_tool(),
                     "list_script_traces": script_trace_list_tool(),

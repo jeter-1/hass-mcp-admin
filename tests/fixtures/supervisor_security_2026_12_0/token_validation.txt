@@ -1,0 +1,60 @@
+@middleware
+async def token_validation(
+    self, request: Request, handler: Callable[[Request], Awaitable[StreamResponse]]
+) -> StreamResponse:
+    """Check security access of this layer."""
+    patterns = _get_app_security_patterns(request)
+
+    # Blacklist. Match the fully decoded path: request.path is only decoded
+    # once, so a double-encoded variant would otherwise pass here and be
+    # re-decoded downstream.
+    if BLACKLIST.match(recursive_unquote(request.path)):
+        _LOGGER.error("%s is blacklisted!", request.path)
+        raise HTTPForbidden
+
+    # A dropped connection can't tell a socket from TCP, so fail closed
+    if request.transport is None:
+        _LOGGER.debug("Request to %s without connection", request.path)
+        raise HTTPForbidden
+
+    # The socket identifies the caller, a token is never read on one
+    if is_unix_socket_request(request):
+        if not (principal := self._api.sockets.principal_for(request)):
+            _LOGGER.error("Request to %s on an unregistered socket", request.path)
+            raise HTTPForbidden
+        if not patterns.no_security_check.match(request.path):
+            self.check_principal_access(principal, request)
+            # Not on passthrough paths, Supervisor's watchdog pings this socket
+            if principal is self.sys_homeassistant:
+                self.sys_homeassistant.api.core_used_supervisor_socket = True
+        request[REQUEST_FROM] = principal
+        return await handler(request)
+
+    # Ignore security check
+    if patterns.no_security_check.match(request.path):
+        _LOGGER.debug("Passthrough %s", request.path)
+        request[REQUEST_FROM] = None
+        return await handler(request)
+
+    # Not token
+    if not (supervisor_token := extract_supervisor_token(request)):
+        _LOGGER.warning("No API token provided for %s", request.path)
+        raise HTTPUnauthorized
+
+    if not (principal := self._principal_for_token(supervisor_token)):
+        if patterns.core_only.match(request.path):
+            _LOGGER.warning(
+                "Attempted access to %s from client besides Home Assistant",
+                request.path,
+            )
+        else:
+            _LOGGER.error("Invalid token for access %s", request.path)
+        raise HTTPForbidden
+
+    self.check_principal_access(principal, request)
+    if principal is self.sys_homeassistant:
+        self._report_tcp_api_request(request)
+    elif isinstance(principal, App):
+        self._report_app_tcp_api_request(principal)
+    request[REQUEST_FROM] = principal
+    return await handler(request)

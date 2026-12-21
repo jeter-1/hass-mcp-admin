@@ -413,8 +413,10 @@ class WebhookReachabilityTests(unittest.TestCase):
                     template.split("/")[1],
                     # HAMCP-131 adds the fixed Supervisor /core/logs route;
                     # HAMCP-645 adds the Core REST /calendars/{} events read.
+                    # HAMCP-809 (D103b) adds the Supervisor add-on update
+                    # (/store/addons/{}/update) and /supervisor/info read.
                     {"addons", "calendars", "config", "core", "events", "history", "logbook",
-                     "services", "states", "template"},
+                     "services", "states", "store", "supervisor", "template"},
                 )
 
     def test_crafted_ids_never_reach_a_webhook_or_another_route(self):

@@ -50,7 +50,10 @@ class TraceSnapshotRuntime:
         if self.service is None:
             return {"configured": False}
         health = {"configured": True, "paused": self.service.paused,
-                  "ticks": self.poller.ticks, "failed_ticks": self.poller.failed_ticks}
+                  "ticks": self.poller.ticks, "failed_ticks": self.poller.failed_ticks,
+                  # HAMCP-781: a poller that ended is not hidden behind its last counts.
+                  "poller_running": getattr(self.poller, "running", False) is True,
+                  "catch_up_failures": getattr(self.poller, "catch_up_failures", 0)}
         session = getattr(self.poller, "session", None)
         if session is not None:
             health["session"] = session.health()

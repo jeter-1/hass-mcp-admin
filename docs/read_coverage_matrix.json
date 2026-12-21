@@ -29,7 +29,7 @@
      "tool": "list_automations",
      "provider": "direct_ha_api",
      "purpose_binding": "bounded_automation_inventory_read (DIRECT_HA_READ_POLICIES)",
-     "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
+     "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)); HAMCP-692: + core.basic_rest_read, the profile that attests its GET /states",
      "completeness": "partial",
      "detail": "GET /states filtered to automation.*; returns entity_id, friendly_name, state, last_triggered, id only - no stored config. Runtime state, not configuration; automations absent from the state machine are not listed. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
      "refs": [
@@ -532,7 +532,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/script_sources.py",
-       "anchor": "HAMCP-264"
+       "anchor": "HAMCP-802"
       }
      ]
     },
@@ -556,7 +556,7 @@
    "name": "Scenes",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), loaded-membership references (the delegated single-scene ha_config_get_scene is retired, HAMCP-730); no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
+   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), loaded-membership references (the delegated single-scene ha_config_get_scene is retired, HAMCP-730); no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene items (scene: and, since HAMCP-765, labeled 'scene <label>:' keys; includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
    "read_paths": [
     {
      "tool": "list_scenes",
@@ -586,7 +586,7 @@
      "purpose_binding": "global_sources membership from loaded state entity_id attributes (HAMCP-227)",
      "admission": "native; no extra request beyond states inventory",
      "completeness": "partial",
-     "detail": "Scenes' member entities come from loaded state attributes, labelled 'loaded membership (state attributes), not stored configuration'; MAX_SCENE_SOURCES=1000, MAX_MEMBERS_PER_SOURCE=256. Stored scene config is not read by the index.",
+     "detail": "Scenes' member entities come from loaded state attributes, labelled 'loaded membership (state attributes), not stored configuration'; MAX_SCENE_SOURCES=1000, MAX_MEMBERS_PER_SOURCE=256. Stored scene config is not read by the index. HAMCP-807: a scene with no entity_id attribute whose registry rows give exactly one platform, a domain slug other than homeassistant, is provided by an integration. It is counted as the warning scene_external_configuration: N, not as a failure, and no member is reported for it. A registry-absent scene, a homeassistant-platform scene, or one with conflicting or unusable platforms stays partial (scene_members_not_exposed).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/global_sources.py",
@@ -622,7 +622,7 @@
      "purpose_binding": "scene_config_read_v1",
      "admission": "native; core.basic_rest_read compiled-active; the YAML lookup is a mounted configuration read (mounted source config_files), no Core command",
      "completeness": "partial",
-     "detail": "HAMCP-645: Engineering-native read of one stored scene's configuration from GET /api/config/scene/config/{config_id} under the request's Core lease. config_id is required. Returns config_id, name, icon, the entity map (each entity's stored state and attributes, in sorted entity order), metadata, entity_count and invalid_fields, sanitized (secret-bearing text redacted, long text shortened) with the partial reasons redacted_by_policy, truncated_text, field_drift and malformed_rows (an entity key that is not an entity id is dropped); one reply, not paged, refused as sources_unavailable when it exceeds the response budget. Core 2026.12.0 requires an administrator for this read (require_admin); it reads scenes.yaml only. HAMCP-681 (2.17.0, scene-config-v2): every key of the stored body is returned (keys outside the scene schema in other_keys), with source stored and config_hash, the automation hash rule (tools.compatibility.stored_config_hash: sha256 of the canonical JSON, first 16 hex digits) over the stored body, null with config_hash_unavailable_reason redacted (also when a field not returned holds a value the sanitizer would redact) or unhashable. On Core's 404 or 401 only, the id is looked up in the scene: items of configuration.yaml with its includes and packages through the reviewed native reader search.config_files.read_native_yaml_path (one read, abandoned and refused if still running at 10 seconds) on the read-only mount (secrets never opened): one item of the exact id is returned with source configuration_files and no hash (reason configuration_files), partial stored_config_admin_required when the stored read was refused and configuration_files_partial when a file was not read. With no YAML scene of the id and every file read, a refused token is admin_required and Core's 404 is not_found (RESOURCE_NOT_FOUND); with a file unread, either is sources_unavailable; two items of the id or a scene Core would not load are sources_unavailable. Any other Core failure is sources_unavailable, with no file read. A YAML scene without an id cannot be looked up. No scene can be created, changed, activated or deleted.",
+     "detail": "HAMCP-645: Engineering-native read of one stored scene's configuration from GET /api/config/scene/config/{config_id} under the request's Core lease. config_id is required. Returns config_id, name, icon, the entity map (each entity's stored state and attributes, in sorted entity order), metadata, entity_count and invalid_fields, sanitized (secret-bearing text redacted, long text shortened) with the partial reasons redacted_by_policy, truncated_text, field_drift and malformed_rows (an entity key that is not an entity id is dropped); one reply, not paged, refused as sources_unavailable when it exceeds the response budget. Core 2026.12.0 requires an administrator for this read (require_admin); it reads scenes.yaml only. HAMCP-681 (2.17.0, scene-config-v2): every key of the stored body is returned (keys outside the scene schema in other_keys), with source stored and config_hash, the automation hash rule (tools.compatibility.stored_config_hash: sha256 of the canonical JSON, first 16 hex digits) over the stored body, null with config_hash_unavailable_reason redacted (also when a field not returned holds a value the sanitizer would redact) or unhashable. On Core's 404 or 401 only, the id is looked up in the scene items of configuration.yaml (scene: and labeled 'scene <label>:' keys, at the root and in packages, with its includes, read as Core 2026.12.2 loads them; HAMCP-765) through the reviewed native reader search.config_files.read_native_yaml_path (one read, abandoned and refused if still running at 10 seconds) on the read-only mount (secrets never opened): one item of the exact id is returned with source configuration_files and no hash (reason configuration_files), partial stored_config_admin_required when the stored read was refused and configuration_files_partial when a file was not read. With no YAML scene of the id and every file read, a refused token is admin_required and Core's 404 is not_found (RESOURCE_NOT_FOUND); with a file unread, either is sources_unavailable; two items of the id (under one key or across keys) or a scene Core would not load are sources_unavailable. Any other Core failure is sources_unavailable, with no file read. A YAML scene without an id cannot be looked up. No scene can be created, changed, activated or deleted.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -851,7 +851,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
+     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -1154,7 +1154,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
+     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -1305,7 +1305,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
+     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -1335,7 +1335,7 @@
      "purpose_binding": "configuration_definitions_read_v1; READER_PURPOSE configuration_definitions -> YAML_READER_PURPOSES (configuration_definitions_yaml_read)",
      "admission": "native (ENGINEERING_NATIVE; YAML half read natively from the config mount, provider mounted_configuration, HAMCP-642, no upstream call) + config_entries/get, entity registry (signed core.basic_rest_read/basic_websocket_read/non_device_registry_read; compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "Reads homeassistant.packages and homeassistant only to classify: packages state absent|present|unreadable; present packages yield definitions_in_packages_not_read gap. Package contents are disclosed but never followed or read.",
+     "detail": "Reads homeassistant.packages and homeassistant only to classify: packages state absent|present|unreadable; present packages yield the definitions_in_packages_not_read gap only when a requested definition path was not read in full, or a package was not read as a mapping (behind !secret/!env_var, a reader marker, an unfollowed or unread include) (HAMCP-766); the reader merges package parts into each definition path as Core does.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1419,7 +1419,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
+     "detail": "Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -1590,7 +1590,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "YAML-defined input_boolean: any dotted path in configuration.yaml (e.g. input_boolean). Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key. (Researched for: input_boolean, input_number.)",
+     "detail": "YAML-defined input_boolean: any dotted path in configuration.yaml (e.g. input_boolean). Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key. (Researched for: input_boolean, input_number.)",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -1844,7 +1844,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "YAML-defined input_select. Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
+     "detail": "YAML-defined input_select. Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -2125,7 +2125,7 @@
      "purpose_binding": "yaml-config-read-v1; file fixed to configuration.yaml; dotted mapping-key path <=8 segments; credential-shaped segments refused",
      "admission": "native; Core-independent (mounted source, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy yaml_config_read_v1",
      "completeness": "partial",
-     "detail": "YAML-defined input_text. Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749): labeled keys for template, automation, script, sensor and binary_sensor, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key. (Researched for: input_text, input_datetime, input_button, counter, timer, schedule.)",
+     "detail": "YAML-defined input_text. Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml as Home Assistant loads it: YAML 1.1; !include/!include_dir_* followed and packages merged inside the mount (files_read, includes_followed, packages_merged disclosed). !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned, secrets.yaml never opened. Redaction is best-effort (partial disclosed). Each domain is read as Core 2026.12.2 loads it (HAMCP-749; scene HAMCP-765): labeled keys for template, automation, script, sensor, binary_sensor and scene, and packages merged by the domain's Core rule. Completeness is partial when a value is redacted, a file was not read, a package part does not merge by that rule, a package merges into a domain outside the rule table, or such a domain has a labeled key. (Researched for: input_text, input_datetime, input_button, counter, timer, schedule.)",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/yaml_config.py",
@@ -4279,7 +4279,7 @@
      "tool": "search_entities",
      "provider": "direct_ha_api (GET /api/states)",
      "purpose_binding": "bounded_entity_state_search",
-     "admission": "transitional_direct exception; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "admission": "transitional_direct exception; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); HAMCP-691: + core.basic_rest_read, the profile that attests its GET /states",
      "completeness": "partial",
      "detail": "Substring match on entity_id/friendly_name, optional domain; limit 1-100; returns entity_id, state, friendly_name only; matrix completeness complete_or_explicitly_truncated.",
      "refs": [
@@ -6086,7 +6086,7 @@
       "reload"
      ],
      "policy": "governed plan; exact config entry id; unknown, disabled and ignored entries refused",
-     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry; HAMCP-695: the row and the F3 lease add core.config_entry_read for the config_entries/get_single; without F3 the apply refuses core_authority_unavailable before the approval check",
      "detail": "One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source.",
      "refs": [
       {
@@ -7207,6 +7207,13 @@
     "entity_states"
    ],
    "note": "Runtime-only, admitted by verified capability checks (ADR-025) on the same WebSocket config check as core.template_semantics; no signed registry sequence names it. HAMCP-710: render_template's condition argument runs Core's test_condition, which is admin-only; a plain template never requires it."
+  },
+  "core.config_entry_read": {
+   "probe_profile": false,
+   "used_by": [
+    "home_assistant_restart_reload"
+   ],
+   "note": "Runtime-only, admitted by verified capability checks (ADR-025) on WebSocket transport readiness while the signed registry authority is current; no signed registry sequence names it. HAMCP-695: declares the one exact config_entries/get_single of create_config_entry_reload_plan and of a config-entry reload's F3 lease; no probe is dispatched for it."
   }
  },
  "reader_purpose_index": {
@@ -7494,7 +7501,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "ebf8da97c4ac205406fdfb73c98a1bb5d63905fccf54c49ff93769f17600e6e8",
+   "fingerprint": "b4ea383e9df2d628e9e38c7506c609488411b677f483bae094381a59cb923d1e",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7502,6 +7509,7 @@
     "core.basic_rest_read": "ebe601e194618bce",
     "core.basic_websocket_read": "133ee51b4d6d7255",
     "core.config_entry_helper_options_operation": "ba96ed68ade83b74",
+    "core.config_entry_read": "b4a80dbfa2cc21b5",
     "core.configuration_delete_operation": "3de5308dccc42c70",
     "core.configuration_validation": "2bf58e3f4f990f6f",
     "core.created_helper_delete_operation": "01397d6c0e4071a1",
@@ -7540,7 +7548,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "abab33cefd1d26b6785d4611c6717c9f293624edcad2de1e08d8c9083d888ffb",
+   "fingerprint": "ef39a2ac5cbed4d38ece6f129e56914a31bac1dacdb612eb437dd88e841a3a3b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7566,7 +7574,7 @@
     "analytical_policy:get_security_metadata": "77ed729169da7643",
     "analytical_policy:get_state_runs": "5fb63e606a16b355",
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
-    "analytical_policy:get_system_health": "8887568b39cb70ab",
+    "analytical_policy:get_system_health": "2cfbffc02d93e3ee",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_todo_items": "5ff27da7e0ce428e",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",

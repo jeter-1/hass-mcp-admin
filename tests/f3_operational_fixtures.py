@@ -29,7 +29,13 @@ from ha_mcp_engineering.f3.operational_models import (
     CREATE_FULL_BACKUP,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
+    RESTART_SELF_ADDON,
     SET_INPUT_BOOLEAN_STATE,
+    START_ADDON,
+    STOP_ADDON,
+    UPDATE_ADDON,
+    SET_ADDON_OPTIONS,
+    SUPERVISOR_ADDON_PROVIDER_SLUG,
     SET_INPUT_SELECT_OPTION,
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
@@ -45,6 +51,7 @@ from ha_mcp_engineering.providers.native_operational import (
     NativeBackupInputs,
     native_provider_evidence,
 )
+from ha_mcp_engineering.providers import addon_options, supervisor_addons
 from ha_mcp_engineering.governance.helper_dependency import (
     INPUT_BOOLEAN_DEPENDENCY_MODEL,
 )
@@ -78,7 +85,12 @@ from ha_mcp_engineering.governance.models import (
 )
 from ha_mcp_engineering.governance.operational import OperationalGatewayError
 from ha_mcp_engineering.governance.policy import POLICY_VERSION
-from ha_mcp_engineering.governance.operational_lifecycle import LifecycleGatewayError
+from ha_mcp_engineering.governance.operational_lifecycle import (
+    UNBOUND_TARGET_WINDOW_TEXT,
+    LifecycleGatewayError,
+    _options_state,
+    _pre_update_backup_contract,
+)
 from ha_mcp_engineering.governance.helper_state import (
     HELPER_STATE_PROVIDER_SLUG,
     HelperStateGatewayError,
@@ -88,6 +100,7 @@ from ha_mcp_engineering.governance.helper_state import (
 
 NOW = datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc)
 PROVIDER_SLUG = "local_ha_mcp"
+SELF_ADDON_SLUG = "abcd1234_engineering_synthetic"
 TASK_ID = "task-operational-1"
 PUBLIC_TASK_ID = "public-task-operational-1"
 PLAN_ID = "plan-operational-1"
@@ -100,6 +113,21 @@ INPUT_SELECT_OPTIONS = ["Home", "Away", "Night"]
 INPUT_SELECT_CURRENT = "Home"
 INPUT_SELECT_REQUESTED = "Away"
 HELPER_OPERATIONS = frozenset({SET_INPUT_BOOLEAN_STATE, SET_INPUT_SELECT_OPTION})
+# HAMCP-809 (A2 c): native Supervisor start and stop of another add-on.
+ADDON_STATE_FIXTURE_ACTIONS = {START_ADDON: "start", STOP_ADDON: "stop"}
+SUPERVISOR_OPERATIONS = frozenset(
+    {RESTART_SELF_ADDON, START_ADDON, STOP_ADDON, UPDATE_ADDON, SET_ADDON_OPTIONS}
+)
+# HAMCP-809 (A2 g, h): one synthetic options read, classified by the shipped
+# classifier; the plan binds only digests and the O1 view.
+OPTIONS_FIXTURE_SCHEMA = [
+    {"name": "verbose", "type": "boolean"},
+    {"name": "log_level", "type": "select", "options": ["debug", "info", "warning"]},
+]
+OPTIONS_FIXTURE_VALUES = {"verbose": False, "log_level": "info"}
+ELEVATED_OPERATIONS = frozenset(
+    {RESTART_ADDON, RESTART_HOME_ASSISTANT, *SUPERVISOR_OPERATIONS}
+)
 
 
 def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, Any]:
@@ -110,6 +138,18 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
     if operation in NATIVE_OPERATIONS:
         # HAMCP-644: reload, Home Assistant restart and backup are direct.
         return native_provider_evidence(operation)
+    if operation == RESTART_SELF_ADDON:
+        # HAMCP-809 (D54): the Engineering add-on restarts itself only over
+        # Supervisor's caller-relative route.
+        return supervisor_addons.provider_evidence("self_restart")
+    if operation in ADDON_STATE_FIXTURE_ACTIONS:
+        return supervisor_addons.provider_evidence(
+            ADDON_STATE_FIXTURE_ACTIONS[operation]
+        )
+    if operation == UPDATE_ADDON:
+        return supervisor_addons.provider_evidence("update")
+    if operation == SET_ADDON_OPTIONS:
+        return supervisor_addons.provider_evidence("set_addon_options")
     entry = (
         "ha-mcp-v8.0.0-d65630f6"
         if version == "8.0.0"
@@ -404,6 +444,121 @@ def baseline_for(
             "process_instance_id": "process-before",
             "runtime": runtime_baseline(version),
         }
+    if operation == RESTART_SELF_ADDON:
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic Engineering",
+                "version": "2.19.0",
+                "state": "started",
+            },
+            "target_class": "engineering_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic Engineering",
+                "resolved_version": "2.19.0",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "synthetic_supervisor_self_info",
+                "authoritative_self_match": True,
+                "authoritative_upstream_match": False,
+                "target_class": "engineering_addon",
+            },
+            "process_instance_id": "process-before",
+            "runtime": runtime_baseline(version),
+        }
+    if operation in ADDON_STATE_FIXTURE_ACTIONS:
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic add-on",
+                "version": "1.2.3",
+                "state": "stopped" if operation == START_ADDON else "started",
+            },
+            "expected_state": (
+                "started" if operation == START_ADDON else "stopped"
+            ),
+            "target_class": "other_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic add-on",
+                "resolved_version": "1.2.3",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "supervisor_addon_info",
+                "authoritative_self_match": False,
+                "authoritative_upstream_match": False,
+                "target_class": "other_addon",
+            },
+            "process_instance_id": "process-before",
+        }
+    if operation == SET_ADDON_OPTIONS:
+        # HAMCP-809 (A2 g, h): the shape _addon_options_planning binds.
+        snapshot = SimpleNamespace(
+            version="1.2.3",
+            options=OPTIONS_FIXTURE_VALUES,
+            schema=OPTIONS_FIXTURE_SCHEMA,
+        )
+        classification = addon_options.classify(
+            target_id, "1.2.3", OPTIONS_FIXTURE_VALUES, OPTIONS_FIXTURE_SCHEMA
+        )
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic add-on",
+                "version": "1.2.3",
+                "state": "started",
+            },
+            "options": _options_state(snapshot, classification),
+            "target_class": "other_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic add-on",
+                "resolved_version": "1.2.3",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "supervisor_addon_info",
+                "authoritative_self_match": False,
+                "authoritative_upstream_match": False,
+                "target_class": "other_addon",
+            },
+            "process_instance_id": "process-before",
+            "options_changes": [
+                {"path": ["log_level"], "before": "info", "after": "debug"}
+            ],
+            "password_check": "no_match_or_not_checked",
+            "disclosures": list(addon_options.DISCLOSURES),
+        }
+    if operation == UPDATE_ADDON:
+        # HAMCP-809 (A2 d): the shape _addon_update_planning binds.
+        return {
+            "addon": {
+                "slug": target_id,
+                "name": "Synthetic add-on",
+                "version": "1.2.3",
+                "state": "started",
+            },
+            "installed_version": "1.2.3",
+            "latest_version": "1.3.0",
+            "version_relation": "newer_available",
+            "latest_version_source": "supervisor_last_store_refresh",
+            "store_freshness": "unknown",
+            "unbound_target_window": UNBOUND_TARGET_WINDOW_TEXT,
+            "pre_update_backup": _pre_update_backup_contract(target_id),
+            "target_class": "other_addon",
+            "target_identity": {
+                "requested_slug": target_id,
+                "resolved_slug": target_id,
+                "resolved_name": "Synthetic add-on",
+                "resolved_version": "1.2.3",
+                "resolved_repository": target_id.partition("_")[0],
+                "identity_source": "supervisor_addon_info",
+                "authoritative_self_match": False,
+                "authoritative_upstream_match": False,
+                "target_class": "other_addon",
+            },
+            "process_instance_id": "process-before",
+        }
     return {
         "configuration_validation": {
             "status": "valid",
@@ -421,7 +576,7 @@ def baseline_for(
 
 
 def _policy(operation: str) -> ChangePolicyDecision:
-    elevated = operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
+    elevated = operation in ELEVATED_OPERATIONS
     return ChangePolicyDecision(
         policy_version=POLICY_VERSION,
         policy_class=(
@@ -443,7 +598,13 @@ def _policy(operation: str) -> ChangePolicyDecision:
         ),
         reason_codes=(
             "addon_restart_elevated_policy"
-            if operation == RESTART_ADDON
+            if operation in {RESTART_ADDON, RESTART_SELF_ADDON}
+            else "addon_state_elevated_policy"
+            if operation in ADDON_STATE_FIXTURE_ACTIONS
+            else "addon_update_elevated_policy"
+            if operation == UPDATE_ADDON
+            else "addon_options_elevated_policy"
+            if operation == SET_ADDON_OPTIONS
             else "home_assistant_restart_elevated_policy"
             if operation == RESTART_HOME_ASSISTANT
             else "full_backup_standard_policy"
@@ -482,6 +643,11 @@ def make_plan(
         CREATE_FULL_BACKUP: "local_full_backup",
         CONTROLLED_RELOAD: "automation",
         RESTART_ADDON: "local_example",
+        RESTART_SELF_ADDON: SELF_ADDON_SLUG,
+        START_ADDON: "local_example",
+        STOP_ADDON: "local_example",
+        UPDATE_ADDON: "local_example",
+        SET_ADDON_OPTIONS: "local_example",
         RESTART_HOME_ASSISTANT: "core",
         SET_INPUT_BOOLEAN_STATE: "input_boolean.synthetic_exact",
         SET_INPUT_SELECT_OPTION: INPUT_SELECT_ENTITY,
@@ -490,6 +656,11 @@ def make_plan(
         CREATE_FULL_BACKUP: "backup",
         CONTROLLED_RELOAD: "reload_domain",
         RESTART_ADDON: "addon",
+        RESTART_SELF_ADDON: "addon",
+        START_ADDON: "addon",
+        STOP_ADDON: "addon",
+        UPDATE_ADDON: "addon",
+        SET_ADDON_OPTIONS: "addon",
         RESTART_HOME_ASSISTANT: "home_assistant",
         SET_INPUT_BOOLEAN_STATE: "input_boolean",
         SET_INPUT_SELECT_OPTION: "input_select",
@@ -505,7 +676,7 @@ def make_plan(
         conservative_helper_dependency=conservative_helper_dependency,
     )
     provider = provider_evidence(operation, version=version)
-    elevated = operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
+    elevated = operation in ELEVATED_OPERATIONS
     elevated_record = (
         ApprovalActionRecord(
             kind=ApprovalActionKind.ELEVATED_RISK_ACKNOWLEDGEMENT,
@@ -533,6 +704,40 @@ def make_plan(
         CREATE_FULL_BACKUP: ["new_backup_identifier", "exact_name"],
         CONTROLLED_RELOAD: ["post_reload_configuration_valid"],
         RESTART_ADDON: ["restart_evidence", "running_state"],
+        RESTART_SELF_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "running_state",
+            "engineering_process_identity_changed",
+            "engineering_process_recovery",
+        ],
+        START_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "expected_state_reached",
+        ],
+        STOP_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "installed_version_unchanged",
+            "expected_state_reached",
+        ],
+        UPDATE_ADDON: [
+            "exact_slug",
+            "exact_name",
+            "pre_update_backup_verified",
+            "installed_version_is_planned_latest",
+            "four_version_readback",
+        ],
+        SET_ADDON_OPTIONS: [
+            "exact_slug",
+            "supervisor_options_ok",
+            "options_readback_equals_sent",
+            "installed_version_and_schema_unchanged",
+            "withheld_state_unchanged",
+        ],
         RESTART_HOME_ASSISTANT: ["outage", "reconnect", "runtime_restored"],
         SET_INPUT_BOOLEAN_STATE: ["exact_entity_id", "exact_desired_state"],
         SET_INPUT_SELECT_OPTION: ["exact_entity_id", "exact_selected_option"],
@@ -544,6 +749,15 @@ def make_plan(
         ],
         CONTROLLED_RELOAD: [f"Reload the exact {target_id} configuration domain."],
         RESTART_ADDON: [f"Restart the exact installed add-on {target_id}."],
+        RESTART_SELF_ADDON: [f"Restart the Engineering add-on {target_id}."],
+        START_ADDON: [f"Start exactly the installed add-on {target_id}."],
+        STOP_ADDON: [f"Stop exactly the installed add-on {target_id}."],
+        UPDATE_ADDON: [
+            f"Back up the installed add-on {target_id}, then update it once."
+        ],
+        SET_ADDON_OPTIONS: [
+            f"Set add-on options: write the planned shown option values of exactly the installed add-on {target_id}."
+        ],
         RESTART_HOME_ASSISTANT: ["Restart Home Assistant Core once."],
         SET_INPUT_BOOLEAN_STATE: ["Set the exact input_boolean state to on."],
         SET_INPUT_SELECT_OPTION: ["Select the exact input_select option Away."],
@@ -850,7 +1064,7 @@ class FakeLifecycleGateway:
         self.authoritative_evidence = authoritative_evidence
         self.trace = trace
 
-    async def planning_evidence(self, operation: str, target: str):
+    async def planning_evidence(self, operation: str, target: str, **_kwargs):
         if self.behavior == "provider_unavailable":
             raise LifecycleGatewayError("provider_unavailable")
         return {"provider": deepcopy(self.evidence), "baseline": deepcopy(self.baseline)}
@@ -876,11 +1090,92 @@ class FakeLifecycleGateway:
     async def dispatch_reload(self, target, *, before_dispatch):
         return await self._dispatch(before_dispatch=before_dispatch)
 
-    async def dispatch_addon_restart(self, slug, *, before_dispatch):
+    async def dispatch_addon_restart(self, slug, *, before_dispatch, **_kwargs):
         return await self._dispatch(before_dispatch=before_dispatch)
 
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
         return await self._dispatch(before_dispatch=before_dispatch)
+
+    async def dispatch_addon_state(self, slug, *, action, before_dispatch, **_kwargs):
+        return await self._dispatch(before_dispatch=before_dispatch)
+
+    async def dispatch_addon_options(
+        self, slug, *, baseline, before_dispatch, provider
+    ):
+        # The options gateway reports Supervisor's answer as an outcome
+        # instead of raising after the send (A1 O4 step 6).
+        if self.behavior == "refused_before_send":
+            raise LifecycleGatewayError("stale_baseline")
+        try:
+            result = await self._dispatch(before_dispatch=before_dispatch)
+        except LifecycleGatewayError as exc:
+            outcome = (
+                "definitive"
+                if exc.category == "operation_rejected"
+                else "ambiguous"
+            )
+            response = {"code": exc.category}
+        else:
+            outcome, response = "ok", dict(result.response)
+        return SimpleNamespace(
+            outcome=outcome,
+            response=response,
+            binding={"process_instance_id": baseline.get("process_instance_id")},
+        )
+
+    async def verify_addon_options(self, slug, *, baseline, outcome, binding):
+        self.observations += 1
+        if self.behavior == "observation_unavailable":
+            raise LifecycleGatewayError("provider_unavailable")
+        if outcome == "ok" and self.simulated_effects:
+            return {
+                "status": "verified",
+                "mismatch_fields": [],
+                "evidence": {
+                    "outcome_class": "applied",
+                    "redispatch_performed": False,
+                    "rollback_descriptor": {
+                        "kind": "addon_options_rollback",
+                        "slug": slug,
+                        "changes": [{"path": ["log_level"], "value": "info"}],
+                        "bound": {"installed_version": "1.2.3"},
+                    },
+                },
+            }
+        mismatch = {
+            "ok": "options_readback_mismatch",
+            "definitive": "supervisor_refused",
+        }.get(outcome, "dispatch_outcome_unknown")
+        return {
+            "status": "failed",
+            "mismatch_fields": [mismatch],
+            "evidence": {
+                "outcome_class": (
+                    "not_applied" if outcome == "definitive" else "unknown_state"
+                ),
+                "redispatch_performed": False,
+            },
+        }
+
+    async def verify_addon_state(
+        self, slug, *, action, baseline, provider_response_received, provider_evidence
+    ):
+        self.observations += 1
+        if self.behavior == "identity_drift":
+            return {
+                "status": "failed",
+                "mismatch_fields": ["addon_identity"],
+                "evidence": {"redispatch_performed": False},
+            }
+        reached = bool(self.simulated_effects)
+        return {
+            "status": "verified" if reached else "pending",
+            "mismatch_fields": [] if reached else ["expected_state"],
+            "evidence": {
+                "expected_state": baseline.get("expected_state"),
+                "redispatch_performed": False,
+            },
+        }
 
     async def verify_reload(self, target):
         self.observations += 1
@@ -1284,9 +1579,7 @@ def make_context(
         policy_decision_hash=POLICY_HASH,
         approval_bundle_hash=approval_hash,
         authorization_evidence_status="valid",
-        elevated_acknowledgement_bound=(
-            operation in {RESTART_ADDON, RESTART_HOME_ASSISTANT}
-        ),
+        elevated_acknowledgement_bound=operation in ELEVATED_OPERATIONS,
         governance_storage_status="healthy",
         audit_storage_status="healthy",
         execution_task_storage_status="healthy",
@@ -1334,6 +1627,8 @@ async def prepare_context(context: FixtureContext):
                 if direct_helper
                 else NATIVE_PROVIDER_SLUG
                 if native
+                else SUPERVISOR_ADDON_PROVIDER_SLUG
+                if operation in SUPERVISOR_OPERATIONS
                 else PROVIDER_SLUG
             ),
             provider_identity_evidence_hash=(
@@ -1343,6 +1638,8 @@ async def prepare_context(context: FixtureContext):
                 if direct_helper
                 else stable_hash(native_provider_evidence(operation))
                 if native
+                else stable_hash(provider_evidence(operation))
+                if operation in SUPERVISOR_OPERATIONS
                 else PROVIDER_IDENTITY_HASH
             ),
         )

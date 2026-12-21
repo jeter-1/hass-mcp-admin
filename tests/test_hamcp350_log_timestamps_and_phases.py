@@ -16,6 +16,7 @@ from tests.support.process_isolation import restore_after_class
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
+from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering import application  # noqa: E402
 from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
@@ -312,6 +313,8 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             application.GOVERNANCE, "start_historical_validation", return_value=None
         ), patch.object(application, "CORE_READMISSION", core        ), self.capture() as logs:
+            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
+            self.addCleanup(BULK_EXECUTOR.start)
             await asyncio.wait_for(application._serve(settings), timeout=5)
         events = phase_events(logs.records)
         self.assertEqual(

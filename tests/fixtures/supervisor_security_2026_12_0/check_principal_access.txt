@@ -1,0 +1,47 @@
+def check_principal_access(
+    self, principal: CoreSysAttributes, request: Request
+) -> None:
+    """Raise HTTPForbidden unless the principal may access the request path."""
+    patterns = _get_app_security_patterns(request)
+
+    # Home-Assistant
+    if principal is self.sys_homeassistant:
+        _LOGGER.debug("%s access from Home Assistant", request.path)
+        return
+
+    if patterns.core_only.match(request.path):
+        _LOGGER.warning(
+            "Attempted access to %s from client besides Home Assistant",
+            request.path,
+        )
+        raise HTTPForbidden
+
+    # Host
+    if principal is self.sys_host:
+        _LOGGER.debug("%s access from Host", request.path)
+        return
+
+    # Observer
+    if principal is self.sys_plugins.observer:
+        if not OBSERVER_CHECK.match(request.path):
+            _LOGGER.warning("%s invalid Observer access", request.path)
+            raise HTTPForbidden
+        _LOGGER.debug("%s access from Observer", request.path)
+        return
+
+    # App
+    if isinstance(principal, App):
+        if patterns.api_bypass.match(request.path):
+            _LOGGER.debug("Passthrough %s from %s", request.path, principal.slug)
+            return
+        if principal.access_hassio_api:
+            if patterns.role_access[principal.hassio_role].match(request.path):
+                _LOGGER.info("%s access from %s", request.path, principal.slug)
+                return
+            _LOGGER.warning("%s no role for %s", request.path, principal.slug)
+        else:
+            _LOGGER.warning(
+                "%s missing API permission for %s", principal.slug, request.path
+            )
+
+    raise HTTPForbidden

@@ -102,3 +102,10 @@ warnings, while the coverage matrix carries at most ten bounded deduplicated
 warnings per source. Missing evidence and partial usable evidence are separate, so
 a model does not need to rediscover whether a provider actually failed on every
 page. Continuation performs no coverage normalization or recalculation.
+
+`list_capabilities` returns a requested list `detail_section` that is larger
+than one reply in pages of whole rows (the `upstream_read_gateway` section
+pages by detail field instead), each page but the last naming the `detail_cursor`
+request for the next, and from 2.19.0 the provider matrix may page this way at
+live size too, so a client reads `detail_section=provider_matrix` by following
+those requests rather than expecting one list (HAMCP-668).

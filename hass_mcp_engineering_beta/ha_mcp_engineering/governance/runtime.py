@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 import uuid
+from urllib.parse import urlsplit
 
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import ErrorCode, GovernanceError
+from ..configuration import parse_upstream_dashboard_endpoint
+from ..providers import supervisor_addons
 from ..providers.native_operational import NativeOperationalProvider
 from ..providers.supervisor_self import (
     SupervisorSelfAddonIdentityResolver,
@@ -32,6 +36,7 @@ from .helper_state import (
     HELPER_STATE_PROVIDER_CONTRACT,
     HelperStateGateway,
 )
+from . import service as governance_service
 from .service import AutomationGateway, ChangeGovernanceService
 from .approval_notifications import ApprovalNotificationManager
 from .storage import ChangePlanRepository, ChangePlanStorageError
@@ -97,6 +102,28 @@ class _RuntimeGovernanceGateway:
         return await self._resources.validate_all()
 
 
+def _supervisor_token() -> str:
+    return os.environ.get("SUPERVISOR_TOKEN", "")
+
+
+def _upstream_addon_host(settings) -> str | None:
+    """Host of the configured ha-mcp endpoint; ``None`` when none is set.
+
+    A set endpoint that cannot be parsed gives ``""``: it names no add-on,
+    so every add-on target stays on the ha-mcp provider (e8).
+    """
+
+    try:
+        endpoint = parse_upstream_dashboard_endpoint(
+            getattr(settings, "upstream_dashboard_mcp_url", "")
+        )
+    except ValueError:
+        return ""
+    if endpoint is None:
+        return None
+    return urlsplit(endpoint.url).hostname or ""
+
+
 class GovernanceRuntime:
     def __init__(self):
         self.service: ChangeGovernanceService | None = None
@@ -157,6 +184,22 @@ class GovernanceRuntime:
                         settings.ha_token,
                     ),
                     native=native_operational,
+                    # HAMCP-809 (D123b): no native add-on client in 2.19, so
+                    # every add-on restart, self included, stays on the
+                    # beta.23 ha-mcp provider and no native write is wired.
+                    addons=(
+                        supervisor_addons.SupervisorAddonClient(
+                            transport=supervisor_addons.SupervisorRestTransport(
+                                token_source=_supervisor_token
+                            )
+                        )
+                        if governance_service.NATIVE_ADDON_WRITES_OFFERED
+                        else None
+                    ),
+                    upstream_addon_host=_upstream_addon_host(settings),
+                    # HAMCP-809 (A2 d): the add-on update's own backup is
+                    # read back through the same backup inventory.
+                    addon_backups=operational_gateway,
                 )
             )
             dashboard_gateway = (
@@ -346,6 +389,11 @@ class GovernanceRuntime:
                 "create_full_backup",
                 "controlled_reload",
                 "restart_addon",
+                "restart_self_addon",
+                "start_addon",
+                "stop_addon",
+                "update_addon",
+                "set_addon_options",
                 "restart_home_assistant",
                 "set_input_boolean_state",
             )

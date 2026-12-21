@@ -1,0 +1,138 @@
+"""HAMCP-809 (D123b, D124b): the ``create_addon_restart_plan`` tool in 2.19.
+
+2.19 ships the beta.23 add-on surface. The served tool keeps the beta.23
+description, inputs and defaults exactly:
+
+- the served schema: exactly ``addon_slug`` and ``expiration_minutes``, no
+  ``action`` and no item definitions, the beta.23 description;
+- an ``action`` or write input the schema does not offer never reaches the
+  service, so every call plans the beta.23 ``restart_addon`` and no write;
+- the dormant item types for HAMCP-860 stay strict.
+
+Every slug and value is synthetic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+from pydantic import TypeAdapter, ValidationError
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.tools import governance as governance_tools  # noqa: E402
+from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
+from tests.hamcp809_descriptor_changes import HAMCP809_PRIOR_DESCRIPTION  # noqa: E402
+
+NAME = "create_addon_restart_plan"
+SLUG = "local_synthetic_tool"
+ACK = {
+    "installed_version": "1.0.0",
+    "latest_version": "1.1.0",
+    "version_relation": "newer",
+}
+CHANGE = {"path": ["log_level"], "value": "debug"}
+WRITE_ACTIONS = ("start", "stop", "update", "set_addon_options")
+
+
+def served_tool():
+    return get_registered_server()._tool_manager.get_tool(NAME)
+
+
+def service():
+    planned = Mock()
+    planned.create_addon_restart_plan = Mock(return_value={"plan_id": "synthetic"})
+    return planned
+
+
+def run(arguments, planned):
+    """Call the served tool as a client would; return (reply or error, calls)."""
+
+    telemetry, token = begin_request()
+    try:
+        with patch.object(governance_tools.GOVERNANCE, "require", return_value=planned):
+            try:
+                return asyncio.run(served_tool().run(arguments)), planned.method_calls
+            except Exception as error:  # the SDK's argument validation refusal
+                return error, planned.method_calls
+    finally:
+        end_request(token)
+
+
+class ServedSchemaTests(unittest.TestCase):
+    def test_the_schema_is_the_beta23_restart_schema(self):
+        schema = served_tool().parameters
+        self.assertEqual(set(schema["properties"]), {"addon_slug", "expiration_minutes"})
+        self.assertEqual(schema["required"], ["addon_slug"])
+        self.assertNotIn("$defs", schema)
+        self.assertEqual(
+            governance_tools.IDENTIFIER_INPUTS[NAME], ("addon_slug",)
+        )
+
+    def test_the_description_is_the_beta23_restart_text(self):
+        self.assertEqual(served_tool().description, HAMCP809_PRIOR_DESCRIPTION)
+
+
+class PassThroughTests(unittest.TestCase):
+    def call(self, arguments):
+        planned = service()
+        result, _ = run({"addon_slug": SLUG, **arguments}, planned)
+        self.assertNotIsInstance(result, Exception)
+        planned.create_addon_restart_plan.assert_called_once()
+        return json.loads(result), planned.create_addon_restart_plan.call_args.kwargs
+
+    def test_a_restart_passes_exactly_through(self):
+        reply, kwargs = self.call({})
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(kwargs, {"addon_slug": SLUG, "expiration_minutes": 120})
+        self.assertEqual(reply["metadata"]["operation"], "restart_addon")
+        self.assertEqual(reply["metadata"]["resource_type"], "addon")
+
+    def test_no_action_or_write_input_reaches_the_service(self):
+        # Inputs the schema does not offer never reach the planner, so the
+        # service plans its default restart and never a write.
+        for arguments in (
+            *({"action": action} for action in WRITE_ACTIONS),
+            {"action": "update", "acknowledge_version_relation": ACK},
+            {"action": "set_addon_options", "changes": [CHANGE]},
+        ):
+            with self.subTest(arguments=arguments):
+                _, kwargs = self.call(arguments)
+                self.assertEqual(kwargs, {"addon_slug": SLUG, "expiration_minutes": 120})
+
+
+class DormantItemTypeTests(unittest.TestCase):
+    """The HAMCP-860 item types stay strict while they are not served."""
+
+    def test_a_change_needs_a_strict_path_and_scalar_value(self):
+        adapter = TypeAdapter(governance_tools.AddonOptionsChange)
+        self.assertEqual(adapter.validate_python(CHANGE), CHANGE)
+        for change in (
+            {"path": [True], "value": "x"},
+            {"path": ["log_level"], "value": None},
+            {"path": ["log_level"], "value": b"true"},
+            {"path": [], "value": "x"},
+            {"path": ["a"] * 9, "value": "x"},
+            {**CHANGE, "extra": "x"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                adapter.validate_python(change)
+
+    def test_the_acknowledgement_is_exact_and_closed(self):
+        adapter = TypeAdapter(governance_tools.AddonVersionAcknowledgement)
+        self.assertEqual(adapter.validate_python(ACK), ACK)
+        for ack in ({**ACK, "extra": "x"}, {**ACK, "installed_version": ""},
+                    {**ACK, "version_relation": 1}):
+            with self.subTest(ack=ack), self.assertRaises(ValidationError):
+                adapter.validate_python(ack)
+
+
+if __name__ == "__main__":
+    unittest.main()

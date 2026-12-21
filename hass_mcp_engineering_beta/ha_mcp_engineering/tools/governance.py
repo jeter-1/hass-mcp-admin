@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 
@@ -373,6 +373,41 @@ async def create_helper_state_plan(
         },
         response_limit=SETTINGS.response_size_limit,
     )
+
+
+# HAMCP-809 (A2 d): the versions and relation an update plan echoes.
+class AddonVersionAcknowledgement(TypedDict):
+    """The installed_version, latest_version and version_relation read."""
+
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
+    installed_version: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+    latest_version: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+    version_relation: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+
+
+# HAMCP-809 (A1 O3): strict types keep a boolean from becoming a list index
+# or a number; the planner still checks every path and value.
+class AddonOptionsChange(TypedDict):
+    """One option path (keys and list indexes) and its new value."""
+
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
+    path: Annotated[list[StrictStr | StrictInt], Field(min_length=1, max_length=8)]
+    value: StrictStr | StrictBool | StrictInt | StrictFloat
+
+
+# HAMCP-809 (D123b, D124b): the two types above and the map below are
+# dormant in 2.19; the add-on plan tool keeps the beta.23 surface (restart
+# only, no action input).  They return with HAMCP-860.
+#: The response metadata operation for each planned action.
+ADDON_ACTION_OPERATIONS = {
+    "restart": "restart_addon",
+    "start": "start_addon",
+    "stop": "stop_addon",
+    "update": "update_addon",
+    "set_addon_options": "set_addon_options",
+}
 
 
 async def create_addon_restart_plan(

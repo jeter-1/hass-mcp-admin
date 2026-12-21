@@ -1,0 +1,9 @@
+def recursive_unquote(value: str) -> str:
+    """Percent-decode a value until it no longer changes.
+
+    Use this to canonicalize a path before matching it against a deny pattern,
+    so that multiply-encoded variants (e.g. %255F for "_") can't slip past.
+    """
+    while (unquoted := unquote(value)) != value:
+        value = unquoted
+    return value

@@ -31,13 +31,15 @@ import core_helper_value_local as helper  # noqa: E402
 import core_lane_host as lane_host  # noqa: E402
 import core_lane_proof  # noqa: E402
 import core_marketplace_read_local as marketplace  # noqa: E402
+import core_radio_stub_lane_local as radio  # noqa: E402
 import core_security_metadata_local as security  # noqa: E402
 import core_thread_matter_topology_a2_local as a2  # noqa: E402
 import core_thread_matter_topology_local as a1  # noqa: E402
 import created_object_contract_acceptance  # noqa: E402
 import helper_value_contract_acceptance  # noqa: E402
 
-HARNESSES = (helper, marketplace, security, a1, device, created_object, a2)
+# radio: HAMCP-778, under the architect's R1 ruling, registered where A2 is.
+HARNESSES = (helper, marketplace, security, a1, device, created_object, a2, radio)
 ACCEPTANCE = {helper: helper_value_contract_acceptance, created_object: created_object_contract_acceptance}
 SHA = "c" * 40
 RUNTIME = "d" * 40
@@ -504,8 +506,9 @@ class NetworkPosture(unittest.TestCase):
         self.assertEqual(calls[0][calls[0].index("--network") + 1], "bridge-x")
         self.assertEqual(calls[0].count("--network"), 1)
 
-    def test_bridges_are_dedicated_and_only_a2_s_is_internal(self):
+    def test_bridges_are_dedicated_and_only_a2_s_and_the_radio_lane_s_are_internal(self):
         # D6a: marketplace and the other hosted lanes on a non-internal bridge; A2's internal, without egress.
+        # HAMCP-778, under the architect's R1 ruling: the radio lane's is internal too.
         for module in (helper, marketplace, security, a1, device, created_object):
             with self.subTest(module=module.__name__):
                 self.assertEqual(module.NETWORK_POSTURE["driver"], "bridge")
@@ -514,6 +517,14 @@ class NetworkPosture(unittest.TestCase):
         self.assertEqual((a2.NETWORK_POSTURE["driver"], a2.NETWORK_POSTURE["internal"],
                           a2.NETWORK_POSTURE["egress_allowed"], a2.NETWORK_POSTURE["published_ports"]),
                          ("bridge", True, False, False))
+        self.assertEqual((radio.NETWORK_POSTURE["driver"], radio.NETWORK_POSTURE["internal"],
+                          radio.NETWORK_POSTURE["egress_allowed"], radio.NETWORK_POSTURE["published_ports"]),
+                         ("bridge", True, False, False))
+        self.assertNotIn("host_bind_address", radio.NETWORK_POSTURE)
+        # A harness not named above has a posture this test has not read: the list is closed.
+        self.assertEqual({module.__name__ for module in HARNESSES if hasattr(module, "NETWORK_POSTURE")},
+                         {module.__name__ for module in (helper, marketplace, security, a1, device, created_object,
+                                                         a2, radio)})
 
     def test_create_bridge_refuses_an_internal_or_foreign_network(self):
         for data in ({"Driver": "bridge", "Internal": True}, {"Driver": "host", "Internal": False},
@@ -775,6 +786,254 @@ class CiExercisesTheReleaseCore(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('"failure_type":"Refusal"', receipt)
         self.assertEqual(seen["d6a"], [])
+
+
+class RadioLaneInCi(unittest.TestCase):
+    """HAMCP-778, under the architect's R1 ruling: the radio runner in CI mode, every host command a mock.
+
+    The order before any container, the internal bridge, the closed seed, the read-only stubs, the
+    egress probe, the D6a proof from all three containers and the cleanup of everything owned."""
+
+    NETWORK = {"Driver": "bridge", "Internal": True}
+    # Left by an earlier lane in the same job; the radio lane has no upstream and no outside Core.
+    INHERITED = {"REAL_HA_URL": "http://192.0.2.9:8123", "REAL_HA_UPSTREAM_IMAGE": "synthetic.invalid/up:1",
+                 "REAL_HA_UPSTREAM_VERSION": "9.9.9", "REAL_HA_UPSTREAM_CONTAINER": "synthetic-upstream",
+                 "REAL_HA_UPSTREAM_PORT": "9583"}
+    CI_FIELDS = {"mode": "ci", "pull": "digest", "journal_sha256": None, "host_admission": None}
+
+    def radio_run(self, probe=b"blocked: timeout", network=None, outcome=None, proof=None, verify=None,
+                  seed=True, fail_on=None, stuck=(), owned_stays=False, inherited=None):
+        seen, self.commands, self.order, present = {}, [], [], set()
+
+        async def exercise(*args, **kwargs):
+            seen.update(args=args, kwargs=kwargs, expected=os.environ["REAL_HA_EXPECTED_VERSION"],
+                        inherited={k for k in self.INHERITED if k in os.environ})
+            if outcome is None:
+                raise Reached
+            return outcome
+
+        def command(*args, **_kwargs):
+            self.commands.append(args)
+            if args[:3] in (("docker", "container", "inspect"), ("docker", "network", "inspect")):
+                return mock.Mock(returncode=1, stdout=b"")
+            if args[:3] == ("docker", "network", "create"):
+                present.add(radio.NETWORK)
+            elif args[:2] == ("docker", "run"):
+                name = args[args.index("--name") + 1]
+                present.add(name)
+                if name == radio.SEED and seed:
+                    (self.run_dir / radio.CORE / "zigbee.db").write_bytes(b"")
+                if name == fail_on:
+                    raise Reached(name)
+                if "--rm" in args:
+                    present.discard(name)
+            elif args[:3] in (("docker", "rm", "-f"), ("docker", "network", "rm")):
+                if args[3] not in stuck:
+                    present.discard(args[3])
+            elif args[:3] == ("docker", "exec", radio.CORE):
+                return mock.Mock(returncode=0, stdout=probe)
+            return mock.Mock(returncode=0, stdout=b"0" * 64)
+
+        def inspect_owned(kind, name, _run_id):
+            if name not in present:
+                return None
+            return (network or self.NETWORK) if kind == "network" else {}
+
+        def step(name, value=None, effect=None):
+            def called(*_args, **_kwargs):
+                self.order.append(name)
+                if effect is not None:
+                    raise effect
+                return value
+            return called
+
+        argv = ["--mode", "ci", "--pull", "digest", "--source-archive", "a", "--run-dir", "r"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, actions(GITHUB_ACTIONS="true", **(inherited or {})), clear=True), \
+                mock.patch.object(a1.LANE_HOST, "ci_context", return_value=(context(), SHA)), \
+                mock.patch.object(radio, "verify_stub", side_effect=step("verify_stub", {}, verify)), \
+                mock.patch.object(a1, "ci_inputs",
+                                  side_effect=step("ci_inputs", ({}, {"contract_fingerprint": "f"}, {}))), \
+                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, SIDE_IMAGES[1])) as images, \
+                mock.patch.object(a1.LANE_HOST, "block_metadata") as metadata, \
+                mock.patch.object(a1.LANE_HOST, "ci_claim", return_value=Path(tmp)), \
+                mock.patch.object(a1.LANE_HOST, "ci_fields", return_value=dict(self.CI_FIELDS)) as fields, \
+                mock.patch.object(radio, "command", side_effect=command), \
+                mock.patch.object(radio, "inspect_owned", side_effect=inspect_owned), \
+                mock.patch.object(radio, "created_network") as created, \
+                mock.patch.object(radio, "address") as address, \
+                mock.patch.object(radio, "hand_over_core", return_value=("http://172.30.0.2:8123",
+                                                                         {"subnet": "172.30.0.0/24"})), \
+                mock.patch.object(radio.host, "local_remove",
+                                  side_effect=lambda namespace, *_: owned_stays or shutil.rmtree(namespace.directory)), \
+                mock.patch.object(a1.LANE_HOST, "d6a_proof", side_effect=proof) as d6a, \
+                mock.patch.object(radio, "exercise", side_effect=exercise):
+            self.run_dir = Path(tmp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = radio._main(argv)
+            receipt = json.loads((Path(tmp) / radio.RECEIPT).read_text())
+            seen["owned_left"] = (Path(tmp) / radio.CORE).exists()
+        seen["metadata"] = metadata.call_args_list
+        seen["d6a"] = d6a.call_args_list
+        seen.update(images=images.call_args_list, fields=fields.call_args_list,
+                    created=created.call_args_list, address=address.call_args_list)
+        seen["present"] = present
+        return code, receipt, seen
+
+    def runs(self, name):
+        return [c for c in self.commands if c[:2] == ("docker", "run") and c[c.index("--name") + 1] == name]
+
+    def test_a_pass_proves_d6a_from_core_and_both_stubs_on_the_internal_network(self):
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        code, receipt, seen = self.radio_run(outcome=outcome)
+        self.assertEqual((code, receipt["result"], receipt["cleanup"]["clean"]), (0, "PASS", True))
+        self.assertEqual((seen["kwargs"]["version"], seen["kwargs"]["mode"], seen["expected"]),
+                         ("2026.11.1", "ci", "2026.11.1"))
+        self.assertEqual(seen["args"][3], CORE_IMAGE)
+        self.assertEqual(len(seen["d6a"]), 1)
+        args, kwargs = seen["d6a"][0]
+        self.assertEqual((args[1:], kwargs),
+                         (((radio.CORE, radio.ZWAVE_STUB, radio.ZIGATE_STUB), radio.NETWORK, mock.ANY),
+                          {"internal": True}))
+        self.assertEqual(receipt["egress_probe"]["outcome"], "blocked: timeout")
+        self.assertEqual(seen["metadata"], [mock.call()])
+
+    def test_the_network_is_created_internal(self):
+        self.radio_run()
+        created, = [c for c in self.commands if c[:3] == ("docker", "network", "create")]
+        self.assertIn("--internal", created)
+        self.assertEqual(created[created.index("--driver") + 1], "bridge")
+
+    def test_a_network_that_does_not_read_back_an_internal_bridge_refuses_before_any_container(self):
+        # R772-09 S13: the driver as well as the internal flag.
+        for network in ({"Driver": "bridge", "Internal": False}, {"Driver": "overlay", "Internal": True},
+                        {"Internal": True}):
+            with self.subTest(network=network):
+                code, receipt, seen = self.radio_run(network=network)
+                self.assertEqual((code, receipt["failure_type"]), (1, "Refusal"))
+                self.assertNotIn("args", seen)
+                self.assertEqual(seen["created"], [])
+                self.assertFalse([c for c in self.commands if c[:2] == ("docker", "run")])
+
+    def run_id(self):
+        created, = [c for c in self.commands if c[:3] == ("docker", "network", "create")]
+        label = created[created.index("--label") + 1]
+        self.assertTrue(label.startswith(a1.LABEL + "="))
+        return label.split("=", 1)[1]
+
+    def test_the_owned_network_and_both_stub_addresses_are_checked(self):
+        # R772-09 S01: each stub's address on the lane network, under this run's id and network id.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        _code, _receipt, seen = self.radio_run(outcome=outcome)
+        run_id = self.run_id()
+        self.assertEqual(seen["created"], [mock.call("0" * 64, run_id)])
+        self.assertEqual(seen["address"], [mock.call(radio.ZWAVE_STUB, run_id, "0" * 64),
+                                           mock.call(radio.ZIGATE_STUB, run_id, "0" * 64)])
+
+    def test_ci_takes_the_release_core_without_an_upstream_and_records_ci_fields(self):
+        # R772-09 S03 and S05: no upstream image is pulled or returned; the receipt carries CI's fields.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        code, receipt, seen = self.radio_run(outcome=outcome)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["images"], [mock.call(mock.ANY, upstream=False)])
+        self.assertEqual(len(seen["fields"]), 1)
+        self.assertEqual({k: receipt[k] for k in self.CI_FIELDS}, self.CI_FIELDS)
+
+    def test_an_inherited_outside_core_or_upstream_is_dropped_before_the_exercise(self):
+        # R772-09 S06 and S18: nothing from an earlier lane points the harness elsewhere.
+        _code, _receipt, seen = self.radio_run(inherited=self.INHERITED)
+        self.assertEqual(seen["inherited"], set())
+
+    def test_every_container_runs_without_a_pull_new_privileges_or_a_published_port(self):
+        # R772-09 S07-S10, S19, S20: all four runs; the seed and stubs as this user under python3 -I.
+        self.radio_run()
+        user = f"{os.getuid()}:{os.getgid()}"
+        for name in (radio.SEED, radio.ZWAVE_STUB, radio.ZIGATE_STUB, radio.CORE):
+            with self.subTest(name=name):
+                run, = self.runs(name)
+                self.assertEqual((run.count("--pull"), run[run.index("--pull") + 1]), (1, "never"))
+                self.assertEqual(run[run.index("--security-opt") + 1], "no-new-privileges")
+                self.assertFalse({"--publish", "-p", "--publish-all", "-P"} & set(run))
+                if name == radio.CORE:
+                    continue
+                self.assertEqual(run[run.index("--user") + 1], user)
+                self.assertEqual(run[run.index("--entrypoint") + 1], "python3")
+                self.assertEqual(run[run.index(CORE_IMAGE) + 1], "-I")
+
+    def test_the_seed_has_no_network_and_each_stub_is_mounted_read_only(self):
+        self.radio_run()
+        seed, = self.runs(radio.SEED)
+        self.assertEqual(seed[seed.index("--network") + 1], "none")
+        self.assertEqual(seed.count("--network"), 1)
+        for name in (radio.ZWAVE_STUB, radio.ZIGATE_STUB):
+            run, = self.runs(name)
+            mounts = [run[i + 1] for i, word in enumerate(run) if word == "--mount"]
+            lane = [m for m in mounts if m.split(",")[2] == "target=/lane"]
+            self.assertEqual(len(lane), 1, name)
+            self.assertTrue(lane[0].endswith(",readonly"), name)
+            self.assertEqual(run[run.index("--network") + 1], radio.NETWORK)
+        core, = self.runs(radio.CORE)
+        self.assertEqual(core[core.index("--network") + 1], radio.NETWORK)
+        self.assertNotIn("--publish", core)
+
+    def test_a_missing_seed_refuses_before_the_stubs_run(self):
+        code, receipt, _seen = self.radio_run(seed=False)
+        self.assertEqual((code, receipt["failure_type"]), (1, "Refusal"))
+        self.assertEqual((self.runs(radio.ZWAVE_STUB), self.runs(radio.CORE)), ([], []))
+
+    def test_reachable_egress_refuses_before_any_exercise(self):
+        code, receipt, seen = self.radio_run(probe=b"reachable")
+        self.assertEqual((code, receipt["failure_type"]), (1, "Refusal"))
+        self.assertNotIn("args", seen)
+        self.assertEqual(seen["d6a"], [])
+
+    def test_the_stubs_are_verified_before_any_input_image_or_container(self):
+        self.radio_run()
+        self.assertEqual(self.order[:3], ["verify_stub", "verify_stub", "ci_inputs"])
+        with self.assertRaises(radio.Refusal):
+            self.radio_run(verify=radio.Refusal("radio_stub_hash_mismatch"))
+        self.assertEqual(self.order, ["verify_stub"])
+        self.assertEqual(self.commands, [])
+
+    def test_a_mismatched_profile_never_reaches_its_proof(self):
+        code, receipt, seen = self.radio_run(outcome={"result": "PASS", "profile": {}})
+        self.assertEqual((code, receipt["result"], receipt["failure_type"]), (1, "WITHHELD", "Refusal"))
+        self.assertEqual(seen["d6a"], [])
+
+    def test_a_failed_d6a_proof_withholds_the_receipt(self):
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        code, receipt, seen = self.radio_run(outcome=outcome, proof=radio.Refusal("d6a_proof_failed"))
+        self.assertEqual((code, receipt["result"], receipt["failure_type"]), (1, "WITHHELD", "Refusal"))
+        self.assertEqual(len(seen["d6a"]), 1)
+
+    def test_cleanup_removes_every_owned_container_and_the_network(self):
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        _code, receipt, seen = self.radio_run(outcome=outcome)
+        removed = [c for c in self.commands if c[:3] == ("docker", "rm", "-f")]
+        self.assertEqual(removed, [("docker", "rm", "-f", name)
+                                   for name in (radio.CORE, radio.ZWAVE_STUB, radio.ZIGATE_STUB)])
+        self.assertIn(("docker", "network", "rm", radio.NETWORK), self.commands)
+        self.assertEqual((seen["present"], seen["owned_left"], receipt["cleanup"]["clean"]), (set(), False, True))
+        # A seed left running (its run interrupted) is removed too.
+        _code, receipt, seen = self.radio_run(fail_on=radio.SEED)
+        self.assertEqual([c for c in self.commands if c[:3] == ("docker", "rm", "-f")],
+                         [("docker", "rm", "-f", radio.SEED)])
+        self.assertEqual((seen["present"], receipt["cleanup"]["clean"]), (set(), True))
+
+    def test_anything_owned_that_outlives_its_removal_withholds_the_receipt(self):
+        # The cleanup's own absence check, per kind: a container, the network, the configuration.
+        outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
+        # R772-09 S12a and S12b: every container name is checked, the seed's too (its run interrupted).
+        for stuck, owned_stays, fail_on in (((radio.CORE,), False, None), ((radio.ZWAVE_STUB,), False, None),
+                                            ((radio.ZIGATE_STUB,), False, None), ((radio.SEED,), False, radio.SEED),
+                                            ((radio.NETWORK,), False, None), ((), True, None)):
+            with self.subTest(stuck=stuck, owned_stays=owned_stays):
+                code, receipt, seen = self.radio_run(outcome=outcome, stuck=stuck, owned_stays=owned_stays,
+                                                     fail_on=fail_on)
+                self.assertEqual((code, receipt["result"]), (1, "WITHHELD"))
+                self.assertEqual((receipt["cleanup"]["clean"], receipt["cleanup"]["failure_type"]),
+                                 (False, "AssertionError"))
+                self.assertEqual((seen["present"], seen["owned_left"]), (set(stuck), owned_stays))
 
 
 class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
