@@ -117,23 +117,29 @@ conditions:
 - **Precondition.** Before a downgrade, no execution task may be in a
   non-terminal state for `restart_self_addon`, `start_addon`, `stop_addon`,
   `update_addon` or `set_addon_options`, nor for a `restart_addon` whose
-  plan was made on beta.24 (provider `direct_supervisor_addon_lifecycle`).
-  The check uses `get_server_health` (`governance.execution_tasks.nonterminal_tasks`
-  and `governance.f3.nonterminal_execution_count`) and `list_execution_tasks`
-  by state.
+  plan names the provider `direct_supervisor_addon_lifecycle`
+  (`operational.provider` in `get_change_plan`). The check uses
+  `get_server_health` once `governance.status` is not `pending`
+  (`governance.execution_tasks.nonterminal_tasks` and
+  `governance.f3.nonterminal_execution_count` both 0), else
+  `list_execution_tasks` by state, following `next_cursor` while
+  `has_more` is true and reading each of `omitted_ids`. F3 work counted
+  with no open task is waited out.
 - **Otherwise.** The #793 integration review (agy, round 1, H3) reports
   that, if such a task is open, beta.23 does not start (new operations) or
   F3 is faulted with `execution_ready: false` (native restart).
   Recovery is to return to beta.24 and let the task end.
 - **Quarantine.** beta.23 moves every plan record of the five new operations
-  to `plans/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`,
+  to `<governance_path>/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`
+  (`GOVERNANCE_PATH`, by default `/data/governance/change_plans`),
   and deletes it if the move fails. beta.24 restores each verified record
   at its next startup, and reports the result in
   `governance.storage.quarantine_restoration`. A retained record is
   recovered from the backup taken before the downgrade.
-- **Follow-up.** HAMCP-857 (2.20) makes the new operations' tasks safe to
-  downgrade over.
+- **Follow-up.** beta.23 is shipped, so these conditions hold for any
+  rollback to it. HAMCP-857 is the 2.20 follow-up for downgrade safety of
+  these tasks in later releases; it does not change these conditions.
 
 The release notes, Rollback, Evidence, say which of these claims come from
-source, from the review's executed probe, or from this pull request's
+source, from the reviews' executed probes, or from this pull request's
 offline probe, and what was not checked.

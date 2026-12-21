@@ -503,7 +503,8 @@ Add-on management (A2, #782):
   the five new operation values as "Governance record is corrupt" and
   moves it to quarantine. An open add-on task stops beta.23 from starting,
   or stops F3 applies on it. See Rollback for the precondition and the
-  recovery. HAMCP-857 (2.20) makes these tasks safe to downgrade over.
+  recovery. These rules hold for any rollback to beta.23. HAMCP-857 is the
+  2.20 follow-up for downgrade safety of these tasks in later releases.
 - **Options rollback after a restart.** Options digest keys and the F3
   options descriptor are held per process. After a restart, or once the
   descriptor is evicted, `rollback_available` is false; `rollback_descriptor_prepared` still
@@ -587,8 +588,10 @@ Carried from beta.23:
 The rollback target is 2.4.2-beta.23. The final release pull request states
 whether rolling back is safe for the other stored formats. The integration
 review of #793 (agy, round 1, finding H3) gives a matrix of them. The rules
-below cover the add-on operations from #782. HAMCP-857 (2.20) makes their
-tasks safe to downgrade over; until it lands, these rules apply.
+below cover the add-on operations from #782. beta.23 is shipped and does
+not change, so they hold for any rollback to beta.23. HAMCP-857 is the 2.20
+follow-up for downgrade safety of these tasks in later releases; it does not
+change these rules.
 
 ### Rollback to beta.23
 
@@ -598,26 +601,44 @@ operations:
 
 - `restart_self_addon`, `start_addon`, `stop_addon`, `update_addon` or
   `set_addon_options`, the five operation values new in beta.24;
-- `restart_addon`, when its plan was made on beta.24. A new restart plan
-  uses the native `direct_supervisor_addon_lifecycle` provider. beta.23
-  knows only the `upstream_operational_lifecycle` provider for a restart.
+- `restart_addon`, when its plan names the native
+  `direct_supervisor_addon_lifecycle` provider. beta.24 makes a new restart
+  plan with that provider when the Supervisor provider is configured,
+  except for the upstream ha-mcp add-on, which keeps
+  `upstream_operational_lifecycle`. beta.23 knows only
+  `upstream_operational_lifecycle` for a restart.
 
 To check, on beta.24, before you downgrade:
 
-1. Call `get_server_health` with the default `detail="full"`. When
-   `governance.execution_tasks.nonterminal_tasks` and
+1. Call `get_server_health` with the default `detail="full"`. The fields
+   below are under `governance`. While `governance.status` is `pending`
+   (startup validation still running), they are `null`: wait and call
+   again.
+2. When `governance.execution_tasks.nonterminal_tasks` and
    `governance.f3.nonterminal_execution_count` are both 0, no task of any
    operation is open and you may proceed.
-2. Otherwise, call `list_execution_tasks` once for each non-terminal
-   `state`: `created`, `preflight`, `dispatching`, `observing` and
-   `verifying`. Each row shows its `operation` and `plan_id`. Look for the
-   operations above.
+3. Otherwise, call `list_execution_tasks` for each non-terminal `state`:
+   `created`, `preflight`, `dispatching`, `observing` and `verifying`. A
+   page holds at most `limit` rows (default 20, at most 100): while
+   `has_more` is true, call again with `cursor` set to `next_cursor` and
+   the same filters. Read each task named in `omitted_ids` with
+   `get_execution_task`. Each row shows its `operation` and `plan_id`. Look
+   for the operations above.
+4. A task row does not name the restart provider. For an open
+   `restart_addon` task, read its plan with `get_change_plan` and check
+   `operational.provider`, or wait for every open `restart_addon` task to
+   end.
+5. If `governance.f3.nonterminal_execution_count` is above 0 while every
+   non-terminal list is empty, F3 work is still open. Wait for the count to
+   reach 0; `governance.f3.recovery_backlog.pending_children` lists some
+   of it.
 
 The terminal states are `succeeded_verified`, `failed_pre_dispatch`,
 `failed_post_dispatch`, `manual_review_required` and
 `cancelled_pre_dispatch`. A task that has not dispatched can be ended with
 `cancel_execution_task`. Once dispatch was attempted, the task ends only
-through verification or manual review, so wait for that, then check again.
+through verification (`succeeded_verified` or `failed_post_dispatch`) or
+`manual_review_required`, so wait for that, then check again.
 
 If an add-on task is open when beta.23 starts, the review reports that:
 
@@ -637,26 +658,32 @@ downgrade again.
 cannot read a plan record that carries one of the five new operation
 values. It reports "Governance record is corrupt" and moves the file,
 unchanged, to
-`plans/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`.
+`<governance_path>/operational-administration-v3/quarantine/<plan_id>.<seconds>.corrupt`.
+`<governance_path>` is the `GOVERNANCE_PATH` setting, by default
+`/data/governance/change_plans`.
 Each move adds one to `governance.storage_corruption_count` in
 `get_server_health`. This happens to created, approved and terminal plans
 alike. The review reports that beta.23 starts normally when no task of
 those plans is open. If the move fails, beta.23 deletes the file instead,
-so take a backup before you downgrade. The add-on outcome store, `addon_outcome/` under the F3
-storage root, is new in beta.24; beta.23 never reads it.
+so take a backup before you downgrade. The add-on outcome store,
+`<governance_path>/addon_outcome/`, is new in beta.24; beta.23 never reads
+it.
 
 The plans cannot be used on beta.23. Do not move the files back while
 beta.23 runs: beta.23 quarantines them again.
 
 **To recover the plans, return to beta.24.** At startup, beta.24 returns
-each quarantined plan to `plans/operational-administration-v3/<plan_id>.json`
-when it can verify the file (HAMCP-213 restoration). It must parse, its
+each quarantined plan to
+`<governance_path>/operational-administration-v3/<plan_id>.json` when it can verify the file (HAMCP-213 restoration). It must parse, its
 bytes must equal the record beta.24 would write, its name must match its
 plan, and it must pass the stored-plan content screen. It never replaces
 an existing record. `get_server_health` reports the result under
-`governance.storage.quarantine_restoration`: `restored`, `retained`, and
-`retained_records` with the reason each was kept. Recover a retained plan
-from the backup taken before the downgrade.
+`governance.storage.quarantine_restoration` once `governance.status` is
+not `pending`: `restored`, `retained`, `scan_truncated`, and
+`retained_records` with the reason each was kept. The scan reads at most
+4096 entries per quarantine directory (`scan_truncated` is then true), and
+at most 32 retained records are listed. Recover a retained plan from the
+backup taken before the downgrade.
 
 **3. Evidence.**
 
@@ -672,6 +699,11 @@ from the backup taken before the downgrade.
   five to quarantine and counted five. beta.24's restoration then returned
   all five. It did not run the service, F3 or a task, and it did not use a
   native `restart_addon` plan.
-- Not checked: a live install, a real downgrade or re-upgrade, F3 recovery
-  on beta.24 after a failed beta.23 start, and a plan that has an open
-  task.
+- The review of this pull request (#794, agy, round 1) reports an
+  offline probe of real beta.24 service and F3 stores booted on beta.23
+  and back. It reports the same quarantine and restoration for plans in
+  several states. It also reports that after a beta.23 start failed on an
+  open `restart_self_addon` task, or F3 faulted on an open native
+  `restart_addon` task, beta.24 restored the plan and recovered with
+  `execution_ready: true`. This pull request did not repeat that probe.
+- Not checked: a live install, and a real downgrade or re-upgrade.
