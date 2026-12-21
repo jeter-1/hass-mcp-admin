@@ -17,6 +17,7 @@ from html import escape
 from pathlib import Path
 import sys
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -803,6 +804,21 @@ class F3AddonUpdateTests(GovernedAddonUpdateTests):
 
         self.assertEqual(second["task_state"], "failed_pre_dispatch", second)
         self.assertEqual(self.supervisor.posts, [UPDATE_POST])
+
+
+# HAMCP-809 (D123b): these native writes are not offered in 2.19.  The
+# dormant code stays tested here, with the switch on, for HAMCP-860.
+_WRITES_ON = unittest.mock.patch.object(
+    service_module, "NATIVE_ADDON_WRITES_OFFERED", True
+)
+
+
+def setUpModule():
+    _WRITES_ON.start()
+
+
+def tearDownModule():
+    _WRITES_ON.stop()
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ from .helper_state import (
     HELPER_STATE_PROVIDER_CONTRACT,
     HelperStateGateway,
 )
+from . import service as governance_service
 from .service import AutomationGateway, ChangeGovernanceService
 from .approval_notifications import ApprovalNotificationManager
 from .storage import ChangePlanRepository, ChangePlanStorageError
@@ -183,10 +184,17 @@ class GovernanceRuntime:
                         settings.ha_token,
                     ),
                     native=native_operational,
-                    addons=supervisor_addons.SupervisorAddonClient(
-                        transport=supervisor_addons.SupervisorRestTransport(
-                            token_source=_supervisor_token
+                    # HAMCP-809 (D123b): no native add-on client in 2.19, so
+                    # every add-on restart, self included, stays on the
+                    # beta.23 ha-mcp provider and no native write is wired.
+                    addons=(
+                        supervisor_addons.SupervisorAddonClient(
+                            transport=supervisor_addons.SupervisorRestTransport(
+                                token_source=_supervisor_token
+                            )
                         )
+                        if governance_service.NATIVE_ADDON_WRITES_OFFERED
+                        else None
                     ),
                     upstream_addon_host=_upstream_addon_host(settings),
                     # HAMCP-809 (A2 d): the add-on update's own backup is

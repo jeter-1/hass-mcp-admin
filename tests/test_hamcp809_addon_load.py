@@ -33,6 +33,14 @@ from tests.test_hamcp809_get_app_options import InventorySupervisor  # noqa: E40
 from tests.test_hamcp809_get_app_options import call as options_call  # noqa: E402
 
 
+def setUpModule():
+    # D124b: the native route's policy is out of 2.19; publish it again for
+    # these pins of the dormant code (HAMCP-860).
+    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
+
+    enable_dormant_native_get_app_for_module()
+
+
 def peak_stats():
     """A stats reply that records the most stats reads in flight at once."""
 

@@ -45,6 +45,14 @@ from tests.test_hamcp809_addon_options_gateway import (  # noqa: E402
 from tests.test_hamcp809_get_app_native import ok  # noqa: E402
 
 
+def setUpModule():
+    # D124b: the native route's policy is out of 2.19; publish it again for
+    # these pins of the dormant code (HAMCP-860).
+    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
+
+    enable_dormant_native_get_app_for_module()
+
+
 class InventorySupervisor(OptionsSupervisor):
     """Adds the add-on list read to the options fixture."""
 

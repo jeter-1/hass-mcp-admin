@@ -98,13 +98,12 @@ class RealNinetwoShapes(unittest.TestCase):
 
     def test_the_real_9_2_0_numbers(self):
         # HAMCP-730 (2.17): 9 retired reads matched in 2.16 plus 14 in 2.17 (the 11 gap-row
-        # reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-809 (2.19):
-        # plus ha_get_app (A2); 2 stay delegated.
-        self.assertEqual(len(self.surface.retired), 24)
-        self.assertEqual(len(self.surface.automatic), 2)
+        # reads, ha_eval_template, ha_get_overview and ha_get_integration); 3 stay delegated.
+        self.assertEqual(len(self.surface.retired), 23)
+        self.assertEqual(len(self.surface.automatic), 3)
         self.assertEqual(
             self.surface.retired & set(BASE) | (set(RETIRED_DELEGATED_READS) & set(BASE)),
-            {"ha_get_skill_guide", "ha_config_get_yaml", "ha_get_app"},
+            {"ha_get_skill_guide", "ha_config_get_yaml"},
         )
         self.assertEqual(self.surface.wire, {name: name for name in self.surface.automatic})
         self.assertEqual(OPTIONAL_ON_WIRE, SIBLINGS | {YAML_READER})

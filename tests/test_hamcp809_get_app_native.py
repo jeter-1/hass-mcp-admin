@@ -43,6 +43,14 @@ from ha_mcp_engineering.tools.registry import ENGINEERING_STATIC_TOOL_NAMES, get
 SECRET = "synthetic-hamcp809-option-secret"
 
 
+def setUpModule():
+    # D124b: the native route's policy is out of 2.19; publish it again for
+    # these pins of the dormant code (HAMCP-860).
+    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
+
+    enable_dormant_native_get_app_for_module()
+
+
 def ok(data) -> bytes:
     return json.dumps({"result": "ok", "data": data}).encode()
 
@@ -508,9 +516,8 @@ class PolicyAndRouteTests(unittest.TestCase):
                          ("installed_app_inventory_read_v1", "read", "none", "none"))
 
     def test_every_description_names_the_opt_in_options_read(self):
-        # A2-R1-09: the policy scope, capability justification and coverage
-        # matrix describe the include_options read and its limits; none says
-        # options are never read or the slug is never sent, unqualified.
+        # A2-R1-09: the dormant policy scope describes the include_options
+        # read and its limits; it never says options are never read.
         from ha_mcp_engineering import capabilities
 
         scope = provider_routing.ANALYTICAL_PROVIDER_POLICIES["ha_get_app"]["scope"]
@@ -518,25 +525,9 @@ class PolicyAndRouteTests(unittest.TestCase):
         for part in ("include_options", "GET /addons/<slug>/info",
                      "password-format and unclassified values are withheld"):
             self.assertIn(part, scope)
-        (row,) = [c for c in capabilities.CAPABILITY_PROVIDER_MATRIX if c["tool"] == "ha_get_app"]
-        justification = row["security_justification"]
-        self.assertNotIn("the slug is compared locally and never sent.", justification)
-        self.assertIn("without include_options the slug is compared locally and never sent",
-                      justification)
-        root = Path(__file__).resolve().parents[1]
-        matrix = json.loads((root / "docs/read_coverage_matrix.json").read_text())
-        (source,) = [s for s in matrix["sources"] if s["id"] == "addons" and any(
-            p.get("tool") == "ha_get_app" for p in s.get("read_paths", []))]
-        (read,) = [p for p in source["read_paths"] if p["tool"] == "ha_get_app"]
-        self.assertIn("include_options", read["purpose_binding"])
-        self.assertIn("GET /addons/<slug>/info", read["detail"])
-        self.assertNotIn("only restart is writable", source["completeness_reason"])
-        native = [p for p in source["write_paths"] if p["admission"].startswith("native")]
-        self.assertEqual(len(native), 1)
-        self.assertEqual(native[0]["operations"],
-                         ["restart", "start", "stop", "update", "set_addon_options"])
-        self.assertEqual(set(native[0]["operations"]), set(sa_operations()))
-        self.assertFalse({g["id"] for g in source["gaps"]} & {"RCG-083", "RCG-084"})
+        # D124b: the catalog row and coverage matrix are the beta.23 delegated
+        # read in 2.19 (test_hamcp809_d124b_beta23_addons pins them).
+        self.assertNotIn("ha_get_app", capabilities.BETA_NATIVE_CAPABILITIES)
 
     def test_each_policy_condition_is_checked(self):
         from dataclasses import replace
@@ -566,46 +557,31 @@ class PolicyAndRouteTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"SUPERVISOR_TOKEN": "synthetic-token"}):
             self.assertEqual(client._transport.token_source(), "synthetic-token")
 
-    def test_the_lease_is_supervisor_only_and_the_delegated_route_retired(self):
+    def test_the_delegated_route_is_not_retired_in_2_19(self):
+        # D124b: ha_get_app stays the beta.23 delegated read in 2.19.
         from ha_mcp_engineering.ha_core_readmission import routes
 
-        self.assertIn("ha_get_app", routes.RETIRED_DELEGATED_READS)
-        self.assertNotIn("ha_get_app", routes.DELEGATED_CORE_REQUIREMENTS)
-        entry = routes.CORE_INDEPENDENT_STATIC_TOOLS["ha_get_app"]
-        self.assertEqual(entry.basis, routes.CORE_INDEPENDENT_SUPERVISOR_ONLY)
+        self.assertNotIn("ha_get_app", routes.RETIRED_DELEGATED_READS)
+        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_get_app"],
+                         ("core.basic_websocket_read",))
+        self.assertNotIn("ha_get_app", routes.CORE_INDEPENDENT_STATIC_TOOLS)
 
 
-class RegistrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_tool_is_registered_with_the_reviewed_schema(self):
-        self.assertIn("ha_get_app", ENGINEERING_STATIC_TOOL_NAMES)
-        tools = {tool.name: tool for tool in await get_registered_server().list_tools()}
-        tool = tools["ha_get_app"]
-        self.assertEqual(tool.inputSchema, addons.PUBLIC_SCHEMA)
+class NotRegisteredTests(unittest.IsolatedAsyncioTestCase):
+    """D124b: the native tool is built but not served in 2.19 (HAMCP-860)."""
+
+    def test_the_reviewed_schema_is_pinned_while_dormant(self):
         digest = hashlib.sha256(
-            json.dumps(tool.inputSchema, sort_keys=True, separators=(",", ":")).encode()
+            json.dumps(addons.PUBLIC_SCHEMA, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         self.assertEqual(digest, addons.PUBLIC_SCHEMA_SHA256)
-        self.assertEqual(tool.annotations.readOnlyHint, True)
-        self.assertEqual(tool.annotations.destructiveHint, False)
-        self.assertEqual(tool.annotations.idempotentHint, True)
-        self.assertEqual(tool.description, addons.DESCRIPTION)
 
-    async def test_the_registered_tool_runs_on_raw_arguments(self):
+    async def test_the_native_tool_is_not_registered(self):
+        self.assertNotIn("ha_get_app", ENGINEERING_STATIC_TOOL_NAMES)
         tool = get_registered_server()._tool_manager.get_tool("ha_get_app")
-        rendered = await tool.run({"limit": "5"})
-        self.assertEqual(json.loads(rendered)["error_code"], "invalid_request")
-
-    def test_the_capability_catalog_names_the_native_route(self):
-        from ha_mcp_engineering import capabilities
-
-        entry = capabilities.capability_for_tool("ha_get_app")
-        self.assertEqual((entry["status"], entry["routing"], entry["provider"], entry["policy"]),
-                         ("beta_native", "engineering_native", "engineering",
-                          "installed_app_inventory_read_v1"))
-        [row] = [r for r in capabilities.CAPABILITY_PROVIDER_MATRIX if r["tool"] == "ha_get_app"]
-        self.assertEqual(row["selected_provider"], "engineering")
-        self.assertEqual(row["fallback_policy"], "none")
-        self.assertEqual(row["trust_mode"], "reviewed_native_read")
+        self.assertIsNone(tool)
+        tools = {tool.name for tool in await get_registered_server().list_tools()}
+        self.assertNotIn("ha_get_app", tools)
 
 
 if __name__ == "__main__":

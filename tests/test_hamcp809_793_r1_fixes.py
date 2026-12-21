@@ -7,11 +7,10 @@ with and without ``include_options``: a redaction makes the read partial,
 names the redaction in ``metadata.redaction`` and adds the gateway's
 redaction warning; a field the sanitizer cannot screen fails the read closed.
 
-H1 (D122b): the gateway audits ``ha_get_app`` through
-``tools.addons.audit_parameters``: a refused call records known field names
-and ``unknown_fields_present`` only, never an unknown caller key; the
-``addon_options_read`` counts and paths reach ``analysis_summary`` and no
-option value does; ``addon_not_found`` keeps its ``domain_outcome`` class.
+H1 (D122b) is out of 2.19 (D124b): the native read is not served, so the
+gateway keeps the beta.23 delegated audit and does not import
+``tools.addons.audit_parameters``. The wiring returns with the native tool in
+2.20 (HAMCP-860).
 
 Every add-on, slug, token and value is synthetic.
 """
@@ -23,34 +22,32 @@ import asyncio
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
-from ha_mcp_engineering.application import create_application  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
-from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.runtime import CORE_READMISSION  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.sanitization import SanitizationResult  # noqa: E402
 from ha_mcp_engineering.tools import addons  # noqa: E402
 
-from tests.same_thread_asgi_client import SameThreadAsgiTestClient  # noqa: E402
-from tests.support.process_isolation import restore_after_class  # noqa: E402
-from tests.test_beta_observability import preserve_create_application_state  # noqa: E402
-from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
-    _evidence as core_capability_evidence,
-    _snapshot as core_snapshot,
-)
 from tests.test_hamcp809_addon_options_gateway import SECRET, SLUG, options_record  # noqa: E402
 from tests.test_hamcp809_get_app_native import Supervisor, addon  # noqa: E402
 from tests.test_hamcp809_get_app_options import InventorySupervisor  # noqa: E402
+
+
+def setUpModule():
+    # D124b: the native route's policy is out of 2.19; publish it again for
+    # these pins of the dormant code (HAMCP-860).
+    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
+
+    enable_dormant_native_get_app_for_module()
+
 
 # Built at run time so no token-shaped literal sits in the repository.
 PAT = "ghp_" + "A" * 36
@@ -306,7 +303,10 @@ class NativeAuditSweepTests(unittest.TestCase):
                    for node in ast.parse(path.read_text(encoding="utf-8")).body)
         }
         self.assertIn("tools.addons", owners)
-        self.assertEqual(owners - imported, set())
+        # D124b: the native ha_get_app is not served in 2.19, so the gateway
+        # does not wire its audit shape (HAMCP-860 re-adds it).
+        self.assertNotIn("tools.addons", imported)
+        self.assertEqual(owners - imported, {"tools.addons"})
 
 
 def app_settings(audit_path: str) -> Settings:
@@ -321,142 +321,6 @@ def app_settings(audit_path: str) -> Settings:
         destructive_services=frozenset(),
         governance_path=str(Path(audit_path).parent / "governance"),
     )
-
-
-class GatewayAuditTests(unittest.TestCase):
-    """H1 end to end: tools/call through the authenticated MCP gateway."""
-
-    ACCESS = "synthetic-hamcp809-793-access-secret"
-
-    @classmethod
-    def setUpClass(cls):
-        restore_after_class(cls)
-        preserve_create_application_state(cls)
-
-        class SyntheticCoreSource:
-            async def capture_core_snapshot(self):
-                return core_snapshot("2026.8.1", evidence=core_capability_evidence())
-
-        cls.tempdir = tempfile.TemporaryDirectory()
-        gateway = create_application(
-            app_settings(str(Path(cls.tempdir.name) / "audit.jsonl")),
-            core_snapshot_source=SyntheticCoreSource(),
-        )
-        asyncio.run(CORE_READMISSION.reconcile_once("startup"))
-        asyncio.run(GOVERNANCE.require().f3_runtime.recover_once("synthetic-application-startup"))
-        cls.client_context = SameThreadAsgiTestClient(gateway, lifespan_app=gateway.app,
-                                                      follow_redirects=False)
-        cls.client = cls.client_context.__enter__()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.client_context.__exit__(None, None, None)
-        cls.tempdir.cleanup()
-
-    def call(self, arguments, supervisor, request_id):
-        factory = lambda: sa.SupervisorAddonClient(transport=supervisor)  # noqa: E731
-        with mock.patch.object(addons, "_client_factory", factory):
-            response = self.client.post(
-                f"/{self.ACCESS}/mcp",
-                json={"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
-                      "params": {"name": "ha_get_app", "arguments": arguments}},
-                headers={"accept": "application/json, text/event-stream",
-                         "content-type": "application/json", "x-request-id": request_id},
-            )
-        self.assertEqual(response.status_code, 200)
-        line = next(item for item in response.text.replace("\r", "").splitlines()
-                    if item.startswith("data: "))
-        envelope = json.loads(line.removeprefix("data: "))
-        return json.loads(envelope["result"]["content"][0]["text"])
-
-    def audit_text(self) -> str:
-        return (Path(self.tempdir.name) / "audit.jsonl").read_text(encoding="utf-8")
-
-    def audit_record(self, request_id):
-        records = [json.loads(line) for line in self.audit_text().splitlines()]
-        return next(record for record in reversed(records)
-                    if record.get("request_id") == request_id)
-
-    def test_a_refused_call_never_writes_an_unknown_caller_key(self):
-        request_id = "hamcp809-793-refused-unknown"
-        payload = self.call({"slug": "local_synthetic_player", UNKNOWN_KEY: KNOWN},
-                            listing_supervisor(), request_id)
-        self.assertEqual(payload["error_code"], "invalid_request")
-        record = self.audit_record(request_id)
-        self.assertNotIn(UNKNOWN_KEY, self.audit_text())
-        self.assertNotIn(KNOWN, self.audit_text())
-        self.assertEqual(record["parameters"], addons.audit_parameters(
-            {"slug": "local_synthetic_player", UNKNOWN_KEY: KNOWN}))
-        self.assertIs(record["parameters"]["unknown_fields_present"], True)
-        self.assertEqual(record["parameters"]["argument_fields"], ["slug"])
-        self.assertEqual(record["resource_ids"], {})
-
-    def test_an_invalid_value_is_never_written(self):
-        request_id = "hamcp809-793-refused-value"
-        self.call({"slug": "zz needle/../x"}, listing_supervisor(), request_id)
-        record = self.audit_record(request_id)
-        self.assertNotIn("zz needle", json.dumps(record))
-        self.assertIs(record["parameters"]["unknown_fields_present"], False)
-
-    def test_a_valid_call_writes_the_tool_audit_shape(self):
-        request_id = "hamcp809-793-valid"
-        arguments = {"slug": "local_synthetic_player", "include_stats": False, "limit": 5}
-        payload = self.call(arguments, listing_supervisor(), request_id)
-        self.assertTrue(payload["success"], payload)
-        record = self.audit_record(request_id)
-        self.assertEqual(record["parameters"], addons.audit_parameters(arguments))
-        self.assertEqual((record["parameters"]["provider"], record["parameters"]["fallback"]),
-                         ("engineering", "none"))
-        self.assertEqual(record["resource_ids"], {})
-
-    def test_an_options_read_writes_counts_and_paths_never_values(self):
-        request_id = "hamcp809-793-options"
-        payload = self.call({"slug": SLUG, "include_options": True},
-                            InventorySupervisor({SLUG: credential_option_record()}), request_id)
-        self.assertTrue(payload["success"], payload)
-        record = self.audit_record(request_id)
-        summary = record["analysis_summary"]["addon_options_read"]
-        self.assertIn(["log_level"], summary["shown_paths"])
-        self.assertEqual(set(summary), {"shown_paths", "shown_omitted", "withheld_named",
-                                        "withheld_overflow", "withheld_unnamed"})
-        self.assertGreaterEqual(summary["withheld_named"], 1)
-        text = json.dumps(record)
-        for value in (SECRET, OPTION_NAME, '"info"'):
-            with self.subTest(value=value):
-                self.assertNotIn(value, text)
-                self.assertNotIn(value, json.dumps(payload["data"]["apps"][0]["options"]["options_shown"])
-                                 if value == OPTION_NAME else "")
-        self.assertNotIn(SECRET, self.audit_text())
-        self.assertNotIn(OPTION_NAME, self.audit_text())
-
-    def test_redacted_supervisor_text_never_reaches_the_reply_or_audit(self):
-        request_id = "hamcp809-793-redacted"
-        fields = {**CREDENTIAL_TEXT, "description": f"Synthetic {KNOWN} description"}
-        payload = self.call({"slug": "local_synthetic_player"}, listing_supervisor(**fields),
-                            request_id)
-        self.assertTrue(payload["success"], payload)
-        text = json.dumps(payload)
-        record = json.dumps(self.audit_record(request_id))
-        for leak in (*LEAKS, KNOWN):
-            with self.subTest(leak=leak):
-                self.assertNotIn(leak, text)
-                self.assertNotIn(leak, record)
-        self.assertIn("redaction", payload["metadata"])
-
-    def test_a_missing_addon_keeps_its_domain_outcome_class(self):
-        request_id = "hamcp809-793-not-found"
-        payload = self.call({"slug": "local_synthetic_absent"}, listing_supervisor(), request_id)
-        self.assertEqual(payload["error_code"], addons.ADDON_NOT_FOUND)
-        record = self.audit_record(request_id)
-        self.assertEqual(record["analysis_summary"].get("outcome_class"), "domain_outcome")
-        self.assertEqual(record["parameters"]["slug"], "local_synthetic_absent")
-
-
-def tearDownModule():
-    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
-    # secret-path redaction and known-secret set; reset both.
-    secret_paths.reset()
-    secret_set.reset()
 
 
 if __name__ == "__main__":

@@ -1515,10 +1515,9 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                     # not a policy row, so none is a matched read to withhold; the
                     # other nine are. HAMCP-730: with the 14 retired in 2.17 (the 11 gap-row
                     # reads, ha_eval_template, ha_get_overview and ha_get_integration), 23.
-                    # HAMCP-809: with ha_get_app retired in 2.19 (A2), 24.
                     retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
                     withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 24)
+                    self.assertEqual(len(withheld), 23)
                     self.assertEqual(health["core_withheld_read_count"], len(withheld))
                     self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
                                      withheld)

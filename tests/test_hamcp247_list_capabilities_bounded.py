@@ -200,25 +200,8 @@ class _LiveShapedCatalog(unittest.TestCase):
         governance.start()
         self.addCleanup(governance.stop)
 
-    def exposure_in_dynamic_order(self):
-        """The gateway with ``exposed_tools`` in the dynamic rows' order.
-
-        HAMCP-809: ``grown`` renames copies by index, so a grown exposed name
-        matches a grown dynamic row only when both lists share an order. The
-        2 delegated rows are listed in the opposite order, so no grown copy
-        would match and the delegated gateway would never grow.
-        """
-
-        exposed = set(self.gateway["exposed_tools"])
-        return {
-            **self.gateway,
-            "exposed_tools": [
-                row["tool"] for row in self.dynamic if row["tool"] in exposed
-            ],
-        }
-
     @contextmanager
-    def grown(self, factor=1.5, gateway=None):
+    def grown(self, factor=1.5):
         with mock.patch.multiple(
             capabilities,
             CAPABILITIES=tuple(_grow_rows(capabilities.CAPABILITIES, factor)),
@@ -229,9 +212,7 @@ class _LiveShapedCatalog(unittest.TestCase):
                 _grow_rows(capabilities.CAPABILITY_PROVIDER_MATRIX, factor)
             ),
             _DYNAMIC_UPSTREAM_CAPABILITIES=tuple(_grow_rows(self.dynamic, factor)),
-            _UPSTREAM_READ_GATEWAY_SUMMARY=_grow_gateway(
-                self.gateway if gateway is None else gateway, factor
-            ),
+            _UPSTREAM_READ_GATEWAY_SUMMARY=_grow_gateway(self.gateway, factor),
         ):
             yield
 
@@ -298,7 +279,7 @@ def _request_of(entry):
 
 class LiveShapedFixtureTests(_LiveShapedCatalog):
     def test_the_fixture_reproduces_the_live_overflow(self):
-        self.assertEqual(len(self.dynamic), 2)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684), ha_get_integration (HAMCP-685/669) and ha_get_app (HAMCP-809, native)
+        self.assertEqual(len(self.dynamic), 3)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
         self.assertNotIn("ha_search", {row["upstream_tool"] for row in self.dynamic})
         self.assertEqual(build_capability_catalog()["registered_count"], 118)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 26; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-652: retired delegated reads (D74); HAMCP-690: - run_held_read_canary; HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
         for arguments in ({}, {"status": "delegated"}):
@@ -513,7 +494,7 @@ class FilterSemanticsTests(_LiveShapedCatalog):
         data = self.assert_usable(_call(status="delegated"), {"status": "delegated"})
         self.assertEqual(data["beta_native"], [])
         self.assertEqual(data["tools"], [])
-        self.assertEqual(len(data["dynamic_upstream"]), 2)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684), ha_get_integration (HAMCP-685/669) and ha_get_app (HAMCP-809, native)
+        self.assertEqual(len(data["dynamic_upstream"]), 3)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
         self.assertLess(len(data["provider_matrix"]), len(full["provider_matrix"]))
         self.assertTrue(data["provider_matrix"])
         self.assertLessEqual(
@@ -593,7 +574,7 @@ class FilterSemanticsTests(_LiveShapedCatalog):
             [dict(row) for row in capabilities.CAPABILITY_PROVIDER_MATRIX],
         )
         self.assertEqual(catalog["upstream_read_gateway"], self.gateway)
-        self.assertEqual(len(catalog["beta_native"]), 91)  # HAMCP-809: + native ha_get_app (A2); HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
+        self.assertEqual(len(catalog["beta_native"]), 90)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
 
 
 class SectionSelectorTests(_LiveShapedCatalog):
@@ -640,7 +621,7 @@ class SectionSelectorTests(_LiveShapedCatalog):
             _call(detail_section=" Beta_Native "), {"detail_section": " Beta_Native "}
         )
         self.assertEqual(data["filters"]["detail_section"], "beta_native")
-        self.assertEqual(len(data["beta_native"]), 91)  # HAMCP-809: + native ha_get_app (A2); HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
+        self.assertEqual(len(data["beta_native"]), 90)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
 
     def test_an_unknown_section_is_refused_clearly(self):
         for section in ("planned", "everything", "tool_index", "beta-native"):
@@ -1037,7 +1018,7 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         data = build_capability_view(detail_section="beta_native", response_limit=20_000)
         record = data["beta_native"]
         self.assertIs(record["paged"], True)
-        self.assertEqual(record["item_count"], 91)  # HAMCP-809: + native ha_get_app (A2); HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
+        self.assertEqual(record["item_count"], 90)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
         self.assertEqual(record["page"]["offset"], 0)
         self.assertIs(record["page"]["final"], False)
         count = record["page"]["row_count"]
@@ -1102,12 +1083,8 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         # delegated read's withheld entry, so its partial window starts above 14k.
         # HAMCP-730: with 3 delegated reads the delegated gateway is partial at
         # 13,000 chars from 38.5 growth to at least 119.5; 50.0 sits inside.
-        # HAMCP-809: with 2 delegated reads, the delegated case grows the gateway
-        # with its exposure in dynamic order; it is then partial at 13,000 chars
-        # from 15.5 growth to at least 200, so 50.0 still sits inside.
         for arguments, limit, factor in (({}, 15_000, 4.0), ({"status": "delegated"}, 13_000, 50.0)):
-            gateway = self.exposure_in_dynamic_order() if arguments else None
-            with self.subTest(**arguments), self.grown(factor, gateway=gateway):
+            with self.subTest(**arguments), self.grown(factor):
                 data = build_capability_view(
                     detail_section="upstream_read_gateway", response_limit=limit,
                     **arguments,
@@ -1169,18 +1146,18 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         # HAMCP-290 retired the delegated ha_get_hacs_info, 81 before HAMCP-501
         # W6 admitted the delegated ha_search internal-only).
         self.assertEqual(len(capture("8.6.0")["tools"]), 77)
-        with self.grown(39.0):  # HAMCP-809: 2 delegated rows x 39 = 78, at least the 77 tools; HAMCP-730: 3 x 27 = 81 (3.0 gave 51 with 17 rows)
-            self.assertEqual(len(capabilities._DYNAMIC_UPSTREAM_CAPABILITIES), 78)  # HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
+        with self.grown(27.0):  # HAMCP-730: 3 delegated rows x 27 = 81, at least the 77 tools (3.0 gave 51 with 17 rows)
+            self.assertEqual(len(capabilities._DYNAMIC_UPSTREAM_CAPABILITIES), 81)  # HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
             arguments = {"detail_section": "dynamic_upstream", "status": "delegated",
                          "category": "upstream_read_gateway"}
             data = self.assert_usable(_call(**arguments), arguments)
             self.assertEqual(data["size_limit"]["omitted_sections"], [])
-            self.assertEqual(len(data["dynamic_upstream"]), 78)  # HAMCP-290; HAMCP-501 W6; HAMCP-652; HAMCP-730; HAMCP-809: 2 delegated rows x 39
+            self.assertEqual(len(data["dynamic_upstream"]), 81)  # HAMCP-290; HAMCP-501 W6; HAMCP-652; HAMCP-730: 3 delegated rows x 27
 
     def test_an_oversized_terminal_class_is_paged_at_the_real_cap(self):
         # R1-M1 at 60k: a synthetic delegated upstream_read_gateway class
         # (both filters set) larger than the whole response.
-        with self.grown(138.0):  # HAMCP-809: 2 delegated rows x 138 = 276; HAMCP-730: 3 delegated rows (was 17); 92.0 keeps >= 3 pages (276 rows; 272 at 16.0); HAMCP-652: 16.0 for 17 rows
+        with self.grown(92.0):  # HAMCP-730: 3 delegated rows (was 17); 92.0 keeps >= 3 pages (276 rows; 272 at 16.0); HAMCP-652: 16.0 for 17 rows
             arguments = {"detail_section": "dynamic_upstream", "status": "delegated",
                          "category": "upstream_read_gateway"}
             source = build_capability_catalog(
@@ -1212,7 +1189,7 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         record = data["beta_native"]
         self.assertEqual(record["reason"], "page_row_exceeds_response_limit")
         self.assertEqual(record["retrieval"], [])
-        self.assertEqual(record["item_count"], 91)  # HAMCP-809: + native ha_get_app (A2); HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
+        self.assertEqual(record["item_count"], 90)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-690: - run_held_read_canary
         self.assertEqual(data["sections"]["beta_native"]["included"], "omitted_size_limit")
 
 
@@ -1303,10 +1280,8 @@ class SizeGuardTests(_LiveShapedCatalog):
         # rows, never a delegated-only or different-section call.
         # Between the identity floor and the full section, per filter.
         # HAMCP-730: 50.0 growth for the delegated window, as above.
-        # HAMCP-809: the delegated case grows the exposure in dynamic order, as above.
         for arguments, limit, factor in (({}, 14_000, 4.0), ({"status": "delegated"}, 13_000, 50.0)):
-            gateway = self.exposure_in_dynamic_order() if arguments else None
-            with self.subTest(**arguments), self.grown(factor, gateway=gateway):
+            with self.subTest(**arguments), self.grown(factor):
                 data = build_capability_view(
                     detail_section="upstream_read_gateway", response_limit=limit,
                     **arguments,
@@ -1369,24 +1344,7 @@ M1_ARGUMENTS = {"detail_section": "dynamic_upstream", "status": "delegated",
                 "category": "upstream_read_gateway"}
 # HAMCP-730: the 3-row class pages only between 6,930 and 7,050 chars (12,000
 # paged the 17 rows before the 2.17 retirement).
-# HAMCP-809: with ha_get_app native the real class has 2 rows, which fit
-# whole from 2,420 chars and never page (below that /data is dropped). The
-# R1-M1 crawl and the cursor tests therefore run on the class grown to 4 rows
-# (two renamed synthetic copies), which pages between 6,950 and 7,540 chars.
-M1_LIMIT = 7_250
-M1_GROWTH = 2.0
-
-
-@contextmanager
-def _m1_class(dynamic):
-    """The delegated upstream_read_gateway class grown to a pageable size."""
-
-    with mock.patch.object(
-        capabilities,
-        "_DYNAMIC_UPSTREAM_CAPABILITIES",
-        tuple(_grow_rows(dynamic, M1_GROWTH)),
-    ):
-        yield
+M1_LIMIT = 7_000
 
 
 class ReviewReproductionTests(_Catalog108, _Crawler):
@@ -1395,25 +1353,15 @@ class ReviewReproductionTests(_Catalog108, _Crawler):
     def test_the_fixture_is_the_108_tool_catalog(self):
         catalog = build_capability_catalog()
         self.assertEqual(catalog["registered_count"], 118)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 27; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-652: retired delegated reads (D74); HAMCP-690: - run_held_read_canary; HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
-        self.assertEqual(catalog["dynamic_upstream_count"], 2)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684), ha_get_integration (HAMCP-685/669) and ha_get_app (HAMCP-809, native)
+        self.assertEqual(catalog["dynamic_upstream_count"], 3)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
         # HAMCP-437: 50 on 9.2.0, whose policy blocks the retired ha_get_hacs_info as unsupported.
         self.assertEqual(len(catalog["upstream_read_gateway"]["blocked_tools"]), 50)
 
     def test_r1_m1_a_terminal_class_is_crawled_to_completion(self):
-        self.assertEqual(
-            len(build_capability_catalog(
-                status="delegated", category="upstream_read_gateway"
-            )["dynamic_upstream"]),
-            2,
-        )  # HAMCP-809: the real class; it never pages (see M1_LIMIT)
-        with _m1_class(self.dynamic):
-            self._crawl_the_terminal_class()
-
-    def _crawl_the_terminal_class(self):
         source = build_capability_catalog(
             status="delegated", category="upstream_read_gateway"
         )["dynamic_upstream"]
-        self.assertEqual(len(source), 4)  # HAMCP-809: the 2 real rows grown by M1_GROWTH (3 real rows before)
+        self.assertEqual(len(source), 3)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669)
         responses = self.crawl(M1_ARGUMENTS, M1_LIMIT)
         self.assertGreater(len(responses), 1)
         recovered = self.list_rows(responses, "dynamic_upstream")
@@ -1513,21 +1461,17 @@ class GatewayFieldPagingTests(_Catalog108, _Crawler):
         with mock.patch.object(
             capabilities, "_UPSTREAM_READ_GATEWAY_SUMMARY", self.synthetic
         ):
-            # HAMCP-730: with 3 delegated rows every filter was partial
-            # between 13,250 and 14,749 chars (16,000 before the 2.17
-            # retirement). HAMCP-809: with 2 delegated rows the windows no
-            # longer overlap, so each filter runs inside its own measured
-            # window: {} 12,610-13,000+; delegated 11,210-11,950; category
-            # 11,540-12,030; both 11,910-12,140; native fits whole throughout.
-            for filters, limit in (({}, 12_800), ({"status": "delegated"}, 11_600),
-                                   ({"category": "upstream_read_gateway"}, 11_800),
-                                   ({"status": "delegated", "category": "upstream_read_gateway"},
-                                    12_020),
-                                   ({"status": "native"}, 12_000)):
+            for filters in ({}, {"status": "delegated"},
+                            {"category": "upstream_read_gateway"},
+                            {"status": "delegated", "category": "upstream_read_gateway"},
+                            {"status": "native"}):
                 with self.subTest(**filters):
                     source = build_capability_catalog(**filters)["upstream_read_gateway"]
+                    # HAMCP-730: with 3 delegated rows every filter is
+                    # partial only between 13,250 and 14,749 chars (16,000
+                    # before the 2.17 retirement).
                     responses = self.crawl(
-                        {"detail_section": "upstream_read_gateway", **filters}, limit
+                        {"detail_section": "upstream_read_gateway", **filters}, 14_000
                     )
                     rebuilt = self.gateway_rows(responses)
                     self.assert_same(rebuilt, source)
@@ -1583,12 +1527,6 @@ class GatewayFieldPagingTests(_Catalog108, _Crawler):
 class CursorTests(_Catalog108, _Crawler):
     """A cursor is honored only for the catalog, section and filters it was
     issued for; anything else is refused and the crawl restarts."""
-
-    def setUp(self):
-        super().setUp()
-        # HAMCP-809: the cursors come from the pageable grown class (M1_LIMIT).
-        self.dynamic = tuple(_grow_rows(type(self).dynamic, M1_GROWTH))
-        capabilities._DYNAMIC_UPSTREAM_CAPABILITIES = self.dynamic
 
     def first_cursor(self, arguments=M1_ARGUMENTS, limit=M1_LIMIT):
         data = json.loads(_call_at(limit, **arguments))["data"]
