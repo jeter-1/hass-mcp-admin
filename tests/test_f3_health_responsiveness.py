@@ -5,7 +5,9 @@ import asyncio
 from collections import Counter
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from tests import test_hamcp135_governed_rollback as inverse_fixtures
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime.health_scan import HealthScanFence
 from ha_mcp_engineering.f3_runtime import repository as child_storage
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.governance import task_storage as task_storage_module
 from ha_mcp_engineering.governance.task_storage import (
     ExecutionTaskStorageError,
@@ -92,6 +95,41 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
             per_turn[turn] += count
         self.assertEqual(sum(per_turn.values()), 36)
         self.assertEqual(max(per_turn.values()), 3)
+
+    async def test_every_history_health_loop_yields_once_per_item(self):
+        # HAMCP-784: counted, not timed. A loop that stops yielding changes
+        # its function's count.
+        tasks, declarations = 3, 2
+        self.fixture._populate_terminal_history(
+            task_count=tasks, declarations_per_task=declarations)
+        service = self.fixture.service
+        records = len(os.listdir(service.task_repository.root))
+        yields = Counter()
+        real_sleep, real_hop = asyncio.sleep, runtime_module.yield_to_due_work
+
+        def caller():
+            code = sys._getframe(2).f_code
+            return Path(code.co_filename).name, code.co_name
+
+        async def sleep(delay, *args, **kwargs):
+            yields[caller()] += 1
+            return await real_sleep(delay, *args, **kwargs)
+
+        async def hop():
+            yields[caller()] += 1
+            await real_hop()
+
+        with patch.object(asyncio, "sleep", lambda *a, **k: sleep(*a, **k)), \
+                patch.object(runtime_module, "yield_to_due_work", lambda: hop()):
+            await service.async_health_summary()
+
+        self.assertEqual(
+            yields["task_storage.py", "collect_health"],
+            records + len(_TASK_NAVIGATION_FIELDS))
+        # One per parent, one per declaration, and one for the step that ends.
+        self.assertEqual(
+            yields["runtime.py", "_async_health"],
+            tasks + tasks * declarations + 1)
 
     async def test_complete_f3_projection_matches_sync_and_reads_parents_once(self):
         self.fixture._populate_terminal_history(task_count=12, declarations_per_task=4)

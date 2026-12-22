@@ -716,6 +716,26 @@ class WindowReadTests(unittest.IsolatedAsyncioTestCase):
             "continuation": None, "completeness_notes": list(logbook.BASE_NOTES),
             "required_action": None})
 
+    async def test_windowed_row_selection_and_projection_run_off_loop(self):
+        threads = {}
+
+        def recording(name):
+            real = getattr(logbook, name)
+
+            def call(*args):
+                threads[name] = threading.get_ident()
+                return real(*args)
+
+            return call
+
+        with patch.object(logbook, "select_rows", recording("select_rows")), \
+                patch.object(logbook, "project_records", recording("project_records")):
+            await self.read(StatesClient(value=entries(2)),
+                            start_time="2026-09-29T08:30:00+02:00",
+                            entity_ids=["sensor.synthetic_0"])
+        self.assertEqual(set(threads), {"select_rows", "project_records"})
+        self.assertNotIn(threading.get_ident(), threads.values())
+
     async def test_default_hours_end_time_only_and_unfiltered(self):
         client = StatesClient()
         result = json.loads(await self.read(client, end_time=at(hours=1)))

@@ -5,6 +5,7 @@ import asyncio
 import copy
 from itertools import count
 import json
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -88,6 +89,28 @@ class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index["last_run"]["assembly"], "reused")
         self.assertEqual(warm["plan_store_scaling"]["hot_paths"]["governance_health"]["plan_records_deserialized"], 1)
         self.assertEqual(self.fixture.gateway.write_calls, 0)
+
+    async def test_projection_loop_yields_once_per_plan(self):
+        # HAMCP-784: counted, not timed.
+        for minutes in (5, 6, 7):
+            await self.fixture.update_plan(expiration_minutes=minutes)
+        plans = len(self.repository.list())
+        yields = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(delay, *args, **kwargs):
+            return await real_sleep(delay, *args, **kwargs)
+
+        def counted(delay, *args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_async_health_scan":
+                yields.append(delay)
+            return sleep(delay, *args, **kwargs)
+
+        with patch.object(asyncio, "sleep", counted):
+            await self.service.async_health_summary()
+
+        self.assertEqual(plans, 3)
+        self.assertEqual(yields, [0] * plans)
 
     async def test_cancel_does_not_write_expiry_or_queue_more_workers(self):
         created = await self.fixture.update_plan(expiration_minutes=5)
