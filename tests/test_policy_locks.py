@@ -10,8 +10,8 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -51,6 +51,43 @@ def tree(root, workflows):
     for name, text in workflows.items():
         (directory / name).write_text(textwrap.dedent(text), encoding="utf-8")
     return Path(root)
+
+
+def characters_touched(script):
+    """Characters ``command_words`` reads from its scripts, plus characters
+    its string concatenations copy (HAMCP-784c).
+
+    Each script the parser splits (``re.sub`` returns it) is a ``str`` whose
+    indexing and slicing count what they return, as ``str`` characters that
+    count any string they are appended to with ``+``: Python calls a
+    subclass's reflected ``__radd__`` first. Exact and host-independent.
+    """
+
+    count = 0
+
+    class Char(str):
+        def __radd__(self, left):
+            nonlocal count
+            count += len(left) + len(self)
+            return str.__add__(left, self)
+
+    class Script(str):
+        def __getitem__(self, key):
+            nonlocal count
+            item = str.__getitem__(self, key)
+            count += len(item)
+            return Char(item)
+
+    class CountingRe:
+        def __getattr__(self, name):
+            return getattr(re, name)
+
+        def sub(self, *args, **kwargs):
+            return Script(re.sub(*args, **kwargs))
+
+    with patch.object(locks, "re", CountingRe()):
+        list(locks.command_words(Script(script)))
+    return count
 
 
 class LintTests(unittest.TestCase):
@@ -245,14 +282,16 @@ class LintTests(unittest.TestCase):
                          {"shell text nested too deep to check"})
 
     def test_long_quoted_words_parse_in_linear_time(self):
-        # A run script near the 512 KiB workflow limit; quadratic word building
-        # took 6-9 s here on scriptbox, linear building under a second.
-        for script in ("echo '" + "x" * 520_000 + "'",
-                       "bash -c 'echo " + "x " * 260_000 + "'"):
-            with self.subTest(size=len(script)):
-                start = time.monotonic()
-                list(locks.command_words(script))
-                self.assertLess(time.monotonic() - start, 3)
+        # Quadratic word building (a string grown one character at a time)
+        # took 6-9 s on a 512 KiB run script. HAMCP-784c: counted, not timed.
+        # The parser's work in characters (each one it reads from a script and
+        # each one a string concatenation copies) grows by the same amount for
+        # each equal step in script size; quadratic building cannot.
+        for name, build in (("quoted", lambda n: "echo '" + "x" * n + "'"),
+                            ("nested", lambda n: "bash -c 'echo " + "x " * (n // 2) + "'")):
+            with self.subTest(script=name):
+                counts = [characters_touched(build(n)) for n in (20_000, 40_000, 60_000)]
+                self.assertEqual(counts[2] - counts[1], counts[1] - counts[0], counts)
 
     def test_new_local_actions_fail_and_existing_ones_are_grandfathered(self):
         step = CLEAN.replace(f"actions/checkout@{SHA} # v5", "./.github/actions/wrapper")
