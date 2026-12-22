@@ -37,6 +37,7 @@ from tests import test_hamcp591_native_system_health as health_suite  # noqa: E4
 from tests.test_hamcp591_system_health_transport import TOKEN as HEALTH_TOKEN, Peer as HealthPeer  # noqa: E402
 from tests.test_hamcp591_native_lists import ID_SECRET, SECRET, SyntheticCore, SyntheticWebSocket  # noqa: E402
 from tests.test_hamcp676_core_lease_sends import LeaseGuard, violations  # noqa: E402
+from tests.support.virtual_clock import VirtualClock  # noqa: E402
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient  # noqa: E402
@@ -873,6 +874,16 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.peer.done.wait(), 3)
         await self.runner.cleanup()
 
+    def virtual_clock(self):
+        """HAMCP-827: the read's window and quiet period on a clock real time never moves."""
+        clock = VirtualClock(asyncio.get_running_loop())
+        self.addCleanup(clock.restore)
+        return clock
+
+    def assertElapsed(self, clock, started, expected):
+        # The delta only absorbs float rounding of the large virtual readings.
+        self.assertAlmostEqual(clock.time() - started, expected, delta=1e-6)
+
     async def read(self, seconds=0.8, quiet=0.2):
         return await self.client.read_thread_routers(seconds=seconds, quiet=quiet)
 
@@ -883,10 +894,10 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(self.peer.received, ([], [SEND]))
 
     async def test_quiet_ends_the_window_with_events_before_and_after_the_result(self):
-        loop = asyncio.get_running_loop()
-        started = loop.time()
+        clock = self.virtual_clock()
+        started = clock.time()
         value = await self.read(seconds=2.0, quiet=0.2)
-        self.assertLess(loop.time() - started, 1.5)
+        self.assertElapsed(clock, started, 0.2)
         self.assertEqual(value, {"events": [self.peer.frames[0]["event"], self.peer.frames[2]["event"]],
                                  "end": "quiet", "truncated": False})
         await self.assertClosed()
@@ -895,19 +906,19 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_router_runs_the_whole_window(self):
         self.peer.frames = [RESULT]
-        loop = asyncio.get_running_loop()
-        started = loop.time()
+        clock = self.virtual_clock()
+        started = clock.time()
         value = await self.read(seconds=0.5, quiet=0.1)
-        self.assertGreaterEqual(loop.time() - started, 0.45)
+        self.assertElapsed(clock, started, 0.5)
         self.assertEqual(value, {"events": [], "end": "window", "truncated": False})
         await self.assertClosed()
 
     async def test_a_router_that_keeps_answering_is_cut_at_the_window(self):
         self.peer.drip = 0.05
-        loop = asyncio.get_running_loop()
-        started = loop.time()
+        clock = self.virtual_clock()
+        started = clock.time()
         value = await self.read(seconds=0.5, quiet=0.2)
-        self.assertLess(loop.time() - started, 1.5)
+        self.assertElapsed(clock, started, 0.5)
         self.assertEqual((value["end"], value["truncated"]), ("window", False))
         await self.assertClosed()
 
@@ -1045,10 +1056,10 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_router_before_the_result_starts_the_quiet_at_the_result(self):
         self.peer.frames = [router_event("synthetic-a"), RESULT]
-        loop = asyncio.get_running_loop()
-        started = loop.time()
+        clock = self.virtual_clock()
+        started = clock.time()
         value = await self.read(seconds=2.0, quiet=0.2)
-        self.assertLess(loop.time() - started, 1.5)
+        self.assertElapsed(clock, started, 0.2)
         self.assertEqual(value, {"events": [self.peer.frames[0]["event"]], "end": "quiet", "truncated": False})
         await self.assertClosed()
 

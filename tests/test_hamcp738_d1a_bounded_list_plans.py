@@ -1465,9 +1465,17 @@ class DueWorkHopTests(_Store):
     async def test_the_hop_returns_after_one_loop_iteration(self) -> None:
         # Nothing else due: the hop costs one iteration, not a wait.
         loop = asyncio.get_running_loop()
-        started = loop.time()
-        await service_module._yield_to_due_work()
-        self.assertLess(loop.time() - started, 0.5)
+        delays = []
+        real = loop.call_later
+
+        def call_later(delay, *args, **kwargs):
+            delays.append(delay)
+            return real(delay, *args, **kwargs)
+
+        with patch.object(loop, "call_later", call_later):
+            await service_module._yield_to_due_work()
+        # HAMCP-827: the one timer is zero-delay. Read the delay rather than time the hop.
+        self.assertEqual(delays, [0])
 
 
 class ToolBoundaryTests(_Store):
