@@ -89,7 +89,23 @@ merged, never reviewed) carries this change plus one commit that makes
 release evidence" run must show the coverage case and "Core evidence coverage
 2026.12.3" green; a skipped job is not a pass.
 
-Proof run: not yet recorded.
+Proof run: [51143964573](https://github.com/jeter-1/hass-mcp-admin/actions/runs/51143964573),
+attempt 2, a full rerun, concluded success on proof head
+`da845ba75d45c656b5ee2e0904ea4b18e82727d1` (draft proof PR #801, closed without
+merging). That head is this change at
+`7d2005d59e613f0fc7e5291c546a007701bb3367` plus the window commit.
+
+19 jobs succeeded: `prepare`, the 8 fixture groups, the 8 coverage groups,
+"Core evidence coverage 2026.12.3" and "Core evidence fixture 2026.11.3". Three
+were skipped, and none of them can run on a pull request: the attempt and refused
+record jobs require a non-pull-request event, and `handoff` also requires `main`.
+
+Attempt 1 failed: three fixture jobs got HTTP 429 from `codeload.github.com`
+until the retry bound was reached. All 8 coverage groups passed in that attempt.
+
+The run tested the proof head merged into `release/2.20.0` at
+`b33a4a9872de8e416cf12d359832bdea394d6967`, before the beta.25 version change
+(HAMCP-866) landed. That change and this one share no files.
 
 If the binding, fixture, lane records or harness files change after that run, the
 proof is repeated.
