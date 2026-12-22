@@ -23,6 +23,7 @@ from dataclasses import fields, replace
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), st
 import test_hamcp482_integrity_scripts_templates as t482  # noqa: E402
 from ha_mcp_engineering.dependency import global_sources as gs  # noqa: E402
 from ha_mcp_engineering.dependency import yaml_sources as ys  # noqa: E402
+from ha_mcp_engineering.dependency.models import SourceCoverageItem  # noqa: E402
 from ha_mcp_engineering.dependency.script_sources import _GAPS as SCRIPT_GAPS  # noqa: E402
 from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService, yaml_script_row  # noqa: E402
 from tests.hamcp212_fixtures import script  # noqa: E402
@@ -54,8 +56,9 @@ def dyn_script(alias, template=TPL):
          "sequence": [{"action": "light.turn_on", "target": {"entity_id": template}}]}]}]}
 
 
-def summary(n, k):
-    return f"{n} dynamic reference(s) at {n} location(s), {k} distinct template(s)"
+def summary(n, k, locations=None):
+    return (f"{n} dynamic reference(s) at {n if locations is None else locations} location(s), "
+            f"{k} distinct template(s)")
 
 
 def examined(exact, dynamic, documents):
@@ -287,7 +290,7 @@ class DynamicCountTests(Rows):
         await self.both(yaml={"synthetic_both": dyn_script("synthetic_both"),
                               "synthetic_plain": SCRIPTS["synthetic_plain"]})
         dynamic = dict((key, (count, digests))
-                       for key, count, digests in self.index.snapshot.global_sources.script_dynamic)
+                       for key, count, digests, _ in self.index.snapshot.global_sources.script_dynamic)
         self.assertEqual(sorted(dynamic), ["synthetic_both", "synthetic_plain"])
         self.assertEqual(dynamic["synthetic_plain"], (0, ()))
         count, digests = dynamic["synthetic_both"]
@@ -325,15 +328,15 @@ class DynamicCountTests(Rows):
         await self.both()
         before = self.index.snapshot
         health = json.dumps(self.index.health()["last_build_profile"], default=str)
-        digests = [digest for _, _, items in before.global_sources.script_dynamic for digest in items]
+        digests = [digest for _, _, items, _ in before.global_sources.script_dynamic for digest in items]
         self.assertTrue(digests)
         for digest in digests:
             self.assertNotIn(digest, health)
         self.assertNotIn("script_dynamic", health)
-        with patch.object(ys, "_dynamic_entry", lambda source_id, *_args, **_kw: (source_id, 0, ())):
+        with patch.object(ys, "_dynamic_entry", lambda source_id, *_args, **_kw: (source_id, 0, (), 0)):
             await self.both()
         after = self.index.snapshot
-        self.assertEqual(after.global_sources.script_dynamic, (("synthetic_both", 0, ()),))
+        self.assertEqual(after.global_sources.script_dynamic, (("synthetic_both", 0, (), 0),))
         self.assertEqual(after.global_sources.fingerprint, before.global_sources.fingerprint)
         self.assertEqual(untimed(after.global_sources.profile), untimed(before.global_sources.profile))
         self.assertEqual(after.fingerprint, before.fingerprint)
@@ -364,7 +367,7 @@ class DynamicDigestGuardTests(Rows):
         yaml = {"synthetic_both": dyn_script("synthetic_both", template)}
         ha = t482.home(scripts=[script("synthetic_both", dyn_script("synthetic_both", template))])
         await self.setup_home(ha, documents={"script": yaml})
-        entry = dict((key, digests) for key, _, digests in self.index.snapshot.global_sources.script_dynamic)
+        entry = dict((key, digests) for key, _, digests, _ in self.index.snapshot.global_sources.script_dynamic)
         digests = entry["synthetic_both"]
         self.assertEqual(len(digests), 2)
         self.assertEqual(len(set(digests)), 2)
@@ -384,7 +387,7 @@ class DynamicDigestGuardTests(Rows):
         for name, template in self.SCREENED.items():
             with self.subTest(name):
                 config = {"sequence": [{"target": {"entity_id": template}}] * 2}
-                _, count, digests = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
+                _, count, digests, _ = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
                 self.assertEqual(count, 2)
                 self.assertEqual(sorted(digests),
                                  sorted(ys._digest(["location", "synthetic_both", p]) for p in paths))
@@ -394,7 +397,7 @@ class DynamicDigestGuardTests(Rows):
         config = {"sequence": [{"target": {"entity_id": ["x"]}}, {"target": {}}]}
         paths = ("$.sequence[0].target.entity_id", "$.sequence[1].target.entity_id",
                  "$.sequence[5].target", "sequence[0]")
-        key, count, digests = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
+        key, count, digests, _ = ys._dynamic_entry("synthetic_both", config, [Item(p) for p in paths], SECRET)
         self.assertEqual((key, count), ("synthetic_both", 4))
         self.assertEqual(sorted(digests), sorted(ys._digest(["location", "synthetic_both", p]) for p in paths))
         self.assertNotIn(ys._digest(["template", None]), digests)
@@ -426,6 +429,46 @@ class DynamicDigestGuardTests(Rows):
                 dependency, integrity = await self.both(yaml={"synthetic_both": yaml})
                 self.assertIn(summary(2, 2), dependency["warnings"])
                 self.assertIn(summary(2, 2), integrity["warnings"])
+
+
+class Loaded:
+    """A loaded script's dynamic reference: its script and configuration path."""
+
+    def __init__(self, source_id, config_path):
+        self.source_id, self.config_path = source_id, config_path
+
+
+class DynamicLocationTests(unittest.TestCase):
+    """HAMCP-854: two references at one configuration path are one location."""
+
+    PATH = "$.sequence[0].target.entity_id"
+    OTHER = "$.sequence[1].target.entity_id"
+
+    def line(self, yaml_paths, loaded_paths=()):
+        config = {"sequence": [{"target": {"entity_id": TPL}}] * 2}
+        entries = tuple(ys._dynamic_entry(key, config, [Item(p) for p in paths], SECRET)
+                        for key, paths in yaml_paths.items())
+        row = SourceCoverageItem(
+            "script", ys.YAML_PROVIDER, "script_yaml_configuration", "complete", 0, 0, [], 0.0)
+        sources = SimpleNamespace(coverage_for=lambda _: row, script_dynamic=entries)
+        scripts = SimpleNamespace(
+            source_providers=(("synthetic_loaded", "x"),),
+            dynamic_references=tuple(Loaded("synthetic_loaded", p) for p in loaded_paths),
+        ) if loaded_paths else None
+        return yaml_script_row(scripts, sources).warnings[0]
+
+    def test_yaml_only_references_at_one_path_count_one_location(self):
+        line = self.line({"synthetic_yaml": (self.PATH, self.PATH, self.OTHER)})
+        self.assertEqual(line, summary(3, 1, locations=2))
+
+    def test_the_same_path_in_two_scripts_is_two_locations(self):
+        line = self.line({"synthetic_a": (self.PATH,), "synthetic_b": (self.PATH,)})
+        self.assertEqual(line, summary(2, 1, locations=2))
+
+    def test_loaded_references_at_one_path_count_one_location(self):
+        line = self.line({"synthetic_loaded": (self.PATH, self.PATH)},
+                         loaded_paths=(self.PATH, self.PATH))
+        self.assertEqual(line, summary(2, 1, locations=1))
 
 
 class ExaminedLineTests(Rows):

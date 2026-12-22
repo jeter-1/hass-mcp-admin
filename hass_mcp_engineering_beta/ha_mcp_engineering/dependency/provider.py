@@ -1253,6 +1253,9 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             entity_registry_complete=entity_registry_complete,
         )
 
+        # HAMCP-852: a row that is not an object has nothing to read; the
+        # snapshot evidence above has already counted it.
+        states = [state for state in states if isinstance(state, dict)]
         for state in states:
             entity_id = str(state.get("entity_id", "")).lower()
             if not entity_id:

@@ -10,11 +10,13 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT)]
 
 from test_hamcp642_native_yaml_reader import _read  # noqa: E402
+import test_hamcp482_integrity_scripts_templates as t482  # noqa: E402
 import test_hamcp766_package_gap as gap766  # noqa: E402
 
 SECRET_VALUE = "SYNTHETIC-NOT-A-REAL-SECRET-0001"
@@ -137,6 +139,25 @@ class PackageGap(gap766.yaml920.Harness):
         report = await self.report(self.mount(text), ("sql",))
         names = [d["fields"].get("name") for d in report["definitions"]]
         self.assertIn("Synthetic Package Query", names)
+
+
+class NonDictStateRow(t482.Harness):
+    """HAMCP-852: a state row that is not an object does not end the scan."""
+
+    async def test_the_scan_completes_and_keeps_the_other_rows(self):
+        original = t482.RecordingRest.request
+
+        async def with_bad_rows(rest, method, path, *args, **kwargs):
+            result = await original(rest, method, path, *args, **kwargs)
+            if str(path) == "/states":
+                return [None, "synthetic", 7, *result]
+            return result
+
+        with patch.object(t482.RecordingRest, "request", with_bad_rows):
+            await self.setup_home()
+        snapshot = self.index.snapshot
+        self.assertIsNotNone(snapshot)
+        self.assertIn("light.synthetic_kitchen", snapshot.target_metadata)
 
 
 if __name__ == "__main__":
