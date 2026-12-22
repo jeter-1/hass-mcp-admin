@@ -188,6 +188,23 @@ class RetentionTokenTests(unittest.TestCase):
                     self.clean()
                 self.assert_rebuilds_to(self.open.task_id)
 
+    def test_an_unreadable_token_is_stale_even_when_the_times_did_not_move(self):
+        """Directory times are coarse: a removal need not change the token."""
+
+        same, calls = self.store._observed_directory_token, [0]
+
+        def coarse():
+            calls[0] += 1
+            if calls[0] == 2:
+                raise ExecutionTaskStorageError("synthetic")
+            return same
+
+        with patch.object(self.store, "_directory_token", coarse):
+            self.clean()
+            self.assertEqual(2, calls[0])
+            self.assertTrue(self.store._navigation_index_stale())
+            self.assert_rebuilds_to(self.open.task_id)
+
     def test_a_removal_that_fails_keeps_the_record_listed(self):
         with patch.object(Path, "unlink", side_effect=PermissionError):
             self.assertEqual(0, self.store.cleanup(now=LATER))
