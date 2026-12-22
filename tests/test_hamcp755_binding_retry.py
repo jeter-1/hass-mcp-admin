@@ -19,7 +19,9 @@ its binding is patched in for the test only.
 """
 import base64
 import copy
+import io
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
@@ -170,6 +172,20 @@ class BindingRetry(unittest.TestCase):
         self.assertFalse(selected)
         self.assert_not_selected(outputs)
         self.assertEqual(reads, [])
+
+    def test_an_unbound_refused_release_raises_a_warning(self):
+        """HAMCP-867: the later schedule skips every job, so it must say why."""
+        for bound, refused, warned in ((False, True, True), (False, False, False), (True, True, False)):
+            with self.subTest(bound=bound, refused=refused):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    _, _, text, _ = self.prepare([run(278, HEAD_A, refused=refused, attempt=not refused,
+                                                      conclusion='failure' if refused else 'success')],
+                                                 contents={HEAD_A: bindings_file(bound=True)}, bound_now=bound)
+                expected = ('Core ' + RELEASE + ' was refused and has no reviewed binding: no evidence runs for it '
+                            'until a binding PR reaches main.')
+                self.assertEqual(('::warning::' + expected) in output.getvalue().splitlines(), warned)
+                self.assertEqual(expected in text, warned)
 
     def test_a_refusal_on_a_head_with_the_binding_stays_terminal(self):
         # The retry's own refusal ran with the binding: no second retry, no daily loop.

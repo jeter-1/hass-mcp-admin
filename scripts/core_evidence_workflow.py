@@ -190,6 +190,16 @@ def rebound(version, runs):
     return frozenset({version})
 
 
+def unbound_refusal(version, runs):
+    """The warning for a refused release that still has no reviewed binding, or None."""
+    from core_lane_bindings import REVIEWED_CORE_BINDINGS
+    if version in REVIEWED_CORE_BINDINGS or not any(
+            r.get("release") == version and r.get("outcome") == "refused" for r in runs):
+        return None
+    return ("Core " + version + " was refused and has no reviewed binding: no evidence runs for it until "
+            "a binding PR reaches main.")
+
+
 # The six lane harnesses whose CI gate (core_lane_host.ci_context) admits only their REVIEWED_ANCHORS.
 # Thread/Matter A2 has no list of its own: its CI context is A1's.
 LANE_ANCHOR_MODULES = ("core_helper_value_local", "core_marketplace_read_local", "core_security_metadata_local",
@@ -478,6 +488,10 @@ def prepare(directory, acceptance, requested, withhold=()):
                              retry_refused=retry_refused, withhold=withhold, rebound=retry_bound)
     if version is None:
         summary("No eligible stable release (already published, pending, succeeded or terminally refused).")
+        if (message := unbound_refusal(newest, runs)) is not None:
+            # HAMCP-867: a terminal refusal skips every later schedule's jobs, so the run stays green.
+            print("::warning::" + message, flush=True)
+            summary(message)
         output(refused=False, run=False, release="none", matrix='{"include":[]} ', groups='{"include":[]}', registry_exists=exists)
         return
     if version in retry_bound:
