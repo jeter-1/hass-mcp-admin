@@ -345,16 +345,20 @@ These checks can still block the event loop and scale with history. This change
 removes the request-readiness scan; it does not redesign health or recovery.
 
 `tests/test_f3_readiness.py` uses current repository writers, real Linux file
-locks and fsync, and synthetic histories of 0, 12, 200 and 1,023 tasks. Fixture
-preparation is measured separately. Operation counts must remain zero for
-history scans, manifest reads, child-envelope reads and worker submissions on
-repeated serial/concurrent ready and not-ready gateway calls. Responsiveness
-receipts include wall time, heartbeat wall gaps, loop-thread CPU gaps and GC
-thread attribution, both serially and with a controlled contending thread.
-The 250 ms loop-thread CPU guard is a coarse starvation tripwire, not a wall
-latency SLA; zero storage work is the primary regression assertion. There is no
-new sub-100 ms wall-time requirement. Source evidence does not establish Linux
-installed latency, Windows behavior or the cause of F032/disconnects.
+locks and fsync, and synthetic histories of 0, 12, 200 and 1,023 tasks.
+Operation counts must remain zero for history scans, manifest reads,
+child-envelope reads and worker submissions on repeated serial/concurrent ready
+and not-ready gateway calls, and no call may sleep on the event-loop thread.
+Since HAMCP-784 loop work is counted, not timed: at every history the package
+modules on the readiness route must record exactly the history-0 number of
+executed lines, in total and in the busiest event-loop callback. One further
+comparison, history 0 against 1,023, counts every loaded package module, so
+history-proportional work outside that module list also fails. The former
+250 ms loop-thread CPU tripwire and its heartbeat, GC and contending-thread
+receipts are removed; zero storage work remains the primary regression
+assertion. There is no wall-time requirement. Source evidence does not
+establish Linux installed latency, Windows behavior or the cause of
+F032/disconnects.
 
 The 1,024-manifest allocation limit and retained history are unchanged. This
 correction neither prevents exhaustion nor certifies free execution capacity.

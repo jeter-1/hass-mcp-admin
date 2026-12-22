@@ -1,16 +1,10 @@
 """Public integration and provider composition; synthetic authority and peers."""
 
-import asyncio
 from dataclasses import replace
-import gc
 import json
-import os
-import subprocess
 from pathlib import Path
 import sys
 import tempfile
-import threading
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -34,8 +28,7 @@ from ha_mcp_engineering.tools import dashboard as dashboard_tools
 from test_rc3a_dashboard_provider import settings
 from hamcp640_support import NOW, TOKEN, Socket, row
 import test_dashboard_analysis_transport as transport_cases
-from support import loop_gap
-from support.real_time import real_time_measurement
+from support import loop_turns
 
 # HAMCP-437: the analysis peer speaks the one reviewed ha-mcp release (9.2.0),
 # with its full reviewed runtime catalog and stored-config get replies.
@@ -695,19 +688,8 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["success"])
             self.assertEqual(self.service.snapshots, {})
 
-    @real_time_measurement("asserts event-loop wall and CPU gap bounds")
     async def test_full_assembled_responsiveness_with_cpu_and_gc_attribution(self):
-        command = [sys.executable, "-I", "-B", "-c",
-            "import sys,unittest; sys.path.insert(0,sys.argv.pop(1)); unittest.main(module=None)",
-            str(ROOT / "tests"), "test_dashboard_analysis_catalog.AssembledTests._full_assembled_path", "-v"]
-        result = await asyncio.to_thread(subprocess.run, command, cwd=ROOT, capture_output=True,
-                                         text=True, timeout=40, check=False)
-        print(result.stdout, end="", flush=True)
-        for line in result.stderr.splitlines():
-            print(line.replace("Ran ", "Isolated child summary: ", 1) if line.startswith("Ran ") else line,
-                  file=sys.stderr, flush=True)
-        self.assertEqual(result.returncode, 0,
-                         loop_gap.child_failure("Assembled analyzer responsiveness child failed.", result))
+        await self._full_assembled_path()
 
     async def _full_assembled_path(self):
         # Maximum native wire bytes and entry count; the largest dashboard
@@ -725,74 +707,27 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
         self.configuration = {"views": [{"cards": [{"type": "button", "entity": f"sensor.sample{i}"}
                                                    for i in range(300)]}],
                               "opaque": "x" * 1_700_000}
-        owner, original_gc = threading.get_ident(), (gc.isenabled(), gc.get_threshold())
-        for contention in (False, True):
-            self.service.snapshots.clear()
-            gaps, cpu_gaps, collections, events, starts, stages = [], [], [], [], {}, {}
-            collected = [0.0]
-            original = c.worker
-            async def worker(function, *args, **kwargs):
-                def observed():
-                    stages.setdefault(function.__name__, set()).add(threading.get_ident())
-                    return function(*args, **kwargs)
-                return await original(observed)
-            async def heartbeat():
-                last, last_cpu, last_collected = time.perf_counter(), time.thread_time(), collected[0]
-                while True:
-                    await asyncio.sleep(.005)
-                    now, cpu = time.perf_counter(), time.thread_time()
-                    gaps.append(now - last)
-                    cpu_gaps.append(cpu - last_cpu)
-                    collections.append(collected[0] - last_collected)
-                    last, last_cpu, last_collected = now, cpu, collected[0]
-            def observe_gc(phase, info):
-                if info["generation"] != 2:
-                    return
-                thread = threading.get_ident()
-                if phase == "start":
-                    starts[thread] = time.perf_counter(), time.thread_time()
-                elif thread in starts:
-                    wall, cpu = starts.pop(thread)
-                    wall, cpu = time.perf_counter() - wall, time.thread_time() - cpu
-                    if thread == owner:
-                        collected[0] += cpu
-                    if len(events) < 64:
-                        events.append({"event_loop_thread": thread == owner,
-                            "wall_seconds": wall, "thread_cpu_seconds": cpu})
-            unstalled = await loop_gap.unstalled_gap(.005)
-            pulse = asyncio.create_task(heartbeat())
-            stress = asyncio.create_task(asyncio.to_thread(sum, range(4_000_000))) if contention else None
-            gc.callbacks.append(observe_gc)
-            try:
-                await asyncio.sleep(0)
-                with patch.object(c, "worker", worker):
-                    result = await self.invoke(limit=100)
-                if stress:
-                    await stress
-                await asyncio.sleep(.01)
-            finally:
-                gc.callbacks.remove(observe_gc)
-                pulse.cancel()
-                await asyncio.gather(pulse, return_exceptions=True)
-                if stress:
-                    await stress
-            self.assertTrue(result["success"], result)
-            for name in ("_analysis_decode", "project_inventory",
-                         "_freeze", "_prepare", "_page", "render_result"):
-                self.assertIn(name, stages)
-                self.assertNotIn(owner, stages[name])
-            wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .25)
-            thread_cpu = loop_gap.gap_report(cpu_gaps, collections, .1)
-            print(json.dumps({"fixture": "assembled_dashboard_admission_hash_scan_export", "cpu_count": os.cpu_count(),
-                "controlled_contention": contention, "maximum_loop_gap_seconds": max(gaps),
-                "unstalled_gap_seconds": unstalled, "wall_gap": wall,
-                "maximum_thread_cpu_gap_seconds": max(cpu_gaps), "thread_cpu_gap": thread_cpu,
-                "major_gc_events": events, "gc_enabled": original_gc[0], "gc_thresholds": original_gc[1]}), flush=True)
-            self.assertLess(wall["gap_seconds"], wall["bound_seconds"], loop_gap.gap_message("Wall", wall))
-            self.assertLess(thread_cpu["gap_seconds"], thread_cpu["bound_seconds"],
-                            loop_gap.gap_message("Thread CPU", thread_cpu))
-            self.assertEqual((gc.isenabled(), gc.get_threshold()), original_gc)
-            self.assertLessEqual(len(c.canonical(result)), c.PAGE_BYTES)
+        # HAMCP-784: structure, not wall clock or thread CPU. Every decode,
+        # projection, hash, scan, page and render stage runs in a
+        # contracts.worker thread: OffLoop records each worker function and
+        # the thread that ran it, and the exact counts kill a worker call
+        # replaced by a direct call. The guard sees ``time.sleep`` on the loop
+        # thread only; the HAMCP-208 and HAMCP-219 400 ms stall probes still
+        # reject this body.
+        with loop_turns.SleepGuard() as guard, loop_turns.OffLoop(c) as off:
+            result = await self.invoke(limit=100)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(guard.calls, [], "time.sleep ran on the event-loop thread")
+        self.assertEqual(off.on_loop(), [], "a worker function ran on the event-loop thread")
+        stages = {name.rpartition(".")[2] for name in off.calls}
+        for name in ("_analysis_decode", "project_inventory",
+                     "_freeze", "_prepare", "_page", "render_result"):
+            self.assertIn(name, stages)
+        self.assertEqual(dict(off.calls), {
+            "_analysis_decode": 1, "parse": 2, "parse_inventory": 2, "project_inventory": 2,
+            "_freeze": 1, "DashboardAnalysisService._prepare": 1, "DashboardAnalysisService._page": 1,
+            "dashboard_integrity_analysis.<locals>.render_result": 1})
+        self.assertLessEqual(len(c.canonical(result)), c.PAGE_BYTES)
 
     async def test_real_signed_core_leases_require_all_three_existing_profiles(self):
         from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry

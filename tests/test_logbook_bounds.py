@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 import threading
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -22,6 +21,7 @@ from ha_mcp_engineering.errors import ErrorCode, GovernanceError, HomeAssistantA
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.tools import compatibility
 from tests.test_beta_observability import settings
+from support import loop_turns
 
 
 NOW = datetime(2026, 9, 29, 12, tzinfo=timezone.utc)
@@ -466,10 +466,13 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             end_request(token)
         self.assertEqual(self.calls, 1)
 
-    async def test_concurrent_heartbeat_and_useful_read(self):
-        import gc
+    async def test_projection_runs_off_loop_while_a_useful_read_completes(self):
+        # HAMCP-784: a structural off-loop proof replaces the former heartbeat
+        # and loop-thread CPU bound. Projection is held on its worker thread
+        # while a second request completes on the loop, so the loop is free
+        # for the whole projection; SleepGuard records any time.sleep on the
+        # loop thread.
         self.mode = "dense"
-        gaps, cpu_gaps, finished = [], [], asyncio.Event()
         entered, release = threading.Event(), threading.Event()
         loop_thread, processing_threads = threading.get_ident(), []
         original = logbook.project
@@ -479,48 +482,26 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             if not release.wait(3):
                 raise AssertionError("synthetic processing barrier timed out")
             return original(*args)
-        async def heartbeat():
-            previous, previous_cpu = time.perf_counter(), time.thread_time()
-            while not finished.is_set():
-                await asyncio.sleep(.002)
-                now, now_cpu = time.perf_counter(), time.thread_time()
-                gaps.append(now-previous)
-                cpu_gaps.append(now_cpu-previous_cpu)
-                previous, previous_cpu = now, now_cpu
-        # Measure event-loop-thread CPU between heartbeats rather than wall
-        # gaps, which host scheduling can stretch. Hold collection off only
-        # for the timed window so earlier suite state cannot be attributed.
-        gc.collect()
-        gc.disable()
-        pulse = asyncio.create_task(heartbeat())
         task = None
-        try:
-            with patch.object(logbook, "project", processing):
-                task = asyncio.create_task(self.read())
-                while not entered.is_set():
-                    await asyncio.sleep(.001)
-                useful = await self.client.request("GET", rest_path("/logbook/{}", "synthetic"))
-                self.assertEqual(useful, entries())
-                self.assertFalse(task.done())
-                release.set()
-                result = json.loads(await task)
-                self.assertTrue(result["truncated"])
-        finally:
-            release.set()
-            finished.set()
+        with loop_turns.SleepGuard() as guard:
             try:
-                await pulse
+                with patch.object(logbook, "project", processing):
+                    task = asyncio.create_task(self.read())
+                    while not entered.is_set():
+                        await asyncio.sleep(.001)
+                    useful = await self.client.request("GET", rest_path("/logbook/{}", "synthetic"))
+                    self.assertEqual(useful, entries())
+                    self.assertFalse(task.done())
+                    release.set()
+                    result = json.loads(await task)
+                    self.assertTrue(result["truncated"])
+            finally:
+                release.set()
                 if task is not None and not task.done():
                     await task
-            finally:
-                gc.enable()
-        # Projection ran on a worker thread, never on the event-loop thread,
-        # and the loop thread stayed within its CPU budget between heartbeats.
         self.assertEqual(len(processing_threads), 1)
         self.assertNotEqual(processing_threads[0], loop_thread)
-        self.assertTrue(cpu_gaps)
-        self.assertLess(max(cpu_gaps), .1,
-                        f"loop-thread CPU gap {max(cpu_gaps):.4f}s; wall gap {max(gaps):.4f}s (diagnostic)")
+        self.assertEqual(guard.calls, [])
 
     async def test_authority_refusal_is_before_http(self):
         telemetry, token = begin_request("synthetic-logbook-authority")
