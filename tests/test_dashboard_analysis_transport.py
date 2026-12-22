@@ -1072,6 +1072,17 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_maximum_upstream_transport_responsiveness(self):
         await self._maximum_upstream_path()
 
+    async def test_sse_reply_is_decoded_off_the_loop(self):
+        # HAMCP-784: the SSE reply takes its own worker calls, one to parse the
+        # event and one canonical() for the body handed to the SDK.
+        self.mode = 'sse'
+        with loop_turns.OffLoop(c) as off:
+            result = await self.call()
+        self.assertFalse(result.call_result['isError'])
+        self.assertEqual(off.on_loop(), [], 'a worker function ran on the event-loop thread')
+        self.assertEqual(off.calls['canonical'], 1)
+        self.assertEqual(off.calls['parse'], 7)
+
     async def _maximum_upstream_path(self):
         # HAMCP-784: structure, not wall clock or thread CPU. Decoding and
         # dumping run in contracts.worker threads: OffLoop records each worker
