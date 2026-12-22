@@ -15,6 +15,9 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from ha_mcp_engineering.governance.models import PlanStatus  # noqa: E402
+from ha_mcp_engineering.governance.service import (  # noqa: E402
+    ChangeGovernanceService,
+)
 from ha_mcp_engineering.handoff.provider import (  # noqa: E402
     EngineeringHandoffProvider,
 )
@@ -230,6 +233,23 @@ class StoredEvidenceTests(F2ApprovalTestCase):
                 operations=[SimpleNamespace(execution_receipt={})],
             )
         )
+
+    def test_receipts_count_only_on_configuration_plans(self):
+        unsent = SimpleNamespace(execution_receipt={"write_attempted": False})
+        self.assertIs(
+            self.synthetic(
+                contract_version=3,
+                operations=[unsent],
+                events=[SimpleNamespace(event="change_apply_started")],
+            ),
+            True,
+        )
+
+    def test_a_compacted_plan_view_keeps_the_field(self):
+        core = ChangeGovernanceService._compact_plan_observability_core(
+            {"plan_id": "plan_x", "dispatch_may_have_occurred": None}
+        )
+        self.assertIn("dispatch_may_have_occurred", core)
 
     def test_each_kind_of_positive_marker(self):
         unconsumed = SimpleNamespace(
