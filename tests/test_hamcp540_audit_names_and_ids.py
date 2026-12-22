@@ -10,6 +10,7 @@ Assistant.
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import random
 import sys
 import unittest
@@ -20,7 +21,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), st
 
 from ha_mcp_engineering import routing  # noqa: E402
 from ha_mcp_engineering.capabilities import capability_for_tool  # noqa: E402
-from ha_mcp_engineering.tools import registry  # noqa: E402
+from ha_mcp_engineering.tools import compatibility, registry  # noqa: E402
 from support.advertised_tool import advertised_tool  # noqa: E402
 from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities  # noqa: E402
 from test_hamcp528_list_cursor import AUDIT_SECRET, gateway_call  # noqa: E402
@@ -41,6 +42,17 @@ REVIEWED_VALUES = {"operation", "expiration_minutes", "limit", "source_types", "
                    "include_orphan_candidates", "detail_level", "refresh_index", "include_indirect",
                    "max_depth", "lines", "event", "url_path"}
 UNMAPPED = "synthetic_unmapped_tool"
+OPERATION = "1650000000-0123456789abcdef0123456789abcdef"
+# Calls the gateway accepts and forwards, for each tool it validates itself.
+ACCEPTED = {
+    "control_helper": {"entity_id": "input_text.synthetic", "action": "set_value",
+                       "operation_id": OPERATION, "value": VALUE},
+    "control_device_configuration": {"entity_id": "select.synthetic", "action": "select_option",
+                                     "operation_id": OPERATION, "value": VALUE},
+    "control_fan": {"entity_id": "fan.synthetic", "action": "set_percentage",
+                    "operation_id": OPERATION, "percentage": 37},
+    "control_power": {"entity_id": "light.synthetic", "action": "turn_on", "operation_id": OPERATION},
+}
 
 
 # One or more legitimate values of every advertised identifier argument.
@@ -70,7 +82,8 @@ LEGITIMATE = {
     "snapshot_id": (HEX32,),
     "task_id": (HEX32,),
     "undo_task_id": (HEX32,),
-    "unique_id": ("00:11:22:33:44:55-1-6", "synthetic.unique-id"),
+    "unique_id": ("00:11:22:33:44:55-1-6", "synthetic.unique-id", "synthetic/port_1", "synthetic+port_1",
+                  "synthetic unit #1 (a|b)", "synth\u00e9tique", "a/" * 127),
 }
 # A statistic id has a colon where an entity id has a dot.
 STATISTIC_STYLE = "synthetic:energy_total"
@@ -103,6 +116,18 @@ class AuditNamesTests(unittest.IsolatedAsyncioTestCase):
                 text, _ = await self.one(name, {**sent, UNKNOWN_KEY: VALUE, UNKNOWN_ID_KEY: VALUE})
                 self.assertNotIn(VALUE, text)
                 self.assertNotIn(UNKNOWN_KEY, text)
+
+    async def test_an_accepted_control_call_records_no_value(self):
+        for name, arguments in ACCEPTED.items():
+            with self.subTest(tool=name):
+                text, records, _, reached = await gateway_call(name, arguments)
+                self.assertGreaterEqual(reached, 1)
+                self.assertEqual(len(records), 1, text)
+                self.assertNotIn(VALUE, text)
+                self.assertEqual(records[0]["parameters"], {"argument_fields": sorted(arguments)})
+                self.assertEqual(records[0]["resource_ids"], {
+                    "entity_id": arguments["entity_id"], "operation_id": OPERATION})
+                self.assertIsNone(records[0]["error_code"])
 
     async def test_the_default_record_is_the_sent_advertised_names(self):
         cases = (
@@ -211,6 +236,22 @@ class AuditBranchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(record["parameters"]["automation_id"], "")
                 self.assertIs(record["parameters"]["identifiers_withheld"], True)
 
+    async def test_the_documented_exceptions_hold(self):
+        # docs/AUDIT_LOG.md: the trace view, and shapes without the unknown flag.
+        for view, recorded in (("summary", "summary"), (VALUE, None)):
+            text, record = await self.one("get_automation_trace", {
+                "automation_id": "synthetic_automation", "run_id": "synthetic_run", "view": view})
+            self.assertNotIn(VALUE, text)
+            self.assertIn("view", record["parameters"])
+            self.assertEqual(record["parameters"]["view"], recorded)
+        for name in ("upsert_automation", "delete_automation", "call_service", "reload_domain",
+                     "change_impact_analysis"):
+            with self.subTest(tool=name):
+                text, record = await self.one(name, {UNKNOWN_KEY: VALUE})
+                self.assertNotIn(UNKNOWN_KEY, text)
+                self.assertNotIn(VALUE, text)
+                self.assertNotIn("unknown_fields_present", record["parameters"])
+
     async def test_a_row_without_identifiers_has_no_withheld_flag(self):
         _, record = await self.one("compare_automation_baselines", {"later_capture_id": "plain words 540"})
         self.assertNotIn("identifiers_withheld", record["parameters"])
@@ -246,6 +287,39 @@ class AuditIdentifierTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(key=key, value=value):
                     self.assertEqual(routing._audit_identifiers({key: value}, {key}, (AUDIT_SECRET,)),
                                      ({key: value}, False))
+
+    async def test_a_registry_unique_id_follows_the_lookup_contract(self):
+        self.assertEqual(routing._AUDIT_MAX_UNIQUE_ID, compatibility.MAX_UNIQUE_ID_CHARS)
+        for value in (*LEGITIMATE["unique_id"], "a" * 255):
+            with self.subTest(value=value):
+                # The tool accepts the value, so its record must name it.
+                self.assertIsNone(compatibility._entity_lookup_arguments("", None, value, "", ""))
+                _, records, _, _ = await gateway_call("list_entity_registry", {"unique_id": value})
+                self.assertEqual(records[0]["resource_ids"], {"unique_id": value})
+                self.assertEqual(records[0]["parameters"].get("identifiers_withheld"), None)
+        for value in ("a" * 256, "line\nbreak/540", "tab\t540", "x/" + AUDIT_SECRET, "password=synthetic540",
+                      "unit/1 password: synthetic540", ["a/b"], True):
+            with self.subTest(value=value):
+                text, records, _, _ = await gateway_call("list_entity_registry", {"unique_id": value})
+                self.assertEqual(records[0]["resource_ids"], {})
+                self.assertIs(records[0]["parameters"]["identifiers_withheld"], True)
+                self.assertNotIn("540", json.dumps(records[0]["parameters"]))
+                self.assertNotIn("synthetic540", text)
+
+    def test_a_delegated_repository_id_may_be_owner_and_name(self):
+        def kept(key, value):
+            return routing._audit_identifiers({key: value}, {key}, (AUDIT_SECRET,))
+        for value in ("synthetic-owner/synthetic.repo_1", "123456789", 123456789):
+            self.assertEqual(kept("repository_id", value), ({"repository_id": str(value)}, False))
+        for value in ("a/b/c", "/b", "a/", "a b/c", "a/b\n", "a" * 101 + "/b", "a/" + "b" * 101,
+                      "owner/" + AUDIT_SECRET):
+            self.assertEqual(kept("repository_id", value), ({}, True), value)
+        # The wider forms belong to their own argument only.
+        self.assertEqual(kept("entity_id", "a/b"), ({}, True))
+
+    def test_an_include_option_is_not_an_identifier(self):
+        self.assertEqual(routing._audit_identifiers({"include_entity_id": True}, {"include_entity_id"}, ()),
+                         ({}, False))
 
     async def test_random_identifiers_are_not_mistaken_for_secrets(self):
         source = random.Random(540)

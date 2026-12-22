@@ -265,6 +265,11 @@ def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
 
 # HAMCP-540 / HAMCP-861: the names and identifiers an audit row may hold.
 _AUDIT_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,256}\Z")
+# Two arguments whose legitimate values are wider than that: a registry
+# unique_id (list_entity_registry takes any printable text of this length) and
+# a delegated repository_id, which may be "owner/repo".
+_AUDIT_MAX_UNIQUE_ID = 255
+_AUDIT_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")
 _AUDIT_MAX_ARGUMENT_FIELDS = 64
 
 
@@ -297,22 +302,40 @@ def _audit_argument_fields(parameters, advertised):
     return audit
 
 
+def _audit_identifier_name(key):
+    """Whether an argument name holds an identifier (``include_*`` is a flag)."""
+
+    return key == "addon_slug" or (
+        key.endswith("_id") and not key.startswith("include_")
+    )
+
+
+def _audit_identifier_shaped(key, text):
+    """Whether ``text`` has the form of an identifier for this argument."""
+
+    if key == "unique_id":
+        return 0 < len(text) <= _AUDIT_MAX_UNIQUE_ID and text.isprintable()
+    if key == "repository_id" and _AUDIT_REPOSITORY.fullmatch(text):
+        return True
+    return _AUDIT_IDENTIFIER.fullmatch(text) is not None
+
+
 def _audit_identifiers(parameters, advertised, known_secrets):
     """The advertised identifiers sent, each whole or not at all.
 
     Returns the kept identifiers and whether one was withheld: too long,
-    outside the identifier characters, not a string or an integer, or changed
+    not in the argument's form, not a string or an integer, or changed
     by the shared trace screen. ``None`` and ``""`` name nothing.
     """
 
     kept, withheld = {}, False
     for key, value in parameters.items():
-        if key not in advertised or not (key.endswith("_id") or key == "addon_slug"):
+        if key not in advertised or not _audit_identifier_name(key):
             continue
         if value is None or value == "":
             continue
         text = str(value) if type(value) in (str, int) else ""
-        if _AUDIT_IDENTIFIER.fullmatch(text) and trace_identifier_cleared(
+        if _audit_identifier_shaped(key, text) and trace_identifier_cleared(
             text, known_secrets
         ):
             kept[key] = text
@@ -329,10 +352,7 @@ def _audit_allowlisted(parameters, names, advertised, identifiers):
         for key in names
         if key in parameters
         and key in advertised
-        and (
-            key in identifiers
-            or not (key.endswith("_id") or key == "addon_slug")
-        )
+        and (key in identifiers or not _audit_identifier_name(key))
     }
 
 

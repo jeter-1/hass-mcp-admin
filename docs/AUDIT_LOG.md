@@ -19,26 +19,38 @@ A tool with no reviewed audit shape of its own records argument names and
 bounded identifiers. No other argument value is written.
 
 - `parameters.argument_fields`: the names of the arguments sent, sorted. Only
-  names the registered tool advertises are listed.
+  names the registered tool advertises are listed, at most the first 64.
 - `parameters.unknown_fields_present`: `true` when the call also sent a name the
   tool does not advertise. That name and its value are never written. For a tool
   that is not registered, or whose schema cannot be read, `argument_fields` is
   empty and this flag stands for every argument sent. The key is absent
-  otherwise.
+  otherwise. Some reviewed shapes do not carry it; see below.
 - `resource_ids`: the advertised arguments ending in `_id`, and `addon_slug`.
-  An identifier is written whole or not at all: a string or an integer of at
-  most 256 characters, made of letters, digits, `_`, `.`, `:` and `-`, that the
-  shared secret screen leaves unchanged. Before 2.20.0 a longer value was cut at
-  128 characters.
+  An `include_..._id` option is a flag, not an identifier. An identifier is
+  written whole or not at all: a string or an integer of at most 256 characters,
+  made of letters, digits, `_`, `.`, `:` and `-`, that the shared secret screen
+  leaves unchanged. Two arguments take more: `unique_id` is any printable text of
+  at most 255 characters, as the entity registry allows, and `repository_id` may
+  be `owner/repo`; both pass the same secret screen. Before 2.20.0 a longer value
+  was cut at 128 characters.
 - `parameters.identifiers_withheld`: `true` when an identifier did not meet that
   rule. The key is absent otherwise. A trace-snapshot record always holds this
   key, as `true` or `false`.
 
 Rejected calls (`validation: rejected`), delegated reads, refused unmapped
 tools, `get_automation_trace` and `get_script_trace` record names by the same
-rule. Governance records and `change_impact_analysis` keep their reviewed list of
+rule, next to the fixed keys of their own shape. When the call sent them, the
+two trace tools also record `view` (`null` if it is not a supported view) and
+`cursor_present`.
+
+Tools with a reviewed shape record that shape instead of `argument_fields`.
+Governance records and `change_impact_analysis` keep their reviewed list of
 settings, and an identifier in that list is written only if it meets the
-identifier rule. Other reviewed shapes are unchanged.
+identifier rule. Governance records also carry `unknown_fields_present`. The
+other reviewed shapes, `change_impact_analysis` and the refusals of
+`upsert_automation`, `delete_automation`, `call_service` and `reload_domain`
+included, do not: an unknown argument leaves no trace in them. Their other
+settings are unchanged.
 
 A record still names what a write or proposal acted on. The identifier is in
 `resource_ids`, the runtime-control summary is in `analysis_summary`, and every
