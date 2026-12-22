@@ -3,6 +3,8 @@ import copy
 import json
 from pathlib import Path
 import sys
+import time
+from types import SimpleNamespace
 import unittest
 
 
@@ -310,7 +312,13 @@ class IndexAndAnalysisTests(unittest.IsolatedAsyncioTestCase):
         timed_coverage[0].duration_ms = 33_000.0
         service, _ = self.service(scan([finding()], coverage_items=timed_coverage))
         first = await service.analyze(entity_id=TARGET)
-        second = await service.analyze(entity_id=TARGET)
+        # HAMCP-784c: the cached request runs on a stopped performance
+        # counter, so its own durations are exactly zero and only a
+        # provenance leak (the 33 s build) could make them anything else.
+        stopped = SimpleNamespace(perf_counter=lambda: 0.0, monotonic=time.monotonic)
+        with patch("ha_mcp_engineering.dependency.service.time", stopped), \
+                patch("ha_mcp_engineering.dependency.index.time", stopped):
+            second = await service.analyze(entity_id=TARGET)
         first_source = first.data["source_coverage"][0]
         cached_source = second.data["source_coverage"][0]
         self.assertFalse(first_source["cached_provenance"])
@@ -319,8 +327,8 @@ class IndexAndAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cached_source["duration_ms"], 0.0)
         self.assertEqual(cached_source["index_build_duration_ms"], 33_000.0)
         self.assertGreaterEqual(first.data["index"]["original_build_duration_ms"], 0.0)
-        self.assertLess(second.data["index"]["current_request_duration_ms"], 33_000.0)
-        self.assertLess(second.data["index"]["lookup_duration_ms"], 33_000.0)
+        self.assertEqual(second.data["index"]["current_request_duration_ms"], 0.0)
+        self.assertEqual(second.data["index"]["lookup_duration_ms"], 0.0)
 
     async def test_dependency_counter_semantics_are_stable_on_cache_hits(self):
         dynamic = [DynamicReference("dyn-1", "automation", "a", "$.action", "Dynamic target")]

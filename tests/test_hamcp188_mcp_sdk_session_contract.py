@@ -20,10 +20,13 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import anyio
 import httpx
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamablehttp_client
+from mcp.server import streamable_http as sdk_streamable_http
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -324,13 +327,33 @@ class StatefulSessionReclamationTests(unittest.TestCase):
             harness = _Harness(directory, stateful=True)
             manager = harness.server.session_manager
             manager.session_idle_timeout = 0.2
+            armed = []
+
+            class Recorded:
+                # The transport arms its idle deadline from anyio.current_time()
+                # when its last request completes; record each reading so the
+                # deadline is checked exactly instead of by elapsed loop time.
+                def __getattr__(self, name):
+                    return getattr(anyio, name)
+
+                def current_time(self):
+                    armed.append(anyio.current_time())
+                    return armed[-1]
+
+            self.enterContext(
+                mock.patch.object(sdk_streamable_http, "anyio", Recorded())
+            )
             with harness.client() as client:
                 loop = client.loop
-                started = loop.time()
                 opened = _post(client, _initialize(1))
                 session_id = opened.headers["mcp-session-id"]
                 self.assertEqual(manager.session_idle_timeout, 0.2)
                 self.assertEqual(harness.active_sessions(), 1)
+                # Armed for the idle timeout after the opening request, not
+                # earlier: the session is reclaimed by that deadline only.
+                transport = manager._server_instances[session_id]
+                self.assertEqual(len(armed), 1)
+                self.assertEqual(transport.idle_scope.deadline, armed[0] + 0.2)
 
                 async def reclaimed():
                     # Poll under a generous hang guard: the idle deadline
@@ -340,11 +363,9 @@ class StatefulSessionReclamationTests(unittest.TestCase):
                     async with asyncio.timeout(30):
                         while harness.active_sessions():
                             await asyncio.sleep(0.01)
-                    return loop.time()
 
-                reclaimed_at = loop.run_until_complete(reclaimed())
-                # Reclaimed by the idle timeout, never before it elapsed.
-                self.assertGreaterEqual(reclaimed_at - started, 0.2)
+                loop.run_until_complete(reclaimed())
+                self.assertTrue(transport.idle_scope.cancel_called)
                 self.assertEqual(harness.active_sessions(), 0)
                 expired = _post(client, _call(2, "static_read"), session_id=session_id)
                 self.assertEqual(expired.status_code, 404)

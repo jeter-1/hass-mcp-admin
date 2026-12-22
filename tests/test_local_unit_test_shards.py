@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -327,7 +329,11 @@ class LocalFailureTests(LocalShardFixture):
         shard = self.alpha_shard(summary)
         self.assertFailedRun(result, summary, f"shard_{shard}:timed_out", f"shard_{shard}:manifest_missing")
         row = next(r for r in summary["shards"] if r["shard"] == shard)
-        self.assertLess(row["duration_seconds"], 60)
+        # HAMCP-784c: no elapsed bound. The worker was stopped, not waited
+        # out (its test sleeps 120 s and would exit 0 with its manifest); the
+        # deadline itself is ShardDeadlineTests, on a stopped clock.
+        if os.name != "nt":
+            self.assertEqual(row["exit_code"], -9)
 
     def test_suite_changing_during_the_run_fails_completeness(self):
         root = self.clone("growing")
@@ -440,6 +446,43 @@ class LocalFailureTests(LocalShardFixture):
         proof, problems = local.finalize(self.root, self.base / "absent", self.summary["run_id"],
                                          [{"tests_run": 4}, {"tests_run": None}])
         self.assertEqual((proof, problems), ({}, ["runner_totals_unavailable"]))
+
+
+class ShardDeadlineTests(unittest.TestCase):
+    """HAMCP-784c: a shard is stopped once its timeout has passed, not before."""
+
+    def test_a_running_shard_is_stopped_just_after_its_timeout(self):
+        now = [100.0]
+        events = []
+
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return now[0]
+
+        class Running:
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+        shard = local.Shard.__new__(local.Shard)
+        shard.process, shard.timed_out = Running(), False
+
+        def stop():
+            events.append("stop")
+            shard.process.returncode = -9
+        shard.stop, shard.finish = stop, lambda: events.append("finish")
+        with mock.patch.object(local, "time", Clock()):
+            shard.started = local.time.monotonic()
+            now[0] = 103.0
+            self.assertFalse(shard.poll(3))
+            self.assertEqual((events, shard.timed_out), ([], False))
+            now[0] = 103.001
+            self.assertTrue(shard.poll(3))
+        self.assertEqual((events, shard.timed_out), (["stop", "finish"], True))
 
 
 class RunnerTotalsTests(unittest.TestCase):

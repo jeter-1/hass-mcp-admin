@@ -470,14 +470,29 @@ class YamlTests(SourceBase):
             finally:
                 finished.set()
         self.raw_yaml = stalled
+        # HAMCP-784c: no elapsed bound. The phase clock is stopped, so each
+        # domain's wait is armed with the whole phase, exactly; and the reply
+        # arrives while the stalled reader is still blocked (it is released
+        # only afterwards), so the reply did not wait for it.
+        self.yaml_clock = lambda: 100.0
+        waits = []
+
+        class Recorded:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            async def wait(self, tasks, *, timeout=None, **options):
+                waits.append(timeout)
+                return await asyncio.wait(tasks, timeout=timeout, **options)
         try:
-            with mock.patch.object(contracts, "YAML_PHASE_SECONDS", 0.3):
-                began = time.monotonic()
+            with mock.patch.object(contracts, "YAML_PHASE_SECONDS", 0.3), \
+                    mock.patch.object(service, "asyncio", Recorded()):
                 reply = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
-                elapsed = time.monotonic() - began
+                replied_while_blocked = not finished.is_set()
         finally:
             release.set()
-        self.assertLess(elapsed, 2.5)
+        self.assertTrue(replied_while_blocked)
+        self.assertEqual(waits, [0.3, 0.3])
         self.assertEqual([path for path, _ in self.yaml_reads], [fast, blocked])
         record = self.source(reply, "configuration_files")
         self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
