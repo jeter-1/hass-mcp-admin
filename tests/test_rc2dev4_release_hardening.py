@@ -31,7 +31,10 @@ from ha_mcp_engineering import dependency as dependency_package
 from ha_mcp_engineering import sanitization as sanitization_module
 from ha_mcp_engineering.dependency.index import DependencyIndex
 from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
-from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService
+from ha_mcp_engineering.dependency.service import (
+    EntityDependencyAnalysisService,
+    select_dependency_findings,
+)
 from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode, GovernanceError
 from ha_mcp_engineering.logging_config import JsonFormatter
 from ha_mcp_engineering.observability import METRICS
@@ -309,6 +312,29 @@ class DependencyBakeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_step, 10 * first_step, lines)
         self.assertGreater(first_step, 0, lines)
         self.assertLessEqual(first_step, 106 * 27, lines)
+
+    def test_selection_passes_over_the_findings_do_not_grow_with_the_matches(self):
+        # HAMCP-784: a pass over the findings inside the per-finding filter is
+        # quadratic, and no line or callback count sees it, so count the passes.
+        class Counted(tuple):
+            passes = 0
+
+            def __iter__(self):
+                type(self).passes += 1
+                return super().__iter__()
+
+        passes = {}
+        for count in (3, 30, 300):
+            findings = Counted(
+                finding(path=f"$.trigger[{i}].entity_id", source_id=str(i)) for i in range(count)
+            )
+            Counted.passes = 0
+            direct, _ = select_dependency_findings(
+                findings, TARGET, ["automation"], include_indirect=False, max_depth=1,
+            )
+            self.assertEqual(len(direct), count)
+            passes[count] = Counted.passes
+        self.assertEqual(passes, {3: 1, 30: 1, 300: 1})
 
     async def test_optional_prewarm_requires_connectivity_and_never_raises(self):
         unavailable_provider = FakeProvider(scan([finding()]))

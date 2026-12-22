@@ -544,6 +544,22 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
                 self.generation = generation
                 end_request(token)
 
+    async def test_continuation_and_failure_replies_are_built_off_the_loop(self):
+        # HAMCP-784: the cursor page and the failure reply each take their own
+        # worker call, which the maximum first page never reaches.
+        first = await self.invoke(limit=1)
+        self.assertTrue(first["success"], first)
+        with loop_turns.OffLoop(c) as page:
+            continued = await self.invoke(cursor=first["data"]["pagination"]["next_cursor"])
+        self.assertTrue(continued["success"], continued)
+        self.assertEqual(page.on_loop(), [], "a worker function ran on the event-loop thread")
+        self.assertEqual(page.calls["DashboardAnalysisService._page"], 1)
+        with loop_turns.OffLoop(c) as failure:
+            refused = await self.invoke(cursor="synthetic-unknown-cursor")
+        self.assertFalse(refused["success"], refused)
+        self.assertEqual(failure.on_loop(), [], "a worker function ran on the event-loop thread")
+        self.assertEqual(failure.calls["FailureResponse.to_json"], 1)
+
     async def test_useful_mixed_report_and_frozen_export(self):
         first = await self.invoke(limit=1)
         self.assertTrue(first["success"], first)

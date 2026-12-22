@@ -76,6 +76,23 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guard.calls, [])
         self.assertFalse(any(call[0] == 'write' for call in self.fixture.gateway.calls))
 
+    async def test_manifest_authority_check_yields_between_manifests(self):
+        # HAMCP-784: this loop reads no file, so the read-turn test above does
+        # not see it. One manifest's declarations run in any one loop turn.
+        self.fixture._populate_terminal_history(task_count=12, declarations_per_task=3)
+        source = Path(child_storage.__file__).read_text().split("\n")
+        lines = [number for number, text in enumerate(source, 1)
+                 if 'envelope["declaration"] != declaration:' in text]
+        self.assertEqual(len(lines), 1)
+        with loop_turns.LoopTurns(child_storage) as turns:
+            await self.children.collect_health(self.fence())
+        hits = turns.counts(child_storage, "ChildExecutionRepository.collect_health", lines[0])
+        per_turn = Counter()
+        for (turn, _), count in hits.items():
+            per_turn[turn] += count
+        self.assertEqual(sum(per_turn.values()), 36)
+        self.assertEqual(max(per_turn.values()), 3)
+
     async def test_complete_f3_projection_matches_sync_and_reads_parents_once(self):
         self.fixture._populate_terminal_history(task_count=12, declarations_per_task=4)
         self.fixture._populate_legacy_nonterminal_prefix(task_count=3)
