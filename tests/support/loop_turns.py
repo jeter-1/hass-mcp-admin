@@ -15,13 +15,18 @@ statement or ``await asyncio.sleep(0)``. ``check`` applies one rule per kind:
   never in the same turn and frame as the statement before the loop.
 - step: the yield is a statement of a loop body. Its own line runs at most
   once per turn and frame, so each pass through the loop gives up the turn.
-- split: the yield sits between two straight-line statements. Those two never
-  run in the same turn and frame.
+- split: the yield sits between two straight-line statements. The statement
+  after it never runs in the same turn and frame as the statement before it,
+  or as the yield line itself. The second half matters when the statement
+  before is an ``await``: its LINE event fires once, before the callee yields,
+  so only the yield line shares a turn with the next statement when the yield
+  stops giving up the turn. A split site whose statement before never ran is
+  a violation.
 
 Two helpers cover what a turn count cannot see. ``SleepGuard`` records a
 ``time.sleep`` on the loop thread, a blocking wait that runs no line.
 ``OffLoop`` records the thread of every function an async worker runs, for
-code that keeps its heavy work off the loop with ``asyncio.to_thread``.
+code that keeps its heavy work off the loop in an async worker.
 
 A generator's yield only returns to its driver; the driver's
 ``await asyncio.sleep(0)`` (a step site) gives the turn to the loop. Counting
@@ -34,6 +39,7 @@ import ast
 import asyncio
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import gc
 from pathlib import Path
 import sys
 import threading
@@ -109,8 +115,16 @@ def yield_sites(path):
     return sorted(found, key=lambda site: site.line)
 
 
-def _code_objects(module):
-    out, seen = [], set()
+def _code_objects(modules):
+    """Every code object a live function of ``modules`` can run.
+
+    The functions are found among all live objects, not by walking module
+    attributes, so descriptors, decorated functions, nested classes and
+    lambdas held in containers are all counted. A code object from another
+    file (a decorator's wrapper, a generated dataclass method) is left out.
+    """
+    files = {Path(module.__file__).resolve() for module in modules}
+    ours, out, seen = {}, [], set()
 
     def walk(code):
         if id(code) in seen:
@@ -121,12 +135,14 @@ def _code_objects(module):
             if isinstance(const, types.CodeType):
                 walk(const)
 
-    for value in vars(module).values():
-        members = [value] if isinstance(value, types.FunctionType) else (
-            list(vars(value).values()) if isinstance(value, type) else [])
-        for member in members:
-            if isinstance(member, types.FunctionType) and member.__module__ == module.__name__:
-                walk(member.__code__)
+    for value in gc.get_objects():
+        if type(value) is types.FunctionType:
+            code = value.__code__
+            mine = ours.get(code.co_filename)
+            if mine is None:
+                mine = ours[code.co_filename] = Path(code.co_filename).resolve() in files
+            if mine:
+                walk(code)
     return out
 
 
@@ -148,9 +164,14 @@ class LoopTurns:
         self._frames = []
         self._paths = {}
         self._tool = None
+        self._codes = []
+        self._thread = None
         self._original_run = None
 
     def _on_line(self, code, line):
+        # Monitoring fires on every thread; turns belong to the loop thread.
+        if threading.get_ident() != self._thread:
+            return None
         path = self._paths.get(code.co_filename)
         if path is None:
             path = self._paths[code.co_filename] = str(Path(code.co_filename).resolve())
@@ -183,10 +204,15 @@ class LoopTurns:
             raise RuntimeError("no free sys.monitoring tool id")
         self._tool = free[-1]
         monitoring.use_tool_id(self._tool, "hamcp784-loop-turns")
-        monitoring.register_callback(self._tool, monitoring.events.LINE, self._on_line)
-        for module in self.modules:
-            for code in _code_objects(module):
+        try:
+            self._thread = threading.get_ident()
+            monitoring.register_callback(self._tool, monitoring.events.LINE, self._on_line)
+            self._codes = _code_objects(self.modules)
+            for code in self._codes:
                 monitoring.set_local_events(self._tool, code, monitoring.events.LINE)
+        except BaseException:
+            self._release()
+            raise
         self._original_run = original = asyncio.events.Handle._run
         turns = self
 
@@ -200,10 +226,13 @@ class LoopTurns:
 
     def __exit__(self, *exc):
         asyncio.events.Handle._run = self._original_run
+        self._release()
+        return False
+
+    def _release(self):
         monitoring = sys.monitoring
-        for module in self.modules:
-            for code in _code_objects(module):
-                monitoring.set_local_events(self._tool, code, 0)
+        for code in self._codes:
+            monitoring.set_local_events(self._tool, code, 0)
         monitoring.register_callback(self._tool, monitoring.events.LINE, None)
         if self.lines is not None:
             # Re-arm the locations DISABLE switched off so a later user of the
@@ -211,7 +240,6 @@ class LoopTurns:
             monitoring.restart_events()
         monitoring.free_tool_id(self._tool)
         self._frames.clear()
-        return False
 
     def _key(self, module, function, line):
         return (str(Path(module.__file__).resolve()), function, line)
@@ -248,10 +276,13 @@ def check(turns, module, site):
                                  f" loop turn {len(shared)} time(s); the loop entry did not yield")
         return largest, None
     before = turns.counts(module, site.function, site.before) if site.before else Counter()
-    shared = sorted(set(before) & set(measured))
-    if shared:
-        return len(shared), (f"{name}: lines {site.before} and {site.measured} ran in the same loop"
-                             f" turn {len(shared)} time(s); the yield between them did not yield")
+    if not before:
+        return 0, f"{name}: the statement before the yield (line {site.before}) never ran"
+    for line in (site.before, site.line):
+        shared = set(turns.counts(module, site.function, line)) & set(measured)
+        if shared:
+            return len(shared), (f"{name}: lines {line} and {site.measured} ran in the same loop"
+                                 f" turn {len(shared)} time(s); the yield between them did not yield")
     return 0, None
 
 

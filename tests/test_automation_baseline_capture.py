@@ -455,7 +455,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-784: structure, not wall clock or thread CPU. Every heavy step
         # of capture and export (projection, the per-record configuration
         # hash, assembly, screening, encoding, paging and the store) runs
-        # through capture_contracts.worker, which uses asyncio.to_thread.
+        # through capture_contracts.worker, which runs it on the bulk pool.
         # OffLoop proves each ran off the event-loop thread and pins how many
         # ran, so a step moved onto the loop or out of the worker fails here.
         # SleepGuard fails a time.sleep on the loop thread, which keeps the

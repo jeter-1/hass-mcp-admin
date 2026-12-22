@@ -1045,11 +1045,14 @@ class ClientBounds(Harness):
     async def test_the_client_timeouts_are_the_deadline_and_one_grace(self):
         # Another bound covers each of these in every stall case, so only the values themselves
         # can show that a layer was widened.
-        with mock.patch.object(aiohttp, "ClientTimeout", wraps=aiohttp.ClientTimeout) as total, \
-                mock.patch.object(aiohttp, "ClientWSTimeout", wraps=aiohttp.ClientWSTimeout) as ws:
-            await self.read(0.3)
-        total.assert_called_once_with(total=0.3 + 0.3)
-        ws.assert_called_once_with(ws_receive=0.3 + 0.3, ws_close=0.3)
+        # The grace is the deadline up to 1.0 s and then stays 1.0 s, so one case on each side.
+        for seconds, bound, grace in ((0.3, 0.6, 0.3), (2.0, 3.0, 1.0)):
+            with self.subTest(seconds=seconds), \
+                    mock.patch.object(aiohttp, "ClientTimeout", wraps=aiohttp.ClientTimeout) as total, \
+                    mock.patch.object(aiohttp, "ClientWSTimeout", wraps=aiohttp.ClientWSTimeout) as ws:
+                await self.read(seconds)
+                total.assert_called_once_with(total=bound)
+                ws.assert_called_once_with(ws_receive=bound, ws_close=grace)
 
 
 class InterruptedAfterSlowAuth(Harness):

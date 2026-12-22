@@ -19,7 +19,10 @@ primitive out of the integration_inspection package.
 import ast
 import asyncio
 import copy
+import importlib.util
 from pathlib import Path
+import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -114,24 +117,45 @@ def wide_inventory():
     return data
 
 
+# A step site shows one pass per turn, not how much a pass does: _validate's
+# slice sizes are bounded at the two batch adapters.
+VALIDATE_BOUNDS = {"_RECORD_BATCH": 4, "_EVIDENCE_BATCH": 32}
+
+
 def site_lines():
-    """The measured and preceding lines of every committed site, per module."""
+    """The measured, preceding and split yield lines of every committed site, per module."""
     out = {}
     for name, module in MODULES.items():
         out[module] = {line for site in loop_turns.absolute(module.__file__, SITES[name])
-                       for line in (site.measured, site.before) if line is not None}
+                       for line in (site.measured, site.before,
+                                    site.line if site.kind == "split" else None)
+                       if line is not None}
     return out
 
 
 async def measure(data):
     """Run one inspection under loop-turn accounting and the sleep guard."""
     inspection, client, _, _, token = setup_service(data)
+    validations = {name: [] for name in VALIDATE_BOUNDS}
+    turns = loop_turns.LoopTurns(*MODULES.values(), lines=site_lines())
+
+    def recorded(name):
+        adapter = getattr(service, name)
+
+        def validate_python(values, **kwargs):
+            validations[name].append((turns.turns, len(values)))
+            return adapter.validate_python(values, **kwargs)
+
+        return SimpleNamespace(validate_python=validate_python)
+
     try:
-        with loop_turns.SleepGuard() as guard, loop_turns.LoopTurns(*MODULES.values(), lines=site_lines()) as turns:
+        with patch.multiple(service, **{name: recorded(name) for name in VALIDATE_BOUNDS}), \
+                loop_turns.SleepGuard() as guard, turns:
             report = await inspection.inspect(alarm_entity_id=TARGET, limit=50)
     finally:
         end_request(token)
-    return SimpleNamespace(report=report, service=inspection, client=client, turns=turns, sleeps=guard.calls)
+    return SimpleNamespace(report=report, service=inspection, client=client, turns=turns, sleeps=guard.calls,
+                           validations=validations)
 
 
 def site_results(turns):
@@ -148,6 +172,12 @@ def assert_cooperative(case, run):
     case.assertEqual(run.sleeps, [], "time.sleep ran on the event-loop thread during the inspection")
     violations = [violation for _, _, _, violation in site_results(run.turns) if violation]
     case.assertEqual(violations, [], "\n".join(violations))
+    for name, bound in VALIDATE_BOUNDS.items():
+        calls = run.validations[name]
+        case.assertTrue(calls, f"{name} validated nothing")
+        case.assertLessEqual(max(size for _, size in calls), bound, f"{name} slice over {bound}")
+    taken = [turn for calls in run.validations.values() for turn, _ in calls]
+    case.assertEqual(len(taken), len(set(taken)), "two validation batches ran in one loop turn")
 
 
 def yield_nodes(path):
@@ -218,6 +248,130 @@ class CensusTests(unittest.TestCase):
             self.assertEqual(blocking_references(scratch), [])
 
 
+SYNTHETIC = """\
+import asyncio
+import contextlib
+import functools
+
+
+class Outer:
+    @staticmethod
+    def static():
+        return 1
+
+    @classmethod
+    def klass(cls):
+        return 2
+
+    @property
+    def prop(self):
+        return 3
+
+    @functools.cached_property
+    def cached(self):
+        return 4
+
+    class Inner:
+        def method(self):
+            return 5
+
+
+@contextlib.contextmanager
+def managed():
+    yield 6
+
+
+@functools.lru_cache
+def memo():
+    return 7
+
+
+TABLE = {"a": lambda: 8}
+
+
+def split():
+    before = 1
+    pass
+    return before
+
+
+def skipped(flag):
+    if flag:
+        before = 1
+    pass
+    return 2
+"""
+
+
+class LoopTurnHelperTests(unittest.IsolatedAsyncioTestCase):
+    """The helper's own guards, on a synthetic module (review R803-01/03/05)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "synthetic_loop_turns.py"
+        path.write_text(SYNTHETIC, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("synthetic_loop_turns", path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def line(self, text, after=""):
+        lines = SYNTHETIC.splitlines()
+        start = next(i for i, row in enumerate(lines) if after in row)
+        return next(i + 1 for i in range(start, len(lines)) if lines[i].strip() == text)
+
+    def hit_lines(self, turns):
+        return {line for (_, _, line), slots in turns.hits.items() if slots}
+
+    async def test_every_kind_of_function_is_counted_and_only_from_the_module(self):
+        module = self.module
+        with loop_turns.LoopTurns(module) as turns:
+            outer = module.Outer()
+            outer.static(), outer.klass(), outer.prop, outer.cached, outer.Inner().method()
+            with module.managed():
+                pass
+            module.memo(), module.TABLE["a"]()
+        for value in range(1, 8):
+            with self.subTest(value=value):
+                keyword = "yield" if value == 6 else "return"
+                self.assertIn(self.line(f"{keyword} {value}"), self.hit_lines(turns))
+        self.assertIn(self.line('TABLE = {"a": lambda: 8}'), self.hit_lines(turns))
+        self.assertEqual({code.co_filename for code in loop_turns._code_objects([module])},
+                         {module.__file__})
+
+    async def test_lines_run_on_another_thread_are_not_counted(self):
+        with loop_turns.LoopTurns(self.module) as turns:
+            worker = threading.Thread(target=self.module.split)
+            worker.start()
+            worker.join()
+        self.assertEqual(self.hit_lines(turns), set())
+
+    async def test_a_failed_setup_releases_the_tool_id(self):
+        held = [sys.monitoring.get_tool(tool) for tool in range(6)]
+        with patch.object(loop_turns, "_code_objects", side_effect=RuntimeError("synthetic")):
+            with self.assertRaises(RuntimeError):
+                with loop_turns.LoopTurns(self.module):
+                    self.fail("entered")
+        self.assertEqual([sys.monitoring.get_tool(tool) for tool in range(6)], held)
+
+    async def test_a_split_site_needs_both_statements_and_a_turn_between_them(self):
+        module = self.module
+        with loop_turns.LoopTurns(module) as turns:
+            module.split()
+            module.skipped(False)
+        unyielded = self.line("pass", "def split"), self.line("return before")
+        for before in (None, self.line("before = 1", "def skipped")):
+            with self.subTest(before=before):
+                site = loop_turns.Site("split", "skipped", self.line("pass", "def skipped"),
+                                       self.line("return 2"), before, None)
+                self.assertIn("never ran", loop_turns.check(turns, module, site)[1])
+        # The statement before never shares a turn here (another function), so
+        # only the yield line can report that the turn was not given up.
+        turns.hits[turns._key(module, "split", -1)][(-1, 0)] = 1
+        site = loop_turns.Site("split", "split", unyielded[0], unyielded[1], -1, None)
+        self.assertIn("did not yield", loop_turns.check(turns, module, site)[1])
+
+
 class LoopTurnTests(unittest.IsolatedAsyncioTestCase):
     async def test_wide_inventory_yields_within_every_batch(self):
         run = await measure(wide_inventory())
@@ -243,6 +397,13 @@ class LoopTurnTests(unittest.IsolatedAsyncioTestCase):
                 if site.kind in ("batch", "step"):
                     with self.subTest(module=name, line=site.line):
                         self.assertEqual(largest[(name, site.function, site.line)], site.bound)
+
+    async def test_validation_batches_reach_their_committed_sizes(self):
+        run = await measure(maximum_inventory())
+        assert_cooperative(self, run)
+        for name, bound in VALIDATE_BOUNDS.items():
+            with self.subTest(adapter=name):
+                self.assertEqual(max(size for _, size in run.validations[name]), bound)
 
     async def test_a_disabled_projection_yield_is_reported(self):
         # Projection's sleep(0) no longer gives up the turn: every projection
