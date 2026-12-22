@@ -668,8 +668,10 @@ class Contention:
 
         async def command_batch(self, payloads):
             async with contention.core:
-                clock.now += contention.busy_seconds
+                # Yield before the clock moves: a dashboard phase already
+                # running (the beta.55 shape) reads the earlier time.
                 await asyncio.sleep(0)
+                clock.now += contention.busy_seconds
                 contention.released_at = clock()
             return await original(self, payloads)
 

@@ -34,6 +34,8 @@ from ha_mcp_engineering.dependency.obligation_ledger import (
     MAX_TEMPLATE_SCOPES,
     MAX_TEMPLATE_SOURCE_CHARS,
     TemplateContextEvidence,
+    _merge_values,
+    _ordinary_value,
     analyze_template_obligations,
 )
 from ha_mcp_engineering.f3_configuration.locks import (
@@ -382,6 +384,13 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
             ),
             obligations,
         )
+
+    def test_a_spent_value_budget_reports_the_limit(self):
+        value = _merge_values([_ordinary_value()], _budget=[0])
+
+        self.assertTrue(value.limit_exceeded)
+        self.assertTrue(value.unknown)
+        self.assertFalse(value.complete)
 
     def test_tiny_namespace_self_snapshot_is_bounded_and_exact(self):
         template = (
