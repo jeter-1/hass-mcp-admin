@@ -11,8 +11,10 @@ whether the poller task is running.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -21,9 +23,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineeri
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_hamcp750_trace_watch_retirement import (  # noqa: E402
-    HANG_GUARD_SECONDS, ObservedPoller, RetirementCase)
+    HANG_GUARD_SECONDS, ObservedPoller, PollerClock, RetirementCase)
+from tests.test_beta_observability import (  # noqa: E402
+    preserve_create_application_state, settings)
+from ha_mcp_engineering.application import create_application  # noqa: E402
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import poller as poller_module  # noqa: E402
-from ha_mcp_engineering.trace_snapshots.runtime import TraceSnapshotRuntime  # noqa: E402
+from ha_mcp_engineering.trace_snapshots.runtime import (  # noqa: E402
+    TRACE_SNAPSHOTS, TraceSnapshotRuntime)
 
 
 class WaitPathFault(RuntimeError):
@@ -90,7 +97,8 @@ class SettledMixin:
         try:
             if task is not None and not task.done():
                 task.cancel()
-                if getattr(self, "clock", None) is not None:
+                # HAMCP-831: only the harness clock records the pauses ``settled`` reads.
+                if isinstance(getattr(self, "clock", None), PollerClock):
                     await self.settled()
                 else:
                     try:
@@ -249,14 +257,45 @@ class WaitPathTests(SettledMixin, RetirementCase):
     async def test_a_halt_from_the_interval_wait_is_not_caught(self):
         await self.watched()
         self.start()
+        slept = []
 
         async def sleep(seconds):
-            raise Halt("wait")
+            # The first wait only: a poller that caught it would go on to pause.
+            slept.append(seconds)
+            if len(slept) == 1:
+                raise Halt("wait")
+            await self.clock.sleep(seconds)
 
         poller_module.asyncio.sleep = sleep  # the start() stand-in module; restored on cleanup
         with self.assertNoLogs("ha_mcp_engineering.trace_watch", "WARNING"):
             await self.ended_by_halt()
         self.assertEqual((self.poller.ticks, self.poller.catch_up_failures), (1, 0))
+
+    async def test_the_recovery_wait_is_never_below_one_second(self):
+        # HAMCP-831: an interval under one second must not spin on a repeating fault.
+        await self.watched()
+        self.start()
+        self.poller.interval = 0
+        real_sleep = self.clock.sleep
+        slept = []
+
+        async def sleep(seconds):
+            slept.append(seconds)
+            if len(slept) == 1:
+                self.clock.record("interval")
+                raise WaitPathFault(SENTINEL)
+            await real_sleep(seconds)
+
+        poller_module.asyncio.sleep = sleep
+        with self.assertLogs("ha_mcp_engineering.trace_watch", "WARNING"):
+            await self.pause(2)
+        self.assertEqual(slept, [1.0, 1.0])
+
+    async def test_teardown_ends_a_task_started_on_another_clock(self):
+        # HAMCP-831: ``settled`` reads the harness clock only; the teardown of
+        # this test errors if it treats another clock as that one.
+        self.clock = SimpleNamespace()
+        self.task = asyncio.create_task(asyncio.sleep(3600))
 
     async def test_cancel_still_ends_the_poller(self):
         await self.watched()
@@ -278,6 +317,79 @@ class WaitPathTests(SettledMixin, RetirementCase):
         self.assertEqual(self.poller.ticks, 1)
         self.assertEqual(self.poller.catch_up_failures, 0)
         self.assertEqual(self.clock.pauses, [])
+
+
+class _Session:
+    def __init__(self):
+        self.closed = []
+
+    async def close(self, reason):
+        self.closed.append(reason)
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-831: ``start`` and ``shutdown`` of the real poller."""
+
+    def setUp(self):
+        self.ticked = asyncio.Event()
+
+        async def tick(poller):
+            self.ticked.set()
+
+        patch = mock.patch.object(poller_module.TraceWatchPoller, "tick", tick)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.session = _Session()
+        self.poller = poller_module.TraceWatchPoller(
+            SimpleNamespace(behind=False), None, interval=3600, session=self.session)
+
+    async def bounded(self, awaitable):
+        async with asyncio.timeout(HANG_GUARD_SECONDS):
+            return await awaitable
+
+    async def test_start_runs_one_task_and_shutdown_ends_it(self):
+        task = self.poller.start()
+        self.addCleanup(task.cancel)
+        self.assertIs(self.poller.start(), task)
+        self.assertIs(self.poller.running, True)
+        await self.bounded(self.ticked.wait())
+        await self.bounded(self.poller.shutdown())
+        self.assertTrue(task.cancelled())
+        self.assertIs(self.poller.running, False)
+        self.assertEqual(self.session.closed, ["shutdown"])
+
+    async def test_start_after_shutdown_runs_a_new_task(self):
+        first = self.poller.start()
+        await self.bounded(self.ticked.wait())
+        await self.bounded(self.poller.shutdown())
+        self.ticked.clear()
+        second = self.poller.start()
+        self.addCleanup(second.cancel)
+        self.assertIsNot(second, first)
+        await self.bounded(self.ticked.wait())
+        await self.bounded(self.poller.shutdown())
+
+    async def test_shutdown_without_a_start_closes_the_session(self):
+        await self.bounded(self.poller.shutdown())
+        self.assertIsNone(self.poller.task)
+        self.assertEqual(self.session.closed, ["shutdown"])
+
+
+class ServerHealthTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-831: the poller's failure count is in health without the Core probe."""
+
+    async def test_check_ha_false_reports_catch_up_failures(self):
+        directory = tempfile.TemporaryDirectory(prefix="hamcp831-")
+        self.addCleanup(directory.cleanup)
+        preserve_create_application_state(self)
+        create_application(settings(str(Path(directory.name) / "audit.jsonl")))
+        poller = SimpleNamespace(ticks=4, failed_ticks=0, running=True, catch_up_failures=3)
+        service = SimpleNamespace(paused=False, watch_health=lambda: {})
+        with mock.patch.object(TRACE_SNAPSHOTS, "service", service), \
+                mock.patch.object(TRACE_SNAPSHOTS, "poller", poller):
+            payload = json.loads(await compatibility.get_server_health(check_ha=False))
+        block = payload["data"]["trace_watches"]
+        self.assertEqual((block["catch_up_failures"], block["poller_running"]), (3, True))
 
 
 class HealthTests(SettledMixin, RetirementCase):

@@ -202,6 +202,8 @@ _REASONS: tuple[tuple[str, str], ...] = (
     ("dependency_risk_drift", "target_state"),
     ("current_state_binding_mismatch", "plan_binding"),
     ("label_namespace_unavailable", "provider_read"),
+    # HAMCP-832: the runtime's conflict check could not read the task store.
+    ("execution_task_storage_error", "preflight_exception"),
     ("dashboard_provider_contract_changed", "provider_admission"),
 )
 REASON_CHECKS: dict[str, str] = dict(_REASONS)
