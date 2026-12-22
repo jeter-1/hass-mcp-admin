@@ -13,6 +13,41 @@ tool-specific bounded intent. They exclude access secrets, authentication
 material, authenticated URLs, raw cursors, full configuration, traces, logs,
 history, diffs, and unbounded analytical evidence.
 
+## What a tool-call record holds (HAMCP-540, HAMCP-861)
+
+A tool with no reviewed audit shape of its own records argument names and
+bounded identifiers. No other argument value is written.
+
+- `parameters.argument_fields`: the names of the arguments sent, sorted. Only
+  names the registered tool advertises are listed.
+- `parameters.unknown_fields_present`: `true` when the call also sent a name the
+  tool does not advertise. That name and its value are never written. For a tool
+  that is not registered, or whose schema cannot be read, `argument_fields` is
+  empty and this flag stands for every argument sent. The key is absent
+  otherwise.
+- `resource_ids`: the advertised arguments ending in `_id`, and `addon_slug`.
+  An identifier is written whole or not at all: a string or an integer of at
+  most 256 characters, made of letters, digits, `_`, `.`, `:` and `-`, that the
+  shared secret screen leaves unchanged. Before 2.20.0 a longer value was cut at
+  128 characters.
+- `parameters.identifiers_withheld`: `true` when an identifier did not meet that
+  rule. The key is absent otherwise. A trace-snapshot record always holds this
+  key, as `true` or `false`.
+
+Rejected calls (`validation: rejected`), delegated reads, refused unmapped
+tools, `get_automation_trace` and `get_script_trace` record names by the same
+rule. Governance records and `change_impact_analysis` keep their reviewed list of
+settings, and an identifier in that list is written only if it meets the
+identifier rule. Other reviewed shapes are unchanged.
+
+A record still names what a write or proposal acted on. The identifier is in
+`resource_ids`, the runtime-control summary is in `analysis_summary`, and every
+stored plan has its own governance record with `plan_id`, `target_type`,
+`target_id` and `operation`, joined by `request_id`.
+
+Records written before 2.20.0 are not rewritten. They keep the values they were
+written with until rotation deletes them (see Rotation below).
+
 `get_audit_log(lines=50, event="", cursor="", summary=false, export=false)` is read-only. Its effective
 page size is always clamped to 1 through 500: zero and negative values produce
 at most one record, the default remains 50, and values above 500 produce at

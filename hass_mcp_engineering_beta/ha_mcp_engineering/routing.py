@@ -263,6 +263,79 @@ def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
     return audit
 
 
+# HAMCP-540 / HAMCP-861: the names and identifiers an audit row may hold.
+_AUDIT_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,256}\Z")
+_AUDIT_MAX_ARGUMENT_FIELDS = 64
+
+
+def _advertised_arguments(tool_name):
+    """The argument names the registered tool advertises.
+
+    Empty for an unregistered tool or a failed lookup, so the row is still
+    written and holds no caller-chosen name.
+    """
+
+    try:
+        from .tools.registry import _SDK_TOOLS
+
+        tool = _SDK_TOOLS.get(tool_name)
+        return frozenset(tool.parameters["properties"]) if tool else frozenset()
+    except Exception:
+        return frozenset()
+
+
+def _audit_argument_fields(parameters, advertised):
+    """The advertised argument names sent, and whether any other was sent."""
+
+    audit = {
+        "argument_fields": sorted(advertised.intersection(parameters))[
+            :_AUDIT_MAX_ARGUMENT_FIELDS
+        ],
+    }
+    if not advertised.issuperset(parameters):
+        audit["unknown_fields_present"] = True
+    return audit
+
+
+def _audit_identifiers(parameters, advertised, known_secrets):
+    """The advertised identifiers sent, each whole or not at all.
+
+    Returns the kept identifiers and whether one was withheld: too long,
+    outside the identifier characters, not a string or an integer, or changed
+    by the shared trace screen. ``None`` and ``""`` name nothing.
+    """
+
+    kept, withheld = {}, False
+    for key, value in parameters.items():
+        if key not in advertised or not (key.endswith("_id") or key == "addon_slug"):
+            continue
+        if value is None or value == "":
+            continue
+        text = str(value) if type(value) in (str, int) else ""
+        if _AUDIT_IDENTIFIER.fullmatch(text) and trace_identifier_cleared(
+            text, known_secrets
+        ):
+            kept[key] = text
+        else:
+            withheld = True
+    return kept, withheld
+
+
+def _audit_allowlisted(parameters, names, advertised, identifiers):
+    """``names`` as sent, without an identifier the audit screen withheld."""
+
+    return {
+        key: parameters[key]
+        for key in names
+        if key in parameters
+        and key in advertised
+        and (
+            key in identifiers
+            or not (key.endswith("_id") or key == "addon_slug")
+        )
+    }
+
+
 def _integrity_audit_parameters(parameters):
     """The ``configuration_integrity_analysis`` audit row.
 
@@ -1657,12 +1730,15 @@ class AuthenticatedMcpGateway:
                     }
                     else "read"
                 )
-                resource_ids = {
-                    key: str(value)[:128]
-                    for key, value in parameters.items()
-                    if key.endswith("_id") and isinstance(value, (str, int))
-                }
-                audit_parameters = parameters
+                # HAMCP-540: with no reviewed shape below, a row holds argument
+                # names and bounded identifiers, never another value.
+                advertised = _advertised_arguments(tool_name)
+                argument_fields = _audit_argument_fields(parameters, advertised)
+                identifiers, identifiers_withheld = _audit_identifiers(
+                    parameters, advertised, self._known_secrets
+                )
+                resource_ids = identifiers
+                audit_parameters = argument_fields
                 # The two refusal shapes below hold field names only.
                 value_free_audit = core_unmapped_refused
                 if core_unmapped_refused:
@@ -1672,9 +1748,7 @@ class AuthenticatedMcpGateway:
                     audit_parameters = {
                         "core_route": "unmapped",
                         "reason_code": core_unmapped_reason,
-                        "argument_fields": sorted(
-                            str(key)[:64] for key in parameters
-                        )[:32],
+                        **argument_fields,
                         "provider_dispatch_occurred": False,
                         "upstream_attempted": False,
                     }
@@ -1688,9 +1762,7 @@ class AuthenticatedMcpGateway:
                     value_free_audit = True
                     audit_parameters = {
                         "validation": "rejected",
-                        "argument_fields": sorted(
-                            str(key)[:64] for key in parameters
-                        )[:32],
+                        **argument_fields,
                     }
                     if tool_name == "reverify_configuration_task":
                         # Unknown field names are caller content too. Only the
@@ -1724,20 +1796,12 @@ class AuthenticatedMcpGateway:
                     # Preserve only the bounded target and fail-closed reason;
                     # the caller-supplied configuration is never audited.
                     audit_parameters = {
-                        "automation_id": (
-                            str(parameters.get("automation_id"))[:128]
-                            if isinstance(parameters.get("automation_id"), (str, int))
-                            else ""
-                        ),
+                        "automation_id": identifiers.get("automation_id", ""),
                         "refusal_reason": "governance_required",
                     }
                 elif tool_name == "delete_automation":
                     audit_parameters = {
-                        "automation_id": (
-                            str(parameters.get("automation_id"))[:128]
-                            if isinstance(parameters.get("automation_id"), (str, int))
-                            else ""
-                        ),
+                        "automation_id": identifiers.get("automation_id", ""),
                         "refusal_reason": "operation_prohibited",
                     }
                 elif tool_name in {"call_service", "reload_domain"}:
@@ -1745,23 +1809,26 @@ class AuthenticatedMcpGateway:
                         "refusal_reason": "provider_unavailable",
                     }
                 elif capability.get("category") == "governance":
-                    audit_parameters = {
-                        key: parameters[key]
-                        for key in (
+                    audit_parameters = _audit_allowlisted(
+                        parameters,
+                        (
                             "plan_id",
                             "automation_id",
                             "addon_slug",
                             "operation",
                             "expiration_minutes",
-                        )
-                        if key in parameters
-                    }
+                        ),
+                        advertised,
+                        identifiers,
+                    )
+                    if "unknown_fields_present" in argument_fields:
+                        audit_parameters["unknown_fields_present"] = True
                 elif tool_name == "change_impact_analysis":
                     # Cursor material and result evidence never enter audit.
                     # Keep only bounded validated intent plus aggregate output.
-                    audit_parameters = {
-                        key: parameters[key]
-                        for key in (
+                    audit_parameters = _audit_allowlisted(
+                        parameters,
+                        (
                             "entity_id",
                             "replacement_entity_id",
                             "operation",
@@ -1771,9 +1838,10 @@ class AuthenticatedMcpGateway:
                             "detail_level",
                             "limit",
                             "refresh_index",
-                        )
-                        if key in parameters
-                    }
+                        ),
+                        advertised,
+                        identifiers,
+                    )
                 elif tool_name == "configuration_integrity_analysis":
                     audit_parameters = _integrity_audit_parameters(parameters)
                 elif tool_name == "incident_correlation":
@@ -1861,11 +1929,7 @@ class AuthenticatedMcpGateway:
                 elif tool_name in ("get_automation_trace", "get_script_trace"):
                     # HAMCP-446: the summary cursor never enters audit (as
                     # HAMCP-475); the view is kept only when it is a view.
-                    audit_parameters = {
-                        key: value
-                        for key, value in parameters.items()
-                        if key not in ("view", "cursor")
-                    }
+                    audit_parameters = dict(argument_fields)
                     if "view" in parameters:
                         view = parameters["view"]
                         audit_parameters["view"] = view if trace_path_summary.is_view(view) else None
@@ -2029,17 +2093,16 @@ class AuthenticatedMcpGateway:
                     # untrusted content.  Audit only the reviewed route,
                     # bounded field names, and already-bounded *_id resources.
                     audit_parameters = {
-                        "argument_fields": sorted(
-                            str(key)[:64] for key in parameters
-                        )[:64],
+                        **argument_fields,
+                        **_delegated_audit_attribution(telemetry),
                     }
-                    audit_parameters.update(
-                        _delegated_audit_attribution(telemetry)
-                    )
                 if not value_free_audit:
                     # HAMCP-528: one rule for every cursor tool and shape.
                     audit_parameters = _cursor_audit_parameters(
                         tool_name, parameters, audit_parameters)
+                if identifiers_withheld and resource_ids is identifiers:
+                    # A shape that records no identifier needs no such flag.
+                    audit_parameters["identifiers_withheld"] = True
                 self.audit.write(AuditRecord(
                     request_id=request_id,
                     tool_name=tool_name,
