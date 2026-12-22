@@ -190,11 +190,16 @@ def rebound(version, runs):
     return frozenset({version})
 
 
-def unbound_refusal(version, runs):
-    """The warning for a refused release that still has no reviewed binding, or None."""
+def unbound_refusal(version, runs, denied):
+    """The warning for a release skipped only for want of a reviewed binding, or None.
+
+    A revoked release, or one with a run pending or succeeded, is skipped for another reason.
+    """
     from core_lane_bindings import REVIEWED_CORE_BINDINGS
-    if version in REVIEWED_CORE_BINDINGS or not any(
-            r.get("release") == version and r.get("outcome") == "refused" for r in runs):
+    own = [r for r in runs if r.get("release") == version]
+    if (version in REVIEWED_CORE_BINDINGS or version in denied
+            or any(r.get("status") != "completed" or r.get("conclusion") == "success" for r in own)
+            or not any(r.get("outcome") == "refused" for r in own)):
         return None
     return ("Core " + version + " was refused and has no reviewed binding: no evidence runs for it until "
             "a binding PR reaches main.")
@@ -488,7 +493,7 @@ def prepare(directory, acceptance, requested, withhold=()):
                              retry_refused=retry_refused, withhold=withhold, rebound=retry_bound)
     if version is None:
         summary("No eligible stable release (already published, pending, succeeded or terminally refused).")
-        if (message := unbound_refusal(newest, runs)) is not None:
+        if (message := unbound_refusal(newest, runs, denied)) is not None:
             # HAMCP-867: a terminal refusal skips every later schedule's jobs, so the run stays green.
             print("::warning::" + message, flush=True)
             summary(message)

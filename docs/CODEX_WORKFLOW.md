@@ -805,8 +805,8 @@ Window as of HAMCP-867 (release 2.20.0): Core current 2026.12.2, rollback 2026.1
 candidate 2026.12.3. HAMCP-867 added it with the reviewed binding and lane fixture only
 (no per-Core signing), so the Core evidence groups run from `main` once the release
 reaches it; until then main's scheduled run refuses 2026.12.3 with
-`core-release-refused` or, after that refusal, selects nothing and warns that the
-release is unbound.
+`core-release-refused` or, after that refusal, selects nothing. Once HAMCP-867 is
+on `main`, a schedule that skips a refused, still unbound release warns about it.
 
 Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
 real-HA lane whose Core slot is non-empty (HAMCP-159). Pull requests cover

@@ -187,6 +187,29 @@ class BindingRetry(unittest.TestCase):
                 self.assertEqual(('::warning::' + expected) in output.getvalue().splitlines(), warned)
                 self.assertEqual(expected in text, warned)
 
+    def test_the_warning_is_only_for_a_release_waiting_on_its_binding(self):
+        refused = {'release': RELEASE, 'status': 'completed', 'conclusion': 'failure', 'outcome': 'refused'}
+        other = {**refused, 'release': '2026.11.98'}
+        pending = {**refused, 'status': 'in_progress', 'conclusion': None, 'outcome': 'attempt'}
+        passed = {**refused, 'conclusion': 'success', 'outcome': 'attempt'}
+        cases = (('refused', [refused], (), True),
+                 ("another release's refusal", [other], (), False),
+                 ("another release's success", [refused, {**passed, 'release': '2026.11.98'}], (), True),
+                 ('revoked', [refused], (RELEASE,), False),
+                 ('pending', [refused, pending], (), False),
+                 ('succeeded', [refused, passed], (), False),
+                 ('failed without a refusal', [{**refused, 'outcome': 'attempt'}], (), False))
+        for name, runs, denied, warned in cases:
+            with self.subTest(name):
+                self.assertEqual(w.unbound_refusal(RELEASE, runs, frozenset(denied)) is not None, warned)
+
+    def test_prepare_raises_no_warning_for_a_revoked_release(self):
+        output = io.StringIO()
+        with patch.object(w, 'denied_core_versions', return_value=frozenset({RELEASE})), redirect_stdout(output):
+            _, _, text, _ = self.prepare([run(278, HEAD_A)], contents={}, bound_now=False)
+        self.assertNotIn('::warning::', output.getvalue())
+        self.assertNotIn('has no reviewed binding', text)
+
     def test_a_refusal_on_a_head_with_the_binding_stays_terminal(self):
         # The retry's own refusal ran with the binding: no second retry, no daily loop.
         for history in ([run(279, HEAD_B), run(278, HEAD_A)], [run(279, HEAD_B)]):

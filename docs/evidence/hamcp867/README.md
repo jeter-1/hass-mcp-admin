@@ -84,7 +84,8 @@ helper_value reads no record; it needs only its `REVIEWED_ANCHORS` entry.
 The pull-request run of the Core evidence workflow does not run every group for a
 candidate. So before this change merges, a draft proof pull request (never
 merged, never reviewed) carries this change plus one commit that makes
-2026.12.3 the current Core in `ci/support-window.yaml` only. Its "Automated Core
+2026.12.3 the current Core, 2026.12.2 the rollback and no candidate, in
+`ci/support-window.yaml` only. Its "Automated Core
 release evidence" run must show the coverage case and "Core evidence coverage
 2026.12.3" green; a skipped job is not a pass.
 
@@ -103,8 +104,9 @@ retry added by HAMCP-755 starts again only once a binding reaches `main`.
 
 `prepare` in `scripts/core_evidence_workflow.py` now raises a warning annotation
 and a summary line naming a release that was refused and still has no reviewed
-binding. The run stays green; the warning says why nothing ran. No workflow file
-changes.
+binding. It stays silent for a revoked release and for one with a run pending or
+succeeded. The run stays green; the warning says why nothing ran. No workflow
+file changes.
 
 ## Notes for the release docs
 

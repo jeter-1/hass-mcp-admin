@@ -1010,6 +1010,7 @@ class Reviewed_2026_12_2(unittest.TestCase):
     """
 
     VERSION, PREVIOUS = NEWEST, LATEST
+    COMPARISON = None
     RECORDS, PREVIOUS_RECORDS = RECORDS_NEWEST, RECORDS_LATEST
     # The profile files whose bytes moved between the two committed O3 records.
     MOVED = {"homeassistant/components/cloud/google_config.py", "homeassistant/const.py"}
@@ -1092,6 +1093,9 @@ class Reviewed_2026_12_2(unittest.TestCase):
         self.assertEqual(set(before), set(record["hashes"]))
         moved = {path for path in profile_union() if path in before and before[path] != record["hashes"][path]}
         self.assertEqual(moved, self.MOVED)
+        if self.COMPARISON:
+            previous = e.read_json(CORE_SOURCES / (self.PREVIOUS + ".json"))
+            self.assertEqual(e.read_json(ROOT / self.COMPARISON), e.compare_sources(previous, record))
 
     def test_a_record_that_is_not_its_fixture_s_refuses(self):
         for module in LISTED:
@@ -1131,6 +1135,7 @@ class Reviewed_2026_12_3(Reviewed_2026_12_2):
     """HAMCP-867: Core 2026.12.3 as the candidate anchor, checked exactly as 2026.12.2 is."""
 
     VERSION, PREVIOUS = CANDIDATE, NEWEST
+    COMPARISON = "docs/evidence/hamcp867/source-comparison.json"
     RECORDS, PREVIOUS_RECORDS = RECORDS_CANDIDATE, RECORDS_NEWEST
     MOVED = {"homeassistant/components/conversation/chat_log.py",
              "homeassistant/components/marketplace/repositories/base.py",
