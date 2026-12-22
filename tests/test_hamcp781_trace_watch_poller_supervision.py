@@ -26,6 +26,7 @@ from tests.test_hamcp750_trace_watch_retirement import (  # noqa: E402
     HANG_GUARD_SECONDS, ObservedPoller, PollerClock, RetirementCase)
 from tests.test_beta_observability import (  # noqa: E402
     preserve_create_application_state, settings)
+from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import poller as poller_module  # noqa: E402
@@ -451,6 +452,13 @@ class HealthTests(SettledMixin, RetirementCase):
             with self.subTest(running=running):
                 stand_in = SimpleNamespace(ticks=1, failed_ticks=0, running=running)
                 self.assertIs(self.runtime_for(stand_in).health()["poller_running"], False)
+
+
+def tearDownModule():
+    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
+    # secret-path redaction and known-secret set; reset both.
+    secret_paths.reset()
+    secret_set.reset()
 
 
 if __name__ == "__main__":
