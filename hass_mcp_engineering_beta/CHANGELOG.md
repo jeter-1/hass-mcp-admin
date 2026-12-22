@@ -1,18 +1,35 @@
 # Changelog
 
+## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, secret screening, state truth (HAMCP-866)
+
+Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). In progress: its
+items land in `release/2.20.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.20.0`, created from `main` at
+  b33a4a98, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.24 to 2.4.2-beta.25 (HAMCP-866; owner
+  decisions D132b and D135b).
+- New in-progress `V2_4_2_BETA25` release notes and acceptance contract.
+  None of the 2.20.0 items has landed yet.
+- The 2.4.2-beta.24 entry below now states its released state (HAMCP-864).
+
 ## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
 
-Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). In progress: its
-items land in `release/2.19.0`; the final release pull request completes
-this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). Items landed in
+`release/2.19.0`. The release pull request #793 merged to `main` as
+713e6c03 and bound the final head's integration review, Evidence tier and
+release CI. Published as GitHub pre-release `v2.4.2-beta.24` (tag object
+c386e31c) on 2026-12-21 (06:48 CST). Accepted as installed with notes
+(D125b). Its source catalog is unchanged from 2.4.2-beta.23: 118 tools (115
+registered by Engineering and 3 delegated reads).
 
 - Version materialized on `release/2.19.0`, created from `main` at
   14469502, so item pull requests carry no version change. The release
   transition is from 2.4.2-beta.23 to 2.4.2-beta.24 (HAMCP-816; owner
   decisions D91b and D96b).
-- New in-progress `V2_4_2_BETA24` release notes and acceptance contract
-  (HAMCP-817 states what has landed, by pull request, and the known
-  limitations).
+- `V2_4_2_BETA24` release notes and acceptance contract (HAMCP-817 states
+  what landed, by pull request, and the known limitations).
 - Load starvation: bulk work on its own four-thread pool, and a background
   dependency refresh that read no dashboards is withheld (HAMCP-801, 804,
   #778); integrity and dependency scans yield in bounded slices, and an
@@ -72,8 +89,9 @@ this entry with its Evidence, release CI, catalog and rollback.
   HAMCP-761, T1 (HAMCP-784, 785, 827; D121b), and A2 enablement
   (HAMCP-860; D124b).
 - Rollback: the target is 2.4.2-beta.23. With A2 not enabled, the add-on
-  operations put no condition on it (D124b); the final release pull
-  request states the other stored formats.
+  operations put no condition on it (D124b). The release pull request #793
+  does not state whether rolling back is safe for the other stored formats
+  (see the 2.4.2-beta.24 release notes, Rollback).
 
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
 
