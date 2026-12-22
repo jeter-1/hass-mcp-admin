@@ -1,0 +1,115 @@
+"""HAMCP-854 and HAMCP-862: a package read is complete only when it is.
+
+A part the fixed-path reader does not read is marked, and a packages directory
+literally named ``packages`` is read in full. Everything is synthetic; no live
+Home Assistant.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT)]
+
+from test_hamcp642_native_yaml_reader import _read  # noqa: E402
+import test_hamcp766_package_gap as gap766  # noqa: E402
+
+SECRET_VALUE = "SYNTHETIC-NOT-A-REAL-SECRET-0001"
+ROOT_WITH_DIR = "homeassistant:\n  packages: !include_dir_named packages\n"
+
+
+class NamedPackagesDirectory(unittest.TestCase):
+    """HAMCP-854: the packages node of a directory named ``packages``."""
+
+    def test_both_packages_paths_read_it(self):
+        files = {"configuration.yaml": ROOT_WITH_DIR, "packages/one.yaml": "sql: []\n"}
+        for yaml_path in ("homeassistant.packages", "homeassistant"):
+            with self.subTest(yaml_path):
+                result, opened = _read(files, yaml_path)
+                self.assertIn("packages/one.yaml", opened)
+                self.assertFalse(result.partial, result.limitations)
+
+
+class SkippedMergeDirectoryParts(unittest.TestCase):
+    """HAMCP-862: a merge-directory file that adds nothing is named."""
+
+    def check(self, kind, body, name="two.yaml"):
+        files = {"configuration.yaml": f"sample: !{kind} parts\n",
+                 "parts/one.yaml": "first: 1\n" if kind.endswith("named") else "- first\n",
+                 f"parts/{name}": body,
+                 "secrets.yaml": f"token: {SECRET_VALUE}\n"}
+        result, opened = _read(files, "sample", known_secrets=(SECRET_VALUE,))
+        self.assertTrue(result.partial, result.limitations)
+        self.assertNotIn(SECRET_VALUE, repr(result))
+        return result, opened
+
+    def test_reference_at_the_top_of_a_file(self):
+        for kind in ("include_dir_merge_named", "include_dir_merge_list"):
+            for tag in ("secret", "env_var"):
+                with self.subTest((kind, tag)):
+                    self.check(kind, f"!{tag} token\n")
+
+    def test_denied_file_name(self):
+        for kind in ("include_dir_merge_named", "include_dir_merge_list"):
+            with self.subTest(kind):
+                _, opened = self.check(kind, f"token: {SECRET_VALUE}\n", name="secrets.yaml")
+                self.assertNotIn("parts/secrets.yaml", opened)
+
+
+class IncludeAsAPackageKey(unittest.TestCase):
+    """HAMCP-862: an include used as a key is not read and shows no path."""
+
+    def test_marked_partial_without_a_path(self):
+        files = {"configuration.yaml": "homeassistant:\n  packages:\n    ? !include name.yaml\n    : {sql: []}\n",
+                 "name.yaml": "pkg_synthetic_one\n"}
+        for yaml_path in ("homeassistant.packages", "homeassistant"):
+            with self.subTest(yaml_path):
+                result, _ = _read(files, yaml_path)
+                self.assertTrue(result.partial, result.limitations)
+                self.assertNotIn("IncludeRef", repr(result.value))
+                self.assertNotIn("directory=", repr(result.value))
+
+
+class PackageGap(gap766.yaml920.Harness):
+    """The 766 gap over the real reader."""
+
+    def setUp(self):
+        super().setUp()
+        self.parent = gap766.enter_authorized_parent(self)
+
+    mount = gap766.NativeReaderTests.mount
+    report = gap766.NativeReaderTests.report
+
+    async def test_a_directory_named_packages_clears_the_gap(self):
+        reader = self.mount(ROOT_WITH_DIR, {"packages/one.yaml": gap766.NativeReaderTests.PACKAGE_SQL})
+        report = await self.report(reader, ("sql",))
+        self.assertEqual(report["packages"], "present")
+        self.assertEqual(report["omissions"], [])
+
+    async def test_a_domain_level_reference_in_a_package_keeps_the_gap(self):
+        for tag in ("secret", "env_var"):
+            with self.subTest(tag):
+                reader = self.mount(
+                    "homeassistant:\n  packages:\n    pkg_synthetic_one:\n"
+                    f"      sql: !{tag} synthetic_name\n")
+                report = await self.report(reader, ("sql",))
+                self.assertIn(gap766.GAP, report["omissions"])
+                self.assertFalse(report["complete"])
+
+    async def test_a_definition_past_the_node_cut_is_still_reported(self):
+        # HAMCP-862: the 4000-node cut bounds the packages listing only; the
+        # definition paths are merged from every package.
+        text = "homeassistant:\n  packages:\n" + "".join(
+            f"    pkg_synthetic_{index}: {{}}\n" for index in range(4_100)
+        ) + ("    pkg_synthetic_last:\n      sql:\n        - name: Synthetic Package Query\n"
+             "          query: SELECT 1;\n          column: x\n")
+        report = await self.report(self.mount(text), ("sql",))
+        names = [d["fields"].get("name") for d in report["definitions"]]
+        self.assertIn("Synthetic Package Query", names)
+
+
+if __name__ == "__main__":
+    unittest.main()
