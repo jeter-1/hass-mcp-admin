@@ -961,6 +961,26 @@ class CollisionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(configs["synthetic_auto_00020"]["entity_id"], "automation.synthetic_00020")
                     self.assertEqual(coverage.completeness, "complete")                  # new: resolved
 
+    async def test_the_integrity_inventory_collisions_are_as_its_docstring_says(self):
+        # HAMCP-850.
+        from ha_mcp_engineering.integrity.provider import DirectHaIntegrityProvider
+
+        provider = DirectHaIntegrityProvider(None, None, None, secret=SECRET, ha_token=TOKEN)
+
+        async def inventory(rows):
+            return await provider._sanitized_inventory(rows, ("name",), "synthetic")
+
+        row = {"entity_id": "automation.synthetic_850", "name": "Synthetic"}
+        for label, keys in self.UNREAD_COLLISIONS.items():
+            with self.subTest(label):
+                self.assertEqual(
+                    await inventory([{**row, **deepcopy(keys)}]), ([row], 0, 0))
+                output, _, _ = await inventory(
+                    [{**row, "name": {"value": 0, **deepcopy(keys)}}])
+                self.assertIsInstance(output[0]["name"], str)
+                self.assertNotIn(SECRET, dumps(output))
+                self.assertNotIn(TOKEN, dumps(output))
+
     async def test_a_collision_in_a_read_value_is_withheld_exactly_as_before(self):
         read_collisions = [{"value": 0, **deepcopy(keys)} for keys in self.UNREAD_COLLISIONS.values()]
         for index, collision in enumerate(read_collisions):

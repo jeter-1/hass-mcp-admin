@@ -454,7 +454,8 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
     slot until the read returns. Each one is counted in ``abandoned`` (HAMCP-801
     S2), so the profile discloses it; a read still queued is cancelled, not
     counted. A worker that claims the job after the timeout never starts the
-    read (R1-07)."""
+    read (R1-07). Cancellation from outside abandons the job the same way, and
+    is re-raised (HAMCP-837)."""
 
     if timeout <= 0:
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
@@ -468,16 +469,20 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
             state["started"] = True
         return options_reader()
 
-    try:
-        result = await asyncio.wait_for(run_bulk(call), timeout)
-    except asyncio.CancelledError:
-        raise
-    except asyncio.TimeoutError:
+    def abandon() -> None:
         with state_lock:
             state["timed_out"] = True
             started = state["started"]
         if abandoned is not None and started:
             abandoned["options_reads_abandoned"] += 1
+
+    try:
+        result = await asyncio.wait_for(run_bulk(call), timeout)
+    except asyncio.CancelledError:
+        abandon()
+        raise
+    except asyncio.TimeoutError:
+        abandon()
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
         return OptionsRead("failed", "read_failed", None, None, None, {}, 0)
