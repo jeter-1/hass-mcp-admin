@@ -79,6 +79,7 @@ from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from support.loop_timers import long_timers_fired  # noqa: E402
+from support.work_count import run_virtual  # noqa: E402
 from support.ha_mcp_redirect_peer import (  # noqa: E402
     ALL_CANARIES,
     GET_POST_STATUSES,
@@ -924,6 +925,23 @@ class NoRedirectLatchLinearization(part1._NoRedirectAssertions, unittest.TestCas
 
         binding = asyncio.run(scenario())
         self.assertFalse(binding.latched)
+
+    def test_latch_set_elsewhere_ends_a_step_that_never_finishes(self):
+        async def scenario():
+            binding = NoRedirectBinding(endpoint_snapshot(self.URL))
+
+            async def step():
+                await asyncio.Event().wait()
+
+            asyncio.get_running_loop().call_later(
+                1, binding.refuse_redirect, "operation"
+            )
+            async with asyncio.timeout(10):
+                with self.assertRaises(UpstreamEndpointRefused) as raised:
+                    await binding.run_until_latched(step())
+            return raised.exception
+
+        self.assertEqual(run_virtual(scenario).category, UPSTREAM_REDIRECT_REFUSED)
 
     def test_public_get_redirect_concurrent_with_tool_result_refused(self):
         """Public gateway tool: a GET-stream 307 and the valid tools/call result
