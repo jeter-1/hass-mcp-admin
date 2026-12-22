@@ -78,6 +78,8 @@ class VirtualLoop(asyncio.SelectorEventLoop):
 
         def select(timeout=None):
             events = real_select(0)
+            if not events and timeout is None:
+                return real_select(None)  # no timer to advance to: wait for real I/O
             if not events and timeout:
                 self.virtual_now += timeout
             return events

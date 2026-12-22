@@ -51,6 +51,28 @@ class LongTimerRecorder(unittest.TestCase):
         self.assertEqual(prompt, [])
         self.assertFalse(patched_after, "the recorder outlived its last cell")
 
+    def test_a_timer_of_exactly_the_threshold_is_recorded(self):
+        async def cell():
+            with long_timers_fired(LONG) as fired:
+                await asyncio.sleep(LONG)
+            return fired
+
+        self.assertEqual(len(asyncio.run(cell())), 1)
+
+    def test_an_earlier_override_of_call_at_is_put_back(self):
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            earlier = loop.call_at
+            loop.call_at = earlier
+            with long_timers_fired(LONG):
+                await asyncio.sleep(0)
+            try:
+                return vars(loop).get("call_at") is earlier
+            finally:
+                del loop.call_at
+
+        self.assertTrue(asyncio.run(scenario()))
+
     def test_timers_outside_any_cell_are_not_recorded(self):
         async def scenario():
             # Created before the cell, so its context carries no record; it

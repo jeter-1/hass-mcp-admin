@@ -21,6 +21,9 @@ import contextvars
 
 
 LONG_TIMER_SECONDS = 5.0
+# ``call_later`` computes ``when`` from an earlier clock reading than the one
+# below, so a timer of exactly the threshold reads slightly short.
+_READING_SLACK = 0.001
 
 _CELL: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "hamcp784_long_timers", default=None
@@ -30,11 +33,12 @@ _INSTALLED: dict[asyncio.AbstractEventLoop, list] = {}
 
 def _install(loop: asyncio.AbstractEventLoop, min_delay: float) -> None:
     schedule = loop.call_at
+    previous = loop.__dict__.get("call_at")
 
     def call_at(when, callback, *args, context=None):
         fired = (context or contextvars.copy_context()).get(_CELL)
         delay = when - loop.time()
-        if fired is None or delay < min_delay:
+        if fired is None or delay < min_delay - _READING_SLACK:
             return schedule(when, callback, *args, context=context)
         name = getattr(callback, "__qualname__", type(callback).__name__)
 
@@ -45,7 +49,7 @@ def _install(loop: asyncio.AbstractEventLoop, min_delay: float) -> None:
         return schedule(when, timer, *args, context=context)
 
     loop.call_at = call_at
-    _INSTALLED[loop] = [0, min_delay]
+    _INSTALLED[loop] = [0, min_delay, previous]
 
 
 @contextmanager
@@ -69,4 +73,7 @@ def long_timers_fired(min_delay: float = LONG_TIMER_SECONDS):
         state[0] -= 1
         if state[0] == 0:
             del _INSTALLED[loop]
-            del loop.call_at
+            if state[2] is None:
+                del loop.call_at
+            else:
+                loop.call_at = state[2]

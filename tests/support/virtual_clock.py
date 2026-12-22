@@ -79,6 +79,11 @@ class _IdleSelector:
             if events:
                 return events
             waited += time.monotonic() - started
+        # A byte can arrive between the last poll and the in-flight check, so
+        # poll once more before jumping past it.
+        events = self._inner.select(0)
+        if events:
+            return events
         if timeout is None:
             raise VirtualClockError("the loop is idle with no timer and nothing in flight: it would wait forever")
         self._clock.advance(timeout)

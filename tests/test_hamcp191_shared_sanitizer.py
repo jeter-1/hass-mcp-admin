@@ -1282,9 +1282,21 @@ class LinearDetectorTests(unittest.TestCase):
         # is taken whole (possessive) and the keyword is a lookahead. The
         # plain [\[(<{][\W_]*(?:redacted|truncated) backtracks quadratically.
         # The Python work around it does not grow with the run.
-        parsed = [str(op) for op, _value in re._parser.parse(S._MARKER_RUN.pattern)]
-        self.assertEqual(parsed, ["ASSERT_NOT", "POSSESSIVE_REPEAT", "ASSERT"])
-        self.assertEqual(re._parser.parse(S._MARKER_RUN.pattern)[0][1][0], -1)
+        items = list(re._parser.parse(S._MARKER_RUN.pattern))
+        self.assertEqual([str(op) for op, _value in items],
+                         ["ASSERT_NOT", "POSSESSIVE_REPEAT", "ASSERT"])
+        behind, behind_body = items[0][1]
+        fewest, most, run_body = items[1][1]
+        ahead, ahead_body = items[2][1]
+        self.assertEqual((behind, fewest, most, ahead), (-1, 1, re._parser.MAXREPEAT, 1))
+        # The lookbehind must refuse exactly the one-character atom the run
+        # takes; any narrower class lets a match start inside a run.
+        self.assertEqual(len(run_body), 1)
+        self.assertEqual(list(behind_body), list(run_body))
+        # The keywords are plain literals: nothing repeats inside the lookahead.
+        (branch, (_group, words)), = list(ahead_body)
+        self.assertEqual(str(branch), "BRANCH")
+        self.assertEqual({str(op) for word in words for op, _value in word}, {"LITERAL"})
 
         def screened(text):
             S.marker_like_text(text)

@@ -847,6 +847,7 @@ class RouterPeer:
 
 class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.clock = None
         # The debug loop logs each loopback server start at INFO.
         quiet = logging.getLogger("asyncio")
         self.addCleanup(quiet.setLevel, quiet.level)
@@ -869,6 +870,9 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         end_request(self.token)
+        # The server stops on real time, also after a test that failed mid-read.
+        if self.clock is not None:
+            self.clock.restore()
         if self.peer.connections:
             # Each handler has ended before the server stops.
             await asyncio.wait_for(self.peer.done.wait(), 3)
@@ -876,9 +880,8 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
 
     def virtual_clock(self):
         """HAMCP-827: the read's window and quiet period on a clock real time never moves."""
-        clock = VirtualClock(asyncio.get_running_loop())
-        self.addCleanup(clock.restore)
-        return clock
+        self.clock = VirtualClock(asyncio.get_running_loop())
+        return self.clock
 
     def assertElapsed(self, clock, started, expected):
         # The delta only absorbs float rounding of the large virtual readings.
