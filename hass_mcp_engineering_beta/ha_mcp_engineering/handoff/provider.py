@@ -183,6 +183,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                         effective_status=(
                             governance_service._effective_plan_status(plan)
                         ),
+                        governance_service=governance_service,
                     )
                 )
             found_ids = {plan.plan_id for plan in plans}
@@ -561,7 +562,9 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         except Exception:
             return [], _failed("governance_plans", "engineering", "governance_persistence", upstream=False), frozenset()
 
-    def _plan_item(self, plan, evidence, *, effective_status=None):
+    def _plan_item(
+        self, plan, evidence, *, effective_status=None, governance_service=None,
+    ):
         status = (
             str(effective_status)
             if isinstance(effective_status, str) and effective_status
@@ -583,7 +586,26 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             status = "prohibited"
             approval_state = "prohibited"
         verification_status = str(getattr(getattr(plan, "verification", None), "status", "not_run"))
-        verified = status == "applied" and verification_status == "passed"
+        # HAMCP-745: configuration plans store "passed", F3 stores
+        # "verified", and operational plans keep theirs on their own block.
+        operational = getattr(plan, "operational", None)
+        verified = status == "applied" and (
+            verification_status in {"passed", "verified"}
+            or (
+                verification_status == "not_run"
+                and getattr(
+                    getattr(operational, "verification", None), "status", None
+                ) == "verified"
+            )
+        )
+        sent = (
+            governance_service._dispatch_may_have_occurred(plan)
+            if governance_service is not None
+            else False
+        )
+        # HAMCP-870: expiry ends authority to send; it says nothing about
+        # whether a change already went out.
+        expired_after_send = status == "expired" and sent is not False
         historical = status in {
             "draft", "validation_failed", "expired", "superseded", "rolled_back",
             "rejected", "invalidated", "cancelled", "prohibited",
@@ -596,6 +618,12 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         if verified:
             section, public_status, severity = "completed_work", "verified", "info"
             summary = f"Plan {plan.plan_id} was applied and verification passed."
+        elif expired_after_send:
+            section, public_status, severity = "outstanding_work", "pending", "high"
+            summary = (
+                f"Plan {plan.plan_id} expired, but its change may have been sent. "
+                "Check the target by hand before assuming nothing changed."
+            )
         elif historical:
             section = "confirmed_findings"
             public_status = "rolled_back" if status == "rolled_back" else "not_applicable"
@@ -612,13 +640,19 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     "decision; it is not approved or verified completed work."
                 )
             elif status == "approved":
-                summary = f"Plan {plan.plan_id} has external approval but remains unapplied and is not completed work."
+                summary = _approved_plan_summary(plan, governance_service)
             else:
                 summary = f"Plan {plan.plan_id} is active with lifecycle state {status}; it is not verified completed work."
         else:
             section, public_status, severity = "confirmed_findings", "unknown", "low"
             summary = f"Plan {plan.plan_id} has unrecognized lifecycle state {status}; manual classification is required."
 
+        if governance_service is not None and not (verified or expired_after_send):
+            summary += (
+                " Nothing was sent."
+                if sent is False
+                else " A change may have been sent."
+            )
         requires_authorization = (
             status in {"awaiting_approval", "rollback_pending"}
             and approval_state != "approved"
@@ -626,7 +660,8 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         authorization_type = "governed_change_plan" if status in {"awaiting_approval", "rollback_pending"} else "manual_review" if active_failure else "none"
         ref = _reference(evidence, "governance_plans", plan.plan_id, summary, timestamp=plan.updated_at)
         return _item(section, "fact", f"Change plan: {plan.title[:120]}", summary, public_status, severity,
-                     plans=(plan.plan_id,), refs=(ref,), manual=active_failure,
+                     plans=(plan.plan_id,), refs=(ref,),
+                     manual=active_failure or expired_after_send,
                      requires_authorization=requires_authorization,
                      authorization_type=authorization_type,
                      key=(plan.plan_id, status, approval_state, verification_status), timestamp=plan.updated_at)
@@ -770,6 +805,10 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     float(row.get("duration_ms") or 0.0), bool(row.get("cached_provenance")),
                     row.get("failure_category"), bool(row.get("upstream_attempted")),
                     list(row.get("coverage_limitations") or [])[:10],
+                    warnings_omitted_upstream=int(row.get("warnings_omitted") or 0),
+                    coverage_limitations_omitted_upstream=int(
+                        row.get("coverage_limitations_omitted") or 0
+                    ),
                 ))
             present = {row.source_type for row in coverage}
             for source, capability in (("entity_registry", "entity_registry_read"), ("entity_history", "history_read"), ("logbook", "logbook_read"), ("automation_traces", "automation_trace"), ("system_log", "error_log_read")):
@@ -959,6 +998,27 @@ def _bounded_unique(values, *, limit=10, length=240):
 
 def _value(value):
     return str(getattr(value, "value", value))
+
+
+def _approved_plan_summary(plan, governance_service):
+    """HAMCP-574: an approval that cannot run does not read as plain."""
+
+    effect = (
+        governance_service._approval_effect(plan)
+        if governance_service is not None
+        else None
+    ) or {}
+    if effect.get("effect") == "approved_not_dispatchable":
+        return (
+            f"Plan {plan.plan_id} has an external approval that no longer authorizes dispatch "
+            f"({effect.get('reason')}); it is unapplied and is not completed work."
+        )
+    if effect.get("last_apply_refusal"):
+        return (
+            f"Plan {plan.plan_id} is approved, but its last apply was refused before dispatch "
+            f"({effect['last_apply_refusal']}); it is unapplied and is not completed work."
+        )
+    return f"Plan {plan.plan_id} has external approval but remains unapplied and is not completed work."
 
 
 def _historical_plan_summary(plan_id, status):

@@ -197,6 +197,8 @@ from .resources import (
 from ..f3_runtime import pre_dispatch_reasons
 from ..f3_runtime.health_scan import HealthScanFence
 from ..f3_runtime.dispatch_facts import (
+    PHASE_SEND_UNCERTAIN,
+    NOT_SENT_PHASES,
     PHASE_ALREADY_PRESENT,
     PHASE_INTENT_RECORDED_NOT_SENT,
     PHASE_PRE_INTENT,
@@ -1227,6 +1229,26 @@ def _validation_context_refusal() -> GovernanceError:
         ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
         details={"reason": "health_snapshot_superseded"},
     )
+
+
+# HAMCP-870: stored marks that a send happened or may be in flight.
+_SENT_PLAN_STATUSES = frozenset({
+    PlanStatus.APPLYING,
+    PlanStatus.VERIFICATION_REQUIRED,
+    PlanStatus.APPLIED,
+    PlanStatus.VERIFICATION_FAILED,
+    PlanStatus.ROLLBACK_PENDING,
+    PlanStatus.ROLLED_BACK,
+    PlanStatus.ROLLBACK_FAILED,
+})
+_SEND_EVENTS = frozenset({
+    "change_apply_started",
+    "configuration_operation_started",
+    "rollback_started",
+})
+_ROLLBACK_SEND_STATES = frozenset({
+    "applying", "rolled_back", "failed", "verification_failed",
+})
 
 
 class ChangeGovernanceService:
@@ -4211,6 +4233,65 @@ class ChangeGovernanceService:
             return None
         return self._dispatch_facts(task)
 
+    def _dispatch_may_have_occurred(self, plan: ChangePlan) -> bool | None:
+        """HAMCP-870: may this plan have sent a change to Home Assistant?
+
+        ``False`` only when stored evidence proves nothing was sent: every
+        send path consumes the approval first. Missing or unrecognized
+        evidence is ``None`` (unknown), never ``False``. Read-only.
+        """
+
+        if plan.rollback.status in _ROLLBACK_SEND_STATES:
+            return True
+        events = {item.event for item in plan.events}
+        acknowledgement = plan.approval.elevated_risk_acknowledgement
+        consumed = bool(
+            plan.approval.consumed_at
+            or getattr(acknowledgement, "consumed_at", None)
+            or "external_approval_consumed" in events
+        )
+        marked = bool(
+            plan.applied_at
+            or plan.status in _SENT_PLAN_STATUSES
+            or any(
+                event in _SEND_EVENTS or event.endswith("_dispatch_recorded")
+                for event in events
+            )
+        )
+        attempts = (
+            plan.operational.dispatch.get("attempt_count")
+            if plan.operational is not None
+            else None
+        )
+        attempted = type(attempts) is int and attempts >= 1
+        writes = (
+            [
+                (item.execution_receipt or {}).get("write_attempted")
+                for item in plan.operations
+            ]
+            if plan.contract_version == CONFIGURATION_PLAN_CONTRACT_VERSION
+            else []
+        )
+        written = any(item is True for item in writes)
+        if not (consumed or marked or attempted or written):
+            return False
+        # F3 never writes the legacy blocks, so its task facts decide.
+        facts = self._f3_plan_dispatch_facts(plan)
+        if facts is not None:
+            if facts.dispatch_phase in NOT_SENT_PHASES:
+                return False
+            if (
+                facts.dispatch_phase in SENT_PHASES
+                or facts.dispatch_phase == PHASE_SEND_UNCERTAIN
+            ):
+                return True
+            return None
+        if attempted or written:
+            return True
+        if writes and all(item is False for item in writes):
+            return False
+        return True if marked else None
+
     def _public(
         self,
         plan: ChangePlan,
@@ -4277,6 +4358,9 @@ class ChangeGovernanceService:
             plan
         )
         value["approval_effect"] = self._approval_effect(plan)
+        value["dispatch_may_have_occurred"] = (
+            self._dispatch_may_have_occurred(plan)
+        )
         value["status_is_legacy"] = not prohibited
         value["authoritative_lifecycle_field"] = "approval_lifecycle"
         value["approval_actionable"] = self._approval_is_actionable(plan)
@@ -4409,13 +4493,24 @@ class ChangeGovernanceService:
         bundle state and the record are never rewritten. The last
         apply refusal since the latest grant is named so an apply that
         stopped before dispatch is visible. Null for every other bundle state.
+
+        HAMCP-740: a plan status that rules out dispatch is the reason, ahead
+        of anything about the approval itself (such as its expiry).
         """
 
         if self._effective_approval_bundle_state(plan) != "fully_approved":
             return None
-        error = self._approval_requirement_error(
-            plan, plan.approval.approval_kind
+        kind = plan.approval.approval_kind
+        dispatchable_status = (
+            PlanStatus.APPROVED
+            if kind == "apply"
+            else PlanStatus.ROLLBACK_PENDING
         )
+        if plan.status != dispatchable_status:
+            reason = f"plan_status_{plan.status.value}"
+        else:
+            error = self._approval_requirement_error(plan, kind)
+            reason = None if error is None else error.value
         last_refusal = None
         for event in reversed(plan.events):
             if event.event == "external_approval_granted":
@@ -4430,10 +4525,10 @@ class ChangeGovernanceService:
         return {
             "effect": (
                 "dispatch_authorized"
-                if error is None
+                if reason is None
                 else "approved_not_dispatchable"
             ),
-            "reason": None if error is None else error.value,
+            "reason": reason,
             "last_apply_refusal": last_refusal,
         }
 
@@ -4659,6 +4754,9 @@ class ChangeGovernanceService:
         # once per row and also feeds execution_task below.
         public = yield from self._public_steps(plan, include_configs=False)
         value["apply_allowed"] = bool(public["apply_allowed"])
+        value["dispatch_may_have_occurred"] = public[
+            "dispatch_may_have_occurred"
+        ]
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
                 {
@@ -10641,6 +10739,7 @@ class ChangeGovernanceService:
             "approval_lifecycle",
             "approval_bundle_state",
             "approval_effect",
+            "dispatch_may_have_occurred",
             "status_is_legacy",
             "authoritative_lifecycle_field",
             "approval_actionable",
