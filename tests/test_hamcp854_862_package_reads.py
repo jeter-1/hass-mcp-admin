@@ -33,6 +33,34 @@ class NamedPackagesDirectory(unittest.TestCase):
                 self.assertFalse(result.partial, result.limitations)
 
 
+class OnlyThePackagesSegmentIsLifted(unittest.TestCase):
+    def test_denied_names_inside_a_packages_directory_stay_denied(self):
+        for name in ("secrets.yaml", ".storage/inner.yaml", ".hidden.yaml"):
+            with self.subTest(name):
+                files = {"configuration.yaml": ROOT_WITH_DIR, "packages/one.yaml": "sql: []\n",
+                         f"packages/{name}": f"token: {SECRET_VALUE}\n"}
+                for yaml_path in ("homeassistant.packages", "homeassistant"):
+                    result, opened = _read(files, yaml_path)
+                    self.assertNotIn(f"packages/{name}", opened)
+                    self.assertNotIn(SECRET_VALUE, repr(result))
+        files = {"configuration.yaml": "homeassistant:\n  packages:\n    one: !include secrets.yaml\n",
+                 "secrets.yaml": f"token: {SECRET_VALUE}\n"}
+        result, opened = _read(files, "homeassistant.packages")
+        self.assertNotIn("secrets.yaml", opened)
+
+    def test_a_packages_directory_from_another_key_stays_denied(self):
+        files = {"packages/one.yaml": "first: 1\n"}
+        for text, yaml_path in (
+            ("sample: !include_dir_named packages\n", "sample"),
+            ("homeassistant:\n  customize: !include_dir_named packages\n", "homeassistant"),
+            ("homeassistant:\n  customize: !include_dir_named packages\n", "homeassistant.customize"),
+        ):
+            with self.subTest((text, yaml_path)):
+                result, opened = _read({**files, "configuration.yaml": text}, yaml_path)
+                self.assertNotIn("packages/one.yaml", opened)
+                self.assertTrue(result.partial, result.limitations)
+
+
 class SkippedMergeDirectoryParts(unittest.TestCase):
     """HAMCP-862: a merge-directory file that adds nothing is named."""
 
