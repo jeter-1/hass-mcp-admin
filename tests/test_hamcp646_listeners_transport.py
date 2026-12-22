@@ -30,7 +30,6 @@ import os
 from pathlib import Path
 import socket
 import sys
-import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -53,6 +52,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from tests.test_hamcp591_system_health_transport import TOKEN, Peer  # noqa: E402
+from tests.support.virtual_clock import VirtualClock  # noqa: E402
 
 PROPOSED = {"method": "read_template_render", "timeout_default": 3.0, "frame_cap": 32}
 TEMPLATE = "{{ states('sensor.synthetic') }}"
@@ -115,6 +115,8 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         return Peer()
 
     async def asyncSetUp(self):
+        self.clock = VirtualClock(asyncio.get_running_loop())
+        self.addAsyncCleanup(self.restore_clock)  # cleanups run after asyncTearDown's server cleanup
         self.peer = self.make_peer()
         self.peer.frames = [RESULT, VERDICT]
         app = web.Application()
@@ -135,6 +137,17 @@ class Harness(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         end_request(self.token)
         await self.runner.cleanup()
+
+    async def restore_clock(self):
+        self.clock.restore()
+
+    def now(self):
+        return self.clock.time()
+
+    def assertElapsed(self, started, expected, msg=None):
+        # Virtual readings (``tests/support/virtual_clock.py``): the bound arithmetic itself,
+        # not a wall-clock budget. The delta only absorbs float rounding of the large readings.
+        self.assertAlmostEqual(self.now() - started, expected, delta=1e-6, msg=msg)
 
     async def read(self, seconds=1.0):
         return await getattr(self.client, PROPOSED["method"])(TEMPLATE, seconds=seconds)
@@ -461,11 +474,12 @@ class Listeners(Harness):
 
     async def test_the_no_verdict_timeout_is_bounded_unsubscribes_and_is_recorded(self):
         self.peer.frames = [RESULT]
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantTimeoutError):
             await self.read(0.5)
-        # The deadline is ``seconds``; the grace past it is only for the unsubscribe and the close.
-        self.assertLess(time.monotonic() - started, 0.85)
+        # The deadline is ``seconds``; the unsubscribe and the close take no time on a Core that
+        # answers them, so the read ends at the deadline itself.
+        self.assertElapsed(started, 0.5)
         await self.assertClosed()
         self.assertEqual(self.peer.received, [{**COMMAND, "timeout": 0.5}, UNSUBSCRIBE])
         self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
@@ -499,13 +513,15 @@ class Listeners(Harness):
         for name, behaviour in {"reset": reset_by_peer, "client error": connection_error,
                                 "runtime error": closing, "timeout": timed_out, "hang": hangs}.items():
             with self.subTest(name):
+                waited = 0.4 if name == "hang" else 0.0
                 self.reset()
-                started = time.monotonic()
+                started = self.now()
                 with self.unsubscribe_behaviour(behaviour):
                     value = await self.read(0.4)
                 self.assertEqual(value, {"result": "42", "listeners": LISTENERS})
-                # A hung unsubscribe is cut at the grace (0.4 s), well inside the outer bound.
-                self.assertLess(time.monotonic() - started, 0.7)
+                # A hung unsubscribe is cut at the grace (0.4 s), well inside the outer bound;
+                # a failed one costs nothing.
+                self.assertElapsed(started, waited)
                 await self.assertClosed()
 
     async def test_the_redirect_the_environment_proxy_and_a_dropped_connection_are_not_followed_or_retried(self):
@@ -608,10 +624,11 @@ class Stalls(Harness):
 
     async def stalled(self, stage):
         self.peer.stage = stage
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.4), 3)
-        self.assertLess(time.monotonic() - started, 1.2)
+        # Each receive is bounded by ``seconds`` + grace (0.8 s), inside the outer 1.2 s.
+        self.assertElapsed(started, 0.4 + 0.4)
         await self.assertClosed()
         self.assertEqual(self.peer.received, [])
         self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
@@ -630,27 +647,25 @@ class Stalls(Harness):
 
     async def test_a_slow_auth_shortens_the_commands_timeout_to_what_the_bound_leaves(self):
         # seconds 0.4, grace 0.4: the outer bound is 1.2 s, each receive 0.8 s. A greeting and an auth_ok
-        # held back 0.5 s each leave about 0.2 s, so the command asks Core for no more; an ordinary
+        # held back 0.5 s each leave 0.2 s, so the command asks Core for no more; an ordinary
         # auth (above) still asks for the full 0.4.
         self.peer.greeting_delay = self.peer.delay = 0.5
         self.assertEqual((await self.read(0.4))["result"], "42")
         asked = self.peer.received[0]["timeout"]
-        self.assertGreater(asked, 0.0)
-        self.assertLess(asked, 0.3)
+        self.assertAlmostEqual(asked, 1.2 - 0.5 - 0.5, delta=1e-6)
         self.assertEqual({**self.peer.received[0], "timeout": 0.4}, {**COMMAND, "timeout": 0.4})
 
     async def test_a_slow_auth_leaves_the_cleanup_inside_the_outer_bound_plus_one_grace(self):
         # seconds 1.0, grace 1.0: the outer bound is 3.0 s. A greeting and an auth_ok held back 1.3 s
-        # each leave about 0.4 s; Core then goes silent. The command's deadline is clipped to the bound,
+        # each leave 0.4 s; Core then goes silent. The command's deadline is clipped to the bound,
         # so the late-result read ends at 3.0 + 1.0 s, not at (now + seconds) + 1.0 s, about 4.6 s.
         self.peer.greeting_delay = self.peer.delay = 1.3
         self.peer.frames = []
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(1.0), 8)
-        elapsed = time.monotonic() - started
+        self.assertElapsed(started, 3.0 + 1.0)
         self.assertEqual(len(self.peer.received), 1)
-        self.assertLess(elapsed, 3.0 + 1.0 + 0.35)
 
     async def test_a_bound_already_spent_after_auth_sends_no_command(self):
         # Only the bound recorded at the start can end this read: the outer timeout is held back, so
@@ -830,19 +845,20 @@ class Lifecycle(Harness):
                 await asyncio.sleep(30)
             return await original(connection, data, *args, **kwargs)
         with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json):
-            started = time.monotonic()
+            started = self.now()
             self.assertEqual(await asyncio.wait_for(self.read(0.4), 5), {"result": "42", "listeners": LISTENERS})
         # the unsubscribe waits one grace (0.4 s), then the close ends the subscription
-        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertElapsed(started, 0.4)
         await self.assertClosed()
 
     async def test_a_preflight_that_outlasts_every_bound_is_still_a_bounded_timeout(self):
         # Not releasable by any read (documented residual risk); the call must still end.
         self.peer.preflight = 5.0
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.4), 4)
-        self.assertLess(time.monotonic() - started, 0.4 + 4 * 0.4 + 0.5)
+        # The deadline, then the late-result read for one grace; nothing is registered to release.
+        self.assertElapsed(started, 0.4 + 0.4)
         self.peer.preflight = 0.0
 
 
@@ -874,6 +890,7 @@ class LateFrames(Harness):
         self.peer.late = late
         with self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.4), 5)
+        self.ended = self.now()
         await self.assertClosed()
         return self.peer.received
 
@@ -900,12 +917,11 @@ class LateFrames(Harness):
 
     async def test_a_stream_of_late_warnings_is_read_for_one_grace_only(self):
         self.peer.gap = 0.05
-        started = time.monotonic()
+        started = self.now()
         await self.timed_out(*[WARNING] * 30)
-        elapsed = time.monotonic() - started
-        # seconds 0.4 + one late-result grace 0.4 + the close, under the outer bound (1.2 s)
-        # that would end a read left open; 30 warnings alone span 1.5 s.
-        self.assertLess(elapsed, 1.05)
+        # seconds 0.4 + one late-result grace 0.4, under the outer bound (1.2 s) that would end a
+        # read left open; 30 warnings alone span 1.5 s.
+        self.assertAlmostEqual(self.ended - started, 0.4 + 0.4, delta=1e-6)
 
 
 class PreResultWarnings(Harness):
@@ -940,21 +956,21 @@ class Deadlines(Harness):
         return mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json)
 
     async def test_a_stalled_auth_write_ends_at_the_outer_bound(self):
-        started = time.monotonic()
+        started = self.now()
         with self.stalled_write("auth"), self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.4), 3)
-        # seconds + 2 * grace (1.2 s), then the close inside its grace.
-        self.assertLess(time.monotonic() - started, 2.0)
+        # seconds + 2 * grace (1.2 s); the close then takes no time.
+        self.assertElapsed(started, 0.4 + 2 * 0.4)
         self.assertEqual(self.peer.received, [])
         self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
         self.assertTrue(self.telemetry.timeout_occurred)
 
     async def test_a_stalled_command_write_ends_at_the_outer_bound(self):
-        started = time.monotonic()
+        started = self.now()
         with self.stalled_write("render_template"), self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.4), 4)
-        # The outer bound, one late-result read and the close, each inside its grace.
-        self.assertLess(time.monotonic() - started, 2.4)
+        # The outer bound (1.2 s), then the late-result read for one grace past it.
+        self.assertElapsed(started, 0.4 + 2 * 0.4 + 0.4)
         self.assertEqual(self.peer.received, [])
         self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
 
@@ -962,10 +978,11 @@ class Deadlines(Harness):
         # seconds 1.0: each receive may take 2.0 s, the whole read 3.0 s. 1.75 s + 1.75 s passes
         # every receive bound and still must not run past the whole.
         self.peer.greeting_delay = self.peer.delay = 1.75
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(1.0), 6)
-        self.assertLess(time.monotonic() - started, 4.5)
+        # The outer bound (3.0 s) ends it before the auth_ok at 3.5 s.
+        self.assertElapsed(started, 1.0 + 2 * 1.0)
         self.assertEqual(self.peer.received, [])
         self.assertTrue(self.telemetry.timeout_occurred)
 
@@ -977,14 +994,16 @@ class InterruptedRead(Harness):
         return CorePeer()
 
     async def cancelled(self, seconds):
+        # The elapsed reading runs from the start of the read; the command is sent at once.
+        started = self.now()
         task = asyncio.ensure_future(self.read(seconds))
         while not self.peer.received:
             await asyncio.sleep(0.01)
-        started = time.monotonic()
+        self.assertLess(self.now() - started, seconds)  # cancelled before the deadline
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        return time.monotonic() - started
+        return self.now() - started
 
     async def test_a_cancel_inside_a_preflight_longer_than_one_grace_still_releases_the_subscription(self):
         # seconds 2.0: the grace is 1.0 s, Core's preflight 1.5 s, inside the command deadline.
@@ -1008,12 +1027,11 @@ class InterruptedRead(Harness):
         self.assertEqual((self.peer.registrations, self.peer.removals), (1, 1))
 
     async def test_a_core_that_never_answers_is_waited_for_until_the_command_deadline_and_one_grace(self):
-        # Silent Core, seconds 0.6 (grace 0.6): the close comes after deadline + grace, not before,
-        # and the whole cleanup still ends inside deadline + 3 graces.
+        # Silent Core, seconds 0.6 (grace 0.6): the close comes at deadline + grace, not before,
+        # and nothing registered is left to release.
         self.peer.preflight = 30.0
         elapsed = await self.cancelled(0.6)
-        self.assertGreater(elapsed, 0.6 + 0.6 - 0.15)
-        self.assertLess(elapsed, 0.6 + 3 * 0.6 + 0.4)
+        self.assertAlmostEqual(elapsed, 0.6 + 0.6, delta=1e-6)
 
     async def settled(self):
         await self.assertClosed()
@@ -1042,20 +1060,21 @@ class InterruptedAfterSlowAuth(Harness):
         self.assertFalse(self.peer.subscribed, "a subscription is still registered after the close")
         self.assertEqual((self.peer.registrations, self.peer.removals), (1, 1))
         asked = self.peer.received[0]["timeout"]
-        self.assertGreater(asked, 1.3)
-        self.assertLess(asked, 1.5)
+        self.assertAlmostEqual(asked, 5.0 - 2 * 1.75, delta=1e-6)
         self.assertEqual(self.peer.received, [{**COMMAND, "timeout": asked}, UNSUBSCRIBE])
 
     async def test_a_cancel_before_the_outer_bound_still_waits_for_the_registration_then_releases_it(self):
+        started = self.now()
         task = asyncio.ensure_future(self.read(3.0))
         while not self.peer.received:
             await asyncio.sleep(0.01)
-        started = time.monotonic()
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
+        # The read ends when Core registers (auth 3.5 + delivery 0.3 + preflight 1.35 = 5.15 s),
+        # past the outer bound (5.0 s) and inside deadline + grace (6.0 s).
+        self.assertElapsed(started, 2 * 1.75 + 0.3 + 1.35)
         await self.settled()
-        self.assertLess(time.monotonic() - started, 3.0 + 5 * 1.0)
 
     async def test_an_unexpected_frame_before_the_outer_bound_still_waits_for_the_registration(self):
         async def render(socket):
@@ -1063,11 +1082,13 @@ class InterruptedAfterSlowAuth(Harness):
             await socket.send_json(VERDICT)  # a verdict before the result: refused at once
             await CorePeer.render(self.peer, socket)
         self.peer.render = render
-        started = time.monotonic()
+        started = self.now()
         with self.assertRaises(HomeAssistantApiError):
             await self.read(3.0)
+        # The verdict comes at 3.8 s; Core then registers after another delivery and the
+        # preflight (5.45 s), past the outer bound and inside deadline + grace (6.0 s).
+        self.assertElapsed(started, 2 * 1.75 + 0.3 + 0.3 + 1.35)
         await self.settled()
-        self.assertLess(time.monotonic() - started, 3.0 + 5 * 1.0)
 
     async def test_an_unsubscribe_still_in_flight_when_the_outer_bound_would_fire_is_not_cut(self):
         # Core accepted the command (the result is read) and the verdict never comes. The read is
@@ -1108,11 +1129,12 @@ class CloseBounds(Harness):
         return mock.patch.object(aiohttp.http_websocket.WebSocketWriter, "close", close)
 
     async def test_a_stalled_close_write_after_the_verdict_does_not_hold_the_read(self):
-        started = time.monotonic()
+        started = self.now()
         with self.stalled_close():
             value = await asyncio.wait_for(self.read(0.3), 4)
         self.assertEqual(value["result"], "42")
-        self.assertLess(time.monotonic() - started, 1.2)
+        # The verdict at once, then the close cut at its grace (0.3 s).
+        self.assertElapsed(started, 0.3)
 
     async def test_a_stalled_close_write_after_the_outer_bound_ends_as_the_timeout(self):
         # The command is delivered, then its write never returns: the outer bound (0.9 s) fires,
@@ -1125,11 +1147,12 @@ class CloseBounds(Harness):
             if type(data) is dict and data.get("type") == "render_template":
                 await asyncio.sleep(30)
             return result
-        started = time.monotonic()
+        started = self.now()
         with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json), \
                 self.stalled_close(), self.assertRaises(HomeAssistantTimeoutError):
             await asyncio.wait_for(self.read(0.3), 5)
-        self.assertLess(time.monotonic() - started, 0.9 + 2 * 0.3 + 0.6)
+        # The outer bound (0.9 s), the late-result read for one grace, the close cut at its grace.
+        self.assertElapsed(started, 0.9 + 0.3 + 0.3)
 
 
 class PublicTool(unittest.IsolatedAsyncioTestCase):
