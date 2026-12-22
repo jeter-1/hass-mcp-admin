@@ -1,0 +1,89 @@
+# Engineering 2.4.2-beta.25 acceptance
+
+**Status: in progress.** This contract covers the 2.20.0 build, released as
+2.4.2-beta.25. It follows 2.4.2-beta.24 (the 2.19.0 build, HAMCP-816,
+#793). Its content lands through item pull requests into the
+`release/2.20.0` integration branch. The final release pull request
+completes every section marked **pending** before it is offered for review.
+
+See also the release notes:
+[`V2_4_2_BETA25_RELEASE_NOTES.md`](V2_4_2_BETA25_RELEASE_NOTES.md).
+
+**Release target.** `2.4.2-beta.25`, following 2.4.2-beta.24. The owner
+named this version for the 2.20.0 build: decision D132b (Josh, 2026-12-22,
+"Beta 25, agreed."), and approved the plan that starts the build: decision
+D135b (Josh, 2026-12-22, "Approved"). Both are recorded in the owner decision
+record kept outside this repository. The change to `config.yaml` and
+`version.py` is a protected-file edit, limited to the version line, and D132b
+names it. "2.20.0" names the build, not the version string.
+
+**Why the version is materialized now.** `main` carries 2.4.2-beta.24
+(#793), and CI validates every pull request against `origin/main`, whatever
+its base (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`):
+a pull request that changes Engineering runtime files must carry a version
+newer than `main`. So 2.4.2-beta.25 is materialized once on
+`release/2.20.0`, created from `main` at b33a4a98, and item pull requests
+carry no version change of their own. The version is materialized in all
+three version authorities (`config.yaml`, `version.py` and
+`scripts/validate_addon_metadata.py`), with no staged declaration left.
+
+The contract has four stages:
+1. source and offline acceptance;
+2. release CI;
+3. publication;
+4. installed read-only acceptance.
+
+It authorizes none of the later stages.
+
+## Items
+
+Each item is reviewed in its own pull request into `release/2.20.0`, or in a
+merge train under the owner's standing rule (D136b). An item that has not
+landed is not part of this release, and this contract makes no claim about
+its behavior. Each unit edits only the protected files its stated purpose
+needs, after its file list has been checked (D129b).
+
+| Unit | Item | Scope | State |
+| --- | --- | --- | --- |
+| D0 | HAMCP-866, HAMCP-864 | Version declaration 2.4.2-beta.25; beta.24 changelog correction | in review |
+| K1 | HAMCP-867 | Core 2026.12.3 reviewed binding and support-window slot | planned; not landed |
+| T4 | HAMCP-869 | Oversized structured replies | planned; not landed |
+| R1 to R4 | HAMCP-789, HAMCP-797, HAMCP-846, HAMCP-848, HAMCP-732, HAMCP-757, HAMCP-436 (restart clause) | Recovery of governed tasks | planned; not landed |
+| S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | planned; not landed |
+| S2 | HAMCP-540, HAMCP-861 | Audit records | planned; not landed |
+| T1 | HAMCP-854, HAMCP-862, HAMCP-852 | Packages coverage and counts | planned; not landed |
+| T2 | HAMCP-745, HAMCP-856, HAMCP-740, HAMCP-574, HAMCP-870 | Handoff and approval state | planned; not landed |
+| T3 | HAMCP-849 | Device class readers | planned; not landed |
+| M1 | HAMCP-831, HAMCP-832, HAMCP-837, HAMCP-850 | Small runtime follow-ups | planned; not landed |
+| M2a to M2c | HAMCP-784, HAMCP-827, HAMCP-785, HAMCP-835 | Test-only | planned; not landed |
+| N1 | HAMCP-868 | Release documentation | planned; not landed |
+
+## 1. Source and offline acceptance
+
+**Pending.** The final release pull request binds each landed item's
+owner decision and scope, its pull request, reviewed head and review record,
+its offline evidence (success and refusal paths and negative reachability),
+and its security section. It also binds `2.4.2-beta.25` materialized with
+exact document resolution, the final head SHA, its `validate` run and the
+single Evidence tier log. The Evidence tier runs once, on the final release
+head.
+
+## 2. Release CI
+
+The exact materialized final head's `validate` check passes, including the
+release transition. **Pending.**
+
+## 3. Publication
+
+Publication happens only through Josh's Ready action and the repository's
+head-bound workflow. **Pending.**
+
+## 4. Installed read-only acceptance (separately authorized, after deploy)
+
+This stage runs only after Josh separately authorizes deploying this
+release. **Pending.** The final release pull request names each read.
+
+## Rollback
+
+**Pending.** The final release pull request states the rollback target and
+whether rolling back is safe.
