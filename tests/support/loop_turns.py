@@ -278,6 +278,8 @@ def check(turns, module, site):
     before = turns.counts(module, site.function, site.before) if site.before else Counter()
     if not before:
         return 0, f"{name}: the statement before the yield (line {site.before}) never ran"
+    if not turns.counts(module, site.function, site.line):
+        return 0, f"{name}: the yield line {site.line} never ran"
     for line in (site.before, site.line):
         shared = set(turns.counts(module, site.function, line)) & set(measured)
         if shared:

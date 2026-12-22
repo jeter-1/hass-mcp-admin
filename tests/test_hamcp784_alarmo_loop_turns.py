@@ -365,6 +365,11 @@ class LoopTurnHelperTests(unittest.IsolatedAsyncioTestCase):
                 site = loop_turns.Site("split", "skipped", self.line("pass", "def skipped"),
                                        self.line("return 2", "def skipped"), before, None)
                 self.assertIn("never ran", loop_turns.check(turns, module, site)[1])
+        # The yield line itself must have run, even when the lines around it did.
+        site = loop_turns.Site("split", "skipped", self.line("before = 1", "def skipped"),
+                               self.line("return 2", "def skipped"),
+                               self.line("pass", "def skipped"), None)
+        self.assertIn("never ran", loop_turns.check(turns, module, site)[1])
         # The statement before never shares a turn here (another function), so
         # only the yield line can report that the turn was not given up.
         turns.hits[turns._key(module, "split", -1)][(-1, 0)] = 1
