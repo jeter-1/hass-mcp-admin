@@ -1039,6 +1039,19 @@ class InterruptedRead(Harness):
         self.assertEqual(self.peer.registrations, self.peer.removals)
 
 
+class ClientBounds(Harness):
+    """The library bounds behind the outer timeouts (HAMCP-784)."""
+
+    async def test_the_client_timeouts_are_the_deadline_and_one_grace(self):
+        # Another bound covers each of these in every stall case, so only the values themselves
+        # can show that a layer was widened.
+        with mock.patch.object(aiohttp, "ClientTimeout", wraps=aiohttp.ClientTimeout) as total, \
+                mock.patch.object(aiohttp, "ClientWSTimeout", wraps=aiohttp.ClientWSTimeout) as ws:
+            await self.read(0.3)
+        total.assert_called_once_with(total=0.3 + 0.3)
+        ws.assert_called_once_with(ws_receive=0.3 + 0.3, ws_close=0.3)
+
+
 class InterruptedAfterSlowAuth(Harness):
     """An early exit with the outer bound still armed (Codex r3 R683-02).
 
