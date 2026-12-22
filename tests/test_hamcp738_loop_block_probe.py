@@ -54,6 +54,7 @@ size check counts the template's record files on disk.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -341,10 +342,12 @@ def yaml_paths(cleanups: list[Callable[[], None]]) -> dict[str, Any]:
                 native, [], registry_complete=True, secret=""
             )
             # A collection that failed closed is fast and measures nothing.
-            read = sources.profile.get("template_sources")
-            if read != count or not sources.findings:
-                raise AssertionError(f"{name} did not read {count} packages: {read}")
+            read = tuple(sources.profile.get(key)
+                         for key in ("template_sources", "script_sources"))
             rows = (sources.template_coverage, sources.script_coverage)
+            if (read != (count, count) or not sources.findings
+                    or any(row.completeness == "unavailable" for row in rows)):
+                raise AssertionError(f"{name} did not read {count} packages: {read}")
             if name == "yaml_collection" and (
                 len(sources.findings) != 2 * count
                 or any(row.completeness != "complete" for row in rows)
@@ -568,6 +571,10 @@ class YamlPathTests(unittest.IsolatedAsyncioTestCase):
         return paths
 
     async def test_both_volumes_are_bounded_probe_paths(self) -> None:
+        self.assertEqual(
+            YAML_PACKAGES,
+            {"yaml_collection": 250, "yaml_collection_file_bound": 999},
+        )
         paths = self.paths()
         self.assertEqual(
             set(paths), {"yaml_collection", "yaml_collection_file_bound"}
@@ -581,13 +588,54 @@ class YamlPathTests(unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering.dependency import yaml_sources
 
         paths = self.paths()
-        with mock.patch.object(
-            yaml_sources, "gateway_envelope",
-            lambda result, path: (None, "yaml_read_failed"),
-        ):
-            for name, collect in paths.items():
-                with self.subTest(name), self.assertRaises(AssertionError):
-                    await collect()
+        real = yaml_sources.gateway_envelope
+        # Either read failing alone, and both.
+        for failed in (("template",), ("script",), ("template", "script")):
+            def envelope(result, path, failed=failed):
+                if path in failed:
+                    return None, "yaml_read_failed"
+                return real(result, path)
+
+            with mock.patch.object(yaml_sources, "gateway_envelope", envelope):
+                for name, collect in paths.items():
+                    with self.subTest(name, failed=failed), \
+                            self.assertRaises(AssertionError):
+                        await collect()
+
+    async def test_each_refusal_holds_on_its_own(self) -> None:
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        paths = self.paths()
+        real = yaml_sources.collect_yaml_sources
+
+        def short(sources, key):
+            return dataclasses.replace(
+                sources, profile={**sources.profile, key: 1}
+            )
+
+        def unavailable(sources, field):
+            return dataclasses.replace(sources, **{field: dataclasses.replace(
+                getattr(sources, field), completeness="unavailable"
+            )})
+
+        changes = {
+            "short template count": lambda s: short(s, "template_sources"),
+            "short script count": lambda s: short(s, "script_sources"),
+            "no findings": lambda s: dataclasses.replace(s, findings=()),
+            "template unavailable":
+                lambda s: unavailable(s, "template_coverage"),
+            "script unavailable": lambda s: unavailable(s, "script_coverage"),
+        }
+        for label, change in changes.items():
+            async def altered(*args, change=change, **kwargs):
+                return change(await real(*args, **kwargs))
+
+            with mock.patch.object(
+                yaml_sources, "collect_yaml_sources", altered
+            ):
+                # The file bound has no other check that could refuse these.
+                with self.subTest(label), self.assertRaises(AssertionError):
+                    await paths["yaml_collection_file_bound"]()
 
     async def test_the_250_volume_refuses_a_partial_read(self) -> None:
         from ha_mcp_engineering.dependency import yaml_sources

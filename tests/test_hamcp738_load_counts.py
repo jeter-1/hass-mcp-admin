@@ -38,6 +38,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from typing import Any, Awaitable, Callable
 from unittest import mock
@@ -666,7 +667,12 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
                     await real(trigger)
 
             house.recovery_pass = recovery_pass
-            await house.start_runtime()
+            # A scripted clock: the first pass takes 2 s, a later one 5 s.
+            readings = iter((10.0, 12.0, 20.0, 25.0))
+            with mock.patch.object(load_fixture, "time", SimpleNamespace(
+                perf_counter=lambda: next(readings)
+            )):
+                await house.start_runtime()
         return house, passes
 
     async def test_one_pass_is_enough_when_the_first_completes(self) -> None:
@@ -676,12 +682,18 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_truncated_first_pass_is_retried(self) -> None:
         house, passes = await self.restart(truncated=1)
         self.assertEqual((passes, house.startup_passes), (["startup"] * 2, 2))
+        self.assertEqual(house.startup_first_pass_ms, 2000.0)
         self.assertTrue(house.runtime.readiness_state()["execution_ready"])
 
     async def test_the_retry_stops_at_the_limit(self) -> None:
         self.assertEqual(STARTUP_PASS_LIMIT, 3)
         with self.assertRaisesRegex(AssertionError, "not ready"):
             await self.restart(truncated=STARTUP_PASS_LIMIT)
+
+    async def test_the_last_allowed_pass_can_complete(self) -> None:
+        house, passes = await self.restart(truncated=STARTUP_PASS_LIMIT - 1)
+        self.assertEqual((passes, house.startup_passes), (["startup"] * 3, 3))
+        self.assertTrue(house.runtime.readiness_state()["execution_ready"])
 
 
 class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
@@ -712,7 +724,12 @@ class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
             # The counts here do not depend on the volume; the paths still run.
             "yaml_collection": 2, "yaml_collection_file_bound": 3,
         }):
-            _blocks, counts = await measure_paths(_TEMPLATE, Path(scratch) / "house")
+            startup_passes: dict[str, float] = {}
+            _blocks, counts = await measure_paths(
+                _TEMPLATE, Path(scratch) / "house", startup_passes=startup_passes
+            )
+        self.assertEqual(startup_passes["passes"], 1)
+        self.assertGreater(startup_passes["first_pass_ms"], 0.0)
         self.assertEqual(set(counts), set(MEASURED))
         # The R734-01 property, stated alone: no full-history scan on cold.
         self.assertEqual(counts["list_change_plans cold"], PINS["list_change_plans cold"])
