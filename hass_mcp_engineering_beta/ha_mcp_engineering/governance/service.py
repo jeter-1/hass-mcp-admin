@@ -4233,7 +4233,12 @@ class ChangeGovernanceService:
             return None
         return self._dispatch_facts(task)
 
-    def _dispatch_may_have_occurred(self, plan: ChangePlan) -> bool | None:
+    def _dispatch_may_have_occurred(
+        self,
+        plan: ChangePlan,
+        *,
+        f3_facts: Callable[[], DispatchFacts | None] | None = None,
+    ) -> bool | None:
         """HAMCP-870: may this plan have sent a change to Home Assistant?
 
         ``False`` only when stored evidence proves nothing was sent: every
@@ -4276,7 +4281,11 @@ class ChangeGovernanceService:
         if not (consumed or marked or attempted or written):
             return False
         # F3 never writes the legacy blocks, so its task facts decide.
-        facts = self._f3_plan_dispatch_facts(plan)
+        facts = (
+            self._f3_plan_dispatch_facts(plan)
+            if f3_facts is None
+            else f3_facts()
+        )
         if facts is not None:
             if facts.dispatch_phase in NOT_SENT_PHASES:
                 return False
@@ -4358,9 +4367,7 @@ class ChangeGovernanceService:
             plan
         )
         value["approval_effect"] = self._approval_effect(plan)
-        value["dispatch_may_have_occurred"] = (
-            self._dispatch_may_have_occurred(plan)
-        )
+        value["dispatch_may_have_occurred"] = None  # set from the task below
         value["status_is_legacy"] = not prohibited
         value["authoritative_lifecycle_field"] = "approval_lifecycle"
         value["approval_actionable"] = self._approval_is_actionable(plan)
@@ -4398,6 +4405,18 @@ class ChangeGovernanceService:
             else dispatch_facts
             if dispatch_facts is not None
             else self._dispatch_facts(task)
+        )
+        # HAMCP-870: from the task just loaded, so a list page reads no
+        # further task records.
+        value["dispatch_may_have_occurred"] = self._dispatch_may_have_occurred(
+            plan,
+            f3_facts=lambda: (
+                facts
+                if task is not None
+                and task.legacy_projection.get("execution_authority")
+                == "f3_child_sequence"
+                else None
+            ),
         )
         value["execution_task"] = (
             self._task_plan_projection(task, facts=facts)
