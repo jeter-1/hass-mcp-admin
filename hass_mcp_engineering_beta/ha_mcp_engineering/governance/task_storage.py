@@ -329,12 +329,18 @@ class ExecutionTaskRepository:
         As in the plan store (HAMCP-738 D1a): this store may refresh the token
         after its own removal only when the token was current before it.
         Otherwise the refresh would also certify another writer's change that
-        the index has never read.
+        the index has never read. A token that cannot be read leaves the index
+        stale, also when the removal then does not move the directory times.
+
+        As in the plan store, only this process is kept out between the check
+        and the refresh. Retention runs once, while the one add-on process
+        starts; a same-name replacement by a second process is not covered.
         """
 
         try:
             return self._observed_directory_token == self._directory_token()
         except ExecutionTaskStorageError:
+            self._observed_directory_token = None
             return False
 
     def _refresh_after_own_edit(self, current: bool) -> None:

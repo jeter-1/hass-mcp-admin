@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -79,6 +80,26 @@ class RetentionStartTests(integration._OperationalActivationBase):
         self.assertIsNotNone(service.task_repository.get(task_id))
 
 
+class CountingLock:
+    """The store's lock, telling one uninterrupted hold from two."""
+
+    def __init__(self, lock):
+        self.lock, self.depth, self.holds = lock, 0, 0
+
+    def __enter__(self):
+        self.lock.acquire()
+        self.holds += self.depth == 0
+        self.depth += 1
+        return self
+
+    def __exit__(self, *_error):
+        self.depth -= 1
+        self.lock.release()
+
+    def hold(self):
+        return self.holds if self.depth else None
+
+
 class RetentionTokenTests(unittest.TestCase):
     """What the store may call current after its own removal."""
 
@@ -122,6 +143,13 @@ class RetentionTokenTests(unittest.TestCase):
             self.finish(task)
             self.writer.save(task)
         return task
+
+    def move_directory_times(self):
+        """Directory times are coarse: two fast writes can share them."""
+
+        root = Path(self.store.root)
+        later = root.stat().st_mtime_ns + 1_000_000_000
+        os.utime(root, ns=(later, later))
 
     def clean(self):
         self.assertEqual(1, self.store.cleanup(now=LATER))
@@ -167,20 +195,21 @@ class RetentionTokenTests(unittest.TestCase):
 
         self.finish(self.open)
         self.writer.save(self.open)
+        self.move_directory_times()
         self.clean()
         self.assert_rebuilds_to()
 
     def test_the_token_is_not_refreshed_when_it_cannot_be_read(self):
         """Retention still completes; the next read rebuilds the index."""
 
-        for failing in ((1,), (2,), (1, 2)):
+        for failing in (1, 2):
             with self.subTest(failing=failing):
                 self.setUp()
                 calls, token = [0], self.store._directory_token
 
                 def unreadable():
                     calls[0] += 1
-                    if calls[0] in failing:
+                    if calls[0] == failing:
                         raise ExecutionTaskStorageError("synthetic")
                     return token()
 
@@ -191,39 +220,77 @@ class RetentionTokenTests(unittest.TestCase):
     def test_an_unreadable_token_is_stale_even_when_the_times_did_not_move(self):
         """Directory times are coarse: a removal need not change the token."""
 
-        same, calls = self.store._observed_directory_token, [0]
+        for failing in (1, 2):
+            with self.subTest(failing=failing):
+                self.setUp()
+                same, calls = self.store._observed_directory_token, [0]
 
-        def coarse():
-            calls[0] += 1
-            if calls[0] == 2:
-                raise ExecutionTaskStorageError("synthetic")
-            return same
+                def coarse():
+                    calls[0] += 1
+                    if calls[0] == failing:
+                        raise ExecutionTaskStorageError("synthetic")
+                    return same
 
-        with patch.object(self.store, "_directory_token", coarse):
-            self.clean()
-            self.assertEqual(2, calls[0])
-            self.assertTrue(self.store._navigation_index_stale())
-            self.assert_rebuilds_to(self.open.task_id)
+                with patch.object(self.store, "_directory_token", coarse):
+                    self.clean()
+                    self.assertEqual(failing, calls[0])
+                    self.assertTrue(self.store._navigation_index_stale())
+                    self.assert_rebuilds_to(self.open.task_id)
 
     def test_a_removal_that_fails_keeps_the_record_listed(self):
+        """The index is untouched, so the same start does not see it change."""
+
+        def index():
+            return (
+                self.store.generation,
+                self.store.index_update_count,
+                self.store.index_rebuild_count,
+                set(self.store._entries),
+            )
+
+        before = index()
+        self.assertIn(self.aged.task_id, before[-1])
         with patch.object(Path, "unlink", side_effect=PermissionError):
             self.assertEqual(0, self.store.cleanup(now=LATER))
         self.assertEqual(1, self.store.write_failures)
-        self.assertEqual(2, len(self.store.list()))
+        self.assertFalse(self.store._navigation_index_stale())
+        self.assertEqual(before, index())
         self.assertIsNotNone(self.store.get(self.aged.task_id))
+        self.assertEqual(before, index())
+        self.assertEqual(2, len(self.store.list()))
 
-    def test_the_removal_holds_the_store_lock(self):
+    def test_the_removal_is_one_hold_of_the_store_lock(self):
         """Another thread cannot write between the check and the refresh."""
 
-        seen, unlink = [], Path.unlink
+        lock, seen = CountingLock(self.store._lock), []
 
-        def checked(path, missing_ok=False):
-            seen.append(self.store._lock._is_owned())
-            unlink(path, missing_ok=missing_ok)
+        def watched(name, wrapped):
+            def step(*args, **kwargs):
+                seen.append((name, lock.hold()))
+                return wrapped(*args, **kwargs)
 
-        with patch.object(Path, "unlink", checked):
+            return step
+
+        store = self.store
+        with (
+            patch.object(store, "_lock", lock),
+            patch.object(
+                store,
+                "_directory_token",
+                watched("token", store._directory_token),
+            ),
+            patch.object(Path, "unlink", watched("unlink", Path.unlink)),
+            patch.object(
+                store, "_remove_entry", watched("entry", store._remove_entry)
+            ),
+        ):
             self.clean()
-        self.assertEqual([True], seen)
+        self.assertEqual(
+            ["token", "unlink", "entry", "token"], [name for name, _ in seen]
+        )
+        holds = {hold for _, hold in seen}
+        self.assertEqual(1, len(holds), seen)
+        self.assertNotIn(None, holds)
 
 
 if __name__ == "__main__":
