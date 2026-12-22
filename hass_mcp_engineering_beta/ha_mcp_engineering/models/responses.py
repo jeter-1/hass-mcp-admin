@@ -43,8 +43,9 @@ class SuccessResponse:
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
 
-    def to_json(self, limit: int = MAX_CHARS) -> str:
-        return dump_json(self.as_dict(), limit=limit)
+    def to_json(self, limit: int = MAX_CHARS,
+                keep_last: frozenset[tuple] = frozenset()) -> str:
+        return dump_json(self.as_dict(), limit=limit, keep_last=keep_last)
 
 
 @dataclass
@@ -393,6 +394,49 @@ def _minimal_receipt(value: dict[str, Any], limit: int) -> str:
     return output
 
 
+# HAMCP-869: the marker keys this bound writes, with the only types it writes.
+_MARKER_TYPES = {
+    "truncated": bool, "reason": str, "notice": str, "limit_chars": int,
+    "original_chars": int, "omitted_paths": list, "omitted_path_count": int,
+    "omitted_paths_complete": bool, "omitted_data_only": bool,
+    "retrieval": list, "approval_disclosures_complete": bool,
+    "projection": str, "list_path": str, "returned_count": int,
+    "omitted_count": int, "total_count": int, "completeness": str,
+    "count_note": str,
+}
+_DATA_LOST_WARNING = (
+    "The response data could not be split to fit the size limit and was left "
+    "out whole; see response_completeness."
+)
+# Deepest path (counted from the envelope root) whose dictionary is split.
+_SPLIT_DEPTH = 3
+_SPLIT_KEYS = 64
+
+
+def _is_envelope(value: Any) -> bool:
+    return (isinstance(value, dict) and type(value.get("success")) is bool
+            and isinstance(value.get("operation"), str))
+
+
+def earlier_marker(value: Any) -> dict[str, Any] | None:
+    """The truncation marker an earlier bound left on an Engineering envelope.
+
+    Only an envelope's own top level is read: upstream content lives under
+    ``data``, and a bare reply's ``response_completeness`` is never ours.
+    """
+    if not _is_envelope(value):
+        return None
+    marker = value.get("response_completeness")
+    if not isinstance(marker, dict) or marker.get("truncated") is not True:
+        return None
+    if any(type(item) is not _MARKER_TYPES.get(key) for key, item in marker.items()):
+        return None
+    paths = marker.get("omitted_paths", [])
+    if len(paths) > 16 or any(type(path) is not str for path in paths):
+        return None
+    return marker
+
+
 _GOVERNED_IDENTITY = frozenset({"plan_id", "plan_hash", "task_id"})
 
 
@@ -460,6 +504,8 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
     path = _page_list(value, protected)
     if path is None:
         return None
+    previous = value.get("response_completeness")
+    earlier = earlier_marker(value) or {}
     parent = value if len(path) == 1 else value["data"]
     key = path[-1]
     rows = parent[key]
@@ -491,6 +537,9 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
             "returned_count is the rows in this reply."
         )
     completeness.update({"limit_chars": limit, "original_chars": original_chars})
+    completeness.update({name: earlier[name] for name in (
+        "omitted_paths", "omitted_path_count", "omitted_paths_complete",
+        "omitted_data_only") if name in earlier})
 
     def notice(returned: int) -> str:
         # Keep the recognized prefix inside the JSON envelope.
@@ -523,11 +572,15 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
             return rendered
     parent[key] = rows
     parent.update(original_parent)
-    del value["response_completeness"]
+    if previous is None:
+        del value["response_completeness"]
+    else:
+        value["response_completeness"] = previous
     return None
 
 
-def _bounded_json(output: str, limit: int) -> str:
+def _bounded_json(output: str, limit: int,
+                  keep_last: frozenset[tuple] = frozenset()) -> str:
     # Work on a decoded copy: projection must not mutate a persisted result or
     # a provider's evidence. Default serialization semantics remain unchanged.
     value = json.loads(output)
@@ -552,13 +605,40 @@ def _bounded_json(output: str, limit: int) -> str:
         "retrieval": _retrieval(value),
         "approval_disclosures_complete": False,
     }
+    earlier = earlier_marker(value)
+    if earlier is not None:
+        omission.update({key: item for key, item in earlier.items()
+                         if key not in omission or key in {
+                             "omitted_paths", "omitted_path_count",
+                             "omitted_paths_complete"}})
+        omission["omitted_paths"] = list(omission["omitted_paths"])
+        omission["original_chars"] = max(len(output), earlier.get("original_chars", 0))
+    data_only = omission.get("omitted_data_only", all(
+        path == "/data" or path.startswith("/data/") for path in omission["omitted_paths"]))
+    envelope = _is_envelope(value)
     # This is response completeness, not provider completeness or action status.
     # Keep original metadata separate, including provider attribution.
     value["response_completeness"] = omission
     protected.add(("response_completeness",))
     size = len(_compact_json(value))
+    had_data = envelope and value.get("data") not in (None, {}, [], "")
+    kept_prefixes = {p[:i] for p in keep_last for i in range(1, len(p))}
 
-    def candidates(node: Any, prefixes: set[tuple], path: tuple = ()):
+    def splits(path: tuple, item: Any, item_size: int, parent_size: int) -> bool:
+        # HAMCP-869: an envelope's data is cut inside, never only as a whole.
+        if not envelope or not path or path[0] != "data":
+            return False
+        if not isinstance(item, dict) or not item:
+            return False
+        if path == ("data",) or path in kept_prefixes:
+            return True
+        if len(path) == 2 and item_size * 10 >= parent_size * 9:
+            return True  # one wrapper holding nearly all of the data
+        return (len(path) <= _SPLIT_DEPTH and len(item) <= _SPLIT_KEYS
+                and item_size > limit // 4)
+
+    def candidates(node: Any, prefixes: set[tuple], path: tuple = (),
+                   node_size: int = 0):
         if isinstance(node, dict):
             for key, item in node.items():
                 child = (*path, key)
@@ -566,13 +646,26 @@ def _bounded_json(output: str, limit: int) -> str:
                     continue
                 if child in prefixes:
                     yield from candidates(item, prefixes, child)
+                    continue
+                item_size = len(_compact_json(item))
+                if splits(child, item, item_size, node_size):
+                    yield from candidates(item, prefixes, child, item_size)
                 else:
-                    yield len(_compact_json(item)), node, key, child
+                    yield item_size, node, key, child
         elif isinstance(node, list):
             # Never change list offsets while traversing it. Whole optional
             # lists are removed by their owning dictionary above.
             for index, item in enumerate(node):
                 yield from candidates(item, prefixes, (*path, index))
+
+    def tier(item: tuple) -> int:
+        """Removal order: ordinary content, then kept paths, then the envelope."""
+        item_size, _, _, path = item
+        # HAMCP-869: split data is many small pieces; the envelope's own small
+        # entries (warnings, success, metadata) must not be taken before them.
+        if envelope and path[0] != "data" and item_size <= limit // 8:
+            return 2
+        return int(any(path[:i] in keep_last for i in range(2, len(path) + 1)))
 
     # Candidates are disjoint optional subtrees. Size each once per pass and
     # account for JSON punctuation and bounded omission metadata incrementally.
@@ -581,7 +674,8 @@ def _bounded_json(output: str, limit: int) -> str:
     for _ in range(2):
         prefixes = {p[:i] for p in protected for i in range(1, len(p))}
         options = sorted(candidates(value, prefixes),
-                         key=lambda item: (item[0], str(item[3])), reverse=True)
+                         key=lambda item: (-tier(item), item[0], str(item[3])),
+                         reverse=True)
         for item_size, parent, key, path in options:
             if size <= limit:
                 return _compact_json(value)
@@ -601,6 +695,8 @@ def _bounded_json(output: str, limit: int) -> str:
                     + (len(parent) > 1)
                 )
                 del parent[removed_key]
+                if data_only and removed_path[0] != "data":
+                    data_only = False
                 previous = omission["omitted_path_count"]
                 count = previous + 1
                 size += len(str(count)) - len(str(previous))
@@ -610,11 +706,22 @@ def _bounded_json(output: str, limit: int) -> str:
                         str(part).replace("~", "~0").replace("/", "~1")
                         for part in removed_path
                     )
-                    size += len(_compact_json(pointer)) + (previous > 0)
+                    size += len(_compact_json(pointer)) + bool(omission["omitted_paths"])
                     omission["omitted_paths"].append(pointer)
-                elif count == 17:
+                elif omission["omitted_paths_complete"]:
                     size += 1  # JSON false is one character longer than true.
                     omission["omitted_paths_complete"] = False
+            if not omission["omitted_paths_complete"]:
+                # Readers that rebuild the data need to know all of the cut was
+                # inside it, even when the paths are not all listed.
+                if "omitted_data_only" not in omission:
+                    size += len(',"omitted_data_only":false')
+                omission["omitted_data_only"] = data_only
+            if had_data and value.get("data") in (None, {}):
+                had_data = False
+                value.setdefault("warnings", []).append(_DATA_LOST_WARNING)
+                protected.add(("warnings",))
+                size = len(_compact_json(value))
         if size <= limit:
             return _compact_json(value)
         # One further pass may remove secondary detail, never primary IDs.
@@ -623,11 +730,13 @@ def _bounded_json(output: str, limit: int) -> str:
     return _minimal_receipt(json.loads(output), limit)
 
 
-def dump_json(data: Any, limit: int = MAX_CHARS) -> str:
-    return dump_json_with_truncation(data, limit)[0]
+def dump_json(data: Any, limit: int = MAX_CHARS,
+              keep_last: frozenset[tuple] = frozenset()) -> str:
+    return dump_json_with_truncation(data, limit, keep_last)[0]
 
 
-def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS) -> tuple[str, bool]:
+def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS,
+                              keep_last: frozenset[tuple] = frozenset()) -> tuple[str, bool]:
     """Render ``data`` and say structurally whether the size bound cut it.
 
     HAMCP-191 X1: the flag comes from the branch taken, never from searching
@@ -668,4 +777,4 @@ def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS) -> tuple[str, b
     compact = _compact_json(data)
     if len(compact) <= limit:
         return compact, False
-    return _bounded_json(output, limit), True
+    return _bounded_json(output, limit, keep_last), True

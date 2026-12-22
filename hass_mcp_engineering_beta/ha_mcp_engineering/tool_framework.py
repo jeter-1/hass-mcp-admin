@@ -52,6 +52,7 @@ async def run_structured(
     warnings: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
     response_limit: int = 60_000,
+    keep_last: frozenset[tuple] = frozenset(),
 ) -> str:
     started = time.perf_counter()
     try:
@@ -126,4 +127,6 @@ async def run_structured(
         )
     # Formatting follows the action outcome. A serialization failure must not
     # be misclassified as failure of an already completed persisted action.
+    if isinstance(response, SuccessResponse):
+        return response.to_json(response_limit, keep_last)
     return response.to_json(response_limit)
