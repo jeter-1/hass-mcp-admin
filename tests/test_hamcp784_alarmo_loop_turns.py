@@ -363,7 +363,7 @@ class LoopTurnHelperTests(unittest.IsolatedAsyncioTestCase):
         for before in (None, self.line("before = 1", "def skipped")):
             with self.subTest(before=before):
                 site = loop_turns.Site("split", "skipped", self.line("pass", "def skipped"),
-                                       self.line("return 2"), before, None)
+                                       self.line("return 2", "def skipped"), before, None)
                 self.assertIn("never ran", loop_turns.check(turns, module, site)[1])
         # The statement before never shares a turn here (another function), so
         # only the yield line can report that the turn was not given up.
