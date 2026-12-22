@@ -111,6 +111,11 @@ class RetentionTokenTests(unittest.TestCase):
         self.keys = 0
         self.aged = self.saved(finished=True)
         self.open = self.saved(finished=False)
+        # Directory times are coarse: a fast write could share the time the
+        # index was built at. An older time makes every later change show.
+        directory = Path(self.writer.root)
+        earlier = directory.stat().st_mtime_ns - 1_000_000_000
+        os.utime(directory, ns=(earlier, earlier))
         self.store = ExecutionTaskRepository(self.root, retention_days=90)
         self.assertEqual(
             (self.open.task_id,), self.store.nonterminal_task_ids()
@@ -143,13 +148,6 @@ class RetentionTokenTests(unittest.TestCase):
             self.finish(task)
             self.writer.save(task)
         return task
-
-    def move_directory_times(self):
-        """Directory times are coarse: two fast writes can share them."""
-
-        root = Path(self.store.root)
-        later = root.stat().st_mtime_ns + 1_000_000_000
-        os.utime(root, ns=(later, later))
 
     def clean(self):
         self.assertEqual(1, self.store.cleanup(now=LATER))
@@ -195,7 +193,6 @@ class RetentionTokenTests(unittest.TestCase):
 
         self.finish(self.open)
         self.writer.save(self.open)
-        self.move_directory_times()
         self.clean()
         self.assert_rebuilds_to()
 
