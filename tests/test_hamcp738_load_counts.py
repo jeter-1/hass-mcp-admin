@@ -657,8 +657,12 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
             real = house.recovery_pass
             passes: list[str] = []
 
+            # A clock only a pass advances: the first takes 2 s, a later one 5 s.
+            clock = [10.0]
+
             async def recovery_pass(trigger: str) -> None:
                 passes.append(trigger)
+                clock[0] += 2.0 if len(passes) == 1 else 5.0
                 if len(passes) > truncated:
                     return await real(trigger)
                 with mock.patch.object(
@@ -667,10 +671,8 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
                     await real(trigger)
 
             house.recovery_pass = recovery_pass
-            # A scripted clock: the first pass takes 2 s, a later one 5 s.
-            readings = iter((10.0, 12.0, 20.0, 25.0))
             with mock.patch.object(load_fixture, "time", SimpleNamespace(
-                perf_counter=lambda: next(readings)
+                perf_counter=lambda: clock[0]
             )):
                 await house.start_runtime()
         return house, passes
