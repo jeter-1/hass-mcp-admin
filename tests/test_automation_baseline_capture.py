@@ -4,12 +4,10 @@ from contextlib import asynccontextmanager
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -22,7 +20,7 @@ from ha_mcp_engineering.audit_baseline.capture_service import BaselineCaptureSer
 from ha_mcp_engineering.audit_baseline.store import BaselineStore
 from ha_mcp_engineering.audit_baseline import load_baseline, compare_baselines, canonical_configuration_digest
 from ha_mcp_engineering.request_context import begin_request, end_request
-from support import loop_gap
+from support import loop_turns
 
 SECRET = 'synthetic-never-export-credential'
 
@@ -450,131 +448,27 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(service.active); self.assertEqual(service.cursors,{}); self.assertEqual(stored(service),[])
         self.assertTrue(client.closed)
 
-    def test_maximum_capture_bounded_pages_responsive(self):
-        # As in the Alarmo responsiveness check, isolate the measurement from
-        # the unrelated heap retained by full discovery. The child bounds the
-        # heartbeat's loop gap and the loop-thread CPU between yields, with
-        # collection held off for the timed window. The wall bound adds the
-        # same child's capped unstalled baseline (support/loop_gap.py,
-        # HAMCP-219) and stays below a 400 ms stall; it never retries.
-        result = subprocess.run(
-            [sys.executable, '-I', '-B', '-c',
-             'import sys, unittest; sys.path.insert(0, sys.argv.pop(1)); '
-             'unittest.main(module=None)',
-             str(Path(__file__).resolve().parent),
-             'test_automation_baseline_capture.CaptureTests.'
-             '_maximum_capture_bounded_pages_responsive', '-v'],
-            cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
-        )
-        print(result.stdout, end='', flush=True)
-        for line in result.stderr.splitlines():
-            if line.startswith('Ran '):
-                line = 'Isolated child test summary: ' + line.removeprefix('Ran ')
-            print(line, file=sys.stderr, flush=True)
-        self.assertEqual(result.returncode, 0,
-                         loop_gap.child_failure('Isolated baseline responsiveness check failed.', result))
-
-    def test_maximum_capture_child_failure_is_not_accepted(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-
-        failed = subprocess.CompletedProcess([], 1, 'synthetic failure output\n', 'synthetic failure detail\n')
-        with patch('test_automation_baseline_capture.subprocess.run', return_value=failed) as child:
-            with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
-                with self.assertRaisesRegex(AssertionError, 'Isolated baseline responsiveness check failed'):
-                    self.test_maximum_capture_bounded_pages_responsive()
-            self.assertEqual(out.getvalue(), failed.stdout)
-            self.assertEqual(err.getvalue(), failed.stderr)
-            self.assertEqual(child.call_count, 1)
-
-    def test_maximum_capture_child_summary_preserves_discovery_count(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-
-        passed = subprocess.CompletedProcess([], 0, '{"fixture": "synthetic"}\n', 'Ran 1 test in 0.001s\n\nOK\n')
-        with patch('test_automation_baseline_capture.subprocess.run', return_value=passed):
-            with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
-                self.test_maximum_capture_bounded_pages_responsive()
-            self.assertEqual(out.getvalue(), passed.stdout)
-            self.assertIn('Isolated child test summary: 1 test in 0.001s', err.getvalue())
-            self.assertNotRegex(out.getvalue() + err.getvalue(), r'Ran\s+(\d+)\s+tests?')
-
-    def test_maximum_capture_child_timeout_is_not_retried(self):
-        with patch('test_automation_baseline_capture.subprocess.run',
-                   side_effect=subprocess.TimeoutExpired('synthetic child', 30)) as child:
-            with self.assertRaises(subprocess.TimeoutExpired):
-                self.test_maximum_capture_bounded_pages_responsive()
-            self.assertEqual(child.call_count, 1)
+    async def test_maximum_capture_bounded_pages_responsive(self):
+        await self._maximum_capture_bounded_pages_responsive()
 
     async def _maximum_capture_bounded_pages_responsive(self):
-        import gc
-        import threading
-
+        # HAMCP-784: structure, not wall clock or thread CPU. Every heavy step
+        # of capture and export (projection, the per-record configuration
+        # hash, assembly, screening, encoding, paging and the store) runs
+        # through capture_contracts.worker, which runs it on the bulk pool.
+        # OffLoop proves each ran off the event-loop thread and pins how many
+        # ran, so a step moved onto the loop or out of the worker fails here.
+        # SleepGuard fails a time.sleep on the loop thread, which keeps the
+        # HAMCP-208 and HAMCP-219 400 ms stall probes rejecting this body.
         service,client=self.setup_capture(fixture(1001))
-        gaps, cpu_gaps = [], []
-        async def heartbeat():
-            last, last_cpu = time.perf_counter(), time.thread_time()
-            while True:
-                await asyncio.sleep(.005)
-                current, current_cpu = time.perf_counter(), time.thread_time()
-                gaps.append(current-last)
-                cpu_gaps.append(current_cpu-last_cpu)
-                last, last_cpu = current, current_cpu
-        # Diagnostic only. Collections may run on a worker: attribute their
-        # thread instead of presenting worker CPU as event-loop CPU.
-        loop_thread = threading.get_ident()
-        gc_events, gc_started = [], {}
-        gc_state = {'enabled': gc.isenabled(), 'thresholds': gc.get_threshold()}
-        def observe_gc(phase, info):
-            if info['generation'] != 2:
-                return
-            thread = threading.get_ident()
-            if phase == 'start':
-                gc_started[thread] = (time.perf_counter(), time.thread_time())
-            elif thread in gc_started:
-                wall, cpu = gc_started.pop(thread)
-                if len(gc_events) < 64:
-                    gc_events.append({'generation': 2, 'event_loop_thread': thread == loop_thread,
-                                      'wall_seconds': time.perf_counter()-wall,
-                                      'thread_cpu_seconds': time.thread_time()-cpu,
-                                      'collected': info['collected'], 'uncollectable': info['uncollectable']})
-        # Collect fixture garbage, then hold collection off only for the timed
-        # window: the CPU bound is the loop-thread CPU the capture spends
-        # between yields. CPU time cannot see a blocking wait (sleep, lock,
-        # I/O) on the loop thread, so the heartbeat's wall gap is bounded as
-        # well: by an allowance plus the same child's idle unstalled gap,
-        # capped below a 400 ms stall.
-        gc.collect()
-        gc.disable()
-        try:
-            unstalled = await loop_gap.unstalled_gap(.005)
-            pulse=asyncio.create_task(heartbeat())
-            await asyncio.sleep(0)
-            gc.callbacks.append(observe_gc)
-            started_cpu = time.thread_time()
-            try:
-                baseline,page=await export(service,100)
-                await asyncio.sleep(.01)
-            finally:
-                window_cpu = time.thread_time()-started_cpu
-                gc.callbacks.remove(observe_gc)
-                pulse.cancel()
-                await asyncio.gather(pulse, return_exceptions=True)
-        finally:
-            gc.enable()
-        wall = loop_gap.gap_report(gaps, [unstalled]*len(gaps), .3, cap=.05)
-        print(json.dumps({'fixture': 'maximum_automation_baseline_inventory', 'cpu_count': os.cpu_count(),
-                          'maximum_loop_gap_seconds': max(gaps), 'unstalled_gap_seconds': unstalled,
-                          'wall_gap': wall,
-                          'maximum_thread_cpu_gap_seconds': max(cpu_gaps),
-                          'window_thread_cpu_seconds': window_cpu, 'thread_cpu_bound_seconds': .1,
-                          'records': len(baseline['records']), 'gc_state': gc_state,
-                          'major_gc_events': gc_events}), flush=True)
-        self.assertTrue(cpu_gaps)
-        self.assertLess(wall['gap_seconds'], wall['bound_seconds'],
-                        'Capture and export left the event loop without a turn: '+loop_gap.gap_message('Wall', wall))
-        self.assertLess(max(cpu_gaps), .1, f'Capture and export must yield within the loop-thread CPU budget;'
-                                           f' longest thread CPU gap {max(cpu_gaps):.4f}s, bound 0.100s.')
+        with loop_turns.SleepGuard() as guard, loop_turns.OffLoop(c) as off:
+            baseline,page=await export(service,100)
+        self.assertEqual(guard.calls,[],'Capture and export called time.sleep on the event-loop thread.')
+        self.assertEqual(off.on_loop(),[],'A worker step ran on the event-loop thread.')
+        self.assertEqual(dict(off.calls),{
+            'BaselineStore.check_capacity':1,'Projector.project':10,'Projector.hash_configuration':1000,
+            '_new_baseline':1,'screen_report':1,'BaselineCaptureService._encode':1,
+            'BaselineCaptureService._page':15,'BaselineStore.put':1,'BaselineStore.get':14})
         self.validate(baseline)
         self.assertEqual(len(baseline['records']),1000)
         self.assertEqual(baseline['inventory']['omitted_count'],1)
