@@ -54,6 +54,8 @@ class OnlyThePackagesSegmentIsLifted(unittest.TestCase):
         files = {"packages/one.yaml": "first: 1\n"}
         for text, yaml_path in (
             ("sample: !include_dir_named packages\n", "sample"),
+            ("sample:\n  packages: !include_dir_named packages\n", "sample"),
+            ("sample:\n  packages: !include_dir_named packages\n", "sample.packages"),
             ("homeassistant:\n  customize: !include_dir_named packages\n", "homeassistant"),
             ("homeassistant:\n  customize: !include_dir_named packages\n", "homeassistant.customize"),
         ):
@@ -101,6 +103,25 @@ class IncludeAsAPackageKey(unittest.TestCase):
                 self.assertTrue(result.partial, result.limitations)
                 self.assertNotIn("IncludeRef", repr(result.value))
                 self.assertNotIn("directory=", repr(result.value))
+
+    def test_a_domain_read_past_an_include_keyed_package_is_partial(self):
+        files = {"configuration.yaml": "homeassistant:\n  packages:\n    ? !include name.yaml\n    : {sql: []}\n"
+                                       "    pkg_synthetic_two: {sql: []}\n",
+                 "name.yaml": "pkg_synthetic_one\n"}
+        result, _ = _read(files, "sql")
+        self.assertTrue(result.partial, result.limitations)
+
+
+class DomainReferenceInAPackage(unittest.TestCase):
+    """A domain that is only a reference, with and without a Core merge rule."""
+
+    def test_the_domain_read_is_partial(self):
+        for domain in ("sql", "synthetic_unlisted"):
+            with self.subTest(domain):
+                text = f"homeassistant:\n  packages:\n    pkg_synthetic_one:\n      {domain}: !secret synthetic_name\n"
+                result, _ = _read({"configuration.yaml": text}, domain)
+                self.assertTrue(result.partial, result.limitations)
+                self.assertIn("include_not_read:1", result.limitations)
 
 
 class PackageGap(gap766.yaml920.Harness):

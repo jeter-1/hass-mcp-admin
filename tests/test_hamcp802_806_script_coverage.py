@@ -465,6 +465,14 @@ class DynamicLocationTests(unittest.TestCase):
         line = self.line({"synthetic_a": (self.PATH,), "synthetic_b": (self.PATH,)})
         self.assertEqual(line, summary(2, 1, locations=2))
 
+    def test_the_same_path_in_two_loaded_scripts_is_two_locations(self):
+        entries = (Loaded("synthetic_a", self.PATH), Loaded("synthetic_b", self.PATH))
+        row = SourceCoverageItem(
+            "script", ys.YAML_PROVIDER, "script_yaml_configuration", "complete", 0, 0, [], 0.0)
+        sources = SimpleNamespace(coverage_for=lambda _: row, script_dynamic=())
+        scripts = SimpleNamespace(source_providers=(), dynamic_references=entries)
+        self.assertEqual(yaml_script_row(scripts, sources).warnings[0], summary(2, 2, locations=2))
+
     def test_loaded_references_at_one_path_count_one_location(self):
         line = self.line({"synthetic_loaded": (self.PATH, self.PATH)},
                          loaded_paths=(self.PATH, self.PATH))
