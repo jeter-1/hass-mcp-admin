@@ -801,11 +801,12 @@ dispatches no signing. The `LANE_CORES` and `PREDECESSORS` tables in the
 `scripts/core_*_local.py` lanes do not name a Core until it is signed, so local mode
 does not cover a rotated-but-unsigned current such as 2026.12.2.
 
-Window as of HAMCP-698 (release 2.17.0): Core current 2026.12.2, rollback 2026.12.1,
-no Core candidate. HAMCP-698 rotated it with the reviewed binding and lane fixture only
+Window as of HAMCP-867 (release 2.20.0): Core current 2026.12.2, rollback 2026.12.1,
+candidate 2026.12.3. HAMCP-867 added it with the reviewed binding and lane fixture only
 (no per-Core signing), so the Core evidence groups run from `main` once the release
-reaches it; until then main's scheduled run refuses 2026.12.2 with
-`core-release-refused`, which is expected.
+reaches it; until then main's scheduled run refuses 2026.12.3 with
+`core-release-refused` or, after that refusal, selects nothing. Once HAMCP-867 is
+on `main`, a schedule that skips a refused, still unbound release warns about it.
 
 Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
 real-HA lane whose Core slot is non-empty (HAMCP-159). Pull requests cover

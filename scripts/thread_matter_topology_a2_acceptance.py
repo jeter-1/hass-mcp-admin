@@ -65,9 +65,10 @@ GRAPH_REF = re.compile(r"g[1-9][0-9]*")
 # Version-specific, so keyed to the reviewed anchor (HAMCP-443 D5); an anchor without a reviewed pattern refuses.
 MATTER_NODE_DEVICE = r"deviceid_[0-9A-F]{16}-([0-9A-F]{16})-MatterNodeDevice"
 # Core 2026.11.0 and 2026.11.3 (identical) components/matter/helpers.py:137-146 get_node_device_identifier;
-# 2026.12.0 (same logic, moved), 2026.12.1 (lines unchanged, HAMCP-663) and 2026.12.2 (file unchanged, HAMCP-698):
+# 2026.12.0 (same logic, moved), 2026.12.1 (lines unchanged, HAMCP-663), 2026.12.2 (file unchanged, HAMCP-698)
+# and 2026.12.3 (file unchanged, HAMCP-867):
 # components/matter/helpers.py:308-317 (HAMCP-653).
-NODE_DEVICE_IDENTIFIER = {version: re.compile(MATTER_NODE_DEVICE) for version in ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2")}
+NODE_DEVICE_IDENTIFIER = {version: re.compile(MATTER_NODE_DEVICE) for version in ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2", "2026.12.3")}
 TOPOLOGY_READS = 2  # the default read and the topology-only read
 # HAMCP-747 A2 (R2): get_system_health radio="matter", once on the healthy stub
 # and once in fault 1 (fault 2 is never forwarded to the stub).
