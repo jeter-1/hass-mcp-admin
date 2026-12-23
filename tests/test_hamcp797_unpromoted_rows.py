@@ -12,6 +12,7 @@ from datetime import timedelta
 import shutil
 import unittest
 
+from ha_mcp_engineering.errors import GovernanceError
 from tests import test_hamcp797_start_mismatch as mismatch
 from tests import test_hamcp797_unpromoted_hold as unpromoted
 
@@ -68,6 +69,52 @@ class ReloadRowTests(mismatch._Facts, unpromoted._Unpromoted):
         await self.sweeps(PASSES)
         self.assert_held(declaration)
         self.assertEqual(0, self.runtime.health().get(mismatch.COUNT, 0))
+
+    async def test_an_undeclared_row_that_does_not_match_changes_nothing(self):
+        """R814-02: a hold on a key the record never declared is not a shared
+        row. It is neither removed nor written as a token, only counted."""
+
+        def held(row):
+            row["conflict_hold"] = True
+
+        def undeclared_held(row):
+            row["conflict_hold"] = row["key"] != KEY
+
+        def only_undeclared_held(row):
+            row["conflict_hold"] = True
+            return row["key"] != KEY
+
+        def undeclared_other_generation(row):
+            row["generation"] += 100 * (row["key"] != KEY)
+
+        for name, change in (
+            ("undeclared hold beside an ordinary row", undeclared_held),
+            ("undeclared hold beside the real hold", held),
+            ("only an undeclared hold", only_undeclared_held),
+            ("undeclared row of another generation", undeclared_other_generation),
+        ):
+            with self.subTest(name):
+                await self.asyncTearDown()
+                self.tearDown()
+                self.setUp()
+                await self.asyncSetUp()
+                _task, declaration = await self.unpromoted("failed")
+                self.assertGreater(len(self.rows()), 1)
+                self.edit_rows(change)
+                before, sends = self.stored(declaration), self.lifecycle.dispatch_count
+                self.assertEqual([], self.tokens(declaration))
+                self.clock.advance(seconds=300)
+                if name == "only an undeclared hold":
+                    # As before this change: no start without the declared row.
+                    with self.assertRaises(GovernanceError):
+                        self.restart()
+                else:
+                    self.restart()
+                    await self.runtime.recover_once("startup")
+                await self.sweeps(PASSES)
+                self.assert_unchanged(before, declaration)
+                self.assertEqual(1, self.runtime.health()[mismatch.COUNT])
+                self.assertEqual(sends, self.lifecycle.dispatch_count)
 
     async def test_no_row_and_no_tokens_owes_nothing(self):
         _task, declaration = await self.unpromoted("failed")

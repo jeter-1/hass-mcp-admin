@@ -10,6 +10,7 @@ audit log, or with auditing disabled, nothing is owed and it settles at once.
 from __future__ import annotations
 
 import ast
+import copy
 from dataclasses import replace
 from datetime import timedelta
 import json
@@ -37,6 +38,9 @@ from ha_mcp_engineering.f3.persistence import (
     ExecutionRecordCorrupt,
     ExecutionStorageError,
     record_audit_pending,
+)
+from ha_mcp_engineering.f3_runtime.runtime import (
+    TERMINAL_PARENT_CLEANUP_PENDING,
 )
 from scripts import generate_hamcp789_beta24_full_record_fixture as generator
 
@@ -728,6 +732,67 @@ class SweepTests(shipped.ShippedFullRecordTests):
         self.assertEqual(0, harness.runtime.health()["audit_blocked_count"])
         self.assertEqual("failed_pre_dispatch", self.child(harness).normalized_outcome)
         self.assertEqual([], self.writes(harness))
+
+    async def test_health_also_counts_a_wait_under_a_finished_task(self):
+        """R814-06: the cleanup marker stays, and the wait is still counted."""
+
+        harness = await self.reopen("post_intent_full")
+        task = harness.service.task_repository.get(self.facts["task_id"])
+        harness.service._manual_review_task(task, "synthetic_terminal_parent", None)
+        self.now += timedelta(days=2)
+        with patch.object(harness.service.audit, "write_batch", refuse):
+            await self.once(harness, "startup")
+            for _ in range(3):
+                await self.once(harness)
+                self.assertEqual(1, harness.runtime.health()["audit_blocked_count"])
+                self.assertEqual(
+                    1, (await harness.runtime.async_health())["audit_blocked_count"]
+                )
+            runtime = harness.runtime.children.runtime(self.facts["child_id"])
+            self.assertEqual(
+                TERMINAL_PARENT_CLEANUP_PENDING, runtime["reconciliation_result"]
+            )
+        for _ in range(3):
+            await self.once(harness)
+        self.assertTrue(self.child(harness).terminal)
+        self.assertEqual(0, harness.runtime.health()["audit_blocked_count"])
+        self.assertEqual([], self.writes(harness))
+
+    async def test_the_cleanup_marker_alone_is_not_a_wait(self):
+        """Counted only when full, with events the audit log does not have."""
+
+        harness = await self.reopen("post_intent_full")
+        child_id, runtime = self.facts["child_id"], harness.runtime
+        record = runtime.children.get(child_id)
+        envelope = {
+            "declaration": runtime.children.declaration(child_id),
+            "runtime": {
+                **runtime.children.runtime(child_id),
+                "reconciliation_result": TERMINAL_PARENT_CLEANUP_PENDING,
+            },
+        }
+        full = len(record.events)
+        self.assertEqual(MAX_EXECUTION_EVENTS, full)
+
+        def count(events, audited, absent=False):
+            waiting = copy.deepcopy(record)
+            waiting.events = waiting.events[:events]
+            envelope["runtime"]["audited_event_count"] = audited
+            with patch.object(runtime.children, "audit_absent", lambda: absent):
+                return runtime._unsettled_counts(
+                    {
+                        "materialized": [waiting],
+                        "lock_records": (),
+                        "envelopes": {child_id: envelope},
+                    }
+                )["audit_blocked_count"]
+
+        self.assertEqual(1, count(full, 0))
+        self.assertEqual(1, count(full, full - 1))
+        self.assertEqual(0, count(full, full))
+        self.assertEqual(0, count(full - 1, 0))
+        # Without an audit log there is nothing to wait for.
+        self.assertEqual(0, count(full, 0, absent=True))
 
     async def test_an_operator_cancel_waits_and_then_works(self):
         harness = await self.reopen("pre_intent_full")

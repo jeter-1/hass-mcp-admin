@@ -80,6 +80,7 @@ from ..f3.models import (
     validate_sha256,
 )
 from ..f3.persistence import (
+    MAX_EXECUTION_EVENTS,
     PRE_INTENT_BOUND_REASON,
     PRE_INTENT_SETTLE_BOUND,
     RECORD_AUDIT_PENDING_REASON,
@@ -275,6 +276,12 @@ TERMINAL_PARENT_READBACK_PENDING = "terminal_parent_child_readback_pending"
 # the child and cleared only after its last exact-owner lock is released, so
 # an interrupted cleanup resumes on a later sweep (including after restart).
 TERMINAL_PARENT_CLEANUP_PENDING = "terminal_parent_child_cleanup_pending"
+# HAMCP-797: exactly what ``ChangePlanRepository.recover_incomplete`` writes on
+# an interrupted first-contract plan, which gets no ``execution_outcome``.
+_FIRST_CONTRACT_RESTART_MARK = {
+    "error_code": "automation_apply_failed",
+    "reason": "An incomplete apply was detected after server restart.",
+}
 # HAMCP-797: the reason the executor gives a hold on an unresolved dispatch.
 UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
@@ -3343,10 +3350,24 @@ class F3RuntimeIntegration:
         ):
             return None
         declared = set(declaration["selective_hold_keys"])
-        rows = [
+        own = [
             item for item in lock_records
-            if item.task_id == declaration["child_id"] and item.key in declared
+            if item.task_id == declaration["child_id"]
         ]
+        if any(
+            item.key not in declared
+            and (
+                item.conflict_hold
+                or not self._lock_record_matches_execution_authority(
+                    declaration, record, item
+                )
+            )
+            for item in own
+        ):
+            # Making the hold releases the other rows of this child. Only an
+            # ordinary row with its exact authority may be released that way.
+            return "undetermined"
+        rows = [item for item in own if item.key in declared]
         stored = runtime["selective_hold_tokens"]
         if not rows and not stored:
             return None
@@ -9483,6 +9504,15 @@ class F3RuntimeIntegration:
                     not record.terminal
                     or runtime["audited_event_count"] < len(record.events)
                 )
+            ) or (
+                # The cleanup marker of a finished task stays while the record
+                # waits (``_wait_for_audit``), so the record itself must tell.
+                runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
+                and len(record.events) >= MAX_EXECUTION_EVENTS
+                and self.children._delivered_through(
+                    record, int(runtime["audited_event_count"])
+                )
+                < len(record.events)
             )
             undetermined += (
                 self._unfinished_hold(declaration, record, runtime, lock_records)
@@ -11339,6 +11369,7 @@ class F3RuntimeIntegration:
         """
 
         try:
+            owned = False
             declarations = self.children.declarations_for_task(public_task_id)
             if (
                 not declarations
@@ -11351,8 +11382,8 @@ class F3RuntimeIntegration:
                     # Not claimed yet is normal; this raises when no file exists.
                     self.children.runtime(item["child_id"])
                 elif record.dispatch_intent is not None:
-                    return True
-            return False
+                    owned = True
+            return owned
         except Exception:
             self._readiness_fault("recovery_pass")
             raise
@@ -11388,7 +11419,13 @@ class F3RuntimeIntegration:
             plan.status is PlanStatus.APPLYING
             or (
                 plan.status is PlanStatus.FAILED
-                and plan.execution_outcome == "not_applied"
+                and (
+                    plan.execution_outcome == "not_applied"
+                    or (
+                        plan.contract_version == 1
+                        and plan.failure_information == _FIRST_CONTRACT_RESTART_MARK
+                    )
+                )
             )
         ):
             plan = None
@@ -11423,9 +11460,12 @@ class F3RuntimeIntegration:
                     self.service._load_task(public_task_id), record, declaration
                 )
             if plan is not None:
+                if plan.status is PlanStatus.FAILED:
+                    # The start's "failed" text is no longer true.
+                    plan.failure_information = None
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
                 plan.execution_outcome = "observing"
-                self.service.repository.save(plan)
+                self.service._save(plan)
         return True
 
     def _publish_recorded_intents(self) -> bool:

@@ -194,14 +194,17 @@ class DeferredIntentTests(_ProductionSweep):
         _created, declaration = await self.stop_after_intent()
         self.reopen()
         await self.sweep(trigger="startup")
+        self.assertNotIn(self.parent(declaration).state, TERMINAL_TASK_STATES)
         self.assert_published(declaration, response=False)
-        await self.settles(declaration, "verification_mismatch")
+        task = await self.settles(declaration, "verification_mismatch")
+        self.assertEqual("failed_post_dispatch", task.state.value)
         self.assertEqual([], self.ws.writes())
 
     async def test_a_live_claim_after_a_stop_at_the_send(self):
         _created, declaration = await self.stop_after_send()
         self.reopen()
         await self.sweep(trigger="startup")
+        self.assertNotIn(self.parent(declaration).state, TERMINAL_TASK_STATES)
         self.assert_published(declaration, response=False)
         task = await self.settles(declaration, "succeeded_verified")
         self.assertEqual("succeeded_verified", task.state.value)

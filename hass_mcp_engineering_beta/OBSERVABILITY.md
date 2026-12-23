@@ -1739,7 +1739,8 @@ could not be written again, so its change was never settled.
 
 **`audit_blocked_count`** (governance health, `f3`) counts records that are full
 and wait because the audit log refuses writes. Such a record keeps its lock,
-sends nothing and gets no new event (`execution_record_audit_pending`). A
+sends nothing and gets no new event (`execution_record_audit_pending`). A record
+whose task is already finished is counted too while it waits for its cleanup. A
 cancel or an administrator action answers `change_in_progress` and can be tried
 again. It settles by itself once the audit log accepts writes. After a crash an
 audit entry can appear twice; it is never lost.
