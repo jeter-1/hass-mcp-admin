@@ -924,6 +924,50 @@ class RestartPhase(unittest.TestCase):
         self.run_contracts(authority=False)
         self.assertNotIn("restart", self.phases)
 
+    def test_the_phase_retires_its_own_core_runtime_pass_or_fail(self):
+        import core_registry_contract_lane as registry
+        import real_ha_contract_tests as harness
+
+        for error in (None, lane.LaneCheckFailed("apply_verified")):
+            with self.subTest(error=error):
+                calls = []
+
+                class Core:
+                    _connection_monitor_task = None
+
+                    def request_reconciliation(self, **kwargs):
+                        calls.append(("retired", kwargs))
+                        self.lost.set()
+
+                async def configure(runtime, configured, *, cache_path, **_kwargs):
+                    async def monitor():
+                        await runtime.lost.wait()
+                        calls.append("monitor ended")
+
+                    runtime.lost = asyncio.Event()
+                    runtime._connection_monitor_task = asyncio.create_task(monitor())
+                    calls.append(("configured", configured))
+
+                async def restart(configured, runtime):
+                    calls.append(("restart", configured))
+                    if error is not None:
+                        raise error
+
+                with patch.multiple(harness, CoreRuntime=Core, settings=lambda token: token), \
+                        patch.object(registry, "configure_with_test_authority", configure), \
+                        patch.object(lane, "run_restart_apply", restart):
+                    phase = harness._run_governed_core_restart_contract("synthetic")
+                    if error is None:
+                        asyncio.run(phase)
+                    else:
+                        with self.assertRaises(lane.LaneCheckFailed) as caught:
+                            asyncio.run(phase)
+                        self.assertIs(caught.exception, error)
+                self.assertEqual(calls, [
+                    ("configured", "synthetic"), ("restart", "synthetic"),
+                    ("retired", {"connection_changed": True}), "monitor ended",
+                ])
+
 
 if __name__ == "__main__":
     unittest.main()
