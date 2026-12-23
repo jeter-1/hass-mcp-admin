@@ -1,28 +1,26 @@
 """HAMCP-219: loop-gap bounds relative to same-child baselines.
 
-The six event-loop responsiveness bodies bound each heartbeat gap by a fixed
-allowance plus a baseline measured in the same child (``support.loop_gap``):
-the unstalled gap measured idle just before the window and, where collection
-stays enabled, the loop thread's major-collection CPU in that same gap. The
-baseline's contribution is capped, so every bound stays at or below 350 ms
-whatever the runner reports. The heartbeat reads no ``/proc`` or other file
-on the loop thread (PR #321 review 1, M1); ``support/loop_io_probe.py`` records
-any such read made while a body's heartbeat is on the stack. Every body must still reject a 400 ms loop
-stall, including when every baseline reports an arbitrarily noisy runner; the
-HAMCP-208 review 1 probe covers three bodies byte for byte, and
-``support/loop_stall_probe.py`` applies the same stall to all six.
+``support.loop_gap`` bounds a heartbeat gap by a fixed allowance plus a
+baseline measured in the same child: the unstalled gap measured idle just
+before the window and, where collection stays enabled, the loop thread's
+major-collection CPU in that same gap. The baseline's contribution is capped,
+so every bound stays at or below 350 ms whatever the runner reports.
 
-Wall allowance + cap (ceiling): alarmo and baseline .30 + .05 (.35);
-continuation .10 + .10 (.20); catalog, native and upstream .25 + .10 (.35).
-Loop-thread CPU: catalog, native and upstream .10 + min(gen-2 CPU, .10)
-(ceiling .20); alarmo and baseline .10 fixed per gap and continuation .10
-total, all with collection held off. Measured idle detection floors
-(allowance + idle baseline, 25 unloaded runs per body, median / max): alarmo
-.3110 / .3113 s, baseline .3060 / .3062 s, continuation .1057 / .1059 s,
-catalog, native and upstream .2557 / .2559 s wall and .1000 / .1000 s CPU.
-Details in ``support/loop_gap.py``.
+HAMCP-784 moved all six event-loop responsiveness bodies off heartbeats
+(architect rulings 2026-12-17): alarmo and the continuation to loop-turn
+accounting, baseline, catalog, native and upstream to the off-loop proof,
+each with ``support.loop_turns.SleepGuard``. No body keeps a heartbeat, so the
+heartbeat file-access check (PR #321 review 1, M1) and its probe are retired.
+Every body must still reject a 400 ms loop stall, including when every
+baseline reports an arbitrarily noisy runner; the HAMCP-208 review 1 probe
+covers three bodies byte for byte, and ``support/loop_stall_probe.py``
+applies the same stall to all six.
+Details in ``support/loop_gap.py`` and ``support/loop_turns.py``.
 """
+import ast
 import asyncio
+import importlib
+import inspect
 import re
 import subprocess
 import sys
@@ -37,13 +35,24 @@ from support.real_time import real_time_measurement
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "tests" / "support" / "loop_stall_probe.py"
-IO_PROBE = ROOT / "tests" / "support" / "loop_io_probe.py"
 PATH = [str(ROOT), str(ROOT / "tests"), str(ROOT / "hass_mcp_engineering_beta")]
 RUN_PROBE = ("import runpy, sys; sys.path[0:0] = sys.argv[1:4]; sys.argv[:] = sys.argv[4:]; "
              "runpy.run_path(sys.argv[0], run_name='__main__')")
 VERDICT = re.compile(r"^LOOP_STALL_PROBE (\w+) STALL \[([^\]]*)\] NOISY (True|False) BODY_PASSED (True|False)$", re.M)
-IO_VERDICT = re.compile(r"^LOOP_IO_PROBE (\w+) CONTROL (\d+) HEARTBEAT_IO (\d+) (\[.*\]) BODY_PASSED (True|False)$", re.M)
 BODIES = ("alarmo", "baseline", "continuation", "catalog", "native", "upstream")
+# HAMCP-784 (architect rulings 2026-12-17): every body is converted to
+# loop-turn accounting or an off-loop proof and has no heartbeat. Each names
+# the helper modules it measures through; the partition and no-heartbeat
+# tests below keep a body from slipping back to a heartbeat unnoticed.
+# StallProbeTests still runs every body.
+LOOP_TURN_BODIES = {
+    "alarmo": ("test_hamcp784_alarmo_loop_turns", "support.loop_turns"),
+    "baseline": ("support.loop_turns",),
+    "continuation": ("support.loop_turns",),
+    "catalog": ("support.loop_turns",),
+    "native": ("support.loop_turns",),
+    "upstream": ("support.loop_turns",),
+}
 
 
 def output(result):
@@ -136,6 +145,38 @@ class BaselineTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(loop_gap.gap_bound(measured, .25), loop_gap.STALL_SECONDS)
 
 
+class BodyPartitionTests(unittest.TestCase):
+    def test_every_body_is_a_loop_turn_body(self):
+        from support.loop_stall_probe import BODIES as PROBE_BODIES
+
+        self.assertEqual(set(BODIES), set(PROBE_BODIES))
+        self.assertEqual(len(BODIES), len(set(BODIES)))
+        self.assertEqual(set(LOOP_TURN_BODIES), set(BODIES))
+
+    def test_loop_turn_bodies_define_no_heartbeat(self):
+        from support.loop_stall_probe import BODIES as PROBE_BODIES
+
+        def heartbeats(tree):
+            return [node.name for node in ast.walk(tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "heartbeat" in node.name]
+
+        for name, helpers in LOOP_TURN_BODIES.items():
+            with self.subTest(body=name):
+                module_name, case_name, method, *_ = PROBE_BODIES[name]
+                # Read the body from source rather than importing its module:
+                # rc2dev4 imports through the ``tests`` package, which only
+                # resolves from the repository root.
+                tree = ast.parse((ROOT / "tests" / f"{module_name}.py").read_text(encoding="utf-8"))
+                body = [node for case in tree.body
+                        if isinstance(case, ast.ClassDef) and case.name == case_name
+                        for node in case.body
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method]
+                self.assertEqual(len(body), 1)
+                self.assertEqual(heartbeats(body[0]), [])
+                for helper in helpers:
+                    self.assertEqual(heartbeats(ast.parse(inspect.getsource(importlib.import_module(helper)))), [])
+
+
 @real_time_measurement("runs the measured responsiveness bodies with and without a 400 ms stall")
 class StallProbeTests(unittest.TestCase):
     def probe(self, name, *, stall, noisy):
@@ -176,33 +217,7 @@ class StallProbeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, output(result))
 
     def test_probe_is_not_collected_by_discovery(self):
-        for probe in (PROBE, IO_PROBE):
-            self.assertIsNone(re.fullmatch(r"test.*\.py", probe.name))
-
-
-@real_time_measurement("runs the measured responsiveness bodies under a file-access audit hook")
-class HeartbeatObservationTests(unittest.TestCase):
-    def test_heartbeat_reads_no_proc_or_other_file_on_the_loop_thread(self):
-        # PR #321 review 1 (M1): per-heartbeat schedstat reads delayed the very
-        # heartbeat they credited. Each heartbeat may observe only clocks and
-        # in-memory counters; the probe's control proves its hook sees a
-        # listing and an open, and the body's JSON record proves its heartbeat
-        # ran. Body timing is judged by the bodies' own tests, not here.
-        for name in BODIES:
-            with self.subTest(body=name):
-                result = subprocess.run([sys.executable, "-I", "-B", "-c", RUN_PROBE, *PATH, str(IO_PROBE), name],
-                                        cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
-                verdict = IO_VERDICT.findall(result.stdout)
-                self.assertEqual(len(verdict), 1, output(result))
-                probed, control, count, accesses, _ = verdict[0]
-                self.assertEqual(probed, name, output(result))
-                self.assertGreaterEqual(int(control), 2, output(result))
-                self.assertEqual((int(count), accesses), (0, "[]"),
-                                 f"The {name} heartbeat touched files on the loop thread:\n" + output(result))
-                self.assertEqual(result.returncode, 0, output(result))
-                records = [line for line in result.stdout.splitlines()
-                           if line.startswith("{") and "maximum_loop_gap_seconds" in line]
-                self.assertTrue(records, output(result))
+        self.assertIsNone(re.fullmatch(r"test.*\.py", PROBE.name))
 
 
 if __name__ == "__main__":

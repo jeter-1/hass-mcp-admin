@@ -183,16 +183,12 @@ Pure admission, decoding, hashes, projections, scanning, fitting and serializati
 run in finite owned workers. Network/session tasks and authority callbacks remain
 on the owning event loop. Cancellation drains detached work before capacity is
 released, including continuation pages and final envelope serialization. A
-failed/cancelled first export discards its unpublished snapshot. Tests measure the assembled admission/
-read/hash/scan/export path with natural GC, loop-thread CPU, wall gaps and a
-controlled contention run. The tests use a fresh child to isolate suite heap
-history, without disabling GC. Each heartbeat gap is bounded by a fixed allowance
-(250 ms wall, 100 ms loop-thread CPU) plus a capped baseline measured in the same
-child: the idle unstalled gap measured just before the window for the wall gap,
-and the loop thread's natural major-collection CPU in that same gap for the CPU
-gap (HAMCP-219, `tests/support/loop_gap.py`). The heartbeat reads no `/proc` or
-other file on the loop thread. Every bound stays at or below 350 ms,
-so a 400 ms loop stall is still rejected on any runner.
+failed/cancelled first export discards its unpublished snapshot. Since
+HAMCP-784 the tests of the assembled admission/read/hash/scan/export path check
+structure, not wall or thread-CPU time: every worker function and its thread are
+recorded, none may run on the event-loop thread, the number of worker calls is
+exact, and `time.sleep` on the loop thread fails the test. That guard does not
+see other blocking calls, and there is no latency bound.
 
 No raw configuration, helper value, action payload, URL, confirmation text,
 user/registry names, template body or provider message is exported. Audit retains
