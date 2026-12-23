@@ -423,6 +423,14 @@ cancelled. Children of a task that never sent anything retain the existing
 cancellation behavior when their locks are recorded or they never acquired any.
 Locks that the record names are released by exact match, as before.
 
+A child that ended at the event bound (`pre_intent_event_bound`) can also leave
+rows that its record does not name. They take this same way and have no rule of
+their own. While the lease of such a row is live, the rows wait and are not a
+fault. After that, a complete set of one owner is released with its event. An
+incomplete or mixed set, or one whose proof fails, stays and is reported. The
+release event does not replace the reason that the child shows: that stays the
+reason of its end.
+
 `get_execution_task` child projections and reconciliation items add bounded
 `lock_recovery` diagnostics: retained/active/expired counts, token persistence
 (`missing` whenever the record names none of the retained locks),

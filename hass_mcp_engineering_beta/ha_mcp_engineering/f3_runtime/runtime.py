@@ -10101,15 +10101,21 @@ class F3RuntimeIntegration:
         )
 
     @staticmethod
-    def _left_by_the_bound(
-        declaration: dict[str, Any], record: Any, lock_record: Any
+    def _waits_after_the_bound(
+        declaration: dict[str, Any],
+        record: Any,
+        lock_record: Any,
+        *,
+        now: datetime,
     ) -> bool:
-        """HAMCP-789: a lock row of a change that ended at the event bound.
+        """HAMCP-789: a live lock row of a change that ended at the event bound.
 
         An attempt that stops between taking its rows and recording them
-        leaves rows that no stored token names. They are matched by exact
-        task, plan, operation and attempt. The owner is not compared: each
-        claim of one attempt may come from another process.
+        leaves rows that no stored token names. While their lease is live they
+        wait, and nothing is wrong. This is no proof that they may be
+        released: after the lease the ordinary release decides (R814-C03). The
+        owner is not compared: each claim of one attempt may come from another
+        process.
         """
 
         operation = F3RuntimeIntegration._declared_record_operation(declaration)
@@ -10118,6 +10124,7 @@ class F3RuntimeIntegration:
             and record.dispatch_intent is None
             and PRE_INTENT_BOUND_REASON in record.events[-1]["diagnostic_codes"]
             and not lock_record.conflict_hold
+            and datetime.fromisoformat(lock_record.lease_expires_at) > now
             and lock_record.task_id == declaration["child_id"]
             and lock_record.plan_id == declaration["plan_id"]
             and lock_record.operation_id == operation
@@ -10305,13 +10312,13 @@ class F3RuntimeIntegration:
         if record is None or not record.terminal:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         if any(
-            self._left_by_the_bound(declaration, record, item)
+            self._waits_after_the_bound(declaration, record, item, now=now)
             for item in self._related_lock_records(
                 declaration, record, self.locks.records()
             )
         ):
-            # HAMCP-789: the expired-row scan releases these once their lease
-            # ends. Until then nothing is wrong and nothing is to be done.
+            # HAMCP-789: until their lease ends, nothing is wrong and nothing
+            # is to be done. Then the release below judges the whole set.
             return False, False
 
         self._release_orphaned_child_locks(declaration, record)
@@ -12031,15 +12038,6 @@ class F3RuntimeIntegration:
                 ] = StaleRecoveryDecision(
                     StaleRecoveryAction.RELEASE,
                     "terminal_pre_dispatch_lock_release",
-                )
-            elif execution is not None and self._left_by_the_bound(
-                declaration, execution, lock_record
-            ):
-                stale_release_decisions[
-                    (lock_record.key, lock_record.generation)
-                ] = StaleRecoveryDecision(
-                    StaleRecoveryAction.RELEASE,
-                    PRE_INTENT_BOUND_REASON,
                 )
             elif (
                 execution is not None

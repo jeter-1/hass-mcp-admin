@@ -407,6 +407,11 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
         self.assertTrue(self.runtime.locks.records())
         self.instant += generator.PASS_INTERVAL
         await self.runtime.recover_once("periodic")
+        self.assertTrue(children.get(child_id).terminal)
+        self.assertTrue(self.runtime.readiness_state()["execution_ready"])
+        # The change itself ends with that pass; the next one frees its rows.
+        self.instant += timedelta(seconds=30)
+        await self.runtime.recover_once("periodic")
         record = children.get(child_id)
         self.assertEqual((), self.runtime.locks.records())
         self.assertEqual(0, record.dispatch_count)
@@ -417,7 +422,9 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
         # The plan can still be sent, so the bound is what ends the change.
         outcome, codes = await self.stopped_at_the_bound(1440)
         self.assertEqual("failed_pre_dispatch", outcome)
-        self.assertIn(PRE_INTENT_BOUND_REASON, codes[-1])
+        self.assertIn(PRE_INTENT_BOUND_REASON, codes[0])
+        # Then its rows, taken by another owner than the last claim's.
+        self.assertIn("unrecorded_locks_of_another_claim", codes[1])
 
     async def test_an_expired_plan_ends_before_the_bound(self):
         # R814-A2: the expiry rule also ends a step with unrecorded rows, and

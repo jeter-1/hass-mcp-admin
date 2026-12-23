@@ -57,6 +57,11 @@ PRE_DISPATCH_OUTCOMES = frozenset(
     }
 )
 TERMINAL_EVENT_TYPES = frozenset({"pre_dispatch_terminal", "execution_cancelled"})
+# HAMCP-789: such an event says how lock rows were released after the end.
+# Restated from ``.repository``, which imports ``..f3``; a test pins them equal.
+LOCK_RELEASE_CODES = frozenset(
+    {"unrecorded_lock_tokens_bound", "unrecorded_locks_of_another_claim"}
+)
 
 _CHECK_DETAILS: dict[str, str] = {
     "lock_acquisition": (
@@ -386,6 +391,8 @@ def _terminal_codes(record: Any) -> tuple[str, ...] | None:
     for event in reversed(list(getattr(record, "events", ()) or ())):
         if isinstance(event, dict) and event.get("event_type") in TERMINAL_EVENT_TYPES:
             codes = bounded_diagnostics(event.get("diagnostic_codes"))
+            if LOCK_RELEASE_CODES.intersection(codes):
+                continue
             return codes or None
     return None
 

@@ -57,7 +57,8 @@ ENGINEERING = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 SHIPPED_REASONS_BLOB = "872e6a5f8cdf929ea9204688af484b7d7197a9cd"
 BLOCK_START = "    # HAMCP-104: stale-state and baseline codes adapters already store that\n"
 BLOCK_END = '    ("dashboard_provider_contract_changed", "provider_admission"),\n'
-# HAMCP-789 (2.20.0) added one code and its check; the shipped module had neither.
+# HAMCP-789 (2.20.0) added one code with its check, and passes over the event of a
+# lock release after the end; the shipped module had neither.
 HAMCP_789_ADDITIONS = (
     '    "interrupted_attempts": (\n'
     '        "The operation was interrupted too often before it was sent and was "\n'
@@ -65,6 +66,13 @@ HAMCP_789_ADDITIONS = (
     '    ),\n',
     "    # HAMCP-789: recovery stopped a record with no room left for one attempt.\n"
     '    ("pre_intent_event_bound", "interrupted_attempts"),\n',
+    "# HAMCP-789: such an event says how lock rows were released after the end.\n"
+    "# Restated from ``.repository``, which imports ``..f3``; a test pins them equal.\n"
+    "LOCK_RELEASE_CODES = frozenset(\n"
+    '    {"unrecorded_lock_tokens_bound", "unrecorded_locks_of_another_claim"}\n'
+    ")\n",
+    "            if LOCK_RELEASE_CODES.intersection(codes):\n"
+    "                continue\n",
 )
 LATER_REASONS = {"pre_intent_event_bound"}
 
