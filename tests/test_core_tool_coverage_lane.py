@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -507,7 +508,7 @@ class Diagnostics(unittest.TestCase):
 
     def test_backup_apply_waits_ten_minutes_and_others_keep_their_deadlines(self):
         self.assertEqual(lane.APPLY_DEADLINE_SECONDS,
-                         {"backup": 600, "restart": 240, "default": 90})
+                         {"backup": 600, "restart": 600, "default": 90})
         deadlines = {}
         real = lane._apply_until_terminal
 
@@ -616,7 +617,7 @@ def governed(tools, plan_tool="create_backup_plan", **kwargs):
 
 
 class WriteBounds(unittest.TestCase):
-    """Cursor r1 F-697-1: the lane can never apply a restart by mistake."""
+    """Cursor r1 F-697-1: the write lane can never apply a restart by mistake."""
 
     def test_restart_is_planned_and_approved_but_never_applied(self):
         tools = FakeWriteTools()
@@ -689,27 +690,240 @@ class WriteBounds(unittest.TestCase):
                 self.assertIsNone(caught.exception.detail["provider_dispatch_occurred"])
                 self.assertEqual([name for name, _ in tools.calls], [plan_tool])
 
-    def test_no_lane_reaches_the_restart_apply(self):
+    def test_only_the_harness_reaches_the_restart_apply_and_only_last(self):
+        # HAMCP-732: the restart takes the disposable Core away, so its one caller
+        # is the harness's last phase; the coverage lane itself never applies it.
         harness = ast.parse((ROOT / "scripts/real_ha_contract_tests.py").read_text())
-        names = {node.id if isinstance(node, ast.Name) else node.attr
-                 for node in ast.walk(harness) if isinstance(node, (ast.Name, ast.Attribute))}
-        names |= {alias.name for node in ast.walk(harness)
-                  if isinstance(node, ast.ImportFrom) for alias in node.names}
-        self.assertIn("run_coverage", names)
-        self.assertNotIn("run_restart_apply", names)
-        child = next(node for node in ast.walk(harness)
-                     if isinstance(node, ast.AsyncFunctionDef)
-                     and node.name == "_run_core_2026_9_child_contract")
-        self.assertIn("run_coverage", ast.unparse(child))
+        functions = {node.name: node for node in harness.body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+        def callers(tree_functions, called):
+            return [name for name, node in tree_functions.items()
+                    for item in ast.walk(node) if isinstance(item, ast.Call)
+                    and isinstance(item.func, ast.Name) and item.func.id == called]
+
+        self.assertIn("_run_core_2026_9_child_contract", callers(functions, "run_coverage"))
+        self.assertEqual(callers(functions, "run_restart_apply"),
+                         ["_run_governed_core_restart_contract"])
+        self.assertEqual(callers(functions, "_run_governed_core_restart_contract"),
+                         ["run_contracts"])
+        # After the try whose ``finally`` cleans the fixtures up, and only the
+        # failure report follows it.
+        body = functions["run_contracts"].body
+        cleanup, restart, report = body[-3:]
+        self.assertIsInstance(cleanup, ast.Try)
+        self.assertIn("_cleanup_configuration_resources", ast.unparse(cleanup.finalbody))
+        self.assertIn("_run_governed_core_restart_contract", ast.unparse(restart))
+        self.assertEqual(ast.unparse(restart.test),
+                         "failure is None and _core_test_authority(EXPECTED_HA_VERSION)")
+        self.assertEqual(ast.unparse(report.test), "failure is not None")
         coverage = ast.parse((ROOT / "scripts/core_tool_coverage_lane.py").read_text())
-        callers = {node.name for node in ast.walk(coverage)
-                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and "run_restart_apply" in ast.unparse(node).replace(
-                       "def run_restart_apply", "")}
-        self.assertEqual(callers, set())
+        self.assertEqual(callers({node.name: node for node in ast.walk(coverage)
+                                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))},
+                                 "run_restart_apply"), [])
         for path in ROOT.joinpath("scripts").glob("*.py"):
-            if path.name != "core_tool_coverage_lane.py":
+            if path.name not in ("core_tool_coverage_lane.py", "real_ha_contract_tests.py"):
                 self.assertNotIn("run_restart_apply", path.read_text(), path.name)
+
+
+class FakeSupervised:
+    """A Core runtime whose supervisor runs until it is cancelled (or ends)."""
+
+    def __init__(self, *, ends=False):
+        self.ends = ends
+        self.started = 0
+        self.running = False
+
+    async def supervise(self):
+        self.started += 1
+        self.running = True
+        try:
+            if not self.ends:
+                await asyncio.Event().wait()
+        finally:
+            self.running = False
+
+
+class RestartApply(unittest.TestCase):
+    """HAMCP-732: the restart phase's own checks, without a Core."""
+
+    def apply(self, *, terminal="succeeded_verified", dispatches=(1,), locks=(),
+              ends=False):
+        self.tools = FakeWriteTools(terminal=terminal)
+        self.core = FakeSupervised(ends=ends)
+        self.lines = []
+        self.order = []
+        service = FakeService()
+        service.f3_runtime = SimpleNamespace(
+            children=SimpleNamespace(list=lambda: tuple(
+                SimpleNamespace(dispatch_count=count) for count in dispatches)),
+            locks=SimpleNamespace(records=lambda: tuple(locks)))
+
+        async def tools(core_runtime, name, arguments):
+            self.assertIs(core_runtime, self.core)
+            await asyncio.sleep(0)
+            self.order.append((name, self.core.running))
+            return await self.tools(core_runtime, name, arguments)
+
+        @contextmanager
+        def governance(configured, core_runtime, directory):
+            yield service
+
+        async def recovery(target, trigger):
+            self.assertIs(target, service)
+            self.order.append((trigger, None))
+
+        async def main():
+            try:
+                return await lane.run_restart_apply(None, self.core, self.lines.append)
+            finally:
+                self.left_running = self.core.running
+                self.left_tasks = len(asyncio.all_tasks()) - 1
+
+        with patch.object(lane, "call_tool", tools), \
+                patch.object(lane, "governance_runtime", governance), \
+                patch.object(lane, "recovery_pass", recovery):
+            return asyncio.run(main())
+
+    def refused(self, label, **kwargs):
+        with self.assertRaises(lane.LaneCheckFailed) as caught:
+            self.apply(**kwargs)
+        self.assertEqual(caught.exception.label, label)
+        # The failed check prints its own label, and nothing claims a pass.
+        self.assertEqual(self.lines, [lane.failure_line(caught.exception)])
+        self.assertFalse(self.left_running)
+        self.assertEqual(self.left_tasks, 0)
+        return caught.exception
+
+    def test_one_restart_is_applied_under_the_running_supervisor(self):
+        result = self.apply()
+        self.assertEqual(self.tools.applied(), ["create_home_assistant_restart_plan"])
+        self.assertEqual(self.order[0], ("startup", None))
+        self.assertTrue(all(running for name, running in self.order[1:]), self.order)
+        self.assertEqual(self.core.started, 1)
+        self.assertEqual(result, {"registered_tool_restart": "PASS", "results": [{
+            "tool": "create_home_assistant_restart_plan", "planned": True,
+            "approved": True, "applied": True, "task_state": "succeeded_verified",
+            "dispatch_count": 1, "lock_count": 0}]})
+        self.assertEqual(self.lines, ["Core tool coverage restart: "
+                                      + json.dumps(result, sort_keys=True)])
+        self.assertFalse(self.left_running)
+        self.assertEqual(self.left_tasks, 0)
+
+    def test_the_restart_waits_under_its_own_deadline(self):
+        seen = []
+        real = lane._apply_until_terminal
+
+        async def until_terminal(core_runtime, service, plan, deadline_seconds):
+            seen.append(deadline_seconds)
+            return await real(core_runtime, service, plan, deadline_seconds)
+
+        with patch.object(lane, "_apply_until_terminal", until_terminal):
+            self.apply()
+        self.assertEqual(seen, [lane.APPLY_DEADLINE_SECONDS["restart"]])
+
+    def test_a_restart_that_does_not_verify_fails(self):
+        for terminal in sorted(lane.TERMINAL_TASK_STATES - {"succeeded_verified"}):
+            with self.subTest(terminal=terminal):
+                self.refused("apply_verified", terminal=terminal)
+
+    def test_anything_but_one_dispatch_fails(self):
+        for dispatches in ((), (0,), (2,), (1, 1), (1, 0)):
+            with self.subTest(dispatches=dispatches):
+                failure = self.refused("restart_dispatched_once", dispatches=dispatches)
+                self.assertEqual(failure.detail, {"dispatches": list(dispatches)})
+
+    def test_a_held_lock_fails(self):
+        failure = self.refused("restart_holds_no_lock", locks=("held",))
+        self.assertEqual(failure.detail, {"lock_count": 1})
+
+    def test_a_supervisor_that_ended_fails(self):
+        self.refused("core_supervisor_running", ends=True)
+
+
+class RestartPhase(unittest.TestCase):
+    """The harness runs the restart after a clean run only, and reports it."""
+
+    def run_contracts(self, *, restart=None, earlier=None, authority=True):
+        import real_ha_contract_tests as harness
+
+        self.phases = []
+
+        def step(name, error=None, value=None):
+            async def run(*_args, **_kwargs):
+                self.phases.append(name)
+                if error is not None:
+                    raise error
+                return value
+            return run
+
+        rest = SimpleNamespace(settings=None, request=self.request)
+        websocket = SimpleNamespace(command=self.command)
+        gateway = SimpleNamespace(read=step("read"), validate_all=step("validate"))
+        trace = SimpleNamespace(headers=[SimpleNamespace(run_id="r", started_at="t")])
+        replaced = {
+            "TOKEN_PATH": None,
+            "bootstrap_disposable_admin": step("bootstrap", value="synthetic"),
+            "settings": lambda token: None,
+            "HomeAssistantRestClient": lambda configured: rest,
+            "HomeAssistantWebSocketClient": lambda configured: websocket,
+            "ConfigurationResourceGateway": lambda *args: gateway,
+            "AutomationGateway": lambda *args: None,
+            "_assert_strict_configuration_check": lambda value: None,
+            "_device_contract_phase": lambda version: harness.CHILD_CONTRACT_PHASE,
+            "harness_request": step("harness_request"),
+            "fetch_normalized_trace_list": step("trace", value=trace),
+            "_core_test_authority": lambda version: authority,
+            "EXPECTED_HA_VERSION": "2026.12.0",
+            "_run_governed_core_restart_contract": step("restart", restart),
+            "_cleanup_configuration_resources": step("cleanup"),
+            "_run_core_2026_9_child_contract": step("child", earlier),
+        }
+        for name in ("wait_for_runtime_ready", "_assert_http_configuration_contract",
+                     "_run_governed_configuration_contract",
+                     "_run_governed_helper_state_contract",
+                     "_run_legacy_automation_compatibility_contract",
+                     "_run_f2_policy_acceptance_contract", "_run_direct_update_contract",
+                     "_remove_exact_upstream"):
+            replaced[name] = step(name)
+
+        async def no_wait(_seconds):
+            return None
+
+        with patch.multiple(harness, **replaced), \
+                patch.object(harness.asyncio, "sleep", no_wait):
+            asyncio.run(harness.run_contracts())
+
+    async def request(self, _method, path, *_args, **_kwargs):
+        return {"version": "2026.12.0"} if str(path).endswith("/config") else []
+
+    async def command(self, message):
+        if message["type"] == "get_services":
+            return {"synthetic": {}}
+        return {"trace": {}, "config": {}} if message["type"] == "trace/get" else []
+
+    def test_the_restart_runs_once_after_the_cleanup(self):
+        self.run_contracts()
+        self.assertEqual(self.phases.count("restart"), 1)
+        self.assertEqual(self.phases[-2:], ["cleanup", "restart"])
+
+    def test_a_failed_restart_names_its_phase(self):
+        error = lane.LaneCheckFailed("apply_verified")
+        with self.assertRaises(lane.LaneCheckFailed) as caught:
+            self.run_contracts(restart=error)
+        self.assertIs(caught.exception, error)
+        self.assertEqual(caught.exception.contract_phase, "governed_core_restart")
+
+    def test_no_restart_after_an_earlier_failure(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_contracts(earlier=RuntimeError("synthetic"))
+        self.assertNotIn("restart", self.phases)
+        self.assertNotEqual(caught.exception.contract_phase, "governed_core_restart")
+
+    def test_no_restart_on_a_core_without_lane_authority(self):
+        self.run_contracts(authority=False)
+        self.assertNotIn("restart", self.phases)
+
 
 if __name__ == "__main__":
     unittest.main()
