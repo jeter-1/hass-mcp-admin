@@ -686,6 +686,33 @@ class RuntimeLockStore(DurableLockStore):
         )
 
 
+class _DispatchDeadlineRepository:
+    """Refuse an intent once the authority of its plan has ended.
+
+    HAMCP-797 (R814-C01): reads, writes and lock waits before the intent can
+    outlast the approval. The clock is read again inside the intent's own
+    transaction, so only that write and the send right after it come later.
+    Every other repository method delegates unchanged.
+    """
+
+    def __init__(self, repository, plan, now):
+        self._repository = repository
+        self._plan = plan
+        self._now = now
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+    def commit_dispatch_intent(self, task_id, **kwargs):
+        def authorize():
+            if self._now() >= _dispatch_authority_expiry(self._plan):
+                raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
+
+        return self._repository.commit_dispatch_intent(
+            task_id, authorize=authorize, **kwargs
+        )
+
+
 class _InverseAcquisitionRepository:
     """Preserve an exact inverse cancellation at atomic token publication.
 
@@ -4676,10 +4703,6 @@ class F3RuntimeIntegration:
             "approval_consumption_reference"
         ]
         if authoritative.approval.state == ApprovalState.CONSUMED:
-            # HAMCP-797 (R814-C01): the reads before this point can outlast the
-            # approval. This is the last check before the intent is stored.
-            if self.service.now() >= _dispatch_authority_expiry(authoritative):
-                raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
             sibling_references = [
                 self.children.runtime(item["child_id"])["approval_consumption_reference"]
                 for item in self.children.declarations_for_task(task.task_id)
@@ -4942,6 +4965,9 @@ class F3RuntimeIntegration:
         ):
             executor_options["final_read_at_deadline"] = True
         executor = self._executor(evidence_seconds, **executor_options)
+        if not readback_only:
+            executor.execution_repository = _DispatchDeadlineRepository(
+                self.children, plan, self.service.now)
         if plan.contract_version in {1, 2}:
             from ..governance.configuration_eligibility import bound_proof, markers
 
@@ -4950,7 +4976,7 @@ class F3RuntimeIntegration:
                 if context is None or declaration not in context[2]:
                     raise LockOwnershipError("inverse acquisition declaration changed")
                 executor.execution_repository = _InverseAcquisitionRepository(
-                    self.children, declaration)
+                    executor.execution_repository, declaration)
                 order = declaration["operation_ordinal"]
                 adapter = _RetryBundleAdapter(
                     adapter, complete_requests,

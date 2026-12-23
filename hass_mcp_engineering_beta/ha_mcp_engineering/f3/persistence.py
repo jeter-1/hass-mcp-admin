@@ -874,7 +874,14 @@ class DurableExecutionRepository:
         provider_arguments_hash: str,
         timing: ExecutorTiming,
         now: datetime | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> ExecutionRecord:
+        """Store the intent; ``authorize`` may still refuse it by raising.
+
+        It runs inside the transaction, after the wait for the lock and the
+        checks of the record, right before the intent is set.
+        """
+
         validate_identifier(request_id, field_name="request_id")
         validate_identifier(provider_operation, field_name="provider_operation")
         validate_sha256(
@@ -910,6 +917,8 @@ class DurableExecutionRepository:
                     "durable intent requires preflight and held locks"
                 )
             self._inject("before_durable_intent_persistence")
+            if authorize is not None:
+                authorize()
             record.dispatch_intent = {
                 "committed_at": now_text,
                 "evidence_deadline": deadline,
