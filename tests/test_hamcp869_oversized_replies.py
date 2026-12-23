@@ -277,6 +277,64 @@ class MergeReviewTests(unittest.TestCase):
         self.assertEqual(marker["list_path"], "/data/rows")
         self.assertIn("/data/items", marker["omitted_paths"])
         self.assertFalse(marker["omitted_paths_complete"])
+        kept = len(reply["data"]["rows"])
+        self.assertEqual(marker["omitted_count"], 100 - kept)
+        self.assertNotIn("total_count", marker)
+        self.assertIn(f"first {kept} of 100", marker["notice"])
+
+    def test_a_second_list_keeps_the_path_cap(self):
+        earlier = {**PAGE, "omitted_paths": [f"/data/g{i}" for i in range(16)],
+                   "omitted_path_count": 16}
+        reply, _ = bound(envelope({"rows": [{"n": "y" * 200} for _ in range(100)]},
+                                  response_completeness=earlier), limit=5_000)
+        marker = reply["response_completeness"]
+        self.assertEqual(len(marker["omitted_paths"]), 16)
+        self.assertEqual(marker["omitted_path_count"], 17)
+        self.assertFalse(marker["omitted_paths_complete"])
+
+    def test_a_list_removed_past_the_path_cap_drops_its_counts(self):
+        earlier = {**PAGE, "omitted_paths": [f"/data/g{i}" for i in range(16)],
+                   "omitted_path_count": 16}
+        reply, _ = bound(envelope({"items": [{"n": "y" * 20_000}], "keep": "ok"},
+                                  response_completeness=earlier))
+        marker = reply["response_completeness"]
+        self.assertNotIn("items", reply["data"])
+        self.assertNotIn("/data/items", marker["omitted_paths"])
+        for key in ("projection", "list_path", "returned_count", "omitted_count",
+                    "total_count"):
+            self.assertNotIn(key, marker)
+
+    def test_a_second_list_claims_data_only_only_when_it_can(self):
+        for earlier in (
+            {**PAGE, "omitted_paths": ["/metadata"], "omitted_path_count": 1,
+             "omitted_paths_complete": True},
+            {**PAGE, "omitted_paths": ["/data/a"], "omitted_path_count": 20,
+             "omitted_paths_complete": False},
+        ):
+            with self.subTest(earlier=earlier["omitted_paths"]):
+                reply, _ = bound(envelope(
+                    {"rows": [{"n": "y" * 200} for _ in range(100)]},
+                    response_completeness=earlier), limit=5_000)
+                self.assertFalse(
+                    reply["response_completeness"]["omitted_data_only"])
+
+    def test_a_carried_data_only_flag_stays_true_to_the_cut(self):
+        earlier = {**EARLIER, "omitted_data_only": True}
+        value = envelope({"s": 1}, response_completeness=earlier,
+                         extra="e" * 20_000)
+        reply, _ = bound(value)
+        self.assertNotIn("extra", reply)
+        self.assertFalse(reply["response_completeness"]["omitted_data_only"])
+
+    def test_a_receipt_never_copies_a_foreign_marker(self):
+        foreign = {**EARLIER, "surprise": "x", "omitted_paths": ["/spoof"]}
+        for operation, data in (("get_logbook", []), ("apply_change_plan", {})):
+            with self.subTest(operation=operation):
+                reply, _ = bound(
+                    {"operation": operation, "success": True, "data": data,
+                     "metadata": {"status": "z" * 5_000},
+                     "response_completeness": dict(foreign)}, limit=900)
+                self.assertNotIn("omitted_paths", reply["response_completeness"])
 
     def test_a_removed_list_drops_its_page_counts(self):
         value = envelope({"items": [{"n": "y" * 20_000}], "keep": "ok"},

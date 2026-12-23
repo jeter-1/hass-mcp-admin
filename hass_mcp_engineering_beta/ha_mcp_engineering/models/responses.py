@@ -470,6 +470,11 @@ def earlier_marker(value: Any) -> dict[str, Any] | None:
     return marker
 
 
+def _pointer(path: tuple) -> str:
+    return "/" + "/".join(
+        str(part).replace("~", "~0").replace("/", "~1") for part in path)
+
+
 def _listed_under_data(marker: dict[str, Any]) -> bool:
     """Whether the marker names a paged list that lies inside ``data``."""
     listed = marker.get("list_path", "")
@@ -504,7 +509,9 @@ def _earlier_omissions(earlier: dict[str, Any], list_path: str | None = None) ->
         return kept
     data_only = kept.get("omitted_data_only")
     if data_only is None:
-        data_only = _listed_under_data(earlier)
+        data_only = (kept.get("omitted_paths_complete", True)
+                     and _listed_under_data(earlier)
+                     and all(path.startswith("/data/") for path in paths))
     return {"omitted_paths": paths, "omitted_path_count": count,
             "omitted_paths_complete": False, "omitted_data_only": data_only}
 
@@ -791,16 +798,14 @@ def _bounded_json(output: str, limit: int,
                 size += len(str(count)) - len(str(previous))
                 omission["omitted_path_count"] = count
                 if len(omission["omitted_paths"]) < 16:
-                    pointer = "/" + "/".join(
-                        str(part).replace("~", "~0").replace("/", "~1")
-                        for part in removed_path
-                    )
+                    pointer = _pointer(removed_path)
                     size += len(_compact_json(pointer)) + bool(omission["omitted_paths"])
                     omission["omitted_paths"].append(pointer)
                 elif omission["omitted_paths_complete"]:
                     size += 1  # JSON false is one character longer than true.
                     omission["omitted_paths_complete"] = False
-            if not omission["omitted_paths_complete"]:
+            if (not omission["omitted_paths_complete"]
+                    or "omitted_data_only" in omission):
                 # Readers that rebuild the data need to know all of the cut was
                 # inside it, even when the paths are not all listed.
                 if "omitted_data_only" in omission:
@@ -812,7 +817,7 @@ def _bounded_json(output: str, limit: int,
             listed = omission.get("list_path")
             if listed is not None and any(
                     listed == pointer or listed.startswith(pointer + "/")
-                    for pointer in omission["omitted_paths"]):
+                    for pointer in (_pointer(entry[2]) for entry in removals)):
                 # The paged list itself went: its row counts no longer hold.
                 for name in ("projection", "list_path", "returned_count",
                              "omitted_count", "total_count", "count_note"):
