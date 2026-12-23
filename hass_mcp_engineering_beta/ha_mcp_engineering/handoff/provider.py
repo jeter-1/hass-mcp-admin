@@ -586,22 +586,18 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             status = "prohibited"
             approval_state = "prohibited"
         verification_status = str(getattr(getattr(plan, "verification", None), "status", "not_run"))
-        # HAMCP-745: configuration plans store "passed", F3 stores
-        # "verified", and operational plans keep theirs on their own block.
-        operational = getattr(plan, "operational", None)
-        verified = status == "applied" and (
-            verification_status in {"passed", "verified"}
-            or (
-                verification_status == "not_run"
-                and getattr(
-                    getattr(operational, "verification", None), "status", None
-                ) == "verified"
+        # HAMCP-745: the plan kinds store verification in different places;
+        # governance reads them. Without it only the plan record counts.
+        verified, sent = (
+            governance_service._handoff_plan_evidence(
+                plan, applied=status == "applied"
             )
-        )
-        sent = (
-            governance_service._dispatch_may_have_occurred(plan)
             if governance_service is not None
-            else False
+            else (
+                status == "applied"
+                and verification_status in {"passed", "verified"},
+                False,
+            )
         )
         # HAMCP-870: expiry ends authority to send; it says nothing about
         # whether a change already went out.
@@ -948,6 +944,17 @@ def _normalize_coverage(coverage):
 
 def _merge_coverage_rows(left, right):
     same_shared_operation = left.provider_capability == right.provider_capability
+    # HAMCP-856: what either row had already cut, plus what merging cuts.
+    combine = max if same_shared_operation else sum
+    warnings_omitted = combine(
+        (left.warnings_omitted_upstream, right.warnings_omitted_upstream)
+    ) + _unique_omitted([*left.warnings, *right.warnings], length=240)
+    limitations_omitted = combine((
+        left.coverage_limitations_omitted_upstream,
+        right.coverage_limitations_omitted_upstream,
+    )) + _unique_omitted(
+        [*left.coverage_limitations, *right.coverage_limitations], length=128
+    )
     left_usable = left.completeness in {"complete", "partial"} and not left.actual_failure
     right_usable = right.completeness in {"complete", "partial"} and not right.actual_failure
 
@@ -965,6 +972,14 @@ def _merge_coverage_rows(left, right):
                 usable.cached_provenance or failed.cached_provenance,
                 usable.failure_category, usable.upstream_attempted or failed.upstream_attempted,
                 _bounded_unique(usable.coverage_limitations, limit=10, length=128),
+                warnings_omitted_upstream=(
+                    usable.warnings_omitted_upstream
+                    + _unique_omitted(usable.warnings, length=240)
+                ),
+                coverage_limitations_omitted_upstream=(
+                    usable.coverage_limitations_omitted_upstream
+                    + _unique_omitted(usable.coverage_limitations, length=128)
+                ),
             )
 
     precedence = {"failed": 5, "partial": 4, "complete": 3, "not_supported": 2, "not_requested": 1}
@@ -989,7 +1004,15 @@ def _merge_coverage_rows(left, right):
         left.cached_provenance or right.cached_provenance,
         failure_category, left.upstream_attempted or right.upstream_attempted,
         _bounded_unique([*left.coverage_limitations, *right.coverage_limitations], limit=10, length=128),
+        warnings_omitted_upstream=warnings_omitted,
+        coverage_limitations_omitted_upstream=limitations_omitted,
     )
+
+
+def _unique_omitted(values, *, length):
+    """How many distinct entries ``_bounded_unique`` leaves out."""
+
+    return max(0, len(_bounded_unique(values, limit=None, length=length)) - 10)
 
 
 def _bounded_unique(values, *, limit=10, length=240):

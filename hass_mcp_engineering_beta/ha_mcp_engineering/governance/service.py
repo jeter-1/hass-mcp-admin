@@ -4233,6 +4233,81 @@ class ChangeGovernanceService:
             return None
         return self._dispatch_facts(task)
 
+    def _handoff_plan_evidence(
+        self, plan: ChangePlan, *, applied: bool
+    ) -> tuple[bool, bool | None]:
+        """(verified, may have sent) for one handoff row, one task read.
+
+        HAMCP-745: ``verified`` is true only for an applied plan whose own
+        record, or the record its kind writes instead, proves it.
+        """
+
+        loaded: list[tuple[ExecutionTask | None, bool]] = []
+
+        def load() -> tuple[ExecutionTask | None, bool]:
+            if not loaded:
+                try:
+                    task = self.task_repository.get_for_plan(plan.plan_id)
+                    loaded.append((task, False))
+                except ExecutionTaskStorageError:
+                    loaded.append((None, True))
+            return loaded[0]
+
+        def f3_facts() -> DispatchFacts | None:
+            task = load()[0]
+            if (
+                task is None
+                or task.legacy_projection.get("execution_authority")
+                != "f3_child_sequence"
+            ):
+                return None
+            return self._dispatch_facts(task)
+
+        status = plan.verification.status
+        verified = applied and (
+            status in {"passed", "verified"}
+            or (
+                status == "not_run"
+                and self._verified_outside_plan_record(plan, *load())
+            )
+        )
+        return verified, self._dispatch_may_have_occurred(
+            plan, f3_facts=f3_facts
+        )
+
+    @staticmethod
+    def _verified_outside_plan_record(
+        plan: ChangePlan, task: ExecutionTask | None, unreadable: bool
+    ) -> bool:
+        """Verification stored somewhere other than ``plan.verification``."""
+
+        if unreadable:
+            return False
+        if (
+            task is not None
+            and task.legacy_projection.get("execution_authority")
+            == "f3_child_sequence"
+        ):
+            # F3 operational plans, and F3 records from before HAMCP-214.
+            return (
+                task.state == ExecutionTaskState.SUCCEEDED_VERIFIED
+                and (task.verification_summary or {}).get("status")
+                == "verified"
+            )
+        if plan.operational is not None:
+            return plan.operational.verification.status == "verified"
+        # Legacy configuration plans verify each operation.
+        return (
+            plan.contract_version == CONFIGURATION_PLAN_CONTRACT_VERSION
+            and bool(plan.operations)
+            and plan.configuration_check_status == "valid"
+            and all(
+                item.execution_status == StepExecutionStatus.APPLIED_VERIFIED
+                and item.verification.status in {"passed", "verified"}
+                for item in plan.operations
+            )
+        )
+
     def _dispatch_may_have_occurred(
         self,
         plan: ChangePlan,
@@ -4253,6 +4328,8 @@ class ChangeGovernanceService:
         consumed = bool(
             plan.approval.consumed_at
             or getattr(acknowledgement, "consumed_at", None)
+            or getattr(plan.approval, "state", None) == ApprovalState.CONSUMED
+            or getattr(plan.approval, "bundle_state", None) == "consumed"
             or "external_approval_consumed" in events
         )
         marked = bool(
@@ -4263,22 +4340,22 @@ class ChangeGovernanceService:
                 for event in events
             )
         )
-        attempts = (
-            plan.operational.dispatch.get("attempt_count")
-            if plan.operational is not None
-            else None
-        )
-        attempted = type(attempts) is int and attempts >= 1
-        writes = (
-            [
-                (item.execution_receipt or {}).get("write_attempted")
-                for item in plan.operations
-            ]
+        attempted = self._operational_intent_is_durable(plan)
+        receipts = (
+            [item.execution_receipt or {} for item in plan.operations]
             if plan.contract_version == CONFIGURATION_PLAN_CONTRACT_VERSION
             else []
         )
-        written = any(item is True for item in writes)
-        if not (consumed or marked or attempted or written):
+        writes = [item.get("write_attempted") for item in receipts]
+        # A write Home Assistant answered was sent, even when a rejection
+        # records it as not attempted.
+        written = any(item is True for item in writes) or any(
+            item.get("provider_response_received") is True
+            or item.get("write_result") == "provider_rejected"
+            for item in receipts
+        )
+        evidence = bool(consumed or marked or attempted or written)
+        if not evidence and f3_facts is None:
             return False
         # F3 never writes the legacy blocks, so its task facts decide.
         facts = (
@@ -4295,6 +4372,8 @@ class ChangeGovernanceService:
             ):
                 return True
             return None
+        if not evidence:
+            return False
         if attempted or written:
             return True
         if writes and all(item is False for item in writes):
