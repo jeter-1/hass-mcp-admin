@@ -284,16 +284,14 @@ class NativeReaderTests(yaml920.Harness):
                 self.assertIn(GAP, entity["diagnosis"]["reasons"])
                 self.assertNotIn(ENV_NAME, json.dumps(report))
 
-    async def test_a_packages_node_not_read_as_a_mapping_keeps_the_gap(self):
-        # The pinned reader returns this node as null (include_not_read) for a
-        # directory named ``packages``, while each definition path merges it.
-        # Unverified packages are not read in full, so the gap stays.
+    async def test_a_packages_directory_named_packages_is_read_in_full(self):
+        # HAMCP-854: the packages node of this layout is read, as each
+        # definition path already merged it.
         text = "homeassistant:\n  packages: !include_dir_named packages\n"
         report = await self.report(self.mount(text, {"packages/pkg_synthetic_one.yaml": self.PACKAGE_SQL}),
                                    ("sql",))
         self.assertEqual(report["packages"], "present")
-        self.assertIn(GAP, report["omissions"])
-        self.assertFalse(report["complete"])
+        self.assertEqual(report["omissions"], [])
 
     async def test_an_unrelated_secret_inside_a_read_package_is_not_a_cause(self):
         text = ("homeassistant:\n  packages:\n    pkg_synthetic_one:\n      sql:\n"
