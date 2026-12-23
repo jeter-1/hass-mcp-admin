@@ -596,21 +596,16 @@ class LaterStepThatCannotBeSentTests(_LaterSteps):
         task = replace(self.task(created), state=ExecutionTaskState.MANUAL_REVIEW_REQUIRED)
         with patch.object(self.service.task_repository, "get", return_value=task):
             self.assertTrue(ended(step))
-            open_record = SimpleNamespace(terminal=False, dispatch_intent=None)
-            for record, pending, expected in (
-                (open_record, False, True),
-                (open_record, True, False),
-                (SimpleNamespace(terminal=False, dispatch_intent={}), False, False),
-                (SimpleNamespace(terminal=True, dispatch_intent=None), False, False),
-            ):
+            for terminal, intent in ((False, None), (False, {}), (True, None)):
+                record = SimpleNamespace(terminal=terminal, dispatch_intent=intent)
                 with (
-                    self.subTest(record=record, pending=pending),
+                    self.subTest(record=record),
                     patch.object(self.runtime.children, "get", return_value=record),
-                    patch.object(
-                        self.runtime, "_orphan_cleanup_pending", return_value=pending
-                    ),
                 ):
-                    self.assertIs(expected, ended(step))
+                    self.assertFalse(ended(step))
+            row = SimpleNamespace(task_id=step)
+            with patch.object(self.runtime.locks, "records", return_value=(row,)):
+                self.assertFalse(ended(step))
 
     async def test_a_fault_raised_again_in_the_pass_is_kept(self):
         created = await self.refused_step()

@@ -9620,9 +9620,15 @@ class F3RuntimeIntegration:
         runtime: dict[str, Any],
         lock_records: tuple[Any, ...],
     ) -> bool:
+        """Whether a never-sent child of an ended task still needs its end.
+
+        R814-A2: this holds as well when an earlier step of the task was sent.
+        The child itself has no dispatch intent, so nothing of it can be out.
+        """
+
         if (
             parent is None
-            or not self._is_terminal_zero_dispatch_parent(parent)
+            or parent.state not in TERMINAL_TASK_STATES
             or record is None
             or record.dispatch_intent is not None
         ):
@@ -10019,6 +10025,19 @@ class F3RuntimeIntegration:
         ]
 
     @staticmethod
+    def _rows_unrecorded(record: Any, rows: Any) -> bool:
+        """Whether the record names none of these rows, found beside it.
+
+        An attempt that stops after it took its rows leaves them so. The
+        record then has no tokens, or only those of an earlier attempt.
+        """
+
+        recorded = {(item["key"], item["generation"]) for item in record.lock_tokens}
+        return bool(rows) and all(
+            (item.key, item.generation) not in recorded for item in rows
+        )
+
+    @staticmethod
     def _declared_record_operation(declaration: dict[str, Any]) -> str:
         """The adapter operation a child record of ``declaration`` carries."""
 
@@ -10158,34 +10177,41 @@ class F3RuntimeIntegration:
         )
         if not lock_records:
             return 0
+
+        def release_unrecorded(current_declaration, current_record, persist):
+            # The lock store proves one complete, expired acquisition of
+            # exactly this owner, plan, operation and attempt, or refuses.
+            if current_declaration != declaration:
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            identity = current_record.execution_identity()
+            return self.locks.settle_unrecorded(
+                owner=LockOwner(owner_id=identity.owner_id, task_id=identity.task_id,
+                                plan_id=identity.plan_id, operation_id=current_record.operation,
+                                attempt_id=identity.attempt_id),
+                expected_records=tuple(lock_records),
+                complete_request_hash=current_declaration["complete_lock_request_hash"],
+                execution_created_at=current_record.created_at,
+                execution_updated_at=current_record.updated_at,
+                persist_tokens=persist, timing=PRODUCTION_LOCK_TIMING,
+                now=self.service.now(),
+            )
+
         if not record.lock_tokens:
             parent = self.service.task_repository.get(declaration["public_task_id"])
-            if (parent is None or not self._is_terminal_zero_dispatch_parent(parent)
+            if (parent is None or parent.state not in TERMINAL_TASK_STATES
                 or parent.plan_id != declaration["plan_id"]
                 or parent.plan_hash != declaration["plan_hash"]
                 or parent.legacy_projection.get("execution_authority") != F3_EXECUTION_AUTHORITY
                 or child_id not in parent.legacy_projection.get("child_execution_ids", ())):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
 
-            def settle(current_declaration, current_record, persist):
-                if current_declaration != declaration:
-                    raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-                identity = current_record.execution_identity()
-                return self.locks.settle_unrecorded(
-                    owner=LockOwner(owner_id=identity.owner_id, task_id=identity.task_id,
-                                    plan_id=identity.plan_id, operation_id=current_record.operation,
-                                    attempt_id=identity.attempt_id),
-                    expected_records=tuple(lock_records),
-                    complete_request_hash=current_declaration["complete_lock_request_hash"],
-                    execution_created_at=current_record.created_at,
-                    execution_updated_at=current_record.updated_at,
-                    persist_tokens=persist, timing=PRODUCTION_LOCK_TIMING,
-                    now=self.service.now(),
-                )
-
             return self.children.settle_unrecorded_locks(
-                child_id, now=self.service.now(), settle=settle,
+                child_id, now=self.service.now(), settle=release_unrecorded,
             )
+        if self._rows_unrecorded(record, lock_records):
+            # R814-A2: the record names the rows of an earlier attempt. It has
+            # ended and is never claimed again, so only the rows are written.
+            return release_unrecorded(declaration, record, lambda _handle: None)
         if any(
             not self._lock_record_matches_execution_authority(
                 declaration, record, item
@@ -10317,30 +10343,20 @@ class F3RuntimeIntegration:
         return True, terminalized
 
     def _never_sent_step_ended_with_task(self, child_id: str) -> bool:
-        """Whether nothing will visit this never-sent child again.
+        """Whether nothing is left of a step whose task ended before its claim.
 
-        No pass selects a child without a dispatch intent once its task is
-        terminal, except for the cleanup of a task that never sent anything.
+        Without a record no pass selects the child again. A step that has a
+        record, or only a lock row, keeps its fault until a pass has ended the
+        one and released the other.
         """
 
         declaration = self.children.declaration(child_id)
         task = self.service.task_repository.get(declaration["public_task_id"])
-        record = self.children.get(child_id)
-        if (
-            task is None
-            or task.state not in TERMINAL_TASK_STATES
-            or (
-                record is not None
-                and (record.terminal or record.dispatch_intent is not None)
-            )
-        ):
-            return False
-        return not self._orphan_cleanup_pending(
-            parent=task,
-            declaration=declaration,
-            record=record,
-            runtime=self.children.runtime(child_id),
-            lock_records=(),
+        return (
+            task is not None
+            and task.state in TERMINAL_TASK_STATES
+            and self.children.get(child_id) is None
+            and all(item.task_id != child_id for item in self.locks.records())
         )
 
     def _reconcile_terminal_child_fault(
@@ -10543,11 +10559,12 @@ class F3RuntimeIntegration:
                 if terminal_fault:
                     self._reconcile_terminal_child_fault(declaration, now=now)
                 else:
-                    _changed, child_terminalized = self._reconcile_orphaned_child(
+                    finished, child_terminalized = self._reconcile_orphaned_child(
                         declaration, now=now
                     )
                     terminalized += int(child_terminalized)
-                self._clear_readiness_fault(fault_key, fault_revision)
+                if terminal_fault or finished:
+                    self._clear_readiness_fault(fault_key, fault_revision)
             except Exception as exc:
                 if self._audit_pending(exc):
                     self._wait_for_audit(declaration, now=now)
@@ -10959,16 +10976,24 @@ class F3RuntimeIntegration:
         )
         if now < deadline:
             return False
+        rows = self._related_lock_records(
+            declaration, record, self.locks.records()
+        )
+        # R814-A2: the attempt stopped before it recorded its rows. Once their
+        # lease has ended too, the exact settlement below proves the full set.
+        unrecorded = self._rows_unrecorded(record, rows)
         if any(
             item.conflict_hold
-            or not self._lock_record_matches_execution_authority(
-                declaration, record, item
+            or (
+                datetime.fromisoformat(item.lease_expires_at) > now
+                if unrecorded
+                else not self._lock_record_matches_execution_authority(
+                    declaration, record, item
+                )
             )
-            for item in self._related_lock_records(
-                declaration, record, self.locks.records()
-            )
+            for item in rows
         ):
-            # A hold or an unrecorded generation needs its own reconciler.
+            # A hold or another generation needs its own reconciler.
             return False
         record = self.children.terminalize_expired_claim_pre_dispatch(
             child_id,
@@ -10976,6 +11001,9 @@ class F3RuntimeIntegration:
             diagnostic_codes=("plan_expired",),
             now=now,
         )
+        if unrecorded:
+            # These rows are bound to the record only under an ended task.
+            self._project(plan, task)
         self._release_orphaned_child_locks(declaration, record)
         self._project(plan, task)
         self.children.update_runtime(
