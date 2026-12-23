@@ -41,7 +41,7 @@ class ExactUndoTests(intent_expiry._EndsDuringStorage, exact_undo.ExactUndoResta
     async def test_the_check_is_kept(self):
         created, back = await self.cut_off(before_the_end=60 * intent_expiry.SECOND)
         end = self.end(created)
-        for place, late in (("siblings", 0), ("intent lock", 0), ("intent lock", -1)):
+        for place, late in (("reference", 0), ("intent lock", 0), ("intent lock", -1)):
             self.case = (place, late)
             back()
             with self.subTest(place=place, late=late):
