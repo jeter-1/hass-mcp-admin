@@ -80,6 +80,7 @@ from ..f3.models import (
     validate_sha256,
 )
 from ..f3.persistence import (
+    PRE_INTENT_BOUND_REASON,
     PRE_INTENT_SETTLE_BOUND,
     RECORD_AUDIT_PENDING_REASON,
     DuplicateExecutionActive,
@@ -10045,6 +10046,30 @@ class F3RuntimeIntegration:
         )
 
     @staticmethod
+    def _left_by_the_bound(
+        declaration: dict[str, Any], record: Any, lock_record: Any
+    ) -> bool:
+        """HAMCP-789: a lock row of a change that ended at the event bound.
+
+        An attempt that stops between taking its rows and recording them
+        leaves rows that no stored token names. They are matched by exact
+        task, plan, operation and attempt. The owner is not compared: each
+        claim of one attempt may come from another process.
+        """
+
+        operation = F3RuntimeIntegration._declared_record_operation(declaration)
+        return (
+            record.terminal
+            and record.dispatch_intent is None
+            and PRE_INTENT_BOUND_REASON in record.events[-1]["diagnostic_codes"]
+            and not lock_record.conflict_hold
+            and lock_record.task_id == declaration["child_id"]
+            and lock_record.plan_id == declaration["plan_id"]
+            and lock_record.operation_id == operation
+            and lock_record.attempt_id == declaration["attempt_id"]
+        )
+
+    @staticmethod
     def _exact_lock_owner(
         declaration: dict[str, Any], record: Any, lock_records: list[Any]
     ) -> LockOwner:
@@ -10202,6 +10227,15 @@ class F3RuntimeIntegration:
             record = self.children.get(child_id)
         if record is None or not record.terminal:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        if any(
+            self._left_by_the_bound(declaration, record, item)
+            for item in self._related_lock_records(
+                declaration, record, self.locks.records()
+            )
+        ):
+            # HAMCP-789: the expired-row scan releases these once their lease
+            # ends. Until then nothing is wrong and nothing is to be done.
+            return False, False
 
         self._release_orphaned_child_locks(declaration, record)
         record = self.children.get(child_id)
@@ -11255,7 +11289,8 @@ class F3RuntimeIntegration:
                     )
                 except Exception as late:
                     expired_terminal = False
-                    waiting = waiting or self._audit_pending(late)
+                    # Any other error in either place is still a fault.
+                    waiting = waiting and self._audit_pending(late)
                 if expired_terminal:
                     processed += 1
                     settled.append(declaration["child_id"])
@@ -11862,6 +11897,15 @@ class F3RuntimeIntegration:
                 ] = StaleRecoveryDecision(
                     StaleRecoveryAction.RELEASE,
                     "terminal_pre_dispatch_lock_release",
+                )
+            elif execution is not None and self._left_by_the_bound(
+                declaration, execution, lock_record
+            ):
+                stale_release_decisions[
+                    (lock_record.key, lock_record.generation)
+                ] = StaleRecoveryDecision(
+                    StaleRecoveryAction.RELEASE,
+                    PRE_INTENT_BOUND_REASON,
                 )
             elif (
                 execution is not None

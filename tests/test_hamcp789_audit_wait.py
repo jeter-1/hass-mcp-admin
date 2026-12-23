@@ -398,8 +398,7 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
                          (len(record.events), record.terminal, record.lock_tokens))
         self.assertTrue(self.runtime.locks.records())
         self.instant += generator.PASS_INTERVAL
-        await self.runtime._execute_child(
-            plan, task, declaration, prepared[0], complete)
+        await self.runtime.recover_once("periodic")
         record = children.get(child_id)
         self.assertEqual(("failed_pre_dispatch", 0),
                          (record.normalized_outcome, record.dispatch_count))
@@ -411,6 +410,52 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
 for _name in dir(tokenless.TokenlessRuntimeTests):
     if _name.startswith("test_"):
         setattr(UnrecordedLockTests, _name, None)
+
+
+class TwoErrorsTests(bound._OrphanFixture):
+    """A pass that meets two errors waits only when both are the audit wait."""
+
+    async def pass_with(self, first, late):
+        _task, declaration = await self._preintent_active_child("two-errors")
+        child_id = declaration["child_id"]
+        record = self.runtime.children.get(child_id)
+        now = self.service.now()
+        before = self.runtime._sweep_failures
+        with patch.object(self.service, "now", lambda: now), \
+                patch.object(self.runtime, "_load_prepared",
+                             side_effect=first) as load, \
+                patch.object(self.runtime, "_terminate_expired_pre_intent",
+                             side_effect=late) as terminate:
+            await self.runtime._recover_active_candidates(
+                ((declaration, record),),
+                now=now, sweep_started=0.0, transition_limit=1,
+                recovery_mode="pre_intent", monotonic=lambda: 0.0)
+        self.assertEqual((1, 1), (load.call_count, terminate.call_count))
+        return (
+            self.runtime.children.runtime(child_id)["reconciliation_result"],
+            self.runtime._sweep_failures - before,
+            "recovery_child:" + child_id in self.runtime._readiness_faults,
+        )
+
+    async def test_a_fault_before_the_audit_wait_is_recorded(self):
+        self.assertEqual(
+            ("bounded_retry", 1, True),
+            await self.pass_with(
+                RuntimeError("synthetic"),
+                ExecutionStorageError(RECORD_AUDIT_PENDING_REASON)))
+
+    async def test_a_fault_after_the_audit_wait_is_recorded(self):
+        self.assertEqual(
+            ("bounded_retry", 1, True),
+            await self.pass_with(
+                ExecutionStorageError(RECORD_AUDIT_PENDING_REASON),
+                RuntimeError("synthetic")))
+
+    async def test_two_audit_waits_only_wait(self):
+        wait = ExecutionStorageError(RECORD_AUDIT_PENDING_REASON)
+        self.assertEqual(
+            (RECORD_AUDIT_PENDING_REASON, 0, False),
+            await self.pass_with(wait, wait))
 
 
 class LaterStepTests(bound._OrphanFixture):
