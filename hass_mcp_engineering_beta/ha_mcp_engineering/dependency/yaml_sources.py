@@ -151,8 +151,8 @@ class YamlSources:
     # HAMCP-619: the device, area, floor and label targets those documents call.
     target_steps: tuple[TargetStep, ...] = field(default=(), compare=False, repr=False)
     target_gaps: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
-    # HAMCP-806(b): (script key, dynamic location count, sorted digests) per
-    # analysed YAML script. Counts and digests only: no text, no path. It
+    # HAMCP-806(b): (script key, dynamic location count, sorted digests,
+    # distinct path count) per analysed YAML script. Counts and digests only: no text, no path. It
     # enters no fingerprint and no profile.
     script_dynamic: tuple[tuple[str, int, tuple[str, ...], int], ...] = field(
         default=(), compare=False, repr=False)
