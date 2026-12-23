@@ -94,7 +94,9 @@ class EmptyNameAuditTests(unittest.IsolatedAsyncioTestCase):
             {
                 "core_route": "unmapped",
                 "reason_code": CORE_REQUIREMENT_UNMAPPED,
-                "argument_fields": ["payload"],
+                # HAMCP-540: an unadvertised name is counted, never written.
+                "argument_fields": [],
+                "unknown_fields_present": True,
                 "provider_dispatch_occurred": False,
                 "upstream_attempted": False,
             },

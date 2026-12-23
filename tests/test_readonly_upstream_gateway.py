@@ -16,7 +16,7 @@ from mcp.server.fastmcp import FastMCP
 
 ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
-sys.path.insert(0, str(BETA))
+sys.path[:0] = [str(BETA), str(ROOT)]
 
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
@@ -55,6 +55,7 @@ from ha_mcp_engineering.request_context import (  # noqa: E402
     end_request,
 )
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
+from tests.support.advertised_tool import advertised_tool  # noqa: E402
 from ha_mcp_engineering.tools import (  # noqa: E402
     ENGINEERING_STATIC_TOOL_COUNT,
     get_registered_server,
@@ -1492,25 +1493,26 @@ class GenericReadAuditTests(unittest.IsolatedAsyncioTestCase):
                         async def send(_message):
                             return None
 
-                        await routed(
-                            {
-                                "type": "http",
-                                "method": "POST",
-                                "path": f"/{SECRET}/mcp",
-                                "raw_path": f"/{SECRET}/mcp".encode(),
-                                "headers": [
-                                    (b"host", b"127.0.0.1:8100"),
-                                    (b"content-type", b"application/json"),
-                                    (
-                                        b"x-request-id",
-                                        request_id.encode(),
-                                    ),
-                                ],
-                                "client": ("127.0.0.1", 1),
-                            },
-                            receive,
-                            send,
-                        )
+                        with advertised_tool("ha_get_history", "entity_id"):
+                            await routed(
+                                {
+                                    "type": "http",
+                                    "method": "POST",
+                                    "path": f"/{SECRET}/mcp",
+                                    "raw_path": f"/{SECRET}/mcp".encode(),
+                                    "headers": [
+                                        (b"host", b"127.0.0.1:8100"),
+                                        (b"content-type", b"application/json"),
+                                        (
+                                            b"x-request-id",
+                                            request_id.encode(),
+                                        ),
+                                    ],
+                                    "client": ("127.0.0.1", 1),
+                                },
+                                receive,
+                                send,
+                            )
                         serialized = audit_path.read_text(encoding="utf-8")
                         record = json.loads(serialized.splitlines()[-1])
                 finally:
@@ -1629,22 +1631,23 @@ class GenericReadAuditTests(unittest.IsolatedAsyncioTestCase):
                 async def send(_message):
                     return None
 
-                await routed(
-                    {
-                        "type": "http",
-                        "method": "POST",
-                        "path": f"/{SECRET}/mcp",
-                        "raw_path": f"/{SECRET}/mcp".encode(),
-                        "headers": [
-                            (b"host", b"127.0.0.1:8100"),
-                            (b"content-type", b"application/json"),
-                            (b"x-request-id", b"delegated-audit-request"),
-                        ],
-                        "client": ("127.0.0.1", 1),
-                    },
-                    receive,
-                    send,
-                )
+                with advertised_tool("ha_get_state", "entity_id"):
+                    await routed(
+                        {
+                            "type": "http",
+                            "method": "POST",
+                            "path": f"/{SECRET}/mcp",
+                            "raw_path": f"/{SECRET}/mcp".encode(),
+                            "headers": [
+                                (b"host", b"127.0.0.1:8100"),
+                                (b"content-type", b"application/json"),
+                                (b"x-request-id", b"delegated-audit-request"),
+                            ],
+                            "client": ("127.0.0.1", 1),
+                        },
+                        receive,
+                        send,
+                    )
                 record = json.loads(
                     audit_path.read_text(encoding="utf-8").splitlines()[-1]
                 )

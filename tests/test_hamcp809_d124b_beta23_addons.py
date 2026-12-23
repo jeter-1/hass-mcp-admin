@@ -49,6 +49,7 @@ from ha_mcp_engineering.tools.registry import (  # noqa: E402
     get_registered_server,
 )
 from ha_mcp_engineering.upstream_tool_policy import load_upstream_tool_policy  # noqa: E402
+from tests.support.advertised_tool import advertised_tool  # noqa: E402
 from tests.test_hamcp809_get_app_native import Supervisor, addon, call  # noqa: E402
 from tests.test_readonly_upstream_gateway import SECRET, settings  # noqa: E402
 
@@ -279,22 +280,23 @@ class DelegatedAuditTests(unittest.IsolatedAsyncioTestCase):
                 async def send(_message):
                     return None
 
-                await routed(
-                    {
-                        "type": "http",
-                        "method": "POST",
-                        "path": f"/{SECRET}/mcp",
-                        "raw_path": f"/{SECRET}/mcp".encode(),
-                        "headers": [
-                            (b"host", b"127.0.0.1:8100"),
-                            (b"content-type", b"application/json"),
-                            (b"x-request-id", b"d124b-audit"),
-                        ],
-                        "client": ("127.0.0.1", 1),
-                    },
-                    receive,
-                    send,
-                )
+                with advertised_tool("ha_get_app", "include_stats", "source"):
+                    await routed(
+                        {
+                            "type": "http",
+                            "method": "POST",
+                            "path": f"/{SECRET}/mcp",
+                            "raw_path": f"/{SECRET}/mcp".encode(),
+                            "headers": [
+                                (b"host", b"127.0.0.1:8100"),
+                                (b"content-type", b"application/json"),
+                                (b"x-request-id", b"d124b-audit"),
+                            ],
+                            "client": ("127.0.0.1", 1),
+                        },
+                        receive,
+                        send,
+                    )
                 record = json.loads(
                     audit_path.read_text(encoding="utf-8").splitlines()[-1]
                 )
