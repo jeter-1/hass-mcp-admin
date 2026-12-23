@@ -162,6 +162,9 @@ class IncidentSourceCoverage:
     # not usable records. Neither is a read failure.
     items_withheld: int = 0
     items_malformed: int = 0
+    # HAMCP-856: cuts already made by the row these lists were copied from.
+    warnings_omitted_upstream: int = 0
+    coverage_limitations_omitted_upstream: int = 0
 
     @property
     def assessment_complete(self) -> bool:
@@ -188,13 +191,15 @@ class IncidentSourceCoverage:
             "items_examined": max(0, int(self.items_examined)),
             "failed_items": max(0, int(self.failed_items)),
             "warnings": [str(item)[:240] for item in self.warnings[:10]],
-            "warnings_omitted": max(0, len(self.warnings) - 10),
+            "warnings_omitted": max(0, len(self.warnings) - 10)
+            + max(0, int(self.warnings_omitted_upstream)),
             "duration_ms": round(max(0.0, float(self.duration_ms)), 3),
             "cached_provenance": self.cached_provenance,
             "failure_category": self.failure_category,
             "upstream_attempted": self.upstream_attempted,
             "coverage_limitations": [str(item)[:128] for item in limitations[:10]],
-            "coverage_limitations_omitted": max(0, len(limitations) - 10),
+            "coverage_limitations_omitted": max(0, len(limitations) - 10)
+            + max(0, int(self.coverage_limitations_omitted_upstream)),
             "items_withheld": max(0, int(self.items_withheld)),
             "items_malformed": max(0, int(self.items_malformed)),
         }

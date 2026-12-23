@@ -105,6 +105,14 @@ class ApprovalEffectTests(F2ApprovalTestCase):
         def status(value):
             return lambda plan: setattr(plan, "status", value)
 
+        def reason(name):
+            # HAMCP-740: a plan status that rules out dispatch is the reason.
+            return (
+                name.replace("status_", "plan_status_", 1)
+                if name.startswith("status_")
+                else "external_approval_required"
+            )
+
         cases = {
             "legacy_anonymous_principal": lambda plan: setattr(
                 plan.approval,
@@ -133,7 +141,7 @@ class ApprovalEffectTests(F2ApprovalTestCase):
                     created["plan_id"],
                     {
                         "effect": "approved_not_dispatchable",
-                        "reason": "external_approval_required",
+                        "reason": reason(name),
                         "last_apply_refusal": None,
                     },
                     bundle_state="fully_approved",

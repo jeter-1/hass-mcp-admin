@@ -1176,6 +1176,30 @@ class OperationalBackupLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["status"], "already_applied")
         self.assertEqual(self.gateway.dispatch_count, 1)
 
+    async def test_audit_of_a_non_f3_task_keeps_the_legacy_dispatch(self):
+        created = await self.create()
+        plan = await self.grant(created)
+        await self.apply_as("backup-audit-legacy-request", plan)
+
+        task = self.service.task_repository.get_for_plan(plan["plan_id"])
+        self.assertIsNotNone(task)
+        self.assertNotEqual(
+            task.legacy_projection.get("execution_authority"),
+            "f3_child_sequence",
+        )
+        records = [
+            json.loads(line)
+            for line in self.audit_path.read_text().splitlines()
+        ]
+        # Only plan events name a plan family; task events are another writer.
+        plan_events = {
+            item["event"]: item for item in records if "plan_family" in item
+        }
+        dispatched = plan_events["operational_backup_dispatch_recorded"]
+        self.assertIs(dispatched["provider_dispatch_occurred"], True)
+        for event, item in plan_events.items():
+            self.assertNotIn("dispatch_phase", item, event)
+
     async def test_health_and_audit_are_bounded_and_truthful(self):
         created = await self.create()
         plan = await self.grant(created)
