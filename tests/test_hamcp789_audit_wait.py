@@ -13,6 +13,7 @@ import ast
 import copy
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 import json
 from pathlib import Path
 import unittest
@@ -374,10 +375,13 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
                          (record.normalized_outcome, record.dispatch_count))
 
 
-    async def test_the_bound_also_releases_a_lock_it_never_recorded(self):
+    async def stopped_at_the_bound(self, minutes):
         """A stop between taking the locks and recording them, at the bound."""
 
-        created = await self.create_automation_plan()
+        create = partial(
+            self.service.create_configuration_plan, expiration_minutes=minutes)
+        with patch.object(self.service, "create_configuration_plan", create):
+            created = await self.create_automation_plan()
         await self.approve(created)
         plan = self.service._load(created["plan_id"])
         task, prepared, complete = await self.runtime._initialize(
@@ -404,10 +408,22 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
         self.instant += generator.PASS_INTERVAL
         await self.runtime.recover_once("periodic")
         record = children.get(child_id)
-        self.assertEqual(("failed_pre_dispatch", 0),
-                         (record.normalized_outcome, record.dispatch_count))
-        self.assertIn(PRE_INTENT_BOUND_REASON, record.events[-1]["diagnostic_codes"])
         self.assertEqual((), self.runtime.locks.records())
+        self.assertEqual(0, record.dispatch_count)
+        return record.normalized_outcome, record.events[-1]["diagnostic_codes"]
+
+    async def test_the_bound_also_releases_a_lock_it_never_recorded(self):
+        # The plan can still be sent, so the bound is what ends the change.
+        outcome, codes = await self.stopped_at_the_bound(1440)
+        self.assertEqual("failed_pre_dispatch", outcome)
+        self.assertIn(PRE_INTENT_BOUND_REASON, codes)
+
+    async def test_an_expired_plan_ends_before_the_bound(self):
+        # R814-A2: the expiry rule also ends a step with unrecorded rows, and
+        # it runs before another claim could meet the bound.
+        outcome, codes = await self.stopped_at_the_bound(120)
+        self.assertEqual("preflight_rejected", outcome)
+        self.assertIn("plan_expired", codes)
 
 
 # Only this class's own test, not the ones it inherits.

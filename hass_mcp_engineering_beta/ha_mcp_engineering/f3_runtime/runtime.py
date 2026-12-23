@@ -10178,14 +10178,18 @@ class F3RuntimeIntegration:
         if not lock_records:
             return 0
 
+        # Each claim of one attempt may come from another process, so rows that
+        # an earlier claim took can name an owner the record no longer names.
+        owners = {item.owner_id for item in lock_records}
+
         def release_unrecorded(current_declaration, current_record, persist):
-            # The lock store proves one complete, expired acquisition of
-            # exactly this owner, plan, operation and attempt, or refuses.
+            # The lock store proves one complete, expired acquisition of one
+            # owner for exactly this plan, operation and attempt, or refuses.
             if current_declaration != declaration:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
             identity = current_record.execution_identity()
             return self.locks.settle_unrecorded(
-                owner=LockOwner(owner_id=identity.owner_id, task_id=identity.task_id,
+                owner=LockOwner(owner_id=next(iter(owners)), task_id=identity.task_id,
                                 plan_id=identity.plan_id, operation_id=current_record.operation,
                                 attempt_id=identity.attempt_id),
                 expected_records=tuple(lock_records),
@@ -10205,12 +10209,14 @@ class F3RuntimeIntegration:
                 or child_id not in parent.legacy_projection.get("child_execution_ids", ())):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
 
-            return self.children.settle_unrecorded_locks(
-                child_id, now=self.service.now(), settle=release_unrecorded,
-            )
+            if owners == {record.execution_identity().owner_id}:
+                return self.children.settle_unrecorded_locks(
+                    child_id, now=self.service.now(), settle=release_unrecorded,
+                )
         if self._rows_unrecorded(record, lock_records):
-            # R814-A2: the record names the rows of an earlier attempt. It has
-            # ended and is never claimed again, so only the rows are written.
+            # R814-A2: the record names other rows, or another process claimed
+            # it since these were taken. It has ended and is never claimed
+            # again, so only the rows are written.
             return release_unrecorded(declaration, record, lambda _handle: None)
         if any(
             not self._lock_record_matches_execution_authority(

@@ -22,6 +22,7 @@ from tests import test_hamcp135_configuration_eligibility as retry_plans
 from tests import test_hamcp797_restored_plans as restored
 from tests.test_dev14_configuration_plans import hvac_operations
 
+from ha_mcp_engineering.f3.executor import SharedOperationExecutor
 from ha_mcp_engineering.f3.locks import LockOwnershipError
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
@@ -63,8 +64,13 @@ class _ClaimedStep(restored._LaterSteps):
         """``claim``, ``rows`` (not recorded), ``record`` or ``rows again``.
 
         ``rows again``: a second process recovered the recorded step, took new
-        rows and died before it recorded them.
+        rows and died before it recorded them. ``..., claimed``: one more
+        process claimed the step and died before it touched those rows, so the
+        record names another owner than the rows. ``..., released``: that
+        process had released them and died before it took new ones.
         """
+
+        stop_after, _, second = stop_after.partition(", ")
 
         created = await self.approved(minutes)
         self.first = self.AUTOMATION if self.undo else self.HELPER
@@ -89,23 +95,33 @@ class _ClaimedStep(restored._LaterSteps):
             with patch.object(owner, name, second_dies):
                 await self.killed(created, after="nothing", step=1)
         if stop_after == "rows again":
-            await self.die_with_new_rows()
+            await self.second_process_dies(self.runtime.children, "record_locks")
+        if second == "claimed":
+            await self.second_process_dies(
+                SharedOperationExecutor, "_release_expired_pre_dispatch_locks"
+            )
+        elif second == "released":
+            await self.second_process_dies(self.runtime.locks, "acquire_once")
         step = self.child(created, 1)
+        self.assertEqual(
+            not second and stop_after != "claim",
+            step.identity["owner_id"] in {i.owner_id for i in self.rows(created)},
+        )
         self.assertFalse(step.terminal)
         self.assertIsNone(step.dispatch_intent)
         named = {(item["key"], item["generation"]) for item in step.lock_tokens}
         rows = {(item.key, item.generation) for item in self.rows(created)}
-        self.assertEqual(stop_after != "claim", bool(rows))
+        self.assertEqual(stop_after != "claim" and second != "released", bool(rows))
         self.assertEqual(stop_after in ("record", "rows again"), bool(named))
-        if stop_after == "record":
+        if stop_after == "record" and rows:
             self.assertEqual(named, rows)
         else:
             self.assertFalse(named & rows)
         self.assertEqual([self.first], self.sent())
         return created
 
-    async def die_with_new_rows(self):
-        kept = self.root.with_name(self.root.name + "-second")
+    async def second_process_dies(self, owner, name):
+        kept = self.root.with_name(f"{self.root.name}-{name}")
         self.addCleanup(shutil.rmtree, kept, ignore_errors=True)
 
         def stop(*_args, **_kwargs):
@@ -114,7 +130,7 @@ class _ClaimedStep(restored._LaterSteps):
 
         self.clock[0] += 6 * MINUTE
         with (
-            patch.object(self.runtime.children, "record_locks", stop),
+            patch.object(owner, name, stop),
             self.assertRaises(SystemExit),
         ):
             await self.runtime.recover_once("startup")
@@ -210,7 +226,16 @@ class _ClaimedStep(restored._LaterSteps):
 
 
 class ClaimedStepTests(_ClaimedStep):
-    STOPS = ("claim", "rows", "record", "rows again")
+    STOPS = (
+        "claim",
+        "rows",
+        "record",
+        "rows again",
+        "rows, claimed",
+        "record, claimed",
+        "rows again, claimed",
+        "record, released",
+    )
 
     async def test_the_plan_expires_first(self):
         async for stop_after in self.fresh(self.STOPS):
@@ -559,7 +584,7 @@ class StopWhileEndingTests(_ClaimedStep):
             [
                 (undo, stop, by_task)
                 for undo in (False, True)
-                for stop in ("rows", "record", "rows again")
+                for stop in ("rows", "record", "rows again", "rows, claimed")
                 for by_task in (False, True)
             ]
         ):
