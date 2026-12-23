@@ -3,25 +3,23 @@
 import asyncio
 import json
 import math
-import os
 from pathlib import Path
 import sys
-import subprocess
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from aiohttp import web
+import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 from ha_mcp_engineering.clients.dashboard_analysis import CollectionBudget, DashboardAnalysisClient
 from ha_mcp_engineering.dashboard_analysis import contracts as c
 from ha_mcp_engineering.dashboard_analysis.provider import project_inventory
 from ha_mcp_engineering.request_context import begin_request, end_request
-from support import loop_gap
+from support import loop_turns
 from support.inventory_rows import registry_row, state_row
-from support.real_time import real_time_measurement
 from ha_mcp_engineering.clients import dashboard_analysis as client_module
 
 
@@ -387,90 +385,28 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
                 await peer.read("states")
         self.assertEqual(self.calls, ["states"])
 
-    @real_time_measurement("asserts event-loop wall and CPU gap bounds")
     async def test_maximum_native_path_responsiveness(self):
-        # Keep full-suite heap/GC history out of this measurement. The child
-        # preserves natural GC and reports both wall and loop-thread CPU gaps.
-        root = Path(__file__).resolve().parents[1]
-        command = [sys.executable, '-I', '-B', '-c',
-                   'import sys,unittest; sys.path.insert(0,sys.argv.pop(1)); unittest.main(module=None)',
-                   str(root / 'tests'),
-                   'test_dashboard_analysis_transport.NativeTransportTests._maximum_native_path', '-v']
-        result = await asyncio.to_thread(subprocess.run, command, cwd=root, capture_output=True,
-                                         text=True, timeout=30, check=False)
-        print(result.stdout, end='', flush=True)
-        for line in result.stderr.splitlines():
-            print(line.replace('Ran ', 'Isolated child summary: ', 1) if line.startswith('Ran ') else line,
-                  file=sys.stderr, flush=True)
-        self.assertEqual(result.returncode, 0,
-                         loop_gap.child_failure('Native inventory responsiveness child failed.', result))
+        await self._maximum_native_path()
 
     async def _maximum_native_path(self):
-        import gc
-        import threading
+        # HAMCP-784: structure, not wall clock or thread CPU. The 16 MiB
+        # inventory decode and projection run in contracts.worker threads:
+        # OffLoop records each worker function and the thread that ran it, and
+        # the exact counts kill a worker call replaced by a direct call. The
+        # guard sees ``time.sleep`` on the loop thread only; the HAMCP-208 and
+        # HAMCP-219 400 ms stall probes still reject this body.
         raw = c.canonical([{'entity_id': f'sensor.sample{i}', 'state': 'unknown'}
                            for i in range(c.INVENTORY_ENTRIES)])
         self.states_raw = raw + b' ' * (c.INVENTORY_BYTES - len(raw))
-        original_gc = (gc.isenabled(), gc.get_threshold())
-        for contention in (False, True):
-            gaps, cpu_gaps, collections, events, starts = [], [], [], [], {}
-            collected = [0.0]
-            loop_thread = threading.get_ident()
-            async def heartbeat():
-                last, last_cpu, last_collected = time.perf_counter(), time.thread_time(), collected[0]
-                while True:
-                    await asyncio.sleep(.005)
-                    now, cpu = time.perf_counter(), time.thread_time()
-                    gaps.append(now - last)
-                    cpu_gaps.append(cpu - last_cpu)
-                    collections.append(collected[0] - last_collected)
-                    last, last_cpu, last_collected = now, cpu, collected[0]
-            def observe_gc(phase, info):
-                if info['generation'] != 2:
-                    return
-                thread = threading.get_ident()
-                if phase == 'start':
-                    starts[thread] = (time.perf_counter(), time.thread_time())
-                elif thread in starts:
-                    wall, cpu = starts.pop(thread)
-                    wall, cpu = time.perf_counter() - wall, time.thread_time() - cpu
-                    if thread == loop_thread:
-                        collected[0] += cpu
-                    if len(events) < 64:
-                        events.append({'event_loop_thread': thread == loop_thread,
-                                       'wall_seconds': wall, 'thread_cpu_seconds': cpu})
-            unstalled = await loop_gap.unstalled_gap(.005)
-            pulse = asyncio.create_task(heartbeat())
-            stress = asyncio.create_task(asyncio.to_thread(sum, range(4_000_000))) if contention else None
-            gc.callbacks.append(observe_gc)
-            try:
-                await asyncio.sleep(0)
-                async with self.client.collection('2026.9.4', self.authorize, CollectionBudget()) as peer:
-                    decoded = await peer.read('states')
-                    projection = await c.worker(project_inventory, 'states', decoded)
-                if stress:
-                    await stress
-                await asyncio.sleep(.01)
-            finally:
-                gc.callbacks.remove(observe_gc)
-                pulse.cancel()
-                await asyncio.gather(pulse, return_exceptions=True)
-                if stress:
-                    await stress
-            wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .25)
-            thread_cpu = loop_gap.gap_report(cpu_gaps, collections, .1)
-            print(json.dumps({'fixture': 'native_dashboard_inventory_16MiB_10000', 'cpu_count': os.cpu_count(),
-                'controlled_contention': contention, 'maximum_loop_gap_seconds': max(gaps),
-                'unstalled_gap_seconds': unstalled, 'wall_gap': wall,
-                'maximum_thread_cpu_gap_seconds': max(cpu_gaps), 'thread_cpu_gap': thread_cpu,
-                'major_gc_events': events, 'gc_enabled': original_gc[0], 'gc_thresholds': original_gc[1]}), flush=True)
-            self.assertEqual(len(projection.records), c.INVENTORY_ENTRIES)
-            self.assertTrue(projection.complete)
-            self.assertLess(wall['gap_seconds'], wall['bound_seconds'], loop_gap.gap_message('Wall', wall))
-            self.assertLess(thread_cpu['gap_seconds'], thread_cpu['bound_seconds'],
-                            loop_gap.gap_message('Thread CPU', thread_cpu))
-            self.assertEqual((gc.isenabled(), gc.get_threshold()), original_gc)
-
+        with loop_turns.SleepGuard() as guard, loop_turns.OffLoop(c) as off:
+            async with self.client.collection('2026.9.4', self.authorize, CollectionBudget()) as peer:
+                decoded = await peer.read('states')
+                projection = await c.worker(project_inventory, 'states', decoded)
+        self.assertEqual(guard.calls, [], 'time.sleep ran on the event-loop thread')
+        self.assertEqual(off.on_loop(), [], 'a worker function ran on the event-loop thread')
+        self.assertEqual(dict(off.calls), {'parse_inventory': 1, 'project_inventory': 1})
+        self.assertEqual(len(projection.records), c.INVENTORY_ENTRIES)
+        self.assertTrue(projection.complete)
 
 class BudgetTests(unittest.TestCase):
     def test_aggregate_bytes_and_collection_deadline(self):
@@ -482,6 +418,29 @@ class BudgetTests(unittest.TestCase):
         now[0] = 40
         with self.assertRaises(c.AnalysisError):
             budget.remaining()
+
+
+class SdkValidations:
+    """Record each message the locked SDK validates: its size and thread (HAMCP-784)."""
+
+    def __enter__(self):
+        import threading
+        from mcp.client import streamable_http
+        self.sizes, self.threads = [], set()
+        original = streamable_http.JSONRPCMessage.model_validate_json
+
+        def validate(data, *args, **kwargs):
+            self.sizes.append(len(data))
+            self.threads.add(threading.get_ident())
+            return original(data, *args, **kwargs)
+
+        self._patch = patch.object(streamable_http.JSONRPCMessage, 'model_validate_json', validate)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+        return False
 
 
 class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
@@ -1105,88 +1064,156 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
         # Hang guard only: the released resolver returns promptly.
         self.assertTrue(await asyncio.to_thread(resolver_returned.wait, 10))
 
-    @real_time_measurement("asserts event-loop wall and CPU gap bounds")
+    def at_limit_call(self, request_id, padding=0):
+        raw = c.canonical({'jsonrpc': '2.0', 'id': request_id, 'result': {
+            'content': [{'type': 'text', 'text': '{}'}], 'isError': False}})
+        return raw + b' ' * (c.DASHBOARD_BYTES - len(raw) + padding)
+
     async def test_maximum_upstream_transport_responsiveness(self):
-        root = Path(__file__).resolve().parents[1]
-        command = [sys.executable, '-I', '-B', '-c',
-                   'import sys,unittest; sys.path.insert(0,sys.argv.pop(1)); unittest.main(module=None)',
-                   str(root / 'tests'),
-                   'test_dashboard_analysis_transport.UpstreamTransportTests._maximum_upstream_path', '-v']
-        result = await asyncio.to_thread(subprocess.run, command, cwd=root, capture_output=True,
-                                         text=True, timeout=30, check=False)
-        print(result.stdout, end='', flush=True)
-        for line in result.stderr.splitlines():
-            print(line.replace('Ran ', 'Isolated child summary: ', 1) if line.startswith('Ran ') else line,
-                  file=sys.stderr, flush=True)
-        self.assertEqual(result.returncode, 0,
-                         loop_gap.child_failure('Upstream transport responsiveness child failed.', result))
+        await self._maximum_upstream_path()
+
+    async def test_sse_reply_is_decoded_off_the_loop(self):
+        # HAMCP-784: the SSE reply takes its own worker calls, one to parse the
+        # event and one canonical() for the body handed to the SDK.
+        self.mode = 'sse'
+        with loop_turns.OffLoop(c) as off:
+            result = await self.call()
+        self.assertFalse(result.call_result['isError'])
+        self.assertEqual(off.on_loop(), [], 'a worker function ran on the event-loop thread')
+        self.assertEqual(off.calls['canonical'], 1)
+        self.assertEqual(off.calls['parse'], 7)
 
     async def _maximum_upstream_path(self):
-        import gc
-        import threading
-        raw = c.canonical({'jsonrpc': '2.0', 'id': 2, 'result': {
-            'content': [{'type': 'text', 'text': '{}'}], 'isError': False}})
-        self.call_raw = raw + b' ' * (c.DASHBOARD_BYTES - len(raw))
+        # HAMCP-784: structure, not wall clock or thread CPU. Decoding and
+        # dumping run in contracts.worker threads: OffLoop records each worker
+        # function and the thread that ran it, and the exact counts kill a
+        # worker call replaced by a direct call. The guard sees ``time.sleep``
+        # on the loop thread only; the HAMCP-208 and HAMCP-219 400 ms stall
+        # probes still reject this body. Disclosed residual: the locked SDK
+        # still validates each response (JSONRPCMessage.model_validate_json)
+        # on the loop thread. SdkValidations pins what reaches it, and
+        # test_sdk_validates_only_bounded_messages pins the limits.
+        self.call_raw = self.at_limit_call(2)
         self.catalog_count = 500
         self.catalog_padding = 'x' * 3500
-        original_gc = (gc.isenabled(), gc.get_threshold())
-        for contention in (False, True):
-            gaps, cpu_gaps, collections, events, starts = [], [], [], [], {}
-            collected = [0.0]
-            loop_thread = threading.get_ident()
-            async def heartbeat():
-                last, last_cpu, last_collected = time.perf_counter(), time.thread_time(), collected[0]
-                while True:
-                    await asyncio.sleep(.005)
-                    now, cpu = time.perf_counter(), time.thread_time()
-                    gaps.append(now - last)
-                    cpu_gaps.append(cpu - last_cpu)
-                    collections.append(collected[0] - last_collected)
-                    last, last_cpu, last_collected = now, cpu, collected[0]
-            def observe_gc(phase, info):
-                if info['generation'] != 2:
-                    return
-                thread = threading.get_ident()
-                if phase == 'start':
-                    starts[thread] = (time.perf_counter(), time.thread_time())
-                elif thread in starts:
-                    wall, cpu = starts.pop(thread)
-                    wall, cpu = time.perf_counter() - wall, time.thread_time() - cpu
-                    if thread == loop_thread:
-                        collected[0] += cpu
-                    if len(events) < 64:
-                        events.append({'event_loop_thread': thread == loop_thread,
-                            'wall_seconds': wall, 'thread_cpu_seconds': cpu})
-            unstalled = await loop_gap.unstalled_gap(.005)
-            pulse = asyncio.create_task(heartbeat())
-            stress = asyncio.create_task(asyncio.to_thread(sum, range(4_000_000))) if contention else None
-            gc.callbacks.append(observe_gc)
-            try:
-                await asyncio.sleep(0)
-                self.budget = CollectionBudget()
+        with loop_turns.SleepGuard() as guard, loop_turns.OffLoop(c) as off, SdkValidations() as sdk:
+            result = await self.call()
+        self.assertEqual(guard.calls, [], 'time.sleep ran on the event-loop thread')
+        self.assertEqual(off.on_loop(), [], 'a worker function ran on the event-loop thread')
+        self.assertEqual(dict(off.calls), {'parse': 7, '_bounded_mcp_read.<locals>.dump_tools': 1,
+                                           '_bounded_mcp_read.<locals>.dump_result': 1})
+        self.assertFalse(result.call_result['isError'])
+        self.assertEqual(len(result.handshake.tools), 500)
+        # initialize, one catalog page, the call: the call at exactly the bound.
+        self.assertEqual(len(sdk.sizes), 3)
+        self.assertEqual(max(sdk.sizes), c.DASHBOARD_BYTES)
+
+    async def test_sdk_validates_only_bounded_messages(self):
+        # HAMCP-784 structural pin for the disclosed on-loop SDK validation:
+        # each message the SDK validates is at most DASHBOARD_BYTES, and one
+        # exchange validates at most MAX_TOOL_CATALOG_PAGES + 2 messages
+        # (initialize, every catalog page, the call).
+        from ha_mcp_engineering.clients.mcp import DashboardTransportError, MAX_TOOL_CATALOG_PAGES
+        self.assertEqual(MAX_TOOL_CATALOG_PAGES, 20)
+        self.assertEqual(c.DASHBOARD_BYTES, 2 * 1024 * 1024)
+        call_id = MAX_TOOL_CATALOG_PAGES + 1
+        with self.subTest(case='at_both_limits'):
+            self.calls.clear()
+            self.catalog_pages = MAX_TOOL_CATALOG_PAGES
+            self.call_raw = self.at_limit_call(call_id)
+            self.budget = CollectionBudget()
+            with SdkValidations() as sdk:
                 result = await self.call()
-                if stress:
-                    await stress
-                await asyncio.sleep(.01)
-            finally:
-                gc.callbacks.remove(observe_gc)
-                pulse.cancel()
-                await asyncio.gather(pulse, return_exceptions=True)
-                if stress:
-                    await stress
-            wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .25)
-            thread_cpu = loop_gap.gap_report(cpu_gaps, collections, .1)
-            print(json.dumps({'fixture': 'upstream_dashboard_2MiB_500_descriptors', 'cpu_count': os.cpu_count(),
-                'controlled_contention': contention, 'maximum_loop_gap_seconds': max(gaps),
-                'unstalled_gap_seconds': unstalled, 'wall_gap': wall,
-                'maximum_thread_cpu_gap_seconds': max(cpu_gaps), 'thread_cpu_gap': thread_cpu,
-                'major_gc_events': events, 'gc_enabled': original_gc[0], 'gc_thresholds': original_gc[1]}), flush=True)
             self.assertFalse(result.call_result['isError'])
-            self.assertEqual(len(result.handshake.tools), 500)
-            self.assertLess(wall['gap_seconds'], wall['bound_seconds'], loop_gap.gap_message('Wall', wall))
-            self.assertLess(thread_cpu['gap_seconds'], thread_cpu['bound_seconds'],
-                            loop_gap.gap_message('Thread CPU', thread_cpu))
-            self.assertEqual((gc.isenabled(), gc.get_threshold()), original_gc)
+            self.assertEqual(self.calls.count('tools/list'), MAX_TOOL_CATALOG_PAGES)
+            self.assertEqual(len(sdk.sizes), MAX_TOOL_CATALOG_PAGES + 2)
+            self.assertEqual(max(sdk.sizes), c.DASHBOARD_BYTES)
+            self.assertEqual(sdk.threads, {self.owner})
+        with self.subTest(case='one_byte_over'):
+            self.calls.clear()
+            self.call_raw = self.at_limit_call(call_id, padding=1)
+            self.budget = CollectionBudget()
+            with SdkValidations() as sdk, self.assertRaises(c.AnalysisError) as error:
+                await self.call()
+            self.assertEqual(error.exception.reason, 'response_limit')
+            self.assertEqual(self.calls.count('tools/call'), 1)
+            self.assertEqual(len(sdk.sizes), MAX_TOOL_CATALOG_PAGES + 1)
+            self.assertLessEqual(max(sdk.sizes), c.DASHBOARD_BYTES)
+        with self.subTest(case='one_page_over'):
+            self.calls.clear()
+            self.catalog_pages = MAX_TOOL_CATALOG_PAGES + 1
+            self.call_raw = None
+            self.budget = CollectionBudget()
+            with SdkValidations() as sdk, self.assertRaises(DashboardTransportError) as caught:
+                await self.call()
+            # The catalog loop stops first ("invalid_response"); the fence's own
+            # page count ("prohibited_argument") is pinned by
+            # RequestOperationCountTests, so each layer is killed on its own.
+            self.assertEqual(caught.exception.category, 'invalid_response')
+            self.assertEqual(self.calls.count('tools/list'), MAX_TOOL_CATALOG_PAGES)
+            self.assertNotIn('tools/call', self.calls)
+            self.assertEqual(len(sdk.sizes), MAX_TOOL_CATALOG_PAGES + 1)
+            self.assertLessEqual(max(sdk.sizes), c.DASHBOARD_BYTES)
+
+
+class RequestOperationCountTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-784b: the fence's own per-operation count, without the SDK.
+
+    ``_bounded_mcp_read`` stops paging after MAX_TOOL_CATALOG_PAGES, and the
+    fence (``_AnalysisMcpHttp._request``) refuses a page past it as well. The
+    two guards are layered, so these tests drive the fence directly: each one
+    is killed by a mutant on the fence's own bound.
+    """
+
+    URL = "http://127.0.0.1:1/mcp"
+
+    async def asyncSetUp(self):
+        self.dispatched = []
+        test = self
+
+        class Delegate:
+            async def handle_async_request(inner, request):
+                message = json.loads(request.content)
+                test.dispatched.append(message["method"])
+                result = ({"tools": []} if message["method"] == "tools/list"
+                          else {"content": [], "isError": False})
+                return httpx.Response(
+                    200, headers={"Content-Type": "application/json"},
+                    content=c.canonical({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                )
+
+        self.fence = client_module._AnalysisMcpHttp(
+            self.URL, {}, CollectionBudget(), asyncio.current_task(), lambda: None,
+            time.monotonic() + 60)
+        self.fence.delegate = Delegate()
+
+    def post(self, request_id, method, params):
+        return httpx.Request("POST", self.URL, content=c.canonical(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}))
+
+    async def test_fence_refuses_the_page_after_the_catalog_maximum(self):
+        from ha_mcp_engineering.clients.mcp import DashboardTransportError, MAX_TOOL_CATALOG_PAGES
+
+        self.assertEqual(MAX_TOOL_CATALOG_PAGES, 20)
+        for request_id in range(MAX_TOOL_CATALOG_PAGES):
+            response = await self.fence._request(self.post(request_id, "tools/list", {}))
+            self.assertEqual(response.status_code, 200)
+        with self.assertRaises(DashboardTransportError) as caught:
+            await self.fence._request(self.post(MAX_TOOL_CATALOG_PAGES, "tools/list", {}))
+        self.assertEqual(caught.exception.category, "prohibited_argument")
+        # The refused page never reaches the delegate.
+        self.assertEqual(self.dispatched, ["tools/list"] * MAX_TOOL_CATALOG_PAGES)
+
+    async def test_fence_refuses_a_second_tools_call(self):
+        from ha_mcp_engineering.clients.mcp import DashboardTransportError, REQUIRED_DASHBOARD_TOOL
+
+        params = {"name": REQUIRED_DASHBOARD_TOOL, "arguments": {}}
+        response = await self.fence._request(self.post(1, "tools/call", params))
+        self.assertEqual(response.status_code, 200)
+        with self.assertRaises(DashboardTransportError) as caught:
+            await self.fence._request(self.post(2, "tools/call", params))
+        self.assertEqual(caught.exception.category, "prohibited_argument")
+        self.assertEqual(self.dispatched, ["tools/call"])
 
 
 if __name__ == '__main__':
