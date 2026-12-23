@@ -107,7 +107,7 @@ class ExactReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("if", shard)
         self.assertEqual(shard["strategy"], {"fail-fast": False, "matrix": {
             "shard": "${{ fromJSON(needs.verify-release.outputs.release_shards) }}"}})
-        self.assertEqual(shard["timeout-minutes"], 30)
+        self.assertEqual(shard["timeout-minutes"], 45)
         for name in ("verify-release-shards", "verify-release-aggregate"):
             job = self.jobs[name]
             self.assertEqual(job["permissions"], {"contents": "read"})
