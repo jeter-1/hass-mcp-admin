@@ -15,7 +15,7 @@ from datetime import timedelta
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_f3_orphan_child_recovery as orphan
 from tests import test_f3_tokenless_lock_recovery as tokenless
@@ -193,6 +193,23 @@ class ExitWaitTests(_Full):
                     leave()
             self.assertEqual(before, self.path.read_bytes())
 
+    async def test_a_flush_in_doubt_ends_the_step(self):
+        """Only a flush that says True lets the refused step run again."""
+
+        for name, flush in {
+            "refused": lambda _child: False,
+            "no answer": lambda _child: None,
+            "fault": Mock(side_effect=RuntimeError("synthetic")),
+        }.items():
+            with self.subTest(name):
+                step = Mock(side_effect=ExecutionStorageError(
+                    RECORD_AUDIT_PENDING_REASON))
+                self.runtime.children.audit_flush = flush
+                with self.assertRaises(ExecutionStorageError) as error:
+                    self.runtime.children._with_audit_flush(self.child_id, step)
+                self.assertTrue(record_audit_pending(error.exception))
+                self.assertEqual(1, step.call_count)
+
     async def test_a_record_below_the_bound_never_asks_the_log(self):
         with patch.object(self.runtime.children, "audit_flush", self.fail):
             self.full(120)
@@ -336,6 +353,13 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
                 await self.runtime.recover_once("periodic")
                 self.assertEqual(stored, children.get(child_id).to_dict())
                 self.assertEqual(rows, self.runtime.locks.records())
+                # The wait is not a fault: it is not counted as a failure and
+                # does not stop other changes.
+                self.assertEqual(0, self.runtime.health()["recovery_failures"])
+                self.assertTrue(self.runtime.readiness_state()["execution_ready"])
+                self.assertEqual(
+                    RECORD_AUDIT_PENDING_REASON,
+                    children.runtime(child_id)["reconciliation_result"])
         self.instant += timedelta(seconds=600)
         await self.runtime.recover_once("periodic")
         record = children.get(child_id)
@@ -344,6 +368,43 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
         self.assertLessEqual(len(record.events), MAX_EXECUTION_EVENTS)
         self.assertEqual(("cancelled_pre_dispatch", 0),
                          (record.normalized_outcome, record.dispatch_count))
+
+
+    async def test_the_bound_also_releases_a_lock_it_never_recorded(self):
+        """A stop between taking the locks and recording them, at the bound."""
+
+        created = await self.create_automation_plan()
+        await self.approve(created)
+        plan = self.service._load(created["plan_id"])
+        task, prepared, complete = await self.runtime._initialize(
+            plan, created["plan_hash"])
+        task = self.runtime._enter_public_preflight(task)
+        declaration = self.runtime.children.declarations_for_task(task.task_id)[0]
+        children, child_id = self.runtime.children, declaration["child_id"]
+        identity = ExecutionIdentity(
+            child_id, declaration["plan_id"], declaration["attempt_id"],
+            declaration["request_id"], "synthetic-owner")
+        for _ in range(PRE_INTENT_SETTLE_BOUND):
+            self.instant += generator.PASS_INTERVAL
+            children.claim(identity=identity, prepared=prepared[0],
+                           timing=tokenless.EXECUTION_TIMING, now=self.instant)
+        self.runtime.locks.acquire_once(
+            complete,
+            owner=LockOwner(child_id, child_id, identity.plan_id,
+                            prepared[0].operation, identity.attempt_id),
+            timing=tokenless.LOCK_TIMING, now=self.instant)
+        record = children.get(child_id)
+        self.assertEqual((PRE_INTENT_SETTLE_BOUND, False, []),
+                         (len(record.events), record.terminal, record.lock_tokens))
+        self.assertTrue(self.runtime.locks.records())
+        self.instant += generator.PASS_INTERVAL
+        await self.runtime._execute_child(
+            plan, task, declaration, prepared[0], complete)
+        record = children.get(child_id)
+        self.assertEqual(("failed_pre_dispatch", 0),
+                         (record.normalized_outcome, record.dispatch_count))
+        self.assertIn(PRE_INTENT_BOUND_REASON, record.events[-1]["diagnostic_codes"])
+        self.assertEqual((), self.runtime.locks.records())
 
 
 # Only this class's own test, not the ones it inherits.
@@ -440,6 +501,25 @@ class NothingToDropTests(bound._OrphanFixture):
         self.assertEqual((1, False, None), (
             record.dispatch_count, record.terminal, record.normalized_outcome))
         self.assertIsNotNone(record.dispatch_intent)
+
+
+    async def test_refused_cancels_leave_room_for_the_settlement(self):
+        """A sent record: refused cancels stop adding events at 120."""
+
+        _task, declaration = await self._preintent_active_child("sent")
+        child_id, children = declaration["child_id"], self.runtime.children
+        writer = generator._Writer(orphan, self, declaration)
+        for step in (writer.claim, writer.lock, writer.preflight):
+            step()
+        children.commit_dispatch_intent(
+            child_id, request_id=declaration["request_id"],
+            provider_operation="synthetic", provider_arguments_hash=HASH,
+            timing=bound.TIMING, **writer._fence())
+        for _ in range(MAX_EXECUTION_EVENTS + 5):
+            self.assertFalse(children.cancel(child_id, now=writer.now))
+        record = children.get(child_id)
+        self.assertEqual(RECOVERY_SETTLE_BOUND, len(record.events))
+        self.assertEqual((1, False), (record.dispatch_count, record.terminal))
 
 
 class BoundNumberTests(bound._OrphanFixture):

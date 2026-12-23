@@ -125,6 +125,21 @@ class StartMismatchTests(_Facts, releases._Releases):
         state["next_generation"] += 1
         path.write_text(json.dumps(state), encoding="utf-8")
         await self.assert_starts(declaration)
+        # The stored tokens still match their own row, so only the comparison
+        # with every row of this child shows it to an administrator.
+        self.assertEqual(1, self.runtime.health()[COUNT])
+        self.assertEqual(1, (await self.runtime.async_health())[COUNT])
+        self.readback_verifies()
+        before = self.stored(declaration)
+        with self.assertRaises(GovernanceError) as refused:
+            await self.release_with(
+                declaration,
+                [(i["key"], i["generation"]) for i in self.tokens(declaration)],
+            )
+        self.assertEqual(
+            ErrorCode.EXECUTION_TASK_INVALID_STATE, refused.exception.code
+        )
+        self.assert_unchanged(before, declaration)
 
     async def test_health_lists_it_and_the_admin_release_refuses(self):
         declaration = await self.held()
