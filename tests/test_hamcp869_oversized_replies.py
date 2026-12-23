@@ -268,6 +268,9 @@ class MergeReviewTests(unittest.TestCase):
         self.assertEqual(marker["original_chars"], 90_000)
         self.assertEqual(marker["total_count"], 200)
         self.assertIn(f"first {kept} of 200", marker["notice"])
+        # The same list: nothing new is unlisted or unknown.
+        self.assertTrue(marker.get("omitted_paths_complete", True))
+        self.assertNotIn("/data/items", marker.get("omitted_paths", []))
 
     def test_a_second_page_of_another_list_is_not_called_complete(self):
         value = envelope({"rows": [{"n": "y" * 200} for _ in range(100)]},
@@ -304,6 +307,58 @@ class MergeReviewTests(unittest.TestCase):
                     "total_count"):
             self.assertNotIn(key, marker)
 
+    def test_a_list_removed_as_the_17th_path_drops_its_counts(self):
+        data = {f"k{i:02d}": "x" * 1_000 for i in range(16)}
+        data.update(items=[{"n": "y" * 500}], keep="ok")
+        reply, _ = bound(envelope(data, response_completeness=dict(PAGE)),
+                         limit=1_200)
+        marker = reply["response_completeness"]
+        self.assertNotIn("items", reply["data"])
+        self.assertEqual(marker["omitted_path_count"], 17)
+        self.assertNotIn("/data/items", marker["omitted_paths"])
+        for key in ("projection", "list_path", "returned_count", "omitted_count",
+                    "total_count"):
+            self.assertNotIn(key, marker)
+
+    def test_incomplete_earlier_paths_never_claim_data_only(self):
+        earlier = {**PAGE, "omitted_paths": ["/data/a"], "omitted_path_count": 20,
+                   "omitted_paths_complete": False}
+        cases = {
+            "no new page": ({"big": "y" * 20_000, "s": 1}, 8_000),
+            "same list": ({"items": [{"n": "y" * 200} for _ in range(100)]}, 5_000),
+            "another list": ({"rows": [{"n": "y" * 200} for _ in range(100)]}, 5_000),
+        }
+        for name, (data, limit) in cases.items():
+            with self.subTest(name):
+                reply, _ = bound(envelope(data, response_completeness=dict(earlier)),
+                                 limit=limit)
+                self.assertIs(
+                    reply["response_completeness"].get("omitted_data_only"), False)
+
+    def test_the_data_itself_counts_as_under_data(self):
+        earlier = {**PAGE, "omitted_paths": ["/data"], "omitted_path_count": 1,
+                   "omitted_paths_complete": True}
+        reply, _ = bound(envelope({"rows": [{"n": "y" * 200} for _ in range(100)]},
+                                  response_completeness=earlier), limit=5_000)
+        self.assertTrue(reply["response_completeness"]["omitted_data_only"])
+
+    def test_a_list_outside_the_data_is_not_called_data_only(self):
+        earlier = {**PAGE, "list_path": "/items", "omitted_paths": [],
+                   "omitted_path_count": 0, "omitted_paths_complete": True}
+        reply, _ = bound(envelope({"rows": [{"n": "y" * 200} for _ in range(100)]},
+                                  response_completeness=earlier), limit=5_000)
+        self.assertFalse(reply["response_completeness"]["omitted_data_only"])
+
+    def test_a_receipt_never_reports_less_than_it_was_given(self):
+        for operation, data in (("get_logbook", []), ("apply_change_plan", {})):
+            with self.subTest(operation=operation):
+                value = {"operation": operation, "success": True, "data": data,
+                         "metadata": {"status": "z" * 5_000},
+                         "response_completeness": {**EARLIER, "original_chars": 100}}
+                reply, _ = bound(value, limit=900)
+                self.assertGreater(
+                    reply["response_completeness"]["original_chars"], 5_000)
+
     def test_a_second_list_claims_data_only_only_when_it_can(self):
         for earlier in (
             {**PAGE, "omitted_paths": ["/metadata"], "omitted_path_count": 1,
@@ -321,9 +376,9 @@ class MergeReviewTests(unittest.TestCase):
     def test_a_carried_data_only_flag_stays_true_to_the_cut(self):
         earlier = {**EARLIER, "omitted_data_only": True}
         value = envelope({"s": 1}, response_completeness=earlier,
-                         extra="e" * 20_000)
+                         metadata={"note": "m" * 20_000})
         reply, _ = bound(value)
-        self.assertNotIn("extra", reply)
+        self.assertNotIn("note", reply.get("metadata", {}))
         self.assertFalse(reply["response_completeness"]["omitted_data_only"])
 
     def test_a_receipt_never_copies_a_foreign_marker(self):
@@ -414,6 +469,108 @@ class MergeReviewTests(unittest.TestCase):
         reply, _ = bound(envelope({"big": "y" * 20_000, "s": 1},
                                   response_completeness=earlier))
         self.assertFalse(reply["response_completeness"].get("omitted_data_only", False))
+
+
+def lost_outside_data(before, after):
+    """Paths outside ``data`` that the input had and the reply does not."""
+    lost = []
+
+    def walk(one, two, path):
+        for key, item in one.items():
+            if not path and key in ("data", "response_completeness"):
+                continue
+            if key not in two:
+                lost.append((*path, key))
+            elif isinstance(item, dict):
+                walk(item, two[key], (*path, key))
+
+    walk(before, after, ())
+    return lost
+
+
+def follow(value, pointer):
+    for part in pointer.lstrip("/").split("/"):
+        value = value[part.replace("~1", "/").replace("~0", "~")]
+    return value
+
+
+class TwoBoundTableTests(unittest.TestCase):
+    """Ruling on #807, condition 6: what a twice-bounded marker may claim."""
+
+    LIMITS = (1_024, 1_200, 1_600, 2_500, 4_000, 8_000, 20_000)
+
+    def check(self, original, rendered, limit):
+        reply = json.loads(rendered)
+        marker = reply.get("response_completeness")
+        if marker is None:
+            return
+        self.assertLessEqual(len(rendered), limit)
+        paths = marker.get("omitted_paths", [])
+        self.assertLessEqual(len(paths), 16)
+        if paths:
+            self.assertGreaterEqual(marker["omitted_path_count"], len(paths))
+        if "list_path" in marker:
+            self.assertEqual(marker["returned_count"],
+                             len(follow(reply, marker["list_path"])))
+        if marker.get("omitted_data_only"):
+            for path in [*paths, *filter(None, [marker.get("list_path")])]:
+                self.assertTrue(path == "/data" or path.startswith("/data/"), path)
+            self.assertEqual(lost_outside_data(original, reply), [])
+
+    def test_the_table(self):
+        listed = [{"n": "y" * 200} for _ in range(100)]
+        shapes = {
+            "map": {f"k{i:03d}": "v" * 90 for i in range(300)},
+            "list": {"items": listed, "count": 100},
+            "list and keys": {"items": listed[:8], **{
+                f"k{i:02d}": "x" * 1_000 for i in range(20)}},
+            "wrapper": {"entities": {f"e{i:04d}": 1 for i in range(2_000)},
+                        "limitations": ["a", "b"]},
+            "one value": {"only": "q" * 40_000},
+        }
+        seen = 0
+        for name, data in shapes.items():
+            original = envelope(data, metadata={"note": "m" * 700})
+            for first in self.LIMITS[1:]:
+                once = json.loads(dump_json_with_truncation(original, first)[0])
+                # What the dispatcher adds before it bounds the reply again.
+                again = {**once, "metadata": {
+                    **once.get("metadata", {}), "routing": {"p": "r" * 900}}}
+                before = {**original, "metadata": {
+                    **original["metadata"], "routing": {"p": "r" * 900}}}
+                for second in (limit for limit in self.LIMITS if limit <= first):
+                    with self.subTest(shape=name, first=first, second=second):
+                        rendered, cut = dump_json_with_truncation(again, second)
+                        seen += cut
+                        self.check(before, rendered, second)
+        # Hand-made first markers: shapes the first bound does not reach here.
+        full = [f"/data/g{i}" for i in range(16)]
+        markers = {
+            "page": PAGE,
+            "page, full paths": {**PAGE, "omitted_paths": full,
+                                 "omitted_path_count": 16},
+            "page, outside data": {**PAGE, "omitted_paths": ["/metadata"],
+                                   "omitted_path_count": 1,
+                                   "omitted_paths_complete": True},
+            "page, incomplete": {**PAGE, "omitted_paths": ["/data/a"],
+                                 "omitted_path_count": 20,
+                                 "omitted_paths_complete": False},
+            "data only": {**EARLIER, "omitted_data_only": True},
+        }
+        # A page marker only means something beside the list it names.
+        paged = {name: data for name, data in shapes.items() if "items" in data}
+        paged["two lists"] = {"items": listed[:2], "rows": listed}
+        for name, data in paged.items():
+            for label, marker in markers.items():
+                if "list_path" in marker:
+                    marker = {**marker, "returned_count": len(data["items"])}
+                value = envelope(data, metadata={"note": "m" * 700},
+                                 response_completeness=dict(marker))
+                for limit in self.LIMITS:
+                    with self.subTest(shape=name, marker=label, limit=limit):
+                        rendered, _ = dump_json_with_truncation(value, limit)
+                        self.check(value, rendered, limit)
+        self.assertGreater(seen, 50)
 
 
 class DispatcherTests(unittest.IsolatedAsyncioTestCase):

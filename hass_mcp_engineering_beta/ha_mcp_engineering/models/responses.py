@@ -290,7 +290,8 @@ _MINIMAL_SHEDDING = (
 )
 
 
-def _minimal_receipt(value: dict[str, Any], limit: int) -> str:
+def _minimal_receipt(value: dict[str, Any], limit: int,
+                     original_chars: int = 0) -> str:
     """Project one action's primary receipt for the smallest configured budget."""
     def mapping(item: Any) -> dict:
         return item if isinstance(item, dict) else {}
@@ -309,7 +310,7 @@ def _minimal_receipt(value: dict[str, Any], limit: int) -> str:
             "omitted_data_only": False,
         }
         if "original_chars" in earlier:
-            carried["original_chars"] = earlier["original_chars"]
+            carried["original_chars"] = max(original_chars, earlier["original_chars"])
 
     if value.get("operation") == "get_logbook" and value.get("success") is True:
         receipt = _logbook_receipt(value, limit)
@@ -491,19 +492,18 @@ def _earlier_omissions(earlier: dict[str, Any], list_path: str | None = None) ->
         "omitted_paths", "omitted_path_count", "omitted_paths_complete",
         "omitted_data_only") if name in earlier}
     listed = earlier.get("list_path")
-    if listed is not None and listed == list_path:
-        return kept
+    same_list = listed is not None and listed == list_path
     paths = list(kept.get("omitted_paths", []))
     count = kept.get("omitted_path_count", 0)
     complete = kept.get("omitted_paths_complete", True)
-    if listed is not None and list_path is not None:
+    if listed is not None and list_path is not None and not same_list:
         # A page of another list: name the list that lost rows before.
         if listed not in paths:
             count += 1
             if len(paths) < 16:
                 paths.append(listed)
         complete = False
-    elif "omitted_paths" not in kept and listed is None:
+    elif listed is None and "omitted_paths" not in kept:
         complete = False
     if complete:
         return kept
@@ -511,7 +511,8 @@ def _earlier_omissions(earlier: dict[str, Any], list_path: str | None = None) ->
     if data_only is None:
         data_only = (kept.get("omitted_paths_complete", True)
                      and _listed_under_data(earlier)
-                     and all(path.startswith("/data/") for path in paths))
+                     and all(path == "/data" or path.startswith("/data/")
+                             for path in paths))
     return {"omitted_paths": paths, "omitted_path_count": count,
             "omitted_paths_complete": False, "omitted_data_only": data_only}
 
@@ -835,7 +836,7 @@ def _bounded_json(output: str, limit: int,
         # One further pass may remove secondary detail, never primary IDs.
         protected = {p for p in protected
                      if len(p) <= 2 or p[-1] in {"plan_id", "plan_hash", "task_id"}}
-    return _minimal_receipt(json.loads(output), limit)
+    return _minimal_receipt(json.loads(output), limit, len(output))
 
 
 def dump_json(data: Any, limit: int = MAX_CHARS,
