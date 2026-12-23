@@ -34,6 +34,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 from typing import Any, Iterator
 from unittest import mock
 
@@ -82,6 +83,7 @@ from tests.hamcp155_fixtures import (  # noqa: E402
 
 START = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
 CALLER = "hamcp738-mcp-caller"
+STARTUP_PASS_LIMIT = 3
 AUDIT_SECRET = "hamcp738-synthetic-audit"
 # A delete plan's stored pre-image: 200 actions is about 177 KB on disk. The
 # approval-review bound refuses a plan near 222 actions (about 196 KB).
@@ -228,6 +230,10 @@ class House:
     runtime: F3RuntimeIntegration | None = None
     context: Any = None
     startup_metrics: dict[str, dict[str, int]] = field(default_factory=dict)
+    # HAMCP-835: readiness passes the last start took, and the first one's time
+    # (reported by the Evidence probe, never asserted).
+    startup_passes: int = 0
+    startup_first_pass_ms: float = 0.0
 
     @classmethod
     async def open(
@@ -301,9 +307,20 @@ class House:
             core_runtime=self.core,
         )
         self.service.f3_runtime = self.runtime
-        await self.recovery_pass("startup")
-        readiness = self.runtime.readiness_state()
-        if readiness["faults"] or not readiness["execution_ready"]:
+        # HAMCP-835: a first pass cut short by its time budget leaves the
+        # runtime not ready; the application would take further passes.
+        for attempt in range(1, STARTUP_PASS_LIMIT + 1):
+            began = time.perf_counter()
+            await self.recovery_pass("startup")
+            if attempt == 1:
+                self.startup_first_pass_ms = round(
+                    (time.perf_counter() - began) * 1000, 1
+                )
+            self.startup_passes = attempt
+            readiness = self.runtime.readiness_state()
+            if readiness["execution_ready"] and not readiness["faults"]:
+                break
+        else:
             raise AssertionError(f"house runtime is not ready: {readiness}")
 
         async def no_sleep(seconds: float) -> None:

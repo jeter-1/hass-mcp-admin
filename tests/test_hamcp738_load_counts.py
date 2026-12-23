@@ -38,6 +38,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from typing import Any, Awaitable, Callable
 from unittest import mock
@@ -52,6 +53,7 @@ from approval_identity_support import admin_verifier  # noqa: E402
 from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module  # noqa: E402
 from ha_mcp_engineering.governance import storage as storage_module  # noqa: E402
 from tests import load_fixture  # noqa: E402
 from tests.load_fixture import (  # noqa: E402
@@ -59,6 +61,7 @@ from tests.load_fixture import (  # noqa: E402
     Composition,
     House,
     HouseTemplate,
+    STARTUP_PASS_LIMIT,
     release_shared_house_template,
     shared_house_template,
     lifted_time_budgets,
@@ -216,6 +219,9 @@ DEPENDENCY_PATHS = (
     "configuration_integrity_analysis",
     "incident_inventories",
     "handoff_state_inventory",
+    # HAMCP-785: the dependency YAML collection at the HAMCP-749 package volumes.
+    "yaml_collection",
+    "yaml_collection_file_bound",
 )
 
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
@@ -635,6 +641,63 @@ class UncountedLoadMutantTests(_HouseCase):
             self.assertPinned("list_change_plans cold", await self.measure(_list_plans()))
 
 
+class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-835: the fixture takes a bounded number of readiness passes."""
+
+    async def restart(self, truncated: int) -> tuple[Any, list[str]]:
+        """Restart a copied house whose first ``truncated`` passes have no time."""
+
+        if _TEMPLATE is None:
+            self.skipTest("the house template was not built")
+        scratch = tempfile.TemporaryDirectory(prefix="hamcp835-")
+        self.addCleanup(scratch.cleanup)
+        with lifted_time_budgets():
+            house = await _TEMPLATE.open_copy(Path(scratch.name) / "house")
+            self.addCleanup(house.close)
+            real = house.recovery_pass
+            passes: list[str] = []
+
+            # A clock only a pass advances: the first takes 2 s, a later one 5 s.
+            clock = [10.0]
+
+            async def recovery_pass(trigger: str) -> None:
+                passes.append(trigger)
+                clock[0] += 2.0 if len(passes) == 1 else 5.0
+                if len(passes) > truncated:
+                    return await real(trigger)
+                with mock.patch.object(
+                    f3_runtime_module, "RECOVERY_SWEEP_TIME_BUDGET_SECONDS", 0.0
+                ):
+                    await real(trigger)
+
+            house.recovery_pass = recovery_pass
+            with mock.patch.object(load_fixture, "time", SimpleNamespace(
+                perf_counter=lambda: clock[0]
+            )):
+                await house.start_runtime()
+        return house, passes
+
+    async def test_one_pass_is_enough_when_the_first_completes(self) -> None:
+        house, passes = await self.restart(truncated=0)
+        self.assertEqual((passes, house.startup_passes), (["startup"], 1))
+
+    async def test_a_truncated_first_pass_is_retried(self) -> None:
+        house, passes = await self.restart(truncated=1)
+        self.assertEqual((passes, house.startup_passes), (["startup"] * 2, 2))
+        self.assertEqual(house.startup_first_pass_ms, 2000.0)
+        self.assertTrue(house.runtime.readiness_state()["execution_ready"])
+
+    async def test_the_retry_stops_at_the_limit(self) -> None:
+        self.assertEqual(STARTUP_PASS_LIMIT, 3)
+        with self.assertRaisesRegex(AssertionError, "not ready"):
+            await self.restart(truncated=STARTUP_PASS_LIMIT)
+
+    async def test_the_last_allowed_pass_can_complete(self) -> None:
+        house, passes = await self.restart(truncated=STARTUP_PASS_LIMIT - 1)
+        self.assertEqual((passes, house.startup_passes), (["startup"] * 3, 3))
+        self.assertTrue(house.runtime.readiness_state()["execution_ready"])
+
+
 class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
     """The Evidence probe's measurement, run here on ``CI_HOUSE``.
 
@@ -648,6 +711,7 @@ class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
         if _TEMPLATE is None:
             self.skipTest("the house template was not built")
         # Imported here: the probe module imports this one.
+        from tests import test_hamcp738_loop_block_probe as probe
         from tests.test_hamcp738_loop_block_probe import (
             measure_paths,
             template_composition,
@@ -658,8 +722,16 @@ class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
         )
         with lifted_time_budgets(), tempfile.TemporaryDirectory(
             prefix="hamcp738-probe-ci-"
-        ) as scratch:
-            _blocks, counts = await measure_paths(_TEMPLATE, Path(scratch) / "house")
+        ) as scratch, mock.patch.dict(probe.YAML_PACKAGES, {
+            # The counts here do not depend on the volume; the paths still run.
+            "yaml_collection": 2, "yaml_collection_file_bound": 3,
+        }):
+            startup_passes: dict[str, float] = {}
+            _blocks, counts = await measure_paths(
+                _TEMPLATE, Path(scratch) / "house", startup_passes=startup_passes
+            )
+        self.assertEqual(startup_passes["passes"], 1)
+        self.assertGreater(startup_passes["first_pass_ms"], 0.0)
         self.assertEqual(set(counts), set(MEASURED))
         # The R734-01 property, stated alone: no full-history scan on cold.
         self.assertEqual(counts["list_change_plans cold"], PINS["list_change_plans cold"])
