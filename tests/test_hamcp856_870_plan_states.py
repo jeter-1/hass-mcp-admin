@@ -615,11 +615,36 @@ class StoredEvidenceTests(F2ApprovalTestCase):
             self.service.task_repository, "get_for_plan",
             side_effect=ExecutionTaskStorageError("synthetic"),
         ) as read:
-            verified, _ = self.service._handoff_plan_evidence(
+            verified, sent = self.service._handoff_plan_evidence(
                 plan, applied=True
             )
         self.assertIs(verified, False)
+        # A recorded send stays a send although the task is unreadable.
+        self.assertIs(sent, True)
         self.assertEqual(read.call_count, 1)
+
+    async def test_an_unreadable_task_is_not_proof_of_no_send(self):
+        plan_id, _ = await self.approved()
+        rewrite(
+            self.repository, plan_id,
+            lambda plan: setattr(plan, "status", PlanStatus.EXPIRED),
+        )
+        plan = self.repository.get(plan_id)
+        repository = self.service.task_repository
+        for name, behaviour, expected in (
+            ("unreadable",
+             {"side_effect": ExecutionTaskStorageError("synthetic")}, None),
+            ("no task", {"return_value": None}, False),
+            ("readable task", {"wraps": repository.get_for_plan}, False),
+        ):
+            with self.subTest(name), patch.object(
+                repository, "get_for_plan", **behaviour
+            ) as read:
+                _, sent = self.service._handoff_plan_evidence(
+                    plan, applied=False
+                )
+                self.assertIs(sent, expected)
+                self.assertEqual(read.call_count, 1)
 
     async def test_task_facts_count_only_for_an_f3_task(self):
         # A legacy task's own facts never decide "not sent".

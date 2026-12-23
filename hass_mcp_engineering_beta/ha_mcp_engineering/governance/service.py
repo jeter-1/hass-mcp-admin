@@ -4271,9 +4271,12 @@ class ChangeGovernanceService:
                 and self._verified_outside_plan_record(plan, *load())
             )
         )
-        return verified, self._dispatch_may_have_occurred(
-            plan, f3_facts=f3_facts
-        )
+        sent = self._dispatch_may_have_occurred(plan, f3_facts=f3_facts)
+        # A task that could not be read is missing evidence, not proof of
+        # "not sent".
+        if sent is False and load()[1]:
+            sent = None
+        return verified, sent
 
     @staticmethod
     def _verified_outside_plan_record(
