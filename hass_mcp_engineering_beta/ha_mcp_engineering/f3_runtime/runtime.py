@@ -4676,6 +4676,10 @@ class F3RuntimeIntegration:
             "approval_consumption_reference"
         ]
         if authoritative.approval.state == ApprovalState.CONSUMED:
+            # HAMCP-797 (R814-C01): the reads before this point can outlast the
+            # approval. This is the last check before the intent is stored.
+            if self.service.now() >= _dispatch_authority_expiry(authoritative):
+                raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
             sibling_references = [
                 self.children.runtime(item["child_id"])["approval_consumption_reference"]
                 for item in self.children.declarations_for_task(task.task_id)
