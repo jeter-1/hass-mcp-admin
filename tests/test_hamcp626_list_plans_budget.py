@@ -61,8 +61,8 @@ LEGACY_PAGES = {
         (50, "limit", "18ac7731987d3e5fff5bae262211a4182e85f7e9bb547c55a9e20ac29283a067"),
     ),
     100: (
-        (61, "response_size_limit", "72d9be1fde3192f89e4cbc0b33fc91d11fee48a54095ee17b5107dbdb9cc4daa"),
-        (61, "response_size_limit", "4269c09509f18a97df1e5c7e8891464fca0b7c85d303ce4ceb940be247e46ba0"),
+        (58, "response_size_limit", "89d22bdb64ba7ad02681dadba6f1eff3537ebf74d8022594a849966e2fec2a25"),
+        (58, "response_size_limit", "636345114739161a9e18d23ee293bfda3eaad0375df96e9cae806e5207d5e74b"),
     ),
 }
 
@@ -75,10 +75,18 @@ ADDITIVE_KEYS = (
     "projection_failures_listed_on_this_page",
     "projection_index",
 )
+# HAMCP-870 added this key to every row. The digests leave it out, so the
+# limit 1, 10 and 50 pins still prove every other row key is unchanged. The
+# longer rows fill the size budget sooner, so the limit 100 pins were redone.
+ADDITIVE_ROW_KEYS = ("dispatch_may_have_occurred",)
 
 
 def _digest(page: dict) -> str:
     value = {key: item for key, item in page.items() if key not in ADDITIVE_KEYS}
+    value["plans"] = [
+        {k: v for k, v in row.items() if k not in ADDITIVE_ROW_KEYS}
+        for row in value["plans"]
+    ]
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -208,8 +216,9 @@ class LegacyShapeStoreTests(unittest.TestCase):
             page = self._page(100)
         self.assertEqual(page["page_limit_reason"], "response_size_limit")
         self.assertLess(page["returned"], 100)
-        # The row that crossed the budget is built to prove it did not fit.
-        self.assertEqual(counts.summaries, page["returned"] + 1)
+        # The walk stops once the rows alone fill the budget. The page also
+        # carries its envelope, so at most two built rows are left off.
+        self.assertIn(counts.summaries - page["returned"], (1, 2))
         # One public view per built row (it was two before HAMCP-626).
         self.assertEqual(counts.publics, counts.summaries)
 

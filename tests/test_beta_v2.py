@@ -1629,7 +1629,7 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertNotIn(synthetic_secret, stream.getvalue())
         self.assertNotIn(synthetic_secret, audit_text)
         self.assertNotIn("message", audit_text)
-        self.assertEqual(audit["parameters"], {"tail_lines": 50})
+        self.assertEqual(audit["parameters"], {"argument_fields": ["tail_lines"]})
         self.assertEqual(audit["request_id"], request_id)
 
     def test_governance_tools_call_end_to_end_through_real_mcp(self):
@@ -2083,8 +2083,7 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(record["access"], "proposal")
         self.assertEqual(record["error_code"], "addon_not_found")
         self.assertEqual(
-            record["parameters"]["addon_slug"],
-            "ha_mcp",
+            record["parameters"], {"argument_fields": ["addon_slug"]}
         )
         self.assertEqual(
             record["analysis_summary"],
@@ -2093,7 +2092,7 @@ class BetaApplicationTests(unittest.TestCase):
                 "outcome_class": "domain_outcome",
             },
         )
-        self.assertEqual(record["resource_ids"], {})
+        self.assertEqual(record["resource_ids"], {"addon_slug": "ha_mcp"})
         self.assertNotIn("plan_id", record["resource_ids"])
 
     def test_ambiguous_self_addon_proposal_audit_fails_closed(self):
@@ -2145,14 +2144,16 @@ class BetaApplicationTests(unittest.TestCase):
             "self_addon_identity_unavailable",
         )
         self.assertEqual(
-            record["parameters"]["addon_slug"],
-            "df26dea6_hass_mcp_engineering_beta",
+            record["parameters"], {"argument_fields": ["addon_slug"]}
         )
         self.assertEqual(
             record["analysis_summary"],
             {"operation_class": "proposal"},
         )
-        self.assertEqual(record["resource_ids"], {})
+        self.assertEqual(
+            record["resource_ids"],
+            {"addon_slug": "df26dea6_hass_mcp_engineering_beta"},
+        )
 
     def test_unknown_plan_ids_map_to_not_found_across_governance_tools(self):
         plan_id = "0" * 32

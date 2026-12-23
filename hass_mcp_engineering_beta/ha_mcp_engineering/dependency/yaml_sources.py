@@ -151,10 +151,10 @@ class YamlSources:
     # HAMCP-619: the device, area, floor and label targets those documents call.
     target_steps: tuple[TargetStep, ...] = field(default=(), compare=False, repr=False)
     target_gaps: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
-    # HAMCP-806(b): (script key, dynamic location count, sorted digests) per
-    # analysed YAML script. Counts and digests only: no text, no path. It
+    # HAMCP-806(b): (script key, dynamic location count, sorted digests,
+    # distinct path count) per analysed YAML script. Counts and digests only: no text, no path. It
     # enters no fingerprint and no profile.
-    script_dynamic: tuple[tuple[str, int, tuple[str, ...]], ...] = field(
+    script_dynamic: tuple[tuple[str, int, tuple[str, ...], int], ...] = field(
         default=(), compare=False, repr=False)
 
 
@@ -261,23 +261,28 @@ def _at_path(config: Any, path: str) -> Any:
 
 
 def _dynamic_entry(source_id: str, config: dict, unresolved: Any,
-                   secret: str) -> tuple[str, int, tuple[str, ...]]:
-    """HAMCP-806(b): one script's dynamic location count and template digests.
+                   secret: str) -> tuple[str, int, tuple[str, ...], int]:
+    """HAMCP-806(b): one script's dynamic references and template digests.
 
-    A location's digest is of its bounded template text. A location whose text
+    Returns the reference count, one digest per reference and the number of
+    distinct configuration paths holding them (HAMCP-854: two references at one
+    path are one location). A location's digest is of its bounded template text.
+    A location whose text
     is not shown whole (no string at its path, cut, redacted or screened) gets
     a digest of its own location, so distinct templates are an upper bound.
     """
 
     digests = []
+    paths = set()
     for item in unresolved:
         path = str(item.config_path)
+        paths.add(path)
         value = _at_path(config, path)
         text = value if isinstance(value, str) else None
         shown = _bounded(text, DYNAMIC_EXCERPT_LIMIT, secret) if text is not None else None
         key = ["template", text] if shown is not None and shown == text else ["location", source_id, path]
         digests.append(_digest(key))
-    return source_id, len(digests), tuple(sorted(digests))
+    return source_id, len(digests), tuple(sorted(digests)), len(paths)
 
 
 def unavailable_rows(
@@ -454,7 +459,8 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
     slot until the read returns. Each one is counted in ``abandoned`` (HAMCP-801
     S2), so the profile discloses it; a read still queued is cancelled, not
     counted. A worker that claims the job after the timeout never starts the
-    read (R1-07)."""
+    read (R1-07). Cancellation from outside abandons the job the same way, and
+    is re-raised (HAMCP-837)."""
 
     if timeout <= 0:
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
@@ -468,16 +474,20 @@ async def _read_options(options_reader: Callable[[], Any], timeout: float,
             state["started"] = True
         return options_reader()
 
-    try:
-        result = await asyncio.wait_for(run_bulk(call), timeout)
-    except asyncio.CancelledError:
-        raise
-    except asyncio.TimeoutError:
+    def abandon() -> None:
         with state_lock:
             state["timed_out"] = True
             started = state["started"]
         if abandoned is not None and started:
             abandoned["options_reads_abandoned"] += 1
+
+    try:
+        result = await asyncio.wait_for(run_bulk(call), timeout)
+    except asyncio.CancelledError:
+        abandon()
+        raise
+    except asyncio.TimeoutError:
+        abandon()
         return OptionsRead("failed", "timeout", None, None, None, {}, 0)
     except Exception:  # noqa: BLE001 - fail closed; exception text never enters the report.
         return OptionsRead("failed", "read_failed", None, None, None, {}, 0)

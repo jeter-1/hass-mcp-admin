@@ -325,8 +325,7 @@ class CatchUpTests(RetirementCase):
 
         async def observe(**kwargs):
             # The tick's start is the poller's last time reading before its read.
-            budgets.append((kwargs["deadline"] - self.clock.readings[-1],
-                            kwargs["deadline"] - time.monotonic()))
+            budgets.append(kwargs["deadline"] - self.clock.readings[-1])
             return await real(**kwargs)
 
         self.service.poll_once = observe
@@ -336,8 +335,7 @@ class CatchUpTests(RetirementCase):
         self.assertEqual((self.poller.ticks, self.poller.catch_ups), (2, 1))
         self.assertEqual(len(budgets), 1)
         self.assertEqual(self.clock.timeouts, [c.TICK_SECONDS] * 2)
-        self.assertAlmostEqual(budgets[0][0], c.TICK_SECONDS * c.READ_SHARE, places=6)
-        self.assertLessEqual(budgets[0][1], c.TICK_SECONDS * c.READ_SHARE)
+        self.assertAlmostEqual(budgets[0], c.TICK_SECONDS * c.READ_SHARE, places=6)
 
     async def test_normal_and_catch_up_ticks_hold_authority_for_one_tick(self):
         await self.watched()

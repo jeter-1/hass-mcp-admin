@@ -1364,7 +1364,7 @@ class AcceptanceTarget(unittest.TestCase):
                 ({'core': {'current': None}}, signed, W), ({'core': {'current': {}}}, signed, W),
                 (self.window('2026.11'), signed, W), (self.window('2026.11.3b0'), signed, W),
                 (self.window(20261103), signed, W),
-                (self.window('2026.12.3'), signed, 'reviewed binding'),
+                (self.window('2026.12.4'), signed, 'reviewed binding'),
                 (self.window('2026.10.3'), signed, 'signed predecessor'),
                 (self.window('2026.11.3'), self.entries('2026.11.2', '2026.11.3'), 'no free synthetic'),
                 (self.window('2026.11.1'), self.entries('2026.11.0', '2026.11.1'), 'no free synthetic')]:
@@ -1381,8 +1381,8 @@ class AcceptanceTarget(unittest.TestCase):
     def test_window_naming_an_unreviewed_unsigned_current_refuses_prepare(self):
         # HAMCP-656: unsigned is accepted only with a reviewed binding (tests/test_core_evidence_unsigned_current.py).
         import support_window
-        with patch.object(support_window, 'load', return_value=self.window('2026.12.3')):
-            with self.assertRaisesRegex(ValueError, 'reviewed binding: 2026.12.3'):
+        with patch.object(support_window, 'load', return_value=self.window('2026.12.4')):
+            with self.assertRaisesRegex(ValueError, 'reviewed binding: 2026.12.4'):
                 self.prepare()
 
     def test_inherited_negative_refuses(self):

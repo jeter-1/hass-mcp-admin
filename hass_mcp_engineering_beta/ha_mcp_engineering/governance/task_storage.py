@@ -323,6 +323,39 @@ class ExecutionTaskRepository:
     def _mark_navigation_current(self) -> None:
         self._observed_directory_token = self._directory_token()
 
+    def _directory_token_current(self) -> bool:
+        """HAMCP-875: whether no directory change is unseen.
+
+        As in the plan store (HAMCP-738 D1a): this store may refresh the token
+        after its own removal only when the token was current before it.
+        Otherwise the refresh would also certify another writer's change that
+        the index has never read. A token that cannot be read leaves the index
+        stale, also when the removal then does not move the directory times.
+
+        As in the plan store, only this process is kept out between the check
+        and the refresh. Retention runs once, while the one add-on process
+        starts; a same-name replacement by a second process is not covered.
+        """
+
+        try:
+            return self._observed_directory_token == self._directory_token()
+        except ExecutionTaskStorageError:
+            self._observed_directory_token = None
+            return False
+
+    def _refresh_after_own_edit(self, current: bool) -> None:
+        """Re-mark the index current after an own removal, if it was before.
+
+        A token that cannot be read leaves the index stale, never current.
+        """
+
+        if not current:
+            return
+        try:
+            self._mark_navigation_current()
+        except ExecutionTaskStorageError:
+            self._observed_directory_token = None
+
     def rebuild_navigation_index(self) -> dict[str, int]:
         """Deep-audit tasks and rebuild navigation from persisted authority.
 
@@ -1232,13 +1265,14 @@ class ExecutionTaskRepository:
                 continue
             if completed < cutoff:
                 try:
-                    self._path(
-                        entry.task_id, plan_id=entry.plan_id
-                    ).unlink(missing_ok=True)
+                    path = self._path(entry.task_id, plan_id=entry.plan_id)
                     with self._lock:
+                        current = self._directory_token_current()
+                        path.unlink(missing_ok=True)
                         self._remove_entry(entry.task_id)
                         self.generation += 1
                         self.index_update_count += 1
+                        self._refresh_after_own_edit(current)
                     removed += 1
                 except OSError:
                     self.write_failures += 1

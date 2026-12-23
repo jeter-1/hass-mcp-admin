@@ -57,7 +57,8 @@
 # Current slots (HAMCP-698, release 2.17.0): current Core 2026.12.2, the CI current
 # slot (bound in HAMCP-698; its Core evidence groups run from main once the release
 # reaches main); rollback 2026.12.1, the Core that ran before it (bound in HAMCP-663;
-# its Core evidence groups have not run from main); no candidate.
+# its Core evidence groups have not run from main); candidate 2026.12.3 (bound in
+# HAMCP-867; the house runs 2026.12.2).
 # Per-Core owner signing is retired for CI (Josh D17, Q-H): rotating to current needs
 # the reviewed binding, its lane fixture and passing evidence groups, never a
 # signature, and Core evidence acceptance (core_evidence_workflow.py
@@ -77,7 +78,9 @@ core:
   current:
     version: "2026.12.2"
     image_index_digest: sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
-  candidate: null
+  candidate:
+    version: "2026.12.3"
+    image_index_digest: sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae
   rollback:
     version: "2026.12.1"
     image_index_digest: sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630

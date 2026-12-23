@@ -2228,8 +2228,9 @@ class SlotBindingTests(unittest.TestCase):
         # HAMCP-636 registers Core 2026.12.0 as the candidate; HAMCP-656 rotates it
         # to current (2026.11.3 rollback) and leaves the candidate empty; HAMCP-663 rotates
         # Core 2026.12.1 to current with 2026.12.0 as the rollback; HAMCP-698 rotates
-        # Core 2026.12.2 to current with 2026.12.1 as the rollback.
-        self.assertEqual(ALARMO_SLOTS, ("current", "rollback"))
+        # Core 2026.12.2 to current with 2026.12.1 as the rollback; HAMCP-867 adds
+        # Core 2026.12.3 as the candidate.
+        self.assertEqual(ALARMO_SLOTS, ("current", "candidate", "rollback"))
         self.assertIn(CORE, SLOT_VERSIONS.values())
         for slot, version in SLOT_VERSIONS.items():
             provenance = json.loads(provenance_path(ROOT, version).read_text(encoding="utf-8"))

@@ -83,6 +83,12 @@ REVIEWED_CORE_BINDINGS = {
     # over (docs/evidence/hamcp698).
     "2026.12.2": CoreBinding("sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d",
                              CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
+    # HAMCP-867: O3 against 2026.12.2 differs in eight contract-read files (conversation/chat_log.py,
+    # marketplace/repositories/base.py, matter/lock.py, template/config.py, zha/__init__.py,
+    # zwave_js/helpers.py, const.py, core.py), none of them a device or entity registry, the HTTP
+    # config store or storage module, so the 2026.12.2 semantics carry over (docs/evidence/hamcp867).
+    "2026.12.3": CoreBinding("sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae",
+                             CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
 }
 
 

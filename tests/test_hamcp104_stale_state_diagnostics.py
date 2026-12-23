@@ -86,6 +86,10 @@ NEW_REASONS = {
     "dashboard_provider_contract_changed": (
         "provider_admission", "f3_dashboard/adapter.py",
     ),
+    # HAMCP-832: stored by the runtime's conflict check, not by an adapter.
+    "execution_task_storage_error": (
+        "preflight_exception", "f3_runtime/runtime.py",
+    ),
 }
 UMBRELLA = "stale_or_provider_contract_mismatch"
 IDENTITY = "resource_identity_mismatch"

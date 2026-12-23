@@ -11,8 +11,12 @@ this entry with its Evidence, release CI, catalog and rollback.
   transition is from 2.4.2-beta.24 to 2.4.2-beta.25 (HAMCP-866; owner
   decisions D132b and D135b).
 - New in-progress `V2_4_2_BETA25` release notes and acceptance contract.
-  None of the 2.20.0 items has landed yet.
 - The 2.4.2-beta.24 entry below now states its released state (HAMCP-864).
+- Oversized replies: a reply over the size limit keeps what fits of its
+  `data`, names what it left out in `response_completeness`, and keeps the
+  truncation marker through later bounds; full `get_server_health` leaves out
+  its compact facts last. The smallest receipts carry earlier omissions only
+  when they fit (HAMCP-869).
 
 ## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
 

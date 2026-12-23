@@ -291,7 +291,8 @@ class ConfigurationDefinitionsService:
         if package_gap:
             yaml_complete = False
             omit(package_gap)
-            yaml_gaps.append(package_gap)
+            # First, so the capped reasons of a diagnosis keep it.
+            yaml_gaps.insert(0, package_gap)
 
         collector = Definitions(envelopes, self.known_secrets)
         definitions = collector.collect()
