@@ -136,6 +136,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp789_beta24_full_records.py",  # HAMCP-789: f3 event bound
     "tests/test_hamcp789_event_bound_settle.py",  # HAMCP-789: f3 record models and store
     "tests/test_hamcp789_trim.py",  # HAMCP-789: f3 record models and trim
+    "tests/test_hamcp789_unrecorded_row.py",  # HAMCP-789: f3 record models, lock store and event bound
     "tests/test_hamcp797_audit_wait_intent.py",  # HAMCP-797: f3 event bound
     "tests/test_hamcp797_cut_off_publication.py",  # HAMCP-797: f3 executor and lock error
     "tests/test_hamcp797_damaged_sibling.py",  # HAMCP-797: f3 record store error
