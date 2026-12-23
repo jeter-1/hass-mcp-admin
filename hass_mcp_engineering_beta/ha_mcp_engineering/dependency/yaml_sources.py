@@ -151,10 +151,10 @@ class YamlSources:
     # HAMCP-619: the device, area, floor and label targets those documents call.
     target_steps: tuple[TargetStep, ...] = field(default=(), compare=False, repr=False)
     target_gaps: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
-    # HAMCP-806(b): (script key, dynamic location count, sorted digests) per
-    # analysed YAML script. Counts and digests only: no text, no path. It
+    # HAMCP-806(b): (script key, dynamic location count, sorted digests,
+    # distinct path count) per analysed YAML script. Counts and digests only: no text, no path. It
     # enters no fingerprint and no profile.
-    script_dynamic: tuple[tuple[str, int, tuple[str, ...]], ...] = field(
+    script_dynamic: tuple[tuple[str, int, tuple[str, ...], int], ...] = field(
         default=(), compare=False, repr=False)
 
 
@@ -261,23 +261,28 @@ def _at_path(config: Any, path: str) -> Any:
 
 
 def _dynamic_entry(source_id: str, config: dict, unresolved: Any,
-                   secret: str) -> tuple[str, int, tuple[str, ...]]:
-    """HAMCP-806(b): one script's dynamic location count and template digests.
+                   secret: str) -> tuple[str, int, tuple[str, ...], int]:
+    """HAMCP-806(b): one script's dynamic references and template digests.
 
-    A location's digest is of its bounded template text. A location whose text
+    Returns the reference count, one digest per reference and the number of
+    distinct configuration paths holding them (HAMCP-854: two references at one
+    path are one location). A location's digest is of its bounded template text.
+    A location whose text
     is not shown whole (no string at its path, cut, redacted or screened) gets
     a digest of its own location, so distinct templates are an upper bound.
     """
 
     digests = []
+    paths = set()
     for item in unresolved:
         path = str(item.config_path)
+        paths.add(path)
         value = _at_path(config, path)
         text = value if isinstance(value, str) else None
         shown = _bounded(text, DYNAMIC_EXCERPT_LIMIT, secret) if text is not None else None
         key = ["template", text] if shown is not None and shown == text else ["location", source_id, path]
         digests.append(_digest(key))
-    return source_id, len(digests), tuple(sorted(digests))
+    return source_id, len(digests), tuple(sorted(digests)), len(paths)
 
 
 def unavailable_rows(

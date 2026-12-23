@@ -114,10 +114,10 @@ class GlobalSourceDiagnostics:
     # HAMCP-264: YAML template and script evidence depends on the
     # dependency_index YAML reader's current authority.
     yaml_authority_current: Callable[[], bool] | None = None
-    # HAMCP-806(b): the YAML reader's per-script dynamic location counts and
-    # template digests (``YamlSources.script_dynamic``); no text, no path. It
+    # HAMCP-806(b): the YAML reader's per-script dynamic location and path counts
+    # and template digests (``YamlSources.script_dynamic``); no text, no path. It
     # enters no fingerprint and no profile.
-    script_dynamic: tuple[tuple[str, int, tuple[str, ...]], ...] = field(
+    script_dynamic: tuple[tuple[str, int, tuple[str, ...], int], ...] = field(
         default=(), compare=False, repr=False)
 
     def provider_for(self, source_type: str) -> str:

@@ -183,7 +183,8 @@ The dependency and `incident_correlation` rows keep at most 10 warnings, and
 of the warnings the incident result returns (at most 20, plus its pagination and
 truncation notices). The rows copied from the incident analysis (`entity_registry`, `entity_history`, `logbook`, `automation_traces`,
 `system_log`) carry the at most 10 warnings and limitations that analysis
-showed; its omitted counts are not carried over.
+showed. Its omitted counts are carried over (HAMCP-856). When two rows for one
+source are merged, the omitted count also includes what the merge itself cuts.
 
 ## Pagination and index provenance
 

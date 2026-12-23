@@ -401,6 +401,8 @@ class _Context:
         self.read_paths: list[str] = []
         self.followed = False
         self.skip_causes: set[str] = set()
+        # HAMCP-854/862: parts of a path read that add nothing to its value.
+        self.unmerged: set[tuple[str, ...]] = set()
 
     def deadline(self) -> None:
         if self.clock() - self.start > DEADLINE_SECONDS:
@@ -849,10 +851,13 @@ def _load_include(ctx: _Context, ref: IncludeRef, role: str) -> Any:
         for basename in sorted(files):
             if basename.startswith(".") or not fnmatch.fnmatchcase(basename, "*.yaml"):
                 continue
+            path = os.path.join(root, basename)
+            merges = ref.kind in ("dir_merge_list", "dir_merge_named")
+            if merges and basename == _SECRET_YAML:
+                ctx.unmerged.add(("file", path))
             if basename == _SECRET_YAML:
                 continue
             ctx.deadline()
-            path = os.path.join(root, basename)
             try:
                 loaded = _load_file(
                     ctx,
@@ -869,6 +874,8 @@ def _load_include(ctx: _Context, ref: IncludeRef, role: str) -> Any:
             loaded = _shallow(ctx, loaded, role)
             if type(loaded) is SkippedRef:
                 continue
+            if merges and type(loaded) in _REFS:
+                ctx.unmerged.add(("file", path))
             if ref.kind == "dir_list":
                 if loaded is not None:
                     result.append(loaded)
@@ -2273,6 +2280,11 @@ class _Plain:
     def _key(self, key: Any) -> Any:
         if type(key) in (SecretRef, EnvRef, InputRef):
             return self._leaf(key)
+        if type(key) in (IncludeRef, SkippedRef):
+            # HAMCP-862: an include used as a key is not followed, and its
+            # repr carries a mount path.
+            self.unread += 1
+            return f"include_not_read_key_{self.unread}"
         if key is None or type(key) in (str, int, float, bool):
             return key
         return str(key)
@@ -2460,6 +2472,29 @@ def _walk_plain(
     return True, value
 
 
+def _unresolved_part(ctx: _Context, name: str, comp: Any, part: Any) -> Any:
+    """A package domain that is only a reference leaves the domain unread."""
+
+    part = _shallow(ctx, part, "package")
+    if type(part) in _REFS:
+        ctx.unmerged.add(("domain", name, str(comp)))
+    return part
+
+
+def _packages_as_packages(ctx: _Context, core: Any, whole: bool) -> Any:
+    """HAMCP-854: load ``homeassistant.packages``, and only it, as packages.
+
+    ``whole`` also loads everything included below it, for a read that returns
+    all of ``homeassistant``.
+    """
+
+    core = _shallow(ctx, core)
+    if type(core) is dict and "packages" in core:
+        load = _resolve_deep if whole else _shallow
+        core["packages"] = load(ctx, core["packages"], "package")
+    return core
+
+
 def _read_path(
     ctx: _Context, segments: list[str], bases: tuple[tuple[str, str], ...]
 ) -> tuple[bool, Any, list[str], list[str], _Plain, frozenset[str]]:
@@ -2499,21 +2534,36 @@ def _read_path(
 
     # Package parts, each merged into the key it is written under.
     contributions: list[tuple[str, Any, Any]] = []
-    core = _shallow(ctx, config.get("homeassistant"))
-    packages = _shallow(ctx, core.get("packages"), "package") if type(core) is dict else None
-    if type(packages) is dict and domain != "homeassistant":
-        for name in list(packages):
+    packages = None
+    if domain != "homeassistant":
+        core = _shallow(ctx, config.get("homeassistant"))
+        if type(core) is dict:
+            packages = _shallow(ctx, core.get("packages"), "package")
+    if type(packages) in _REFS:
+        ctx.unmerged.add(("packages",))
+    if type(packages) is dict:
+        for index, name in enumerate(list(packages)):
             ctx.tick()
             if name is None or type(name) in (SecretRef, EnvRef, IncludeRef, SkippedRef):
+                if type(name) in (SecretRef, EnvRef, IncludeRef):
+                    ctx.unmerged.add(("package_name", index))
                 continue
             if not _SLUG.fullmatch(str(name)):
                 continue
             package = _shallow(ctx, packages[name], "package")
+            if type(package) in _REFS:
+                ctx.unmerged.add(("package", index))
             if type(package) is not dict:
                 continue
+            # A key that is only a reference hides which domain it holds.
+            for position, comp in enumerate(package):
+                ctx.tick()
+                if type(comp) in (SecretRef, EnvRef, IncludeRef, SkippedRef):
+                    ctx.unmerged.add(("domain_key", index, position))
             if rule is None:
                 has, part = _lookup(package, domain)
                 if has and part is not None:
+                    part = _unresolved_part(ctx, str(name), domain, part)
                     contributions.append((str(name), domain, part))
                 labeled = labeled or any(
                     _domain_key(comp) == domain and comp != domain for comp in package
@@ -2526,6 +2576,7 @@ def _read_path(
                     continue
                 if rule == "exact" and comp != domain:
                     continue
+                part = _unresolved_part(ctx, str(name), comp, part)
                 contributions.append((str(name), comp, part))
     if labeled:
         limitations.append(LABELED_KEYS_NOT_READ)
@@ -2539,8 +2590,12 @@ def _read_path(
         present, value = (True, keys[domain]) if domain in keys else (False, None)
         if not present:
             return False, None, limitations, merged, plain, frozenset(informational)
-        for segment in segments[1:]:
-            value = _shallow(ctx, value)
+        # The role covers the packages subtree only, never its siblings.
+        in_packages = domain == "homeassistant" and segments[1:2] == ["packages"]
+        if domain == "homeassistant" and (len(segments) == 1 or in_packages):
+            value = _packages_as_packages(ctx, value, len(segments) == 1)
+        for step, segment in enumerate(segments[1:], 1):
+            value = _shallow(ctx, value, "package" if in_packages and step > 1 else None)
             if type(value) is SkippedRef:
                 limitations.append("include_not_read_on_path")
                 return False, None, limitations, merged, plain, frozenset(informational)
@@ -2552,12 +2607,12 @@ def _read_path(
             present, value = _lookup(value, segment)
             if not present:
                 return False, None, limitations, merged, plain, frozenset(informational)
-        return (True, plain.build(_resolve_deep(ctx, value, None)), limitations, merged,
-                plain, frozenset(informational))
+        value = _resolve_deep(ctx, value, "package" if in_packages else None)
+        return True, plain.build(value), limitations, merged, plain, frozenset(informational)
 
     trees = {key: plain.build(_resolve_deep(ctx, value, None)) for key, value in keys.items()}
     for name, comp, part in contributions:
-        tree = plain.build(_resolve_deep(ctx, part, None))
+        tree = plain.build(_resolve_deep(ctx, part, "package"))
         if rule is None:
             trees[comp], problem = _merge_shapes(ctx, trees.get(comp), tree)
         else:
@@ -2674,14 +2729,16 @@ def _yaml_result(
     names: set[str] = {
         _NOT_READ_BY_CAUSE.get(skip, "unreadable") for skip in ctx.skip_causes
     }
+    unread = 0 if outcome == "source_failed" else len(ctx.unmerged)
     if plain is not None:
         if plain.secrets:
             names.add("secrets_yaml_not_opened")
         if plain.env_vars:
             names.add("env_var_not_resolved")
-        if plain.unread:
-            names.add("unreadable")
-            limitations.append(f"include_not_read:{plain.unread}")
+        unread += plain.unread
+    if unread:
+        names.add("unreadable")
+        limitations.append(f"include_not_read:{unread}")
     causes = [name for name in limitations if name not in informational]
     if names & {"outside_mount", "unreadable"} or causes or redacted:
         partial = True

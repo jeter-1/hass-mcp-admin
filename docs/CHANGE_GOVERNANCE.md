@@ -302,11 +302,20 @@ Since 2.4.2-beta.18 (HAMCP-574), plan detail and inventory add
 `fully_approved`. Then `effect` is `dispatch_authorized` when the approval
 check for the stored approval kind passes (apply's check for an apply
 approval, rollback's check for a rollback approval), and
-`approved_not_dispatchable` with the `reason` error code when it fails. A
+`approved_not_dispatchable` with a `reason`. A plan status that rules out
+dispatch gives the reason `plan_status_<status>`, ahead of anything about the
+approval itself, such as its expiry (HAMCP-740). Otherwise the reason is the
+approval check's error code. A
 fully approved rollback reads `dispatch_authorized` while `apply_allowed`
 stays false. `last_apply_refusal` names the last apply
 refused since the latest grant, such as `stale_target_state`. A stored
 `fully_approved` value is never rewritten; the field is computed on each read.
+
+Plan detail, inventory and handoff evidence also report
+`dispatch_may_have_occurred`, computed on each read from stored send evidence
+(HAMCP-870). `true` means a change may have been sent to Home Assistant.
+`false` means the stored evidence proves none was. `null` means the evidence is
+missing or unrecognized. Expiry does not change it.
 
 `status_is_legacy` describes the status value returned in that response. It is
 not a record-age marker and does not mean that a record predates F2. Pre-F2

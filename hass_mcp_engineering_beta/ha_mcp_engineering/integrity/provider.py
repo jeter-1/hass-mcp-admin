@@ -1129,7 +1129,7 @@ def _script_documents(scripts, global_sources) -> int:
     """HAMCP-806(c): the script documents read, a script read by both once."""
 
     loaded = {key for key, _ in scripts.source_providers} if scripts is not None else set()
-    yaml = {key for key, _, _ in global_sources.script_dynamic} if global_sources is not None else set()
+    yaml = {key for key, *_ in global_sources.script_dynamic} if global_sources is not None else set()
     return len(loaded | yaml)
 
 
