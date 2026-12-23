@@ -41,6 +41,20 @@ class NamedPackagesDirectory(unittest.TestCase):
             with self.subTest(yaml_path):
                 result, opened = _read(files, yaml_path)
                 self.assertEqual(opened.count("packages/one.yaml"), 1, opened)
+                # ``opened`` cannot see a second, memoized load.
+                self.assertEqual(result.files_read.count("packages/one.yaml"), 1)
+                self.assertEqual(result.audit.files_read, 2)
+
+    def test_reading_one_inline_package_does_not_load_the_others(self):
+        files = {"configuration.yaml": "homeassistant:\n  packages:\n"
+                                       "    pkg_one: !include packages/pkg_one.yaml\n"
+                                       "    pkg_two: !include packages/my_secret.yaml\n",
+                 "packages/pkg_one.yaml": "sql: []\n",
+                 "packages/my_secret.yaml": f"token: {SECRET_VALUE}\n"}
+        result, opened = _read(files, "homeassistant.packages.pkg_one")
+        self.assertEqual(result.outcome, "read")
+        self.assertNotIn("packages/my_secret.yaml", opened)
+        self.assertFalse(result.partial, result.limitations)
 
     def test_more_than_half_the_file_limit_is_still_read(self):
         files = {"configuration.yaml": ROOT_WITH_DIR,
