@@ -49,6 +49,10 @@ INITIALIZATION_MODEL = "f3-sequence-initialization-v1"
 RECOVERY_CURSOR_MODEL = "f3-recovery-declaration-cursor-v1"
 RECOVERY_CURSOR_SCHEMA_VERSION = 1
 RECOVERY_CURSOR_FILE = ".recovery-declaration-cursor.json"
+# HAMCP-797: what the event of a release of unrecorded rows says. The second:
+# another claim than the record's took them, so they are not stored under it.
+UNRECORDED_LOCKS_BOUND_CODE = "unrecorded_lock_tokens_bound"
+UNRECORDED_LOCKS_OTHER_CLAIM_CODE = "unrecorded_locks_of_another_claim"
 ACTIVE_RECOVERY_CURSOR_MODEL = "f3-active-recovery-cursor-v1"
 ACTIVE_RECOVERY_CURSOR_SCHEMA_VERSION = 1
 ACTIVE_RECOVERY_CURSOR_FILE = ".active-recovery-cursor.json"
@@ -628,16 +632,24 @@ class ChildExecutionRepository(DurableExecutionRepository):
     def settle_unrecorded_locks(
         self, child_id: str, *, now: Any,
         settle: Callable[[dict[str, Any], ExecutionRecord, Callable[[LockHandle], None]], int],
+        rows: tuple[Any, ...] = (),
     ) -> int:
-        """Hold execution authority through exact token binding and release."""
+        """Hold execution authority through exact token binding and release.
+
+        ``rows`` are the lock rows to release. A record that names only other
+        rows, those of an earlier attempt, is settled as one without tokens.
+        """
         return self._with_audit_flush(
             child_id,
-            lambda: self._settle_unrecorded_locks(child_id, now=now, settle=settle),
+            lambda: self._settle_unrecorded_locks(
+                child_id, now=now, settle=settle, rows=rows
+            ),
         )
 
     def _settle_unrecorded_locks(
         self, child_id: str, *, now: Any,
         settle: Callable[[dict[str, Any], ExecutionRecord, Callable[[LockHandle], None]], int],
+        rows: tuple[Any, ...] = (),
     ) -> int:
         with self._exclusive_transaction():
             envelope = self._raw_envelope(child_id)
@@ -646,10 +658,14 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 raise ExecutionRecordCorrupt("unrecorded execution is missing")
             declaration = envelope["declaration"]
             identity = record.execution_identity()
+            named = {(item["key"], item["generation"]) for item in record.lock_tokens}
+            earlier = bool(named and rows) and not any(
+                (item.key, item.generation) in named for item in rows
+            )
             if (
                 record.execution_class() != EXECUTION_CLASS_TERMINAL_PRE_DISPATCH
-                or record.lock_tokens
-                or record.preflight_completed
+                or (record.lock_tokens and not earlier)
+                or (record.preflight_completed and not earlier)
                 or declaration["plan_contract_version"] not in {1, 2}
                 or identity.task_id != declaration["child_id"]
                 or identity.plan_id != declaration["plan_id"]
@@ -667,22 +683,26 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
             def persist(handle: LockHandle) -> None:
                 handle.validate()
-                if (handle.owner.owner_id != identity.owner_id
-                    or handle.owner.task_id != identity.task_id
+                if (handle.owner.task_id != identity.task_id
                     or handle.owner.plan_id != identity.plan_id
                     or handle.owner.attempt_id != identity.attempt_id
                     or handle.owner.operation_id != record.operation):
                     raise ExecutionStorageError("unrecorded lock owner changed")
-                record.lock_tokens = [
-                    {"key": item.key, "generation": item.generation,
-                     "mode": item.mode, "owner_id": identity.owner_id}
-                    for item in handle.tokens
-                ]
+                if handle.owner.owner_id == identity.owner_id:
+                    code = UNRECORDED_LOCKS_BOUND_CODE
+                    record.lock_tokens = [
+                        {"key": item.key, "generation": item.generation,
+                         "mode": item.mode, "owner_id": identity.owner_id}
+                        for item in handle.tokens
+                    ]
+                else:
+                    # A stop before the release repeats this event, no more.
+                    code = UNRECORDED_LOCKS_OTHER_CLAIM_CODE
                 event_type = ("execution_cancelled" if record.normalized_outcome == "cancelled_pre_dispatch"
                               else "pre_dispatch_terminal")
                 append_execution_event(record, event_type=event_type,
                                        occurred_at=timestamp(now),
-                                       diagnostic_codes=("terminal_zero_dispatch_only", "unrecorded_lock_tokens_bound"))
+                                       diagnostic_codes=("terminal_zero_dispatch_only", code))
                 self._write_unlocked(record)
 
             return settle(declaration, record, persist)

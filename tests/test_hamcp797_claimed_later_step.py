@@ -23,7 +23,6 @@ from tests import test_hamcp797_restored_plans as restored
 from tests.test_dev14_configuration_plans import hvac_operations
 
 from ha_mcp_engineering.f3.executor import SharedOperationExecutor
-from ha_mcp_engineering.f3.locks import LockOwnershipError
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
@@ -350,7 +349,7 @@ class TaskLimitFirstTests(_ClaimedStep):
             self.assert_ended(created, ("cancelled_pre_dispatch",))
 
     async def test_rows_with_a_live_lease_are_not_released(self):
-        """A record without tokens waits; one with older tokens retries."""
+        """Nor is the step ended: its claim is live too."""
 
         async for stop_after in self.fresh(("rows", "rows again")):
             created = await self.to_the_limit(stop_after)
@@ -359,12 +358,8 @@ class TaskLimitFirstTests(_ClaimedStep):
             step = self.declaration(created)
             settle = self.runtime._reconcile_orphaned_child
             with patch.object(self.service, "now", return_value=before):
-                if stop_after == "rows":
-                    self.assertEqual((False, False), settle(step, now=before))
-                    self.assertFalse(self.child(created, 1).terminal)
-                else:
-                    with self.assertRaises(LockOwnershipError):
-                        settle(step, now=before)
+                self.assertEqual((False, False), settle(step, now=before))
+                self.assertFalse(self.child(created, 1).terminal)
             self.assertEqual(rows, self.rows(created))
             with self.other_policy():
                 await self.passes(3, 2 * MINUTE)

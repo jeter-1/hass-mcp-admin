@@ -323,6 +323,27 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
 
         self.runtime.locks._transact(mutate)
 
+    async def _wait_and_end_claim(self, child_id):
+        """HAMCP-797: a row its record does not name waits for the live claim.
+
+        Nothing changes until then. Then the claim ends, and the next pass
+        decides about the row.
+        """
+
+        children = self.runtime.children
+        record = children.get(child_id)
+        self.assertFalse(record.terminal)
+        rows = self.runtime.locks.records()
+        await self.runtime.recover_once("periodic")
+        self.assertEqual(record.to_dict(), children.get(child_id).to_dict())
+        self.assertEqual(rows, self.runtime.locks.records())
+        with children._exclusive_transaction():
+            record = children._read_unlocked(child_id)
+            record.claim_expires_at = (
+                self.service.now() - timedelta(seconds=1)
+            ).isoformat()
+            children._write_unlocked(record)
+
     def _audit_entries(self):
         if not self.audit_path.exists():
             return []
@@ -4173,6 +4194,7 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
             now=self.service.now(),
         )
 
+        await self._wait_and_end_claim(child_id)
         await self.runtime.recover_once("periodic")
 
         records = list(self.runtime.locks.records())
@@ -4180,7 +4202,7 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
         self.assertEqual(later.tokens[0].generation, records[0].generation)
         self.assertEqual("later-owner", records[0].owner_id)
         self.assertEqual(
-            "bounded_retry",
+            "unrecorded_locks_authority_unresolved",
             self.runtime.children.runtime(child_id)[
                 "reconciliation_result"
             ],
@@ -4225,6 +4247,8 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
     async def _assert_expired_identity_mismatch_retained(
         self, field_name, value
     ):
+        # The record does not name a row of another key or generation.
+        unrecorded = field_name in {"key", "generation"}
         _task, declarations = await self._build_live_orphan()
         child_id = declarations[0]["child_id"]
         _owner, handle = self._hold_child_lock(declarations[0])
@@ -4233,12 +4257,19 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
         self._mutate_exact_lock(handle, **{field_name: resolved})
         before = len(self.gateway.calls)
 
+        if unrecorded:
+            await self._wait_and_end_claim(child_id)
         await self.runtime.recover_once("periodic")
 
         self.assertEqual(1, len(self.runtime.locks.records()))
         self.assertEqual(before, len(self.gateway.calls))
         runtime = self.runtime.children.runtime(child_id)
-        self.assertEqual("bounded_retry", runtime["reconciliation_result"])
+        self.assertEqual(
+            "unrecorded_locks_authority_unresolved"
+            if unrecorded
+            else "bounded_retry",
+            runtime["reconciliation_result"],
+        )
         self.assertTrue(
             any(
                 item["child_id"] == child_id

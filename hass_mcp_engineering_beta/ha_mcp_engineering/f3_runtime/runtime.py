@@ -239,6 +239,8 @@ from .repository import (
     UnrecordedLockAuthorityError,
     MAX_F3_PUBLIC_TASKS,
     RECOVERY_DECLARATION_PAGE_SIZE,
+    UNRECORDED_LOCKS_BOUND_CODE,
+    UNRECORDED_LOCKS_OTHER_CLAIM_CODE,
     canonical_hash,
     child_declaration,
     deterministic_child_id,
@@ -8881,7 +8883,7 @@ class F3RuntimeIntegration:
         now = self.service.now()
         active = sum(item.conflict_hold or datetime.fromisoformat(item.lease_expires_at) > now
                      for item in related)
-        missing = bool(related and record is not None and not record.lock_tokens)
+        missing = record is not None and self._rows_unrecorded(record, related)
         result = runtime["reconciliation_result"]
         category = {
             "unrecorded_locks_authority_unresolved": "ownership_proof_unavailable",
@@ -9608,8 +9610,8 @@ class F3RuntimeIntegration:
     @staticmethod
     def _is_unrecorded_binding_event(item: dict[str, Any]) -> bool:
         return (item["event_type"] in {"pre_dispatch_terminal", "execution_cancelled"}
-                and "unrecorded_lock_tokens_bound"
-                in tuple(item.get("diagnostic_codes") or ()))
+                and not {UNRECORDED_LOCKS_BOUND_CODE, UNRECORDED_LOCKS_OTHER_CLAIM_CODE}
+                .isdisjoint(item.get("diagnostic_codes") or ()))
 
     def _orphan_cleanup_pending(
         self,
@@ -10178,21 +10180,21 @@ class F3RuntimeIntegration:
         if not lock_records:
             return 0
 
-        # Each claim of one attempt may come from another process, so rows that
-        # an earlier claim took can name an owner the record no longer names.
-        owners = {item.owner_id for item in lock_records}
+        rows = tuple(lock_records)
 
         def release_unrecorded(current_declaration, current_record, persist):
+            # Each claim of one attempt may come from another process, so rows
+            # of an earlier claim can name an owner the record no longer names.
             # The lock store proves one complete, expired acquisition of one
             # owner for exactly this plan, operation and attempt, or refuses.
             if current_declaration != declaration:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
             identity = current_record.execution_identity()
             return self.locks.settle_unrecorded(
-                owner=LockOwner(owner_id=next(iter(owners)), task_id=identity.task_id,
+                owner=LockOwner(owner_id=rows[0].owner_id, task_id=identity.task_id,
                                 plan_id=identity.plan_id, operation_id=current_record.operation,
                                 attempt_id=identity.attempt_id),
-                expected_records=tuple(lock_records),
+                expected_records=rows,
                 complete_request_hash=current_declaration["complete_lock_request_hash"],
                 execution_created_at=current_record.created_at,
                 execution_updated_at=current_record.updated_at,
@@ -10200,7 +10202,9 @@ class F3RuntimeIntegration:
                 now=self.service.now(),
             )
 
-        if not record.lock_tokens:
+        if self._rows_unrecorded(record, rows):
+            # R814-07: one way only, in the child store's transaction and with
+            # all its checks, whichever claim of this attempt took the rows.
             parent = self.service.task_repository.get(declaration["public_task_id"])
             if (parent is None or parent.state not in TERMINAL_TASK_STATES
                 or parent.plan_id != declaration["plan_id"]
@@ -10208,16 +10212,9 @@ class F3RuntimeIntegration:
                 or parent.legacy_projection.get("execution_authority") != F3_EXECUTION_AUTHORITY
                 or child_id not in parent.legacy_projection.get("child_execution_ids", ())):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-
-            if owners == {record.execution_identity().owner_id}:
-                return self.children.settle_unrecorded_locks(
-                    child_id, now=self.service.now(), settle=release_unrecorded,
-                )
-        if self._rows_unrecorded(record, lock_records):
-            # R814-A2: the record names other rows, or another process claimed
-            # it since these were taken. It has ended and is never claimed
-            # again, so only the rows are written.
-            return release_unrecorded(declaration, record, lambda _handle: None)
+            return self.children.settle_unrecorded_locks(
+                child_id, now=self.service.now(), settle=release_unrecorded, rows=rows,
+            )
         if any(
             not self._lock_record_matches_execution_authority(
                 declaration, record, item
@@ -10261,6 +10258,15 @@ class F3RuntimeIntegration:
             released += len(held)
         return released
 
+    def _task_sent_a_step(self, declaration: dict[str, Any]) -> bool:
+        """Whether any step of this child's task has a dispatch intent."""
+
+        steps = self.children.declarations_for_task(declaration["public_task_id"])
+        return any(
+            step is not None and step.dispatch_intent is not None
+            for step in (self.children.get(item["child_id"]) for item in steps)
+        )
+
     def _reconcile_orphaned_child(
         self, declaration: dict[str, Any], *, now: datetime
     ) -> tuple[bool, bool]:
@@ -10270,10 +10276,15 @@ class F3RuntimeIntegration:
         record = self.children.get(child_id)
         if record is None or record.dispatch_intent is not None:
             return False, False
-        tokenless_retained = bool(not record.lock_tokens and self._related_lock_records(
-            declaration, record, self.locks.records()))
-        if tokenless_retained and datetime.fromisoformat(record.claim_expires_at) > now:
+        live = datetime.fromisoformat(record.claim_expires_at) > now
+        if live and (
+            self._rows_unrecorded(record, self._related_lock_records(
+                declaration, record, self.locks.records()))
+            or (not record.terminal and self._task_sent_a_step(declaration))
+        ):
             # Never cancel or reconstruct acquisition while its owner can run.
+            # An open step of a task that never sent anything and whose rows
+            # are recorded is still ended at once.
             return False, False
         terminalized = False
         if not record.terminal:
@@ -10282,7 +10293,7 @@ class F3RuntimeIntegration:
                 now=now,
                 diagnostic_codes=(ORPHAN_RECONCILIATION_REASON,),
                 expected_claim_generation=record.claim_generation,
-                require_expired_claim=tokenless_retained,
+                require_expired_claim=not live,
             ):
                 return False, False
             terminalized = True
@@ -10590,7 +10601,10 @@ class F3RuntimeIntegration:
                             ("unrecorded_locks_authority_unresolved" if isinstance(exc, (UnrecordedLockAuthorityError, LockOwnershipError, GovernanceError))
                              else "unrecorded_locks_storage_error" if isinstance(exc, (ExecutionStorageError, LockStorageError))
                              else "unrecorded_locks_unexpected_error")
-                            if record is not None and not record.lock_tokens else "bounded_retry"
+                            if record is not None and self._rows_unrecorded(
+                                record,
+                                self._related_lock_records(declaration, record, lock_records),
+                            ) else "bounded_retry"
                         ),
                         "backoff_seconds": backoff,
                         "next_eligible_at": (

@@ -410,20 +410,23 @@ class UnrecordedLockTests(tokenless.TokenlessRuntimeTests):
         record = children.get(child_id)
         self.assertEqual((), self.runtime.locks.records())
         self.assertEqual(0, record.dispatch_count)
-        return record.normalized_outcome, record.events[-1]["diagnostic_codes"]
+        return record.normalized_outcome, [
+            event["diagnostic_codes"] for event in record.events[-2:]]
 
     async def test_the_bound_also_releases_a_lock_it_never_recorded(self):
         # The plan can still be sent, so the bound is what ends the change.
         outcome, codes = await self.stopped_at_the_bound(1440)
         self.assertEqual("failed_pre_dispatch", outcome)
-        self.assertIn(PRE_INTENT_BOUND_REASON, codes)
+        self.assertIn(PRE_INTENT_BOUND_REASON, codes[-1])
 
     async def test_an_expired_plan_ends_before_the_bound(self):
         # R814-A2: the expiry rule also ends a step with unrecorded rows, and
         # it runs before another claim could meet the bound.
         outcome, codes = await self.stopped_at_the_bound(120)
         self.assertEqual("preflight_rejected", outcome)
-        self.assertIn("plan_expired", codes)
+        self.assertIn("plan_expired", codes[0])
+        # Then its rows, taken by another owner than the last claim's.
+        self.assertIn("unrecorded_locks_of_another_claim", codes[1])
 
 
 # Only this class's own test, not the ones it inherits.
