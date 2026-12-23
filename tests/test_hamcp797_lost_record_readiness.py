@@ -325,6 +325,8 @@ for _loss in LOSSES:
                 f"test_{_loss}_after_the_{_where}_{_name}",
                 _case(_name, _loss, _where),
             )
+# A class left under a second module name is collected twice.
+del _class
 
 
 class SkippedTaskTests(_Lost):
