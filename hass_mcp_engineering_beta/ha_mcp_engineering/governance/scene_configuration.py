@@ -816,11 +816,11 @@ class SceneConfigurationGateway:
         trimmed, because the protected sets match exactly.
         """
 
-        from .entity_metadata import effective_device_class
+        from .entity_metadata import reported_device_class
 
         detail = await self.registry_detail(entity_id)
         if detail is not None:
-            value = effective_device_class(detail)
+            value = reported_device_class(detail)
             if value is not None:
                 if not value or value != value.strip():
                     raise EntityMetadataProviderError("scene_device_class_unresolved")

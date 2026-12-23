@@ -158,6 +158,8 @@ def _service_projection(entity_id, domain, value):
 
 
 def _baseline_projection(observed, restore):
+    from ..governance.entity_metadata import normalize_device_class
+
     attributes = observed["attributes"]
     value = {"value": restore}
     if observed["entity_id"].startswith("select."):
@@ -169,7 +171,8 @@ def _baseline_projection(observed, restore):
         value["original_device_class"] = device_class
         # §5.5.1 rule 2: the reason no Core unit conversion can apply.
         value["identity_conversion"] = (
-            "device_class_has_no_unit_converter" if device_class not in UNIT_CONVERTERS
+            "device_class_has_no_unit_converter"
+            if normalize_device_class(device_class) not in UNIT_CONVERTERS
             else "no_registry_unit_option")
     return value
 
