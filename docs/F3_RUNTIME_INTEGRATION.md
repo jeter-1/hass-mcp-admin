@@ -401,8 +401,9 @@ That owner is normally the one the child record names. The existing generations
 are then first written to the child record, preserving the terminal outcome, and
 only then removed from the lock store. Another process may have claimed the step
 after the rows were taken, so the record can name that later owner. Its record
-then gets the event below but not the tokens of the earlier owner; a crash
-before the removal repeats that event once per retry. A binding failure
+then gets the event below but not the tokens of the earlier owner. That event
+is written once: after a crash or a failed lock write, the next try finds it as
+the record's last event and goes on with the removal. A binding failure
 leaves all locks; a crash or lock write failure after binding leaves normal
 exact-token recovery available. A raced replacement, later acquisition, partial
 union, more than one owner, wrong hash, hold or uncertain dispatch leaves the

@@ -21,9 +21,13 @@ from ha_mcp_engineering.f3.locks import (
     LockHandle,
     LockOwner,
     LockOwnershipError,
+    LockStorageError,
     LockToken,
 )
-from ha_mcp_engineering.f3.persistence import ExecutionStorageError
+from ha_mcp_engineering.f3.persistence import (
+    MAX_EXECUTION_EVENTS,
+    ExecutionStorageError,
+)
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.f3_runtime.repository import (
     UNRECORDED_LOCKS_BOUND_CODE as SAME_CLAIM,
@@ -356,8 +360,7 @@ class UnrecordedRowsTests(_Release):
                 await self.passes()
             self.assertEqual([], self.rows(self.created))
             events = self.released_events()
-            repeated = dies and UNRECORDED[stop_after] == OTHER_CLAIM
-            self.assertEqual(1 + repeated, len(events))
+            self.assertEqual(1, len(events))
             audited = self.audited()
             self.assertEqual(len(events), len(audited))
             self.assertEqual(
@@ -367,6 +370,29 @@ class UnrecordedRowsTests(_Release):
             self.assert_ended(
                 self.created, ("preflight_rejected", "cancelled_pre_dispatch")
             )
+
+    async def test_failed_lock_writes_do_not_fill_the_record(self):
+        """R814-12: more failed tries than a record has room for events."""
+
+        async for stop_after in self.fresh(UNRECORDED):
+            rows = await self.stop(stop_after)
+            self.cancel()
+            before = len(self.record().events)
+            with self.parent():
+                with patch.object(
+                    self.runtime.locks,
+                    "_write_state",
+                    side_effect=LockStorageError("synthetic"),
+                ):
+                    for _ in range(MAX_EXECUTION_EVENTS + 2):
+                        with self.assertRaises(LockStorageError):
+                            self.release()
+                self.assertEqual(rows, self.rows(self.created))
+                self.assertEqual(1, len(self.released_events()))
+                self.assertEqual(before + 1, len(self.record().events))
+                self.assertEqual(len(rows), self.release())
+            self.assertEqual([], self.rows(self.created))
+            self.assertEqual(1, len(self.released_events()))
 
     async def test_a_lost_audit_entry_keeps_the_step_pending(self):
         async for stop_after in self.fresh(UNRECORDED):

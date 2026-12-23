@@ -696,8 +696,12 @@ class ChildExecutionRepository(DurableExecutionRepository):
                         for item in handle.tokens
                     ]
                 else:
-                    # A stop before the release repeats this event, no more.
+                    # R814-12: the record keeps no tokens here, so a retry after
+                    # a failed release comes back. The event is written once, or
+                    # the retries would fill the record and end the release.
                     code = UNRECORDED_LOCKS_OTHER_CLAIM_CODE
+                    if code in record.events[-1]["diagnostic_codes"]:
+                        return
                 event_type = ("execution_cancelled" if record.normalized_outcome == "cancelled_pre_dispatch"
                               else "pre_dispatch_terminal")
                 append_execution_event(record, event_type=event_type,
