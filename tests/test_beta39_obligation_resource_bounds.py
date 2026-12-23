@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import gc
 from pathlib import Path
-from statistics import median
 import sys
 import time
 import unittest
@@ -36,6 +34,8 @@ from ha_mcp_engineering.dependency.obligation_ledger import (
     MAX_TEMPLATE_SCOPES,
     MAX_TEMPLATE_SOURCE_CHARS,
     TemplateContextEvidence,
+    _merge_values,
+    _ordinary_value,
     analyze_template_obligations,
 )
 from ha_mcp_engineering.f3_configuration.locks import (
@@ -50,6 +50,7 @@ from ha_mcp_engineering.governance.risk import (
     automation_action_consequence_profile,
 )
 
+from tests.support.work_count import package_steps
 from tests.f3_configuration_fixtures import (
     SyntheticConfigurationGateway,
     adapter_for,
@@ -169,23 +170,39 @@ def _profile(configuration: dict) -> AutomationActionRiskProfile:
     )
 
 
-def _cpu_timed(function, *args, **kwargs):
-    """``(function(*args, **kwargs), loop-thread CPU seconds)`` with GC held off (HAMCP-208).
+def _snapshot_template(count: int) -> str:
+    assignments = "".join(
+        f"{{% set ns.snapshot_{index:02d} = ns %}}"
+        for index in range(count)
+    )
+    return (
+        "{% set ns=namespace(lookup=is_state) %}"
+        + assignments
+        + f"{{{{ ns.snapshot_{count - 1:02d}.lookup('"
+        + TARGET
+        + "','on') }}"
+    )
 
-    Thread CPU time is not inflated by other processes preempting this one
-    on a loaded host, and collection of earlier suite garbage is kept out of
-    the timed window; the bound still measures this call's own work.
-    """
-    gc.collect()
-    enabled = gc.isenabled()
-    gc.disable()
-    try:
-        started = time.thread_time()
-        result = function(*args, **kwargs)
-        return result, time.thread_time() - started
-    finally:
-        if enabled:
-            gc.enable()
+
+def _steps(function, *args, **kwargs) -> int:
+    return package_steps(function, *args, **kwargs)[1]
+
+
+def _extract_oversized(multiple: int):
+    oversized = {
+        "unrelated": [
+            {"value": index}
+            for index in range(MAX_CONFIGURATION_NODES * multiple)
+        ]
+    }
+    return extract_document_with_obligations(
+        source_type="automation",
+        source_id="oversized_structure",
+        source_entity_id="automation.oversized_structure",
+        source_name=None,
+        source_state="on",
+        config=oversized,
+    )
 
 
 class ObligationLedgerResourceBoundTests(unittest.TestCase):
@@ -354,25 +371,10 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
             obligations,
         )
 
-        oversized = {
-            "unrelated": [
-                {"value": index}
-                for index in range(MAX_CONFIGURATION_NODES * 5)
-            ]
-        }
-        started = time.perf_counter()
-        _findings, _dynamic, obligations = (
-            extract_document_with_obligations(
-                source_type="automation",
-                source_id="oversized_structure",
-                source_entity_id="automation.oversized_structure",
-                source_name=None,
-                source_state="on",
-                config=oversized,
-            )
-        )
-        elapsed = time.perf_counter() - started
-        self.assertLess(elapsed, 1.0)
+        # HAMCP-784c: counted, not timed. Past the node limit the extraction
+        # does the same work however large the document is.
+        (_findings, _dynamic, obligations), work = package_steps(_extract_oversized, 5)
+        self.assertEqual(_steps(_extract_oversized, 10), work)
         self.assertTrue(
             any(
                 item.outcome == "coverage_failure"
@@ -383,6 +385,13 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
             obligations,
         )
 
+    def test_a_spent_value_budget_reports_the_limit(self):
+        value = _merge_values([_ordinary_value()], _budget=[0])
+
+        self.assertTrue(value.limit_exceeded)
+        self.assertTrue(value.unknown)
+        self.assertFalse(value.complete)
+
     def test_tiny_namespace_self_snapshot_is_bounded_and_exact(self):
         template = (
             "{% set ns=namespace(lookup=is_state) %}"
@@ -392,13 +401,13 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
             + "','on') }}"
         )
 
-        started = time.perf_counter()
-        first = _analyze(template)
-        elapsed = time.perf_counter() - started
+        first, work = package_steps(_analyze, template)
         second = _analyze(template)
 
         self.assertEqual(first, second)
-        self.assertLess(elapsed, 1.0)
+        # HAMCP-784c: counted, not timed. The self-reference costs no more
+        # than a template the abstract-value budget stops.
+        self.assertLess(work, _steps(_analyze, _snapshot_template(12)))
         self.assertLessEqual(len(first.obligations), MAX_TEMPLATE_OBLIGATIONS)
         self.assertFalse(first.coverage_failed)
         self.assertTrue(
@@ -411,25 +420,16 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
         )
 
     def test_repeated_namespace_self_snapshots_fail_boundedly(self):
-        assignments = "".join(
-            f"{{% set ns.snapshot_{index:02d} = ns %}}"
-            for index in range(12)
-        )
-        template = (
-            "{% set ns=namespace(lookup=is_state) %}"
-            + assignments
-            + "{{ ns.snapshot_11.lookup('"
-            + TARGET
-            + "','on') }}"
-        )
+        template = _snapshot_template(12)
 
-        started = time.perf_counter()
         first = _analyze(template)
-        elapsed = time.perf_counter() - started
         second = _analyze(template)
 
         self.assertEqual(first, second)
-        self.assertLess(elapsed, 1.0)
+        # HAMCP-784c: counted, not timed. The budget stops the growth by the
+        # eighth snapshot; each further four cost the same.
+        work = [_steps(_analyze, _snapshot_template(count)) for count in (8, 12, 16)]
+        self.assertEqual(work[2] - work[1], work[1] - work[0], work)
         self.assertLessEqual(len(first.obligations), MAX_TEMPLATE_OBLIGATIONS)
         self.assertTrue(first.coverage_failed)
         self.assertTrue(
@@ -446,20 +446,9 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
         small_template = _mapping_template(32)
         large_template = _mapping_template(96)
 
-        # Warm parser/import caches before measuring the representative ratio.
-        _analyze(small_template)
-        small_samples = []
-        large_samples = []
-        small_result = None
-        large_result = None
-        for _ in range(3):
-            small_result, elapsed = _cpu_timed(_analyze, small_template)
-            small_samples.append(elapsed)
-            large_result, elapsed = _cpu_timed(_analyze, large_template)
-            large_samples.append(elapsed)
+        small_result = _analyze(small_template)
+        large_result = _analyze(large_template)
 
-        assert small_result is not None
-        assert large_result is not None
         self.assertFalse(small_result.coverage_failed)
         self.assertFalse(large_result.coverage_failed)
         self.assertTrue(
@@ -470,11 +459,10 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
             ),
             large_result.obligations,
         )
-        self.assertLess(median(large_samples), 1.0)
-        self.assertLessEqual(
-            median(large_samples),
-            max(0.25, median(small_samples) * 10),
-        )
+        # HAMCP-784c: counted, not timed. Equal steps in mapping size cost
+        # equal work.
+        work = [_steps(_analyze, _mapping_template(size)) for size in (32, 64, 96)]
+        self.assertEqual(work[2] - work[1], work[1] - work[0], work)
         self.assertLessEqual(
             large_result.work_units,
             small_result.work_units * 5,
@@ -483,26 +471,18 @@ class ObligationLedgerResourceBoundTests(unittest.TestCase):
     def test_overflow_mapping_scaling_remains_bounded_and_near_linear(self):
         small_template = _mapping_template(128, dynamic_key=True)
         large_template = _mapping_template(512, dynamic_key=True)
-        _analyze(small_template)
-        # Best of three CPU samples per size: a near-linear ratio, not one
-        # wall sample a loaded host can stretch (HAMCP-208).
-        small_samples = []
-        large_samples = []
-        for _ in range(3):
-            small_result, elapsed = _cpu_timed(_analyze, small_template)
-            small_samples.append(elapsed)
-            large_result, elapsed = _cpu_timed(_analyze, large_template)
-            large_samples.append(elapsed)
-        small_elapsed = min(small_samples)
-        large_elapsed = min(large_samples)
+        small_result = _analyze(small_template)
+        large_result = _analyze(large_template)
 
         self.assertTrue(small_result.coverage_failed)
         self.assertTrue(large_result.coverage_failed)
-        self.assertLess(large_elapsed, 1.0)
-        self.assertLessEqual(
-            large_elapsed,
-            max(0.25, small_elapsed * 10),
-        )
+        # HAMCP-784c: counted, not timed (was a best-of-three CPU ratio,
+        # HAMCP-208). Equal steps in mapping size cost equal work.
+        work = [
+            _steps(_analyze, _mapping_template(size, dynamic_key=True))
+            for size in (128, 320, 512)
+        ]
+        self.assertEqual(work[2] - work[1], work[1] - work[0], work)
         self.assertLessEqual(
             large_result.work_units,
             small_result.work_units * 5,

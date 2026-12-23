@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 from pathlib import Path
 import sys
 import tempfile
@@ -12,7 +11,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+sys.path.insert(0, str(ROOT))
 
+from tests.support.work_count import package_steps  # noqa: E402
 from ha_mcp_engineering.dependency.extraction import (  # noqa: E402
     MAX_TEMPLATE_SEGMENT_CHARS,
     extract_document,
@@ -162,25 +163,6 @@ def _dynamic(template: str, source_id: str = "bounded_dynamic"):
         },
     )
     return findings, dynamic
-
-
-def _cpu_timed(function, *args, **kwargs):
-    """``(function(*args, **kwargs), loop-thread CPU seconds)`` with GC held off (HAMCP-208).
-
-    Thread CPU time is not inflated by other processes preempting this one
-    on a loaded host, and collection of earlier suite garbage is kept out of
-    the timed window; the bound still measures this call's own work.
-    """
-    gc.collect()
-    enabled = gc.isenabled()
-    gc.disable()
-    try:
-        started = time.thread_time()
-        result = function(*args, **kwargs)
-        return result, time.thread_time() - started
-    finally:
-        if enabled:
-            gc.enable()
 
 
 class BoundedDynamicResolutionTests(unittest.TestCase):
@@ -371,24 +353,29 @@ class BoundedDynamicResolutionTests(unittest.TestCase):
         operator = (
             f'["{TARGET}"] | select("is_state", "on") | list'
         )
-        elapsed_by_size = {}
-        for opener_count in (8_000, 32_000):
+        # HAMCP-784c: the scan's work is counted, not timed. Each size runs an
+        # exact number of package steps (loop iterations and Python calls); at
+        # sizes in equal ratios a linear scan adds twice the count for twice
+        # the openers, so the second difference is 0. Every source id has the
+        # same length, so only the template changes between the runs.
+        steps_by_size = {}
+        for opener_count in (8_000, 16_000, 32_000):
             template = "{{ " + "(" * opener_count + operator + " }}"
-            # Best of three CPU samples: a linearity ratio, not one wall
-            # sample a loaded host can stretch (HAMCP-208).
-            samples = []
-            for _ in range(3):
-                (findings, dynamic), elapsed = _cpu_timed(
-                    _dynamic, template, source_id=f"malformed_{opener_count}"
-                )
-                samples.append(elapsed)
-            elapsed_by_size[opener_count] = min(samples)
+            (findings, dynamic), steps_by_size[opener_count] = package_steps(
+                _dynamic, template, source_id=f"malformed_{opener_count:05d}"
+            )
             self.assertEqual(findings, [])
             self.assertEqual(len(dynamic), 1)
             self.assertFalse(dynamic[0].candidate_resolution_complete)
             self.assertTrue(
                 dynamic[0].candidate_resolution_limit_exceeded
             )
+
+        step = steps_by_size[16_000] - steps_by_size[8_000]
+        self.assertEqual(steps_by_size[32_000] - steps_by_size[16_000], 2 * step)
+        per_opener, remainder = divmod(step, 8_000)
+        self.assertEqual(remainder, 0)
+        fixed = steps_by_size[8_000] - per_opener * 8_000
 
         max_prefix = MAX_TEMPLATE_SEGMENT_CHARS - len(operator) - 1
         for pattern_index, pattern in enumerate(("(", "[", "{", "([{")):
@@ -397,10 +384,10 @@ class BoundedDynamicResolutionTests(unittest.TestCase):
                     pattern * ((max_prefix // len(pattern)) + 1)
                 )[:max_prefix]
                 maximum = "{{ " + malformed_prefix + operator + " }}"
-                (findings, dynamic), maximum_elapsed = _cpu_timed(
+                (findings, dynamic), maximum_steps = package_steps(
                     _dynamic,
                     maximum,
-                    source_id=f"malformed_maximum_{pattern_index}",
+                    source_id=f"malformed_max_{pattern_index}",
                 )
 
                 self.assertEqual(findings, [])
@@ -413,11 +400,11 @@ class BoundedDynamicResolutionTests(unittest.TestCase):
                         "evidence_complete"
                     ]
                 )
-                self.assertLess(maximum_elapsed, 1.0)
-        self.assertLess(
-            elapsed_by_size[32_000],
-            max(0.20, elapsed_by_size[8_000] * 8),
-        )
+                # The largest admitted segment costs no more per character
+                # than the linear fit above, whatever its delimiters.
+                self.assertLessEqual(
+                    maximum_steps, fixed + per_opener * len(malformed_prefix)
+                )
 
     def test_malformed_delimiters_after_collection_remain_incomplete(self):
         operator = '["sensor.a"] | select("is_state", "on") | list'
