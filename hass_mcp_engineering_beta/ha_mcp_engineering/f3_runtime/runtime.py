@@ -10316,6 +10316,33 @@ class F3RuntimeIntegration:
             )
         return True, terminalized
 
+    def _never_sent_step_ended_with_task(self, child_id: str) -> bool:
+        """Whether nothing will visit this never-sent child again.
+
+        No pass selects a child without a dispatch intent once its task is
+        terminal, except for the cleanup of a task that never sent anything.
+        """
+
+        declaration = self.children.declaration(child_id)
+        task = self.service.task_repository.get(declaration["public_task_id"])
+        record = self.children.get(child_id)
+        if (
+            task is None
+            or task.state not in TERMINAL_TASK_STATES
+            or (
+                record is not None
+                and (record.terminal or record.dispatch_intent is not None)
+            )
+        ):
+            return False
+        return not self._orphan_cleanup_pending(
+            parent=task,
+            declaration=declaration,
+            record=record,
+            runtime=self.children.runtime(child_id),
+            lock_records=(),
+        )
+
     def _reconcile_terminal_child_fault(
         self, declaration: dict[str, Any], *, now: datetime
     ) -> None:
@@ -10973,6 +11000,9 @@ class F3RuntimeIntegration:
         from the declaration's own identity.  The public projection
         transaction orders this against cancel, and the child transaction
         orders it against a first claim; losing either race changes nothing.
+
+        The same holds for a later step once every step before it is verified,
+        for example when recovery refuses it under another policy version.
         """
 
         child_id = declaration["child_id"]
@@ -11006,10 +11036,16 @@ class F3RuntimeIntegration:
             return False
         with self.children.public_projection_transaction():
             current_task = self.service._load_task(task.task_id)
-            if current_task.state not in {
-                ExecutionTaskState.CREATED,
-                ExecutionTaskState.PREFLIGHT,
-            } or self._cancel_recorded(task.task_id):
+            # After a verified step the task is already past preflight; the
+            # next step then ends in any state that is not terminal.
+            if index:
+                open_task = current_task.state not in TERMINAL_TASK_STATES
+            else:
+                open_task = current_task.state in {
+                    ExecutionTaskState.CREATED,
+                    ExecutionTaskState.PREFLIGHT,
+                }
+            if not open_task or self._cancel_recorded(task.task_id):
                 return False
             record = self.children.materialize_expired_pre_dispatch(
                 identity=ExecutionIdentity(
@@ -11542,6 +11578,12 @@ class F3RuntimeIntegration:
                 result = await self._recover_once(trigger)
             finally:
                 _RECOVERY_READINESS.reset(token)
+            for key, fault_revision in faults.items():
+                # A fault raised again in this pass has a newer revision.
+                if key.startswith(
+                    "recovery_child:"
+                ) and self._never_sent_step_ended_with_task(key.split(":", 1)[1]):
+                    self._clear_readiness_fault(key, fault_revision)
             diagnostic_faults = {
                 key: value for key, value in faults.items()
                 if key in {"storage_read", "health", "reconciliation", "recovery_pass"}
