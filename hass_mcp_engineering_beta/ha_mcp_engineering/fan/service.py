@@ -116,6 +116,9 @@ class FanService:
         self.active = {}
         self.preparing = 0
         self.recovery_failures = 0
+        # HAMCP-846: the last task a sweep attempted; the next sweep goes on
+        # after it. In memory only: a restart begins again at the first task.
+        self._recovery_cursor = ""
 
     @contextmanager
     def transaction(self):
@@ -958,9 +961,16 @@ class FanService:
                         self.locks.release(handle)
                     except Exception:
                         self.recovery_failures += 1
+        # HAMCP-846: still at most eight per sweep, but every waiting task gets
+        # its turn. The cursor moves before the await, so a task that fails or
+        # uses up the time limit is not tried first again.
+        cursor = self._recovery_cursor
+        ordered = ([item for item in candidates if item > cursor]
+                   + [item for item in candidates if item <= cursor])
         try:
             async with asyncio.timeout(45):
-                for task_id in candidates[:8]:
+                for task_id in ordered[:8]:
+                    self._recovery_cursor = task_id
                     try:
                         await self.reconcile(task_id)
                     except Exception:
