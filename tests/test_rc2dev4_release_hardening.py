@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import io
 import json
 import logging
-import os
 from pathlib import Path
+import pkgutil
 import tempfile
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from tests.support import loop_gap
+from tests.support import loop_turns
 from tests.test_beta_observability import SECRET, settings
 from tests.test_entity_dependency_analysis import FakeProvider, coverage, finding, scan, TARGET
 from tests.test_governance import GovernanceTestCase
@@ -26,9 +27,14 @@ from tests.test_rc3a_reviewed_contract import (
 
 from ha_mcp_engineering.audit import AuditLogger
 from ha_mcp_engineering.clients.mcp import DashboardTransportError
+from ha_mcp_engineering import dependency as dependency_package
+from ha_mcp_engineering import sanitization as sanitization_module
 from ha_mcp_engineering.dependency.index import DependencyIndex
 from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
-from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService
+from ha_mcp_engineering.dependency.service import (
+    EntityDependencyAnalysisService,
+    select_dependency_findings,
+)
 from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode, GovernanceError
 from ha_mcp_engineering.logging_config import JsonFormatter
 from ha_mcp_engineering.observability import METRICS
@@ -258,68 +264,77 @@ class DependencyBakeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(result.profile["observed_max_concurrency"], 2)
 
     async def test_cursor_continuation_is_under_100ms_and_never_rebuilds(self):
-        import gc
-
-        provider = FakeProvider(scan([finding(path=f"$.trigger[{i}].entity_id", source_id=str(i)) for i in range(3)]))
-        index = DependencyIndex(provider, ttl_seconds=60)
-        service = EntityDependencyAnalysisService(index)
-        first = await service.analyze(entity_id=TARGET, detail_level="standard", limit=1)
-        before = METRICS.snapshot()["dependency_analysis"]
-        gaps = []
-        async def heartbeat():
-            last = time.perf_counter()
-            while True:
-                await asyncio.sleep(.005)
-                now = time.perf_counter()
-                gaps.append(now - last)
-                last = now
-        # The continuation is served from the built index: prove no build is
-        # even scheduled, rather than inferring it from elapsed wall time, and
-        # bound the CPU it spends (collection held off for the timed window).
-        # CPU time cannot see a blocking wait (sleep, lock, I/O) on the loop
-        # thread, so a separately scheduled heartbeat also bounds the longest
-        # the continuation leaves the event loop without a turn: by 100 ms
-        # plus the same child's idle unstalled gap, capped well below a 400 ms
-        # stall (support/loop_gap.py).
-        with patch.object(index, "_ensure_build", wraps=index._ensure_build) as build:
-            gc.collect()
-            gc.disable()
-            try:
-                unstalled = await loop_gap.unstalled_gap(.005)
-                ticker = asyncio.create_task(heartbeat())
-                await asyncio.sleep(0)
-                try:
-                    started_cpu = time.thread_time()
+        # HAMCP-784 (architect ruling 2026-12-17, option A): the continuation
+        # runs on the loop with no worker and no yield, so it is held to what
+        # it does, not to how long the runner took. It is served from the
+        # built index (no build is even scheduled), runs in one loop callback
+        # with no time.sleep on the loop thread, and its loop work grows
+        # exactly linearly with the target's findings, at most 106 lines of
+        # the dependency package and sanitization per finding (53 measured).
+        # Local synthetic CPU per continuation: 1.8 ms at 3 findings, about
+        # 12 ms with a 30,000-finding index (PR body). The name is kept for
+        # the HAMCP-208/219 stall probes, which run this body.
+        modules = [importlib.import_module(f"ha_mcp_engineering.dependency.{info.name}")
+                   for info in pkgutil.iter_modules(dependency_package.__path__)]
+        modules.append(sanitization_module)
+        lines = {}
+        for count in (3, 30, 300):
+            with self.subTest(findings=count):
+                provider = FakeProvider(scan([
+                    finding(path=f"$.trigger[{i}].entity_id", source_id=str(i)) for i in range(count)
+                ]))
+                index = DependencyIndex(provider, ttl_seconds=60)
+                service = EntityDependencyAnalysisService(index)
+                first = await service.analyze(entity_id=TARGET, detail_level="standard", limit=1)
+                before = METRICS.snapshot()["dependency_analysis"]
+                with patch.object(index, "_ensure_build", wraps=index._ensure_build) as build, \
+                        loop_turns.SleepGuard() as guard, loop_turns.LoopTurns(*modules) as turns:
                     continued = await service.analyze(
                         entity_id=TARGET, detail_level="standard", limit=1,
                         cursor=first.data["pagination"]["next_cursor"],
                     )
-                    cpu_seconds = time.thread_time() - started_cpu
-                    await asyncio.sleep(.01)
-                finally:
-                    ticker.cancel()
-                    await asyncio.gather(ticker, return_exceptions=True)
-            finally:
-                gc.enable()
-        self.assertTrue(gaps)
-        wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .1)
-        print(json.dumps({"fixture": "dependency_cursor_continuation", "cpu_count": os.cpu_count(),
-                          "maximum_loop_gap_seconds": max(gaps), "unstalled_gap_seconds": unstalled,
-                          "wall_gap": wall,
-                          "thread_cpu_seconds": cpu_seconds, "thread_cpu_bound_seconds": .1}), flush=True)
-        build.assert_not_called()
-        self.assertEqual(provider.scan_count, 1)
-        after = METRICS.snapshot()["dependency_analysis"]
-        self.assertEqual(after["index_build_count"], before["index_build_count"])
-        self.assertEqual(after["index_cache_hits"], before["index_cache_hits"] + 1)
-        self.assertEqual(after["index_cache_misses"], before["index_cache_misses"])
-        self.assertTrue(continued.data["index"]["cache_hit"])
-        self.assertFalse(continued.data["index"]["refreshed"])
-        self.assertEqual(continued.data["index"]["generation"], first.data["index"]["generation"])
-        self.assertEqual(continued.data["index"]["built_at"], first.data["index"]["built_at"])
-        self.assertLess(cpu_seconds, 0.1)
-        self.assertLess(wall["gap_seconds"], wall["bound_seconds"],
-                        "Continuation left the event loop without a turn: " + loop_gap.gap_message("Wall", wall))
+                build.assert_not_called()
+                self.assertEqual(provider.scan_count, 1)
+                after = METRICS.snapshot()["dependency_analysis"]
+                self.assertEqual(after["index_build_count"], before["index_build_count"])
+                self.assertEqual(after["index_cache_hits"], before["index_cache_hits"] + 1)
+                self.assertEqual(after["index_cache_misses"], before["index_cache_misses"])
+                self.assertTrue(continued.data["index"]["cache_hit"])
+                self.assertFalse(continued.data["index"]["refreshed"])
+                self.assertEqual(continued.data["index"]["generation"], first.data["index"]["generation"])
+                self.assertEqual(continued.data["index"]["built_at"], first.data["index"]["built_at"])
+                self.assertEqual(guard.calls, [])
+                slots = {turn for hits in turns.hits.values() for turn, _ in hits}
+                self.assertEqual(len(slots), 1, "the continuation spans more than one loop callback")
+                lines[count] = sum(sum(hits.values()) for hits in turns.hits.values())
+        first_step, second_step = lines[30] - lines[3], lines[300] - lines[30]
+        # Equal growth per finding over 27 and over 270 more findings: linear.
+        self.assertEqual(second_step, 10 * first_step, lines)
+        self.assertGreater(first_step, 0, lines)
+        self.assertLessEqual(first_step, 106 * 27, lines)
+
+    def test_selection_passes_over_the_findings_do_not_grow_with_the_matches(self):
+        # HAMCP-784: a pass over the findings inside the per-finding filter is
+        # quadratic, and no line or callback count sees it, so count the passes.
+        class Counted(tuple):
+            passes = 0
+
+            def __iter__(self):
+                type(self).passes += 1
+                return super().__iter__()
+
+        passes = {}
+        for count in (3, 30, 300):
+            findings = Counted(
+                finding(path=f"$.trigger[{i}].entity_id", source_id=str(i)) for i in range(count)
+            )
+            Counted.passes = 0
+            direct, _ = select_dependency_findings(
+                findings, TARGET, ["automation"], include_indirect=False, max_depth=1,
+            )
+            self.assertEqual(len(direct), count)
+            passes[count] = Counted.passes
+        self.assertEqual(passes, {3: 1, 30: 1, 300: 1})
 
     async def test_optional_prewarm_requires_connectivity_and_never_raises(self):
         unavailable_provider = FakeProvider(scan([finding()]))

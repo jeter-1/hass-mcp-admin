@@ -3,15 +3,10 @@
 import asyncio
 import copy
 import json
-import os
-from pathlib import Path
-import subprocess
-import sys
 import time
 import unittest
 from unittest.mock import patch
 
-from support import loop_gap
 from test_integration_inspection_contract import TARGET, fixture, setup_service
 from ha_mcp_engineering.integration_inspection import contracts as c
 from ha_mcp_engineering.integration_inspection.models import InspectionError
@@ -555,155 +550,19 @@ class PaginationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(replay[key], original[key])
         self.assertEqual(len(client.calls), 9)
 
-    def test_maximum_report_fitting_is_responsive_and_preserves_counts(self):
-        # Full discovery retains thousands of unrelated test objects. A major
-        # collection walks that process-wide heap, making this focused timing
-        # check depend on unrelated tests. Run the unchanged fixture in a fresh
-        # interpreter. The child bounds the heartbeat's loop gap and the
-        # loop-thread CPU between yields, with collection held off only for
-        # the timed window. The wall bound adds the same child's capped
-        # unstalled baseline (support/loop_gap.py, HAMCP-219) and stays below
-        # a 400 ms stall. -I avoids inherited Python startup/path settings;
-        # no retry is performed.
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c",
-             "import sys, unittest; sys.path.insert(0, sys.argv.pop(1)); "
-             "unittest.main(module=None)",
-             str(Path(__file__).resolve().parent),
-             "test_alarmo_inspection_pagination.PaginationTests."
-             "_maximum_report_fitting_is_responsive_and_preserves_counts", "-v"],
-            cwd=Path(__file__).resolve().parents[1],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-        print(result.stdout, end="", flush=True)
-        # Keep child diagnostics without impersonating the outer unittest
-        # summary consumed by Full/Evidence's test-count parser.
-        for line in result.stderr.splitlines():
-            if line.startswith("Ran "):
-                line = "Isolated child test summary: " + line.removeprefix("Ran ")
-            print(line, file=sys.stderr, flush=True)
-        self.assertEqual(result.returncode, 0,
-                         loop_gap.child_failure("Isolated Alarmo responsiveness check failed.", result))
-
-    def test_maximum_inventory_child_failure_is_not_accepted(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-
-        failed = subprocess.CompletedProcess([], 1, "synthetic failure output\n", "synthetic failure detail\n")
-        case = PaginationTests("test_maximum_report_fitting_is_responsive_and_preserves_counts")
-        with patch("test_alarmo_inspection_pagination.subprocess.run", return_value=failed) as child:
-            with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
-                with self.assertRaisesRegex(AssertionError, "Isolated Alarmo responsiveness check failed"):
-                    case.test_maximum_report_fitting_is_responsive_and_preserves_counts()
-            self.assertEqual(out.getvalue(), failed.stdout)
-            self.assertEqual(err.getvalue(), failed.stderr)
-            self.assertEqual(child.call_count, 1)
-
-    def test_maximum_inventory_child_summary_cannot_replace_discovery_count(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-
-        passed = subprocess.CompletedProcess([], 0, '{"fixture": "synthetic"}\n',
-                                             "Ran 1 test in 0.001s\n\nOK\n")
-        case = PaginationTests("test_maximum_report_fitting_is_responsive_and_preserves_counts")
-        with patch("test_alarmo_inspection_pagination.subprocess.run", return_value=passed):
-            with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
-                case.test_maximum_report_fitting_is_responsive_and_preserves_counts()
-            self.assertEqual(out.getvalue(), passed.stdout)
-            self.assertIn("Isolated child test summary: 1 test in 0.001s", err.getvalue())
-            self.assertNotRegex(out.getvalue() + err.getvalue(), r"Ran\s+(\d+)\s+tests?")
-
-    def test_maximum_inventory_child_timeout_is_not_retried(self):
-        case = PaginationTests("test_maximum_report_fitting_is_responsive_and_preserves_counts")
-        with patch("test_alarmo_inspection_pagination.subprocess.run",
-                   side_effect=subprocess.TimeoutExpired("synthetic child", 30)) as child:
-            with self.assertRaises(subprocess.TimeoutExpired):
-                case.test_maximum_report_fitting_is_responsive_and_preserves_counts()
-            self.assertEqual(child.call_count, 1)
+    async def test_maximum_report_fitting_is_responsive_and_preserves_counts(self):
+        await self._maximum_report_fitting_is_responsive_and_preserves_counts()
 
     async def _maximum_report_fitting_is_responsive_and_preserves_counts(self):
-        data = fixture()
-        prototype = data["sensors"]["binary_sensor.synthetic_door"]
-        identifiers = ["binary_sensor.synthetic_" + "a" * 96 + str(i).zfill(4) for i in range(c.MAX_SENSORS)]
-        data["sensors"], data["sensor_groups"] = {}, {}
-        data["entity_registry"] = {TARGET: {"entity_id": TARGET, "id": "synthetic_master_registry", "disabled_by": None}}
-        for index, entity in enumerate(identifiers):
-            group = "synthetic_group_" + str(index // 4)
-            data["sensors"][entity] = {**copy.deepcopy(prototype), "entity_id": entity, "area": "0", "group": group}
-            data["entity_registry"][entity] = {"entity_id": entity, "id": "synthetic_registry_" + str(index), "disabled_by": None}
-        for index in range(c.MAX_GROUPS):
-            group = "synthetic_group_" + str(index)
-            data["sensor_groups"][group] = {"group_id": group, "entities": identifiers[4 * index:4 * index + 4], "timeout": 0, "event_count": 2}
-        service, client, _, _, token = setup_service(data)
-        self.addCleanup(end_request, token)
-        gaps, cpu_gaps = [], []
-        async def heartbeat():
-            last = time.monotonic()
-            last_cpu = time.thread_time()
-            while True:
-                await asyncio.sleep(.01)
-                now = time.monotonic()
-                now_cpu = time.thread_time()
-                gaps.append(now - last)
-                cpu_gaps.append(now_cpu - last_cpu)
-                last = now
-                last_cpu = now_cpu
-        # Diagnostic-only: report any collection that still occurs inside the
-        # timed window (one would be explicit, since automatic GC is held off).
-        import gc
-        gc_events, gc_started = [], {}
-        gc_state = {"enabled": gc.isenabled(), "thresholds": gc.get_threshold()}
-        def observe_gc(phase, info):
-            if info["generation"] != 2:
-                return
-            if phase == "start":
-                gc_started[2] = (time.monotonic(), time.thread_time())
-            elif 2 in gc_started:
-                wall, cpu = gc_started.pop(2)
-                if len(gc_events) < 64:
-                    gc_events.append({"generation": 2,
-                                      "wall_seconds": time.monotonic() - wall,
-                                      "thread_cpu_seconds": time.thread_time() - cpu,
-                                      "collected": info["collected"],
-                                      "uncollectable": info["uncollectable"]})
-        # Collect fixture garbage, then hold collection off only for the timed
-        # window so the bounds measure the projection and fitting themselves.
-        # The CPU bound is the loop-thread CPU spent between yields; the old
-        # synchronous projection violates it, and a busy host cannot inflate
-        # it. CPU time cannot see a blocking wait (sleep, lock, I/O) on the
-        # loop thread, so the heartbeat's wall gap is bounded as well: by an
-        # allowance plus the same child's idle unstalled gap, capped below a
-        # 400 ms stall.
-        gc.collect()
-        gc.disable()
-        try:
-            unstalled = await loop_gap.unstalled_gap(.01)
-            ticker = asyncio.create_task(heartbeat())
-            await asyncio.sleep(0)
-            gc.callbacks.append(observe_gc)
-            started_cpu = time.thread_time()
-            try:
-                report = await service.inspect(alarm_entity_id=TARGET, limit=50)
-                await asyncio.sleep(.02)
-            finally:
-                window_cpu = time.thread_time() - started_cpu
-                gc.callbacks.remove(observe_gc)
-                ticker.cancel()
-                await asyncio.gather(ticker, return_exceptions=True)
-        finally:
-            gc.enable()
-        wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .3, cap=.05)
-        print(json.dumps({"fixture": "maximum_alarmo_inventory", "cpu_count": os.cpu_count(),
-                          "maximum_loop_gap_seconds": max(gaps),
-                          "unstalled_gap_seconds": unstalled, "wall_gap": wall, "maximum_thread_cpu_gap_seconds": max(cpu_gaps),
-                          "window_thread_cpu_seconds": window_cpu, "thread_cpu_bound_seconds": .1,
-                          "sensors": c.MAX_SENSORS, "groups": c.MAX_GROUPS,
-                          "gc_state": gc_state, "major_gc_events": gc_events}), flush=True)
-        self.assertTrue(cpu_gaps)
-        self.assertLess(wall["gap_seconds"], wall["bound_seconds"],
-                        "Projection and fitting left the event loop without a turn: " + loop_gap.gap_message("Wall", wall))
-        self.assertLess(max(cpu_gaps), .1, f"Projection and fitting must yield within the loop-thread CPU budget;"
-                                           f" longest thread CPU gap {max(cpu_gaps):.4f}s, bound 0.100s.")
+        # HAMCP-784: loop turns, not wall clock. Every cooperative yield holds
+        # its production batch per loop callback (test_hamcp784_alarmo_loop_turns),
+        # and time.sleep on the loop thread fails the body, so the HAMCP-208 and
+        # HAMCP-219 stall probes still reject a 400 ms stall around inspect.
+        from test_hamcp784_alarmo_loop_turns import assert_cooperative, maximum_inventory, measure
+
+        run = await measure(maximum_inventory())
+        assert_cooperative(self, run)
+        report, service, client = run.report, run.service, run.client
         self.assertEqual(report["membership"]["configured_members_retained"], 512)
         self.assertEqual(report["assessment"], "partial")
         self.assertIn("output_bytes", report["truncation"]["reasons"])

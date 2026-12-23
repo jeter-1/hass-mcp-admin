@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from contextlib import ExitStack
-import gc
+import importlib
 import json
-import threading
-import time
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -17,7 +17,41 @@ from ha_mcp_engineering import bulk_executor
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from tests.test_beta_observability import preserve_create_application_state
 from tests.test_catalog_readiness import application_gateway
-from support.real_time import real_time_measurement
+from support import loop_turns
+
+
+# HAMCP-784: every package module that records a LINE event while the
+# readiness and MCP admission routes below run (measured over all loaded
+# ``ha_mcp_engineering`` modules). The whole-package comparison keeps this
+# list honest: history-proportional work anywhere else fails there.
+READINESS_MODULES = (
+    'ha_mcp_engineering.application',
+    'ha_mcp_engineering.f3_runtime.runtime',
+    'ha_mcp_engineering.inbound_security',
+    'ha_mcp_engineering.logging_config',
+    'ha_mcp_engineering.observability',
+    'ha_mcp_engineering.request_context',
+    'ha_mcp_engineering.routing',
+    'ha_mcp_engineering.sanitization',
+    'ha_mcp_engineering.secret_paths',
+    'ha_mcp_engineering.secret_set',
+)
+
+
+def package_modules():
+    return tuple(module for name, module in sorted(sys.modules.items())
+                 if name.partition('.')[0] == 'ha_mcp_engineering'
+                 and getattr(module, '__file__', None))
+
+
+def loop_work(turns):
+    """Package LINE events in total and in the busiest asyncio callback."""
+    per_turn = Counter()
+    for slots in turns.hits.values():
+        for (turn, _frame), count in slots.items():
+            per_turn[turn] += count
+    return {'line_events': sum(per_turn.values()),
+            'maximum_turn_line_events': max(per_turn.values(), default=0)}
 
 
 class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -35,120 +69,83 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.fixture.asyncTearDown()
 
-    @real_time_measurement("asserts readiness request time and thread CPU gap bounds")
     async def test_routine_readiness_never_traverses_retained_history(self):
+        # HAMCP-784: loop work is counted, not timed. At every history the
+        # narrowed modules must record exactly the history-0 LINE events in
+        # total and in the busiest callback; retained history may not add
+        # loop work that the zero operation counts below do not see. At
+        # histories 0 and 1,023 the same comparison runs once over every
+        # loaded package module (serial, reconciled), so history-proportional
+        # work outside READINESS_MODULES fails as well.
+        modules = tuple(importlib.import_module(name) for name in READINESS_MODULES)
+        baseline, package = {}, {}
         for count in (0, 12, 200, 1023):
-            with self.subTest(history=count):
-                prepared = time.perf_counter()
-                self.fixture._populate_terminal_history(task_count=count, declarations_per_task=1)
-                preparation_seconds = time.perf_counter() - prepared
-                gateway, app = application_gateway(self.runtime)
+            self.fixture._populate_terminal_history(task_count=count, declarations_per_task=1)
+            if count in (0, 1023):
+                with self.subTest(history=count, modules='package'):
+                    gateway, app = application_gateway(self.runtime, reconciled=True)
+                    observation, counts, worker = await self._observe(
+                        gateway, package_modules(), concurrent=False)
+                    self.assertEqual(counts, {name: 0 for name in counts})
+                    worker.assert_not_called()
+                    self.assertEqual(observation['http_statuses'], [200])
+                    self.assertEqual(app.calls, 20)
+                    package[count] = observation['loop_work']
+                    print(json.dumps({'phase': 'package_readiness', 'history': count,
+                                      'loop_work': package[count]}), flush=True)
+                    self.assertEqual(package[count], package[0])
+            with self.subTest(history=count, modules='readiness'):
                 for reconciled in (True, False):
                     gateway, app = application_gateway(self.runtime, reconciled=reconciled)
-                    for contention in (False, True):
-                        with ExitStack() as stack:
-                            stack.enter_context(patch.object(application, 'GOVERNANCE', gateway._test_governance))
-                            counts = {}
-                            for name in ('list', 'all_declarations', 'manifest_for_task', '_raw_envelope'):
-                                counts[name] = stack.enter_context(patch.object(
-                                    self.runtime.children, name, wraps=getattr(self.runtime.children, name)))
-                            counts['public_history'] = stack.enter_context(patch.object(
-                                self.fixture.service.task_repository, 'list',
-                                wraps=self.fixture.service.task_repository.list))
-                            worker = stack.enter_context(patch('asyncio.to_thread', side_effect=AssertionError('readiness enqueued work')))
-                            # HAMCP-801: bulk work runs on its own pool, not to_thread.
-                            bulk = stack.enter_context(patch.object(
-                                bulk_executor.BULK_EXECUTOR, 'run',
-                                side_effect=AssertionError('readiness enqueued bulk work')))
-                            # Measure readiness CPU work, not collection of the
-                            # retained-history fixtures or earlier suite state.
-                            gc.collect()
-                            gc.disable()
-                            try:
-                                observation = await self._measure_requests(gateway, contention=contention)
-                            finally:
-                                gc.enable()
+                    for concurrent in (False, True):
+                        observation, counts, worker = await self._observe(
+                            gateway, modules, concurrent=concurrent)
                         print(json.dumps({
                             'phase': 'routine_readiness', 'history': count,
-                            'preparation_seconds': preparation_seconds,
-                            'catalog_reconciled': reconciled, 'contention': contention,
-                            'operations': {name: call.call_count for name, call in counts.items()},
-                            **observation,
+                            'catalog_reconciled': reconciled, 'concurrent': concurrent,
+                            'operations': counts, **observation,
                         }), flush=True)
-                        self.assertEqual({name: call.call_count for name, call in counts.items()},
-                                         {name: 0 for name in counts})
+                        self.assertEqual(counts, {name: 0 for name in counts})
                         worker.assert_not_called()
-                        bulk.assert_not_called()
                         self.assertEqual(set(observation['http_statuses']), {200 if reconciled else 503})
-                        self.assertLess(observation['maximum_thread_cpu_gap_seconds'], .25,
-                                        'Routine calls exhausted the loop-thread CPU budget.')
+                        expected = baseline.setdefault((reconciled, concurrent), observation['loop_work'])
+                        self.assertEqual(observation['loop_work'], expected)
                     self.assertEqual(app.calls, 40 if reconciled else 0)
                 self.assertFalse(any(call[0] == 'write' for call in self.fixture.gateway.calls))
 
-    async def _measure_requests(self, gateway, *, contention):
-        gaps, cpu_gaps, gc_events = [], [], []
-        loop_thread = threading.get_ident()
-        gc_started = {}
-        gc_state = {'enabled': gc.isenabled(), 'thresholds': gc.get_threshold()}
-        def observe_gc(phase, info):
-            thread = threading.get_ident()
-            if phase == 'start':
-                gc_started[thread] = (time.perf_counter(), time.thread_time())
-            elif thread in gc_started:
-                wall, cpu = gc_started.pop(thread)
-                if len(gc_events) < 64:
-                    gc_events.append({'generation': info['generation'],
-                                      'event_loop_thread': thread == loop_thread,
-                                      'wall_seconds': time.perf_counter() - wall,
-                                      'thread_cpu_seconds': time.thread_time() - cpu})
-        async def heartbeat():
-            last, last_cpu = time.perf_counter(), time.thread_time()
-            while True:
-                await asyncio.sleep(.001)
-                now, cpu = time.perf_counter(), time.thread_time()
-                gaps.append(now - last)
-                cpu_gaps.append(cpu - last_cpu)
-                last, last_cpu = now, cpu
-        stop = threading.Event()
-        def contend():
-            while not stop.is_set():
-                deadline = time.perf_counter() + .005
-                while time.perf_counter() < deadline:
-                    pass
-                stop.wait(.001)
-        thread = threading.Thread(target=contend) if contention else None
-        pulse = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0)
-        gc.callbacks.append(observe_gc)
-        started, cpu = time.perf_counter(), time.thread_time()
-        try:
-            if thread:
-                thread.start()
-            async def one(index):
-                gateway.catalog_readiness_state()
-                status, _ = await gateway_fixtures.CatalogReadinessBarrierTests.request(
-                    gateway, '/ready' if index % 2 else f'/{gateway_fixtures.SECRET}/mcp')
-                await asyncio.sleep(0)
-                return status
-            if contention:
+    async def _observe(self, gateway, modules, *, concurrent):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(application, 'GOVERNANCE', gateway._test_governance))
+            counts = {}
+            for name in ('list', 'all_declarations', 'manifest_for_task', '_raw_envelope'):
+                counts[name] = stack.enter_context(patch.object(
+                    self.runtime.children, name, wraps=getattr(self.runtime.children, name)))
+            counts['public_history'] = stack.enter_context(patch.object(
+                self.fixture.service.task_repository, 'list',
+                wraps=self.fixture.service.task_repository.list))
+            worker = stack.enter_context(patch('asyncio.to_thread', side_effect=AssertionError('readiness enqueued work')))
+            # HAMCP-801: bulk work runs on its own pool, not to_thread.
+            bulk = stack.enter_context(patch.object(
+                bulk_executor.BULK_EXECUTOR, 'run',
+                side_effect=AssertionError('readiness enqueued bulk work')))
+            observation = await self._measure_requests(gateway, modules, concurrent=concurrent)
+            bulk.assert_not_called()
+        return observation, {name: call.call_count for name, call in counts.items()}, worker
+
+    async def _measure_requests(self, gateway, modules, *, concurrent):
+        async def one(index):
+            gateway.catalog_readiness_state()
+            status, _ = await gateway_fixtures.CatalogReadinessBarrierTests.request(
+                gateway, '/ready' if index % 2 else f'/{gateway_fixtures.SECRET}/mcp')
+            await asyncio.sleep(0)
+            return status
+        with loop_turns.SleepGuard() as guard, loop_turns.LoopTurns(*modules) as turns:
+            if concurrent:
                 statuses = await asyncio.gather(*(one(i) for i in range(40)))
             else:
                 statuses = [await one(i) for i in range(40)]
-            await asyncio.sleep(.005)
-        finally:
-            stop.set()
-            if thread:
-                thread.join(timeout=1)
-                self.assertFalse(thread.is_alive())
-            gc.callbacks.remove(observe_gc)
-            pulse.cancel()
-            await asyncio.gather(pulse, return_exceptions=True)
-        return {'http_statuses': sorted(set(statuses)),
-                'wall_seconds': time.perf_counter() - started,
-                'thread_cpu_seconds': time.thread_time() - cpu,
-                'maximum_loop_gap_seconds': max(gaps),
-                'maximum_thread_cpu_gap_seconds': max(cpu_gaps),
-                'gc_state': gc_state, 'gc_events': gc_events}
+        self.assertEqual(guard.calls, [])
+        return {'http_statuses': sorted(set(statuses)), 'loop_work': loop_work(turns)}
 
 
 def tearDownModule():

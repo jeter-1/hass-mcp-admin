@@ -5,6 +5,7 @@ import asyncio
 import copy
 from itertools import count
 import json
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from ha_mcp_engineering.governance.runtime import GovernanceRuntime
 from ha_mcp_engineering.governance.storage import ChangePlanRepository, ChangePlanStorageError
 from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
 from ha_mcp_engineering.health import HealthRegistry
-from support.real_time import real_time_measurement
+from support import loop_turns
 
 
 class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
@@ -88,6 +89,28 @@ class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index["last_run"]["assembly"], "reused")
         self.assertEqual(warm["plan_store_scaling"]["hot_paths"]["governance_health"]["plan_records_deserialized"], 1)
         self.assertEqual(self.fixture.gateway.write_calls, 0)
+
+    async def test_projection_loop_yields_once_per_plan(self):
+        # HAMCP-784: counted, not timed.
+        for minutes in (5, 6, 7):
+            await self.fixture.update_plan(expiration_minutes=minutes)
+        plans = len(self.repository.list())
+        yields = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(delay, *args, **kwargs):
+            return await real_sleep(delay, *args, **kwargs)
+
+        def counted(delay, *args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_async_health_scan":
+                yields.append(delay)
+            return sleep(delay, *args, **kwargs)
+
+        with patch.object(asyncio, "sleep", counted):
+            await self.service.async_health_summary()
+
+        self.assertEqual(plans, 3)
+        self.assertEqual(yields, [0] * plans)
 
     async def test_cancel_does_not_write_expiry_or_queue_more_workers(self):
         created = await self.fixture.update_plan(expiration_minutes=5)
@@ -346,8 +369,12 @@ class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
         sync = self.service.health_summary()
         self.assertNotIn("phase_elapsed_ms", sync["plan_store_scaling"]["hot_paths"]["governance_health"])
 
-    @real_time_measurement("asserts real owner-loop tick progress during a CPU scan")
     async def test_real_cpu_scanner_permits_owner_loop_progress(self):
+        # HAMCP-784: a structural off-loop proof replaces the former heartbeat
+        # and its 2 s scan deadline. The real detector (GIL-bound CPU) runs on
+        # the worker, which then holds until the owner loop releases it: a
+        # scan on the loop thread could never be released. SleepGuard records
+        # any time.sleep on the loop thread.
         fixture = f3_fixtures.F3ConfigurationActivationTests()
         await fixture.asyncSetUp()
         try:
@@ -361,43 +388,35 @@ class AsyncHealthTests(unittest.IsolatedAsyncioTestCase):
                     }],
                 )
             original = service_module._validate_health_records
-            interval = []
-            ticks = []
-            done = asyncio.Event()
-            ticked_during_scan = threading.Event()
+            loop_thread, scan_threads = threading.get_ident(), []
+            scanned, release = threading.Event(), threading.Event()
 
             def measured(plans, sensitive_values):
-                interval.append(time.monotonic())
+                scan_threads.append(threading.get_ident())
+                elapsed = original(plans, sensitive_values)
+                scanned.set()
+                if not release.wait(3):
+                    raise AssertionError("synthetic scan barrier timed out")
+                return elapsed
+
+            with loop_turns.SleepGuard() as guard, \
+                    patch.object(service_module, "_validate_health_records", side_effect=measured):
+                summary = asyncio.create_task(fixture.service.async_health_summary())
                 try:
-                    elapsed = original(plans, sensitive_values)
-                    # HAMCP-171: the segment memo makes one cold scan short.
-                    # Keep the real detector (GIL-bound CPU) running, bounded,
-                    # until the owner loop has run; a scan on the loop thread
-                    # could never observe a tick and fails at the bound.
-                    deadline = time.monotonic() + 2
-                    while not ticked_during_scan.is_set() and time.monotonic() < deadline:
-                        original(plans, sensitive_values)
-                    return elapsed
+                    while not scanned.is_set():
+                        self.assertFalse(summary.done())
+                        await asyncio.sleep(.001)
+                    self.assertFalse(summary.done())
+                    release.set()
+                    result = await summary
                 finally:
-                    interval.append(time.monotonic())
-
-            async def heartbeat():
-                while not done.is_set():
-                    ticks.append(time.monotonic())
-                    if len(interval) == 1:
-                        ticked_during_scan.set()
-                    await asyncio.sleep(0.001)
-
-            ticker = asyncio.create_task(heartbeat())
-            try:
-                await asyncio.sleep(0)
-                with patch.object(service_module, "_validate_health_records", side_effect=measured):
-                    result = await fixture.service.async_health_summary()
-            finally:
-                done.set()
-                await ticker
+                    release.set()
+                    if not summary.done():
+                        await asyncio.gather(summary, return_exceptions=True)
+            self.assertEqual(len(scan_threads), 1)
+            self.assertNotEqual(scan_threads[0], loop_thread)
+            self.assertEqual(guard.calls, [])
             self.assertEqual(result["total_plans"], 32)
-            self.assertTrue(any(interval[0] < tick < interval[1] for tick in ticks))
             self.assertGreater(result["plan_store_scaling"]["hot_paths"]["governance_health"]["phase_elapsed_ms"]["worker_elapsed_ms"], 0)
             self.assertEqual(sum(call[0] == "write" for call in fixture.gateway.calls), 0)
         finally:

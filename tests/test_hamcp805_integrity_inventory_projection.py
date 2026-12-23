@@ -780,6 +780,7 @@ class ProbeModelTests(unittest.TestCase):
         self.assertEqual(DEPENDENCY_PATHS, (
             "index_build", "configuration_integrity_analysis",
             "incident_inventories", "handoff_state_inventory",
+            "yaml_collection", "yaml_collection_file_bound",
         ))
         for name in DEPENDENCY_PATHS:
             self.assertIn(name, MEASURED)
