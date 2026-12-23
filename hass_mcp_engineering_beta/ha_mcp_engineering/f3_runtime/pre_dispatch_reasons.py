@@ -132,6 +132,10 @@ _CHECK_DETAILS: dict[str, str] = {
         "Nothing was sent; retry with a fresh plan."
     ),
     "operator_cancel": "The operation was cancelled before dispatch.",
+    "interrupted_attempts": (
+        "The operation was interrupted too often before it was sent and was "
+        "stopped. Nothing was sent; create and approve a new plan."
+    ),
     "adapter_preflight": (
         "The adapter refused this operation before dispatch with the listed "
         "diagnostic codes."
@@ -203,6 +207,8 @@ _REASONS: tuple[tuple[str, str], ...] = (
     ("current_state_binding_mismatch", "plan_binding"),
     ("label_namespace_unavailable", "provider_read"),
     ("dashboard_provider_contract_changed", "provider_admission"),
+    # HAMCP-789: recovery stopped a record with no room left for one attempt.
+    ("pre_intent_event_bound", "interrupted_attempts"),
 )
 REASON_CHECKS: dict[str, str] = dict(_REASONS)
 

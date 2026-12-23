@@ -2891,7 +2891,8 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
             [declaration["child_id"]],
             [item["child_id"] for item in retained["candidates"]],
         )
-        self.assertEqual("preflight", self.service.get_execution_task(
+        # HAMCP-797: the pass made the stored intent public before it failed.
+        self.assertEqual("dispatching", self.service.get_execution_task(
             task.task_id
         )["state"])
 
@@ -4755,7 +4756,9 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
             with self.assertRaises(ExecutionRecordCorrupt):
                 await self.runtime.recover_once("periodic")
 
-        self.assertFalse(navigation_path.exists())
+        # HAMCP-797: the pass stops at the manifest before it reaches (and
+        # discards) the malformed checkpoint, which only steers the order.
+        self.assertTrue(navigation_path.exists())
         assert_authoritative_state_unchanged(self.runtime)
 
         startup_navigation_path = (

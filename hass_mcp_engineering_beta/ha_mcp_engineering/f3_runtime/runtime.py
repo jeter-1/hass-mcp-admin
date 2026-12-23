@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
@@ -79,9 +80,12 @@ from ..f3.models import (
     validate_sha256,
 )
 from ..f3.persistence import (
+    PRE_INTENT_SETTLE_BOUND,
+    RECORD_AUDIT_PENDING_REASON,
     DuplicateExecutionActive,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
+    record_audit_pending,
 )
 from ..f3.operational_adapter import (
     OperationalAdministrationAdapter,
@@ -270,6 +274,8 @@ TERMINAL_PARENT_READBACK_PENDING = "terminal_parent_child_readback_pending"
 # the child and cleared only after its last exact-owner lock is released, so
 # an interrupted cleanup resumes on a later sweep (including after restart).
 TERMINAL_PARENT_CLEANUP_PENDING = "terminal_parent_child_cleanup_pending"
+# HAMCP-797: the reason the executor gives a hold on an unresolved dispatch.
+UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
@@ -2826,6 +2832,10 @@ class F3RuntimeIntegration:
             storage_root, retention_days=retention_days,
             event_sink=self._emit_lock_cleanup_audit_event,
         )
+        # HAMCP-789: a full record may drop bookkeeping only once the audit log
+        # has it. Without an audit log nothing is owed to one.
+        self.children.audit_absent = lambda: self.service.audit is None
+        self.children.audit_flush = self._flush_child_audit
         self.children.recover_initialization(service.task_repository)
         self.locks = RuntimeLockStore(
             storage_root,
@@ -3206,6 +3216,15 @@ class F3RuntimeIntegration:
                 if item.task_id == declaration["child_id"] and item.conflict_hold
             )
             runtime = self.children.runtime(declaration["child_id"])
+            if held and self._hold_mismatch_contained(
+                declaration,
+                self.children.get(declaration["child_id"]),
+                runtime,
+                records,
+            ):
+                # HAMCP-797: every declared key is still blocked by this
+                # child's own rows. Start, change nothing, list it in health.
+                continue
             stored = runtime["selective_hold_tokens"]
             if held:
                 if {item.key for item in held} != set(
@@ -3245,6 +3264,150 @@ class F3RuntimeIntegration:
                 # exact lock release but before clearing the runtime token
                 # projection. Preserve that evidence for the bounded recovery
                 # sweep instead of making startup permanently fail.
+
+    @staticmethod
+    def _finished_unresolved(record: Any, runtime: dict[str, Any]) -> bool:
+        """A possibly sent child in manual review with no release decided."""
+
+        return bool(
+            record is not None
+            and record.terminal
+            and record.normalized_outcome == "manual_review_required"
+            and record.dispatch_intent is not None
+            and runtime["hold_release_authority"] is None
+        )
+
+    def _hold_mismatch_contained(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+    ) -> bool:
+        """HAMCP-797: hold rows disagree with their record, but all block.
+
+        True only for a finished, unresolved child whose hold rows differ from
+        its declared keys or stored tokens while every declared key has a row
+        with this child's exact owner, plan, attempt and operation. Another
+        owner's row never counts. Nothing is written for such a child.
+        """
+
+        if not self._finished_unresolved(record, runtime):
+            return False
+        own = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"]
+        ]
+        held = [item for item in own if item.conflict_hold]
+        declared = set(declaration["selective_hold_keys"])
+        tokens = [
+            {"key": item.key, "generation": item.generation, "mode": item.mode}
+            for item in held
+        ]
+        if not held or (
+            {item.key for item in held} == declared
+            and runtime["selective_hold_tokens"] in ([], tokens)
+        ):
+            return False
+        identity = record.execution_identity()
+        owners = {
+            identity.owner_id, *(item["owner_id"] for item in record.lock_tokens)
+        }
+        return declared <= {
+            item.key for item in own
+            if item.owner_id in owners
+            and item.plan_id == identity.plan_id == declaration["plan_id"]
+            and item.attempt_id == identity.attempt_id == declaration["attempt_id"]
+            and item.operation_id == record.operation
+        }
+
+    def _unfinished_hold(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+    ) -> str | None:
+        """HAMCP-797: what a finished child's lock rows still need.
+
+        The executor stores manual review first and makes the hold second; a
+        stop between the two leaves ordinary rows. ``promote``: make the hold.
+        ``record``: the hold exists, its tokens are not stored. Anything that
+        does not match exactly is ``undetermined`` and is never changed.
+        """
+
+        if (
+            not self._finished_unresolved(record, runtime)
+            or runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
+        ):
+            return None
+        declared = set(declaration["selective_hold_keys"])
+        rows = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"] and item.key in declared
+        ]
+        stored = runtime["selective_hold_tokens"]
+        if not rows and not stored:
+            return None
+        if {item.key for item in rows} != declared or not all(
+            self._lock_record_matches_execution_authority(declaration, record, item)
+            for item in rows
+        ):
+            return "undetermined"
+        if not any(item.conflict_hold for item in rows):
+            return "undetermined" if stored else "promote"
+        if not all(item.conflict_hold for item in rows):
+            return "undetermined"
+        if not stored:
+            return "record"
+        by_key = {item["key"]: item for item in stored}
+        exact = len(stored) == len(rows) and all(
+            by_key.get(item.key)
+            == {"key": item.key, "generation": item.generation, "mode": item.mode}
+            for item in rows
+        )
+        return None if exact else "undetermined"
+
+    def _finish_hold(
+        self, declaration: dict[str, Any], step: str, lock_records: Any
+    ) -> None:
+        """Do the promotion the executor lost, from the stored rows.
+
+        The clock guard runs inside the lock transaction: while any row still
+        has a live lease nothing changes and a later pass tries again.
+        """
+
+        child_id = declaration["child_id"]
+        own = sorted(
+            (item for item in lock_records if item.task_id == child_id),
+            key=lambda item: item.key.encode("utf-8"),
+        )
+        declared = set(declaration["selective_hold_keys"])
+        held: tuple[Any, ...] = tuple(item for item in own if item.key in declared)
+        if step == "promote":
+            held = self.locks.promote_selective_conflict_hold(
+                self._observed_lock_handle(own, PRODUCTION_LOCK_TIMING),
+                retained_keys=tuple(declaration["selective_hold_keys"]),
+                reason_code=UNRESOLVED_DISPATCH_HOLD_REASON,
+                require_expired_non_hold=self.service.now,
+            )
+            if not held:
+                return
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "selective_hold_tokens": [
+                    {
+                        "key": item.key,
+                        "generation": item.generation,
+                        "mode": item.mode,
+                    }
+                    for item in held
+                ],
+                "selective_hold_promoted_at": self.service.now().isoformat(),
+                "selective_hold_reason": UNRESOLVED_DISPATCH_HOLD_REASON,
+            },
+        )
 
     def _hold_owner(
         self, declaration: dict[str, Any], record: Any, tokens: list[dict[str, Any]]
@@ -3558,6 +3721,13 @@ class F3RuntimeIntegration:
         audit = self.service.audit
         return safe is not None and audit is not None and audit.write(safe)
 
+    def _flush_child_audit(self, child_id: str) -> bool:
+        """HAMCP-789: deliver what this child still owes the audit log."""
+
+        return self._audit_record_events(
+            self.children.declaration(child_id), self.children.get(child_id)
+        )
+
     def _audit_record_events(
         self, declaration: dict[str, Any], record: Any | None
     ) -> bool:
@@ -3611,11 +3781,12 @@ class F3RuntimeIntegration:
                 break
             pending.append(safe)
         completed = start + audit.write_batch(pending)
-        if start != completed:
-            self.children.update_runtime(
-                declaration["child_id"],
-                changes={"audited_event_count": completed},
-            )
+        if start != completed and not self.children.advance_audit_cursor(
+            declaration["child_id"], record.events, completed
+        ):
+            # HAMCP-789: the stored history changed meanwhile. These events
+            # stay owed and are sent again: a duplicate, never a loss.
+            return False
         return completed == len(record.events)
 
     @staticmethod
@@ -4588,6 +4759,9 @@ class F3RuntimeIntegration:
             now=self.service.now,
             # One final read decides an expired evidence deadline.
             final_read_at_deadline=final_read_at_deadline is True,
+            # HAMCP-789: the eighth counted failed recovery claim settles to
+            # manual review without another read.
+            recovery_containment=True,
         )
 
     async def _retry_bundle_check(self, plan, task, current_order, final):
@@ -4627,6 +4801,62 @@ class F3RuntimeIntegration:
             lambda: _unsigned_profile_refusal(self.core_runtime, profiles),
         )
 
+    @staticmethod
+    def _audit_pending(error: BaseException) -> bool:
+        """HAMCP-789: is this the wait of a full record for the audit log?"""
+
+        return record_audit_pending(error) or (
+            isinstance(error, GovernanceError)
+            and (error.details or {}).get("reason") == RECORD_AUDIT_PENDING_REASON
+        )
+
+    @contextmanager
+    def _audit_wait_refusal(self):
+        """Answer that wait as a retryable refusal, not as a storage fault.
+
+        The refused step changed nothing: the record, its locks and its
+        dispatch state are as before, and nothing was sent by it.
+        """
+
+        try:
+            yield
+        except ExecutionStorageError as exc:
+            if not record_audit_pending(exc):
+                raise
+            raise GovernanceError(
+                ErrorCode.CHANGE_IN_PROGRESS,
+                "This change waits until its earlier events are in the audit "
+                "log. Nothing was changed by this request. Try again later.",
+                details={"reason": RECORD_AUDIT_PENDING_REASON},
+                retryable=True,
+            ) from exc
+
+    def _wait_for_audit(
+        self, declaration: dict[str, Any], *, now: datetime
+    ) -> None:
+        """Schedule the next try; a waiting record is not a readiness fault."""
+
+        child_id = declaration["child_id"]
+        runtime = self.children.runtime(child_id)
+        backoff = min(max(5, int(runtime["backoff_seconds"]) * 2), 300)
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                # HAMCP-271: the cleanup marker is itself the obligation.
+                "reconciliation_result": (
+                    TERMINAL_PARENT_CLEANUP_PENDING
+                    if runtime["reconciliation_result"]
+                    == TERMINAL_PARENT_CLEANUP_PENDING
+                    else RECORD_AUDIT_PENDING_REASON
+                ),
+                "backoff_seconds": backoff,
+                "next_eligible_at": (
+                    now + timedelta(seconds=backoff)
+                ).isoformat(),
+            },
+        )
+
     async def _execute_child(
         self,
         plan: Any,
@@ -4649,9 +4879,10 @@ class F3RuntimeIntegration:
             # A crash during acquisition/transfer is still zero-dispatch. Stop
             # this inverse without changing the old owner before tokenless
             # reconciliation can prove it. Never release and start a fresh set.
-            self.children.cancel(declaration["child_id"], now=self.service.now(),
-                diagnostic_codes=("inverse_interrupted_acquisition",),
-                expected_claim_generation=record.claim_generation, require_expired_claim=True)
+            with self._audit_wait_refusal():
+                self.children.cancel(declaration["child_id"], now=self.service.now(),
+                    diagnostic_codes=("inverse_interrupted_acquisition",),
+                    expected_claim_generation=record.claim_generation, require_expired_claim=True)
             record = self.children.get(declaration["child_id"])
         if readback_only:
             if (
@@ -4762,15 +4993,16 @@ class F3RuntimeIntegration:
         )
         token = _ACTIVE_F3_CHILD.set(declaration["child_id"])
         try:
-            result = await executor.execute(
-                adapter=adapter,
-                prepared=prepared,
-                identity=identity,
-                approval_consumption=lambda: self._consume_approval_counted(
-                    plan, task, declaration
-                ),
-                dispatch_authority=dispatch_guard,
-            )
+            with self._audit_wait_refusal():
+                result = await executor.execute(
+                    adapter=adapter,
+                    prepared=prepared,
+                    identity=identity,
+                    approval_consumption=lambda: self._consume_approval_counted(
+                        plan, task, declaration
+                    ),
+                    dispatch_authority=dispatch_guard,
+                )
             if "lock_storage_failure" in result.diagnostic_codes:
                 self._readiness_fault("execution_storage")
             if plan.contract_version == 2:
@@ -5559,6 +5791,17 @@ class F3RuntimeIntegration:
         if not self.readiness_state()["execution_ready"]:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
         try:
+            return await self._apply_recording_faults(plan, expected_plan_hash)
+        except BaseException:
+            # After the fault rules: they record a failed write only while the
+            # runtime is still ready, and that fault must outlive this one.
+            self._publish_after_a_stop(plan.plan_id)
+            raise
+
+    async def _apply_recording_faults(
+        self, plan: Any, expected_plan_hash: str
+    ) -> dict[str, Any]:
+        try:
             return await self._apply(plan, expected_plan_hash)
         except ExecutionRecordCorrupt:
             self._readiness_fault("storage_read")
@@ -5942,11 +6185,13 @@ class F3RuntimeIntegration:
                     )
                 except DuplicateExecutionActive:
                     pass
-            if not self.children.cancel(
-                declaration["child_id"],
-                now=self.service.now(),
-                diagnostic_codes=(OPERATOR_CANCEL_REASON,),
-            ):
+            with self._audit_wait_refusal():
+                cancelled = self.children.cancel(
+                    declaration["child_id"],
+                    now=self.service.now(),
+                    diagnostic_codes=(OPERATOR_CANCEL_REASON,),
+                )
+            if not cancelled:
                 raise self._cancel_refusal(task)
             break
         self.service._record_task_event(
@@ -8917,7 +9162,14 @@ class F3RuntimeIntegration:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
             outcome = "hold_retained"
         elif action == "release_hold_after_verified_resolution":
-            if record is None or not hold_tokens:
+            if (
+                record is None
+                or not hold_tokens
+                # HAMCP-797: rows that do not match are never released here.
+                or self._hold_mismatch_contained(
+                    declaration, record, runtime, self.locks.records()
+                )
+            ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
             summary = await self._read_only_reconciliation(
                 plan=plan,
@@ -9177,6 +9429,7 @@ class F3RuntimeIntegration:
             "fallback_count": self._fallback_count,
             "recovery_single_flight_collisions": self._sweep_collisions,
             "recovery_failures": self._sweep_failures,
+            **self._unsettled_counts(collected),
             "recovery_backlog": {
                 "returned_count": len(reconciliation),
                 "count_precision": "lower_bound" if len(reconciliation) == 100 else "exact",
@@ -9198,6 +9451,48 @@ class F3RuntimeIntegration:
                 "wait_timeout_seconds": 0,
                 "poll_interval_seconds": 0.05,
             },
+        }
+
+    def _unsettled_counts(self, collected=None) -> dict[str, int]:
+        """Children waiting for the audit log, or with rows that do not match."""
+
+        records = (self.children.list() if collected is None
+                   else collected["materialized"])
+        lock_records = (self.locks.records() if collected is None
+                        else collected["lock_records"])
+        waiting = undetermined = 0
+        for record in records:
+            if (
+                record.terminal
+                and record.normalized_outcome != "manual_review_required"
+                and len(record.events) < PRE_INTENT_SETTLE_BOUND
+            ):
+                continue
+            child_id = record.identity["task_id"]
+            if collected is None:
+                declaration = self.children.declaration(child_id)
+                runtime = self.children.runtime(child_id)
+            else:
+                envelope = collected["envelopes"][child_id]
+                declaration = envelope["declaration"]
+                runtime = envelope["runtime"]
+            waiting += (
+                runtime["reconciliation_result"] == RECORD_AUDIT_PENDING_REASON
+                and (
+                    not record.terminal
+                    or runtime["audited_event_count"] < len(record.events)
+                )
+            )
+            undetermined += (
+                self._unfinished_hold(declaration, record, runtime, lock_records)
+                == "undetermined"
+                or self._hold_mismatch_contained(
+                    declaration, record, runtime, lock_records
+                )
+            )
+        return {
+            "audit_blocked_count": waiting,
+            "undetermined_lock_count": undetermined,
         }
 
     def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
@@ -10118,7 +10413,16 @@ class F3RuntimeIntegration:
                     )
                     == F3_EXECUTION_AUTHORITY
                 )
-            if not pending and not terminal_fault and not terminal_parent_readback:
+            hold_step = self._unfinished_hold(
+                declaration, record, runtime, lock_records
+            )
+            finish_hold = hold_step in {"promote", "record"}
+            if (
+                not pending
+                and not terminal_fault
+                and not terminal_parent_readback
+                and not finish_hold
+            ):
                 next_cursor = cursor
                 continue
             # Do not advance past work that could not receive this sweep's
@@ -10129,6 +10433,17 @@ class F3RuntimeIntegration:
             ):
                 break
             processed += 1
+            if finish_hold:
+                # HAMCP-797: a stop between the finished record and its hold.
+                # As for the typed families, a failure is counted and the
+                # next pass tries again.
+                try:
+                    self._finish_hold(declaration, hold_step, lock_records)
+                except Exception:  # noqa: BLE001 - counted, retried
+                    self._sweep_failures += 1
+                if not terminal_fault:
+                    next_cursor = cursor
+                    continue
             if terminal_parent_readback:
                 terminal_parent_readbacks.append(declaration)
                 next_cursor = cursor
@@ -10143,6 +10458,10 @@ class F3RuntimeIntegration:
                     terminalized += int(child_terminalized)
                 self._clear_readiness_fault(fault_key, fault_revision)
             except Exception as exc:
+                if self._audit_pending(exc):
+                    self._wait_for_audit(declaration, now=now)
+                    next_cursor = cursor
+                    continue
                 self._readiness_fault(fault_key)
                 self._sweep_failures += 1
                 runtime = self.children.runtime(declaration["child_id"])
@@ -10290,7 +10609,10 @@ class F3RuntimeIntegration:
             )
             self._clear_readiness_fault(fault_key, fault_revision)
             return settled
-        except Exception:
+        except Exception as exc:
+            if self._audit_pending(exc):
+                self._wait_for_audit(declaration, now=now)
+                return False
             self._readiness_fault(fault_key)
             self._sweep_failures += 1
             try:
@@ -10925,17 +11247,23 @@ class F3RuntimeIntegration:
                 )
                 settled.append(declaration["child_id"])
                 self._clear_readiness_fault(fault_key, fault_revision)
-            except Exception:
+            except Exception as exc:
+                waiting = self._audit_pending(exc)
                 try:
                     expired_terminal = self._terminate_expired_pre_intent(
                         declaration, now=now
                     )
-                except Exception:
+                except Exception as late:
                     expired_terminal = False
+                    waiting = waiting or self._audit_pending(late)
                 if expired_terminal:
                     processed += 1
                     settled.append(declaration["child_id"])
                     self._clear_readiness_fault(fault_key, fault_revision)
+                    continue
+                if waiting:
+                    self._wait_for_audit(declaration, now=now)
+                    retry.append(declaration["child_id"])
                     continue
                 self._readiness_fault(fault_key)
                 self._sweep_failures += 1
@@ -10968,17 +11296,130 @@ class F3RuntimeIntegration:
 
         Active recovery observes a nonterminal post-intent child and projects
         a terminal one, so the generic governance sweep must not decide the
-        parent first. Read-only: no lock, claim, or provider contact.
+        parent first. No lock, claim, or provider contact.
+
+        HAMCP-797: a missing or unreadable child or manifest raises. It is also
+        recorded as a readiness fault, so new governed changes are refused until
+        a complete pass has read everything again. An unknown task is not owned.
         """
 
+        try:
+            declarations = self.children.declarations_for_task(public_task_id)
+            if (
+                not declarations
+                and self.service.task_repository.get(public_task_id) is not None
+            ):
+                raise ExecutionRecordCorrupt("F3 manifest is missing")
+            for item in declarations:
+                record = self.children.get(item["child_id"])
+                if record is None:
+                    # Not claimed yet is normal; this raises when no file exists.
+                    self.children.runtime(item["child_id"])
+                elif record.dispatch_intent is not None:
+                    return True
+            return False
+        except Exception:
+            self._readiness_fault("recovery_pass")
+            raise
+
+    def _intents_to_publish(self, public_task_id: str) -> tuple[list[Any], Any]:
+        """What the public task and plan still lack; read-only.
+
+        Raises for a missing child file or manifest: a lost record is never
+        "nothing was sent".
+        """
+
+        task = self.service.task_repository.get(public_task_id)
+        if task is None or task.state in TERMINAL_TASK_STATES:
+            return [], None
         declarations = self.children.declarations_for_task(public_task_id)
-        return any(
-            (record := self.children.get(item["child_id"])) is not None
-            and record.dispatch_intent is not None
-            for item in declarations
-        )
+        if not declarations:
+            raise ExecutionRecordCorrupt("F3 manifest is missing")
+        intents = []
+        for declaration in declarations:
+            record = self.children.get(declaration["child_id"])
+            if record is None:
+                # No record yet is normal; no file is not, and this raises for it.
+                self.children.runtime(declaration["child_id"])
+            elif record.dispatch_intent is not None:
+                intents.append((declaration, record))
+        if not intents:
+            return [], None
+        published = {
+            attempt.get("child_execution_id") for attempt in task.provider_attempts
+        }
+        plan = self.service.repository.read_for_inspection(task.plan_id)
+        if plan is not None and not (
+            plan.status is PlanStatus.APPLYING
+            or (
+                plan.status is PlanStatus.FAILED
+                and plan.execution_outcome == "not_applied"
+            )
+        ):
+            plan = None
+        return [
+            item for item in intents if item[0]["child_id"] not in published
+        ], plan
+
+    def _publish_task_intents(
+        self, public_task_id: str, *, skip_locked: bool
+    ) -> bool:
+        """HAMCP-797: make stored intents public. False: its plan is locked."""
+
+        task = self.service.task_repository.get(public_task_id)
+        if task is None:
+            return True
+        if skip_locked:
+            lock = self.service._plan_locks.get(task.plan_id)
+            if lock is not None and lock.locked():
+                return False
+        if (
+            task.legacy_projection.get("execution_authority")
+            != F3_EXECUTION_AUTHORITY
+        ):
+            return True
+        intents, plan = self._intents_to_publish(public_task_id)
+        if not intents and plan is None:
+            return True
+        with self.children.public_projection_transaction():
+            intents, plan = self._intents_to_publish(public_task_id)
+            for declaration, record in intents:
+                self._project_dispatch(
+                    self.service._load_task(public_task_id), record, declaration
+                )
+            if plan is not None:
+                plan.status = PlanStatus.VERIFICATION_REQUIRED
+                plan.execution_outcome = "observing"
+                self.service.repository.save(plan)
+        return True
+
+    def _publish_recorded_intents(self) -> bool:
+        """Run the step for every open task. True: at least one was skipped."""
+
+        skipped = False
+        try:
+            for public_task_id in self.service.task_repository.f3_nonterminal_task_ids(
+                limit=MAX_F3_PUBLIC_TASKS
+            ):
+                if not self._publish_task_intents(public_task_id, skip_locked=True):
+                    skipped = True
+        except BaseException:
+            self._readiness_fault("recovery_pass")
+            raise
+        return skipped
+
+    def _publish_after_a_stop(self, plan_id: str) -> None:
+        """The step for a stopped apply, which still raises its own exception."""
+
+        try:
+            task = self.service.task_repository.get_for_plan(plan_id)
+            if task is not None:
+                self._publish_task_intents(task.task_id, skip_locked=False)
+        except Exception:
+            self._readiness_fault("recovery_pass")
 
     async def recover_once(self, trigger: str) -> dict[str, int]:
+        skipped = self._publish_recorded_intents()
         with self._readiness_lock:
             if self._recovery_running:
                 self._sweep_collisions += 1
@@ -11034,7 +11475,10 @@ class F3RuntimeIntegration:
             if initial or diagnostic_faults:
                 self._validate_readiness_storage()
                 for key, revision in diagnostic_faults.items():
-                    if key != "recovery_pass" or self._last_sweep_complete:
+                    # A pass that skipped a locked task did not read it.
+                    if key != "recovery_pass" or (
+                        self._last_sweep_complete and not skipped
+                    ):
                         self._clear_readiness_fault(key, revision)
             with self._readiness_lock:
                 if not self._readiness_faults and self._last_sweep_complete:

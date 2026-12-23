@@ -599,6 +599,8 @@ class ExemptSchemaTests(unittest.TestCase):
 # The two plan writers are marked True; a new caller fails until reviewed.
 SAVE_CALLERS = {
     ("f3_runtime/repository.py", "ChildExecutionRepository._finish_initialization", "task_repository"): False,
+    # HAMCP-797: a stored intent is made public on a plan that says "failed".
+    ("f3_runtime/runtime.py", "F3RuntimeIntegration._publish_task_intents", "self.service.repository"): True,
     ("fan/service.py", "FanService._control", "self"): False,
     # HAMCP-641: Core's lovelace save, called only behind the governed gateway;
     # it is not a plan-store writer.
@@ -608,6 +610,7 @@ SAVE_CALLERS = {
     ("governance/storage.py", "ChangePlanRepository._recovery_save", "self"): True,
 }
 PLAN_SAVE_CALLERS = {
+    "F3RuntimeIntegration._publish_task_intents",
     "ChangeGovernanceService._save",
     "ChangePlanRepository._recovery_save",
 }
@@ -723,6 +726,7 @@ class WriterInventoryTests(unittest.TestCase):
 # cheapest set of tests that still reaches every one, so the spy fits in
 # a CI shard and the coverage it claims is asserted, not assumed.
 SPY_REQUIRED_WRITES = {
+    ("F3RuntimeIntegration._publish_task_intents", "configuration_plan", "verification_required"),
     ("ChangeGovernanceService._save", "configuration_plan", "applied"),
     ("ChangeGovernanceService._save", "configuration_plan", "applying"),
     ("ChangeGovernanceService._save", "configuration_plan", "approved"),
@@ -766,6 +770,7 @@ SPY_TESTS = (
     "test_hamcp191_families.GovernanceFamilyTests.test_ordinary_plan_is_approved_and_applied",
     "test_hamcp191_families.OperationalCreationGateTests.test_helper_state_plan",
     "test_hamcp191_families.OperationalCreationGateTests.test_restart_and_reload_plans",
+    "tests.test_hamcp797_intent_projection.DeferredIntentTests.test_a_live_claim_after_a_stop_at_the_intent",
 )
 
 

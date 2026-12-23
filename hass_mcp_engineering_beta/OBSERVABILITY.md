@@ -1715,3 +1715,45 @@ handle still promotes its rows at once. If that pass's own promotion fails,
 its rows keep its lease after it ends, so the sweep holds them (the shared
 `home_assistant:core` row included) up to one lease (30 seconds) longer before
 it promotes them; before 2.19.0 the next sweep promoted them at once.
+
+## 2.20.0 full recovery records, unpublished sends and unfinished holds (HAMCP-789, HAMCP-797)
+
+These rules are for governed changes that run through the shared executor
+(configuration, dashboards, backup, reload, add-on restart and Core restart).
+The four typed write families are unchanged.
+
+**A recovery record holds at most 128 events.** Before 2.20.0 a full record
+could not be written again, so its change was never settled.
+
+- Interrupted before anything was sent: from 112 events on, the next recovery
+  pass stops the operation as `failed_pre_dispatch` with the code
+  `pre_intent_event_bound`. Nothing was sent and its locks are released. A
+  one-step plan is then `failed`: create and approve a NEW plan, because the
+  old one cannot be applied again. If an earlier step of the same plan had
+  already completed, the task ends in manual review instead.
+- Possibly sent: recovery reads a bounded number of times. The eighth counted
+  failed attempt goes to manual review without another read.
+- To make room, recovery removes only its own bookkeeping events, and only
+  events the audit log already has. The send, its result, every read and the
+  final result are never removed.
+
+**`audit_blocked_count`** (governance health, `f3`) counts records that are full
+and wait because the audit log refuses writes. Such a record keeps its lock,
+sends nothing and gets no new event (`execution_record_audit_pending`). A
+cancel or an administrator action answers `change_in_progress` and can be tried
+again. It settles by itself once the audit log accepts writes. After a crash an
+audit entry can appear twice; it is never lost.
+
+**A recorded send is published first.** If the process stopped after recording
+that a change may have been sent, each recovery pass writes that to the task
+and plan before anything else decides about them. A change that may have been
+sent is no longer reported as `failed_pre_dispatch`. While the recovery file of
+an unfinished change is missing or unreadable, no new governed change is
+accepted. The way back is to restore an add-on backup; never delete a record.
+
+**An unfinished hold is completed.** If the process stopped between "manual
+review" and the hold on the target, recovery now makes the hold, once no live
+lease is left. An administrator can then recheck and release it as before.
+**`undetermined_lock_count`** counts finished changes whose lock rows do not
+match their record. Recovery changes nothing for them, an administrator's
+release refuses them, and their target stays blocked.

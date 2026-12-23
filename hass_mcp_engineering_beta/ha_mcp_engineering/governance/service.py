@@ -14912,6 +14912,13 @@ class ChangeGovernanceService:
                 continue
             async with plan_lock:
                 task = self._load_task(task.task_id)
+                if not self._task_is_dispatched(
+                    task
+                ) and self._f3_owns_post_dispatch_reconciliation(task):
+                    # HAMCP-797: F3 publishes this task's stored intent. Without
+                    # it, "not dispatched" here is not proof that nothing was sent.
+                    pending += 1
+                    continue
                 try:
                     plan = self._load(task.plan_id)
                 except GovernanceError as exc:
@@ -15060,8 +15067,9 @@ class ChangeGovernanceService:
         try:
             return runtime.owns_post_intent_reconciliation(task.task_id) is True
         except Exception:
-            # Unreadable child state is surfaced by F3 health; the task stays
-            # pending only until the maximum post-dispatch deadline.
+            # Unreadable child state is surfaced by F3 health. The task waits
+            # until the record is readable again; an unpublished task has no
+            # maximum post-dispatch deadline that could end the wait.
             return True
 
     async def reconcile_operational_plans(
@@ -15126,6 +15134,14 @@ class ChangeGovernanceService:
                     raise GovernanceError(
                         ErrorCode.EXECUTION_TASK_STORAGE_ERROR
                     ) from exc
+                if (
+                    task is not None
+                    and task.legacy_projection.get("execution_authority")
+                    == F3_EXECUTION_AUTHORITY
+                ):
+                    # HAMCP-797: an F3 task decides its own plan.
+                    pending += 1
+                    continue
                 if restart_candidate:
                     gate = self._restart_reconciliation_gate(plan, task)
                     if not gate.get("eligible"):

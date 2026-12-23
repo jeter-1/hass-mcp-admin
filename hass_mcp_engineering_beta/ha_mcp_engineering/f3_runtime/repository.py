@@ -26,9 +26,14 @@ from ..f3.models import (
     timestamp,
 )
 from ..f3.persistence import (
+    RECORD_AUDIT_PENDING_REASON,
     DurableExecutionRepository,
+    ExecutionClaim,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
+    record_audit_pending,
+    trim_plan,
+    trimmed_events,
 )
 from ..governance.task_models import ExecutionTask
 from ..governance.task_storage import ExecutionTaskRepository
@@ -197,6 +202,15 @@ def _validate_declaration(value: dict[str, Any]) -> None:
 
 class ChildExecutionRepository(DurableExecutionRepository):
     """F3-A lifecycle persistence embedded in one versioned child envelope."""
+
+    # HAMCP-789. The runtime sets both hooks. ``audit_flush(child_id)`` writes
+    # the child's events that are still owed to the audit log and says whether
+    # all are delivered; without it nothing counts as delivered beyond the
+    # stored cursor. ``audit_absent()`` is true when no audit log exists, so no
+    # event is owed to one.
+    settles_at_event_bound = True
+    audit_flush: Callable[[str], bool] | None = None
+    audit_absent: Callable[[], bool] | None = None
 
     def __init__(self, root: str | Path, **kwargs: Any):
         retention_days = int(kwargs.pop("retention_days", 90))
@@ -460,17 +474,171 @@ class ChildExecutionRepository(DurableExecutionRepository):
         if record.prepared_operation_hash != envelope["declaration"]["prepared_operation_hash"]:
             raise ExecutionRecordCorrupt("prepared child authority changed")
         runtime = dict(envelope["runtime"])
+        stored = self._record_from_envelope(envelope)
+        if stored is not None:
+            runtime["audited_event_count"] = self._remapped_audit_cursor(
+                stored, record, int(runtime["audited_event_count"])
+            )
         runtime["record_generation"] = int(runtime["record_generation"]) + 1
         self._atomic_write(
             self._path(child_id),
             {"declaration": envelope["declaration"], "execution": record.to_dict(), "runtime": runtime},
         )
 
+    def _delivered_through(self, stored: ExecutionRecord, cursor: int) -> int:
+        if self.audit_absent is not None and self.audit_absent():
+            return len(stored.events)
+        return cursor
+
+    def _remapped_audit_cursor(
+        self, stored: ExecutionRecord, record: ExecutionRecord, cursor: int
+    ) -> int:
+        """HAMCP-789: the audit cursor after this write, in the same write.
+
+        A history that only grew keeps its cursor. One that was trimmed must be
+        exactly a trim this store would make; its cursor moves down by the
+        dropped events before it. Any other history is refused.
+        """
+        if record.events[: len(stored.events)] == stored.events:
+            return cursor
+        if cursor > len(stored.events):
+            raise ExecutionRecordCorrupt("child audit cursor is invalid")
+        dropped = trimmed_events(
+            stored, record.events, self._delivered_through(stored, cursor)
+        )
+        if dropped is None:
+            raise ExecutionRecordCorrupt("child execution history was rewritten")
+        return cursor - sum(index < cursor for index in dropped)
+
+    def _make_room(self, record: ExecutionRecord, need: int) -> int:
+        """HAMCP-789: trim delivered events, or refuse until they are.
+
+        ``record`` is still exactly what is stored. When everything was
+        delivered and no valid trim exists, nothing is dropped and the append
+        that follows fails as it did before.
+        """
+        envelope = self._raw_envelope(record.execution_identity().task_id)
+        if envelope is None:
+            raise ExecutionRecordCorrupt("child declaration is missing")
+        delivered = self._delivered_through(
+            record, int(envelope["runtime"]["audited_event_count"])
+        )
+        plan = trim_plan(record, need, delivered)
+        if plan is not None:
+            record.events = plan[0]
+            return len(plan[1])
+        if delivered < len(record.events):
+            raise ExecutionStorageError(RECORD_AUDIT_PENDING_REASON)
+        return 0
+
+    def _with_audit_flush(self, child_id: str, step: Callable[[], Any]) -> Any:
+        """Run one store step; if it waits for the audit log, flush once.
+
+        The refused step changed nothing. The flush runs outside the store
+        transaction, because it takes that transaction itself.
+        """
+        try:
+            return step()
+        except ExecutionStorageError as error:
+            if not record_audit_pending(error) or not self._flushed(child_id):
+                raise
+        return step()
+
+    def _flushed(self, child_id: str) -> bool:
+        if self.audit_flush is None:
+            return False
+        try:
+            return self.audit_flush(child_id) is True
+        except Exception:  # noqa: BLE001 - doubt is "not delivered"
+            return False
+
+    def claim(self, *, identity: Any, **kwargs: Any) -> ExecutionClaim:
+        return self._with_audit_flush(
+            identity.task_id,
+            lambda: super(ChildExecutionRepository, self).claim(
+                identity=identity, **kwargs
+            ),
+        )
+
+    def mutate_claimed(self, task_id: str, **kwargs: Any) -> ExecutionRecord:
+        return self._with_audit_flush(
+            task_id,
+            lambda: super(ChildExecutionRepository, self).mutate_claimed(
+                task_id, **kwargs
+            ),
+        )
+
+    def fail_lock_acquisition(
+        self, task_id: str, **kwargs: Any
+    ) -> tuple[ExecutionRecord, tuple[str, ...]]:
+        return self._with_audit_flush(
+            task_id,
+            lambda: super(ChildExecutionRepository, self).fail_lock_acquisition(
+                task_id, **kwargs
+            ),
+        )
+
+    def terminalize_expired_claim_pre_dispatch(
+        self, task_id: str, **kwargs: Any
+    ) -> ExecutionRecord:
+        return self._with_audit_flush(
+            task_id,
+            lambda: super(
+                ChildExecutionRepository, self
+            ).terminalize_expired_claim_pre_dispatch(task_id, **kwargs),
+        )
+
+    def cancel(self, task_id: str, **kwargs: Any) -> bool:
+        return self._with_audit_flush(
+            task_id,
+            lambda: super(ChildExecutionRepository, self).cancel(
+                task_id, **kwargs
+            ),
+        )
+
+    def advance_audit_cursor(
+        self,
+        child_id: str,
+        delivered_events: list[dict[str, Any]],
+        completed: int,
+    ) -> bool:
+        """HAMCP-789: record delivery of exactly these events, never less.
+
+        A trim between the delivery and this write renumbers the history. The
+        completion then no longer describes it and is dropped, so those events
+        are sent again: a duplicate, never a loss.
+        """
+        with self._exclusive_transaction():
+            envelope = self._raw_envelope(child_id)
+            stored = self._record_from_envelope(envelope)
+            if envelope is None or stored is None:
+                raise ExecutionRecordCorrupt("child execution is missing")
+            if (
+                completed > len(stored.events)
+                or stored.events[:completed] != delivered_events[:completed]
+            ):
+                return False
+            if completed <= int(envelope["runtime"]["audited_event_count"]):
+                return True
+            envelope["runtime"]["audited_event_count"] = completed
+            envelope["runtime"]["record_generation"] += 1
+            self._atomic_write(self._path(child_id), envelope)
+            return True
+
     def settle_unrecorded_locks(
         self, child_id: str, *, now: Any,
         settle: Callable[[dict[str, Any], ExecutionRecord, Callable[[LockHandle], None]], int],
     ) -> int:
         """Hold execution authority through exact token binding and release."""
+        return self._with_audit_flush(
+            child_id,
+            lambda: self._settle_unrecorded_locks(child_id, now=now, settle=settle),
+        )
+
+    def _settle_unrecorded_locks(
+        self, child_id: str, *, now: Any,
+        settle: Callable[[dict[str, Any], ExecutionRecord, Callable[[LockHandle], None]], int],
+    ) -> int:
         with self._exclusive_transaction():
             envelope = self._raw_envelope(child_id)
             record = self._read_unlocked(child_id)
@@ -494,6 +662,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 or envelope["runtime"]["hold_release_authority"] is not None
             ):
                 raise UnrecordedLockAuthorityError("unrecorded execution authority is unresolved")
+            # HAMCP-789: before any lock of the finished child is touched.
+            self._make_room(record, 1)
 
             def persist(handle: LockHandle) -> None:
                 handle.validate()

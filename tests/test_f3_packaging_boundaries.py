@@ -131,6 +131,15 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp809_addon_state_f3.py",  # HAMCP-809: f3 operational models for add-on start/stop/self-restart
     "tests/test_hamcp809_addon_update_f3.py",  # HAMCP-809: f3 locks and operational models for add-on update
     "tests/test_hamcp809_addon_options_f3.py",  # HAMCP-809: f3 locks, strategy and operational models for add-on options
+    "scripts/generate_hamcp789_beta24_full_record_fixture.py",  # HAMCP-789: runs the shipped beta.24 f3 writer
+    "tests/test_hamcp789_beta24_full_records.py",  # HAMCP-789: f3 event bound
+    "tests/test_hamcp789_event_bound_settle.py",  # HAMCP-789: f3 record models and store
+    "tests/test_hamcp797_audit_wait_intent.py",  # HAMCP-797: f3 event bound
+    "tests/test_hamcp797_cut_off_publication.py",  # HAMCP-797: f3 executor and lock error
+    "tests/test_hamcp797_damaged_sibling.py",  # HAMCP-797: f3 record store error
+    "tests/test_hamcp797_lost_record_readiness.py",  # HAMCP-797: f3 record store errors
+    "tests/test_hamcp797_terminal_parent_holds.py",  # HAMCP-797: f3 lock error
+    "tests/test_hamcp797_unpromoted_hold.py",  # HAMCP-797: f3 record store
     "tests/test_hamcp695_config_entry_read_lease.py",  # HAMCP-695: f3.contracts.OperationTarget for the 40 reviewed F3 identities
 }
 

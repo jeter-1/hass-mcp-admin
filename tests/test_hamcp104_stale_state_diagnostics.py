@@ -57,6 +57,16 @@ ENGINEERING = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 SHIPPED_REASONS_BLOB = "872e6a5f8cdf929ea9204688af484b7d7197a9cd"
 BLOCK_START = "    # HAMCP-104: stale-state and baseline codes adapters already store that\n"
 BLOCK_END = '    ("dashboard_provider_contract_changed", "provider_admission"),\n'
+# HAMCP-789 (2.20.0) added one code and its check; the shipped module had neither.
+HAMCP_789_ADDITIONS = (
+    '    "interrupted_attempts": (\n'
+    '        "The operation was interrupted too often before it was sent and was "\n'
+    '        "stopped. Nothing was sent; create and approve a new plan."\n'
+    '    ),\n',
+    "    # HAMCP-789: recovery stopped a record with no room left for one attempt.\n"
+    '    ("pre_intent_event_bound", "interrupted_attempts"),\n',
+)
+LATER_REASONS = {"pre_intent_event_bound"}
 
 # New code -> (check, the source file that stores the literal).
 NEW_REASONS = {
@@ -95,6 +105,9 @@ def shipped_reasons() -> SimpleNamespace:
     start = source.index(BLOCK_START)
     end = source.index(BLOCK_END) + len(BLOCK_END)
     shipped = source[:start] + source[end:]
+    for addition in HAMCP_789_ADDITIONS:
+        assert shipped.count(addition) == 1
+        shipped = shipped.replace(addition, "")
     if _git_blob_sha(shipped) != SHIPPED_REASONS_BLOB:
         raise AssertionError(
             "pre_dispatch_reasons.py changed outside the HAMCP-104 block; "
@@ -129,12 +142,14 @@ class ShippedVocabularyCompatibilityTests(unittest.TestCase):
                     (reasons.UNCLASSIFIED, "adapter_preflight", None),
                 )
         added = set(reasons.REASON_CHECKS) - set(self.shipped.REASON_CHECKS)
-        self.assertEqual(added, set(NEW_REASONS))
+        self.assertEqual(added, set(NEW_REASONS) | LATER_REASONS)
 
     def test_no_shipped_code_check_or_detail_changes(self):
         for code, check in self.shipped.REASON_CHECKS.items():
             self.assertEqual(reasons.REASON_CHECKS[code], check, code)
-        self.assertEqual(reasons._CHECK_DETAILS, self.shipped._CHECK_DETAILS)
+        current = dict(reasons._CHECK_DETAILS)
+        self.assertTrue(current.pop("interrupted_attempts"))  # HAMCP-789, added later
+        self.assertEqual(current, self.shipped._CHECK_DETAILS)
         self.assertEqual(reasons.REASON_FIELDS, self.shipped.REASON_FIELDS)
         self.assertEqual(reasons.REASON_SCHEMA_VERSION, 1)
         self.assertLessEqual(self.shipped.REASON_CODES, reasons.REASON_CODES)

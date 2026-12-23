@@ -49,6 +49,7 @@ from .models import (
 )
 from .observability import EventSink, ExecutorMetrics, null_event_sink
 from .persistence import (
+    PRE_INTENT_BOUND_REASON,
     RECOVERY_DROPPED_CODE_PREFIX,
     BlindRedispatchProhibited,
     DuplicateExecutionActive,
@@ -454,6 +455,17 @@ class SharedOperationExecutor:
             )
         record = claim.record
         if record.terminal:
+            if (
+                record.dispatch_intent is None
+                and PRE_INTENT_BOUND_REASON in record.events[-1]["diagnostic_codes"]
+            ):
+                # HAMCP-789: this claim, or one that crashed here, settled an
+                # interrupted attempt. A lock row it never recorded has no
+                # token in the record, so it is released by exact owner.
+                self._release_expired_pre_dispatch_locks(
+                    identity=identity,
+                    prepared=prepared,
+                )
             await self._settle_terminal_locks(record)
             return self._result(record, duplicate=not claim.created)
         if record.dispatch_intent is not None:

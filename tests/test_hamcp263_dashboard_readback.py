@@ -635,7 +635,8 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.runtime.recover_once("periodic")
         records = store.records()
         self.assertEqual(
-            [("dashboard:main-operations", False)],
+            # HAMCP-797: the pass finishes the hold whose store write failed.
+            [("dashboard:main-operations", True)],
             [(item.key, item.conflict_hold) for item in records],
         )
         applied, _calls = await self._unrelated_apply()
