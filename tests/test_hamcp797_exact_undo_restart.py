@@ -99,14 +99,21 @@ class ExactUndoRestartTests(expiry._EndsDuringARead, claimed.RetryBundleUndoTest
         self.clock[0] += 20 * SECOND
         await self.sweep("startup")
         self.assertGreater(reads[0], 1)
-        back()
-        self.clock[0] = end - 5 * SECOND
-        self.slow_read(second, reads[0], end)
-        await self.sweep("startup")
-        await self.passes(5, pause=PASS)
-        self.assertGreaterEqual(len(self.reads), reads[0])
-        self.assert_stopped_after_one(created)
-        self.assertEqual("plan_expired", self.last_code(created))
+        for nth in range(1, reads[0] + 1):
+            self.case = nth
+            back()
+            self.clock[0] = end - 5 * SECOND
+            self.slow_read(second, nth, end)
+            await self.sweep("startup")
+            await self.passes(5, pause=PASS)
+            self.assertGreaterEqual(len(self.reads), nth)
+            self.assert_stopped_after_one(created)
+            # At the last read the step has its rows, so the undo's own rule for
+            # an attempt that stopped with rows names the reason.
+            self.assertEqual(
+                "plan_expired" if nth < reads[0] else "inverse_interrupted_acquisition",
+                self.last_code(created),
+            )
 
     def last_code(self, created):
         return self.steps(created)[1].events[-1]["diagnostic_codes"][0]

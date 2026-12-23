@@ -26,7 +26,9 @@ class _EndsDuringARead:
     def slow_read(self, target, nth, end):
         """The ``nth`` read of ``target`` from now on returns at ``end``."""
 
-        original, self.reads = self.gateway.read, []
+        # A second call replaces the first one, or each read would count twice.
+        original = getattr(self.gateway.read, "original", self.gateway.read)
+        self.reads = []
 
         async def read(kind, name):
             result = await original(kind, name)
@@ -36,6 +38,7 @@ class _EndsDuringARead:
                     self.clock[0] = end
             return result
 
+        read.original = original
         self.gateway.read = read
 
     def reads_before_the_send(self, target):
@@ -54,8 +57,7 @@ class _EndsDuringARead:
 
     def end(self, created):
         plan = self.plan(created)
-        self.assertEqual(plan.expires_at, plan.approval.approval_expires_at)
-        return datetime.fromisoformat(plan.expires_at)
+        return datetime.fromisoformat(plan.approval.approval_expires_at)
 
     def assert_refused_as_expired(self, step):
         self.assertEqual(
@@ -90,9 +92,23 @@ class ApprovalEndsInTheLastReadTests(_EndsDuringARead, restored._LaterSteps):
                     await self.asyncSetUp()
                     await self.one(nth, late)
 
-    async def one(self, nth, late):
+    async def test_an_approval_that_ends_before_the_plan(self):
+        last = await self.last_read()
+        for late in (-1, 0):
+            with self.subTest(late=late):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                await self.one(last, late, before_the_plan=600 * SECOND)
+
+    async def one(self, nth, late, *, before_the_plan=None):
         created = await self.cut_off()
-        end = self.end(created)
+        plan = self.plan(created)
+        end = datetime.fromisoformat(plan.expires_at)
+        if before_the_plan is not None:
+            end -= before_the_plan
+            plan.approval.approval_expires_at = end.isoformat()
+            self.service.repository.save(plan)
+        self.assertEqual(end, self.end(created))
         self.clock[0] = end - 5 * SECOND
         self.slow_read(self.SCRIPT, nth, end + late * SECOND)
         await self.sweep("startup")
