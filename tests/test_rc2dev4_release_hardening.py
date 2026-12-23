@@ -165,9 +165,9 @@ class DependencyBakeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(provider.scan_count, 1)
         self.assertEqual(first.data["index"]["fingerprint"], second.data["index"]["fingerprint"])
-        warm_started = time.perf_counter()
+        # HAMCP-784c: zero I/O is the proof (a cache hit and no second
+        # scan), not a wall-clock bound.
         warm = await service.analyze(entity_id=TARGET)
-        self.assertLess(time.perf_counter() - warm_started, 1.0)
         self.assertTrue(warm.data["index"]["cache_hit"])
         self.assertEqual(provider.scan_count, 1)
 
@@ -210,10 +210,9 @@ class DependencyBakeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_cold_build_profile_has_bounded_request_breakdown(self):
         rest, websocket, _ = self._cold_build_fixture()
         provider = DirectHaDependencyProvider(rest, websocket, concurrency=2)
-        started = time.perf_counter()
+        # HAMCP-784c: bounded by the pinned request breakdown below, not by
+        # a wall-clock threshold.
         result = await provider.scan()
-        elapsed = time.perf_counter() - started
-        self.assertLess(elapsed, 2.0)  # Fixture regression threshold, not the Pi gate.
         # B39-136-R3b added one bounded read: the running Home Assistant
         # version, which the reviewed template semantics must be admitted
         # against. HAMCP-209 replaced the per-automation stored-config reads

@@ -193,10 +193,22 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_slow_never_ending_stream_is_cut_at_the_deadline(self):
         self.peer.frames = [RESULT, INITIAL]
         self.peer.drip = 0.05
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        value = await self.read(0.4)
-        self.assertLess(loop.time() - started, 2.0)
+        # HAMCP-784c: no elapsed bound. The read arms one deadline, the
+        # caller's 0.4 s, and the stream ends there: a timeout, not the frame
+        # cap (256 frames at 50 ms would raise malformed after ~13 s).
+        armed = []
+
+        class Recorded:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            def timeout(self, delay):
+                armed.append(delay)
+                return asyncio.timeout(delay)
+        with mock.patch.object(ws_module, "asyncio", Recorded()):
+            value = await self.read(0.4)
+        self.assertEqual(armed, [0.4])
+        self.assertTrue(self.telemetry.timeout_occurred)
         self.assertFalse(value["finished"])
         self.assertGreater(len(value["updates"]), 0)
         await self.assertClosed()

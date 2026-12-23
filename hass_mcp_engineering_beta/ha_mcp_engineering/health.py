@@ -336,6 +336,18 @@ def _project(value: Any, paths: Any) -> Any:
     }
 
 
+def _kept_paths(paths: dict[str, Any], prefix: tuple) -> Any:
+    for key, item in paths.items():
+        if item is True:
+            yield (*prefix, key)
+        else:
+            yield from _kept_paths(item, (*prefix, key))
+
+
+# HAMCP-869: what an oversized full answer leaves out last.
+KEEP_LAST_HEALTH_PATHS = frozenset(_kept_paths(COMPACT_HEALTH_PATHS, ("data",)))
+
+
 def compact_health(full: dict[str, Any]) -> dict[str, Any]:
     """The compact answer: the full answer's values at the kept paths, in its order."""
     return {**_project(full, COMPACT_HEALTH_PATHS), "full_detail_available": True}

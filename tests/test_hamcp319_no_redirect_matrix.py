@@ -31,7 +31,6 @@ import contextvars
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import sys
-import time
 import traceback
 import unittest
 from pathlib import Path
@@ -79,6 +78,8 @@ from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from support.loop_timers import long_timers_fired  # noqa: E402
+from support.work_count import run_virtual  # noqa: E402
 from support.ha_mcp_redirect_peer import (  # noqa: E402
     ALL_CANARIES,
     GET_POST_STATUSES,
@@ -247,23 +248,21 @@ async def run_sdk_cell(client, request_type, status, location_kind, version, for
         location = peer.location_for(location_kind)
         transport = builder(peer.url)
         result = error = None
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        try:
-            result = await asyncio.wait_for(
-                part1._drive(client, transport, kind, drive_type),
-                DEADLINE_SECONDS + 5,
-            )
-        except Exception as exc:  # noqa: BLE001 - the cell records the outcome
-            error = exc
-        finally:
-            closer = getattr(transport, "aclose", None)
-            if callable(closer):
-                try:
-                    await closer()
-                except Exception:  # noqa: BLE001
-                    pass
-        elapsed = loop.time() - started
+        with long_timers_fired() as fired:
+            try:
+                result = await asyncio.wait_for(
+                    part1._drive(client, transport, kind, drive_type),
+                    DEADLINE_SECONDS + 5,
+                )
+            except Exception as exc:  # noqa: BLE001 - the cell records the outcome
+                error = exc
+            finally:
+                closer = getattr(transport, "aclose", None)
+                if callable(closer):
+                    try:
+                        await closer()
+                    except Exception:  # noqa: BLE001
+                        pass
     return SimpleNamespace(
         client=client,
         kind=kind,
@@ -277,7 +276,7 @@ async def run_sdk_cell(client, request_type, status, location_kind, version, for
         url=peer.url,
         result=result,
         error=error,
-        elapsed=elapsed,
+        long_timers_fired=fired,
         counters=peer.counters,
         injected=peer.counters.injected,
         bindings=bindings,
@@ -356,7 +355,9 @@ class _MatrixAssertions(part1._NoRedirectAssertions):
                 self.assertIsInstance(cell.error, DashboardTransportError)
                 self.assertNotEqual(cell.error.category, UPSTREAM_REDIRECT_REFUSED)
                 self.assertFalse(cell.error.retryable, cell.error.category)
-                self.assertLess(cell.elapsed, DEADLINE_SECONDS)
+                # HAMCP-784c: no long timer (the operation deadline among
+                # them) fired; the refusal did not wait one out.
+                self.assertEqual(cell.long_timers_fired, [])
                 self.assertEqual(counters.executions, 0)
                 if cell.request_type == "get_reconnect":
                     # The bounded POST stream ends without a response: the
@@ -691,21 +692,20 @@ class NoRedirectLatch(part1._NoRedirectAssertions, unittest.TestCase):
             )
             with peer.serve():
                 transport = builder(peer.url)
-                started = time.monotonic()
                 error = None
-                try:
-                    await asyncio.wait_for(
-                        part1._drive(client, transport, kind, "discover"),
-                        self.SITE_DEADLINE * 2,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    error = exc
-                finally:
-                    closer = getattr(transport, "aclose", None)
-                    if callable(closer):
-                        await closer()
-                elapsed = time.monotonic() - started
-            return peer, bindings, error, elapsed
+                with long_timers_fired() as fired:
+                    try:
+                        await asyncio.wait_for(
+                            part1._drive(client, transport, kind, "discover"),
+                            self.SITE_DEADLINE * 2,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        error = exc
+                    finally:
+                        closer = getattr(transport, "aclose", None)
+                        if callable(closer):
+                            await closer()
+            return peer, bindings, error, fired
 
         # HAMCP-638: fan, power and helper have no ha-mcp transport (native Core provider); no such client remains.
         for client in ("gateway_isolated", "gateway_retained", "dashboard"):
@@ -713,15 +713,16 @@ class NoRedirectLatch(part1._NoRedirectAssertions, unittest.TestCase):
                 for version, form in peer_configurations():
                     with self.subTest(client=client, status=status, version=version, form=form):
                         with recording_bindings(), part1.capture_all_logs() as capture:
-                            peer, bindings, error, elapsed = asyncio.run(
+                            peer, bindings, error, fired = asyncio.run(
                                 site_cell(client, status, version, form)
                             )
                         self.assertEqual(peer.counters.injected, 1)
                         self.assertIsInstance(error, DashboardTransportError)
                         self.assertEqual(error.category, UPSTREAM_REDIRECT_REFUSED)
                         self.assertFalse(error.retryable)
-                        # Well before the operation deadline (30 s here).
-                        self.assertLess(elapsed, 5.0)
+                        # HAMCP-784c: classified before any long timer (the 30 s
+                        # operation deadline among them) fired.
+                        self.assertEqual(fired, [])
                         self.assertEqual(peer.counters.origin["notifications/initialized"], 1)
                         self.assertEqual(_list_pages(peer.counters), 0)
                         self.assertEqual(peer.counters.origin["tools/call"], 0)
@@ -925,6 +926,23 @@ class NoRedirectLatchLinearization(part1._NoRedirectAssertions, unittest.TestCas
         binding = asyncio.run(scenario())
         self.assertFalse(binding.latched)
 
+    def test_latch_set_elsewhere_ends_a_step_that_never_finishes(self):
+        async def scenario():
+            binding = NoRedirectBinding(endpoint_snapshot(self.URL))
+
+            async def step():
+                await asyncio.Event().wait()
+
+            asyncio.get_running_loop().call_later(
+                1, binding.refuse_redirect, "operation"
+            )
+            async with asyncio.timeout(10):
+                with self.assertRaises(UpstreamEndpointRefused) as raised:
+                    await binding.run_until_latched(step())
+            return raised.exception
+
+        self.assertEqual(run_virtual(scenario).category, UPSTREAM_REDIRECT_REFUSED)
+
     def test_public_get_redirect_concurrent_with_tool_result_refused(self):
         """Public gateway tool: a GET-stream 307 and the valid tools/call result
         arrive together. The refusal wins in the result and in health, and
@@ -1041,20 +1059,19 @@ async def run_analysis(peer_kwargs, *, deadline=DEADLINE_SECONDS):
     peer = RedirectPeer(tool_names=DASHBOARD_TOOLS, **peer_kwargs)
     with peer.serve():
         transport = part1._dashboard_transport(peer.url)
-        started = time.monotonic()
         result = error = None
-        try:
-            result = await transport.execute_analysis_read(
-                dict(part1.DASHBOARD_ARGUMENTS),
-                lambda _handshake: None,
-                authorize=lambda: None,
-                budget=CollectionBudget(),
-            )
-        except Exception as exc:  # noqa: BLE001
-            error = exc
-        finally:
-            elapsed = time.monotonic() - started
-            end_request(token)
+        with long_timers_fired() as fired:
+            try:
+                result = await transport.execute_analysis_read(
+                    dict(part1.DASHBOARD_ARGUMENTS),
+                    lambda _handshake: None,
+                    authorize=lambda: None,
+                    budget=CollectionBudget(),
+                )
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            finally:
+                end_request(token)
     return SimpleNamespace(
         peer=peer,
         url=peer.url,
@@ -1062,7 +1079,7 @@ async def run_analysis(peer_kwargs, *, deadline=DEADLINE_SECONDS):
         telemetry=telemetry,
         result=result,
         error=error,
-        elapsed=elapsed,
+        long_timers_fired=fired,
     )
 
 
@@ -1103,7 +1120,8 @@ class NoRedirectAnalysisFence(part1._NoRedirectAssertions, unittest.TestCase):
                         self.assertNotIn(run.error.category, {
                             "timeout", "protocol_error", "endpoint_rejected"})
                         self.assertFalse(run.error.retryable)
-                        self.assertLess(run.elapsed, 5.0)
+                        # HAMCP-784c: no long timer fired (see run_analysis).
+                        self.assertEqual(run.long_timers_fired, [])
                         self._assert_fence_latched(run, "operation")
                         self.assertEqual(counters.origin["initialize"], 1)
                         self.assertEqual(counters.origin["notifications/initialized"], 1)
@@ -1149,7 +1167,8 @@ class NoRedirectAnalysisFence(part1._NoRedirectAssertions, unittest.TestCase):
                         self.assertIsInstance(run.error, DashboardTransportError)
                         self.assertEqual(run.error.category, UPSTREAM_REDIRECT_REFUSED)
                         self.assertFalse(run.error.retryable)
-                        self.assertLess(run.elapsed, 5.0)
+                        # HAMCP-784c: no long timer fired (see run_analysis).
+                        self.assertEqual(run.long_timers_fired, [])
                         phase = "cleanup" if request_type == "delete" else "operation"
                         self._assert_fence_latched(run, phase)
                         self.assertEqual(counters.origin[request_type], 1)

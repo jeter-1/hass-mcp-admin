@@ -431,7 +431,11 @@ def checked_state(entity_id: str, raw, registry: dict) -> tuple[dict, str | None
             same = False
         if not same:
             raise Refusal("device_configuration_number_bounds_inconsistent")
-        device_class = registry["original_device_class"]
+        # HAMCP-849: a padded class still selects its converter. Imported
+        # here: this module is loaded before the governance package can be.
+        from ..governance.entity_metadata import normalize_device_class
+
+        device_class = normalize_device_class(registry["original_device_class"])
         if device_class in UNIT_CONVERTERS and (
                 "unit_of_measurement" in (registry["options_number"] or {})
                 or device_class == "temperature"):

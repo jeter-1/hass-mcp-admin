@@ -78,6 +78,7 @@ from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
+from support.loop_timers import long_timers_fired  # noqa: E402
 from support.ha_mcp_redirect_peer import (  # noqa: E402
     ALL_CANARIES,
     DELETE_STATUSES,
@@ -316,23 +317,21 @@ async def run_cell(client, request_type, status, location_kind, version, form):
         location = peer.location_for(location_kind)
         transport = builder(peer.url)
         result = error = None
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        try:
-            result = await asyncio.wait_for(
-                _drive(client, transport, kind, request_type),
-                DEADLINE_SECONDS + 5,
-            )
-        except Exception as exc:  # noqa: BLE001 - the cell records the outcome
-            error = exc
-        finally:
-            closer = getattr(transport, "aclose", None)
-            if callable(closer):
-                try:
-                    await closer()
-                except Exception:  # noqa: BLE001 - close after refusal
-                    pass
-        elapsed = loop.time() - started
+        with long_timers_fired() as fired:
+            try:
+                result = await asyncio.wait_for(
+                    _drive(client, transport, kind, request_type),
+                    DEADLINE_SECONDS + 5,
+                )
+            except Exception as exc:  # noqa: BLE001 - the cell records the outcome
+                error = exc
+            finally:
+                closer = getattr(transport, "aclose", None)
+                if callable(closer):
+                    try:
+                        await closer()
+                    except Exception:  # noqa: BLE001 - close after refusal
+                        pass
     return SimpleNamespace(
         client=client,
         kind=kind,
@@ -346,7 +345,7 @@ async def run_cell(client, request_type, status, location_kind, version, form):
         url=peer.url,
         result=result,
         error=error,
-        elapsed=elapsed,
+        long_timers_fired=fired,
         counters=peer.counters,
         injected=peer.counters.injected,
     )
@@ -392,7 +391,9 @@ class _NoRedirectAssertions:
                 self.assertIsInstance(cell.error, DashboardTransportError)
                 self.assertEqual(cell.error.category, UPSTREAM_REDIRECT_REFUSED)
                 self.assertFalse(cell.error.retryable)
-                self.assertLess(cell.elapsed, DEADLINE_SECONDS)
+                # HAMCP-784c: no long timer (the operation deadline among
+                # them) fired; the refusal did not wait one out.
+                self.assertEqual(cell.long_timers_fired, [])
                 expected_executions = (
                     1
                     if cell.request_type in {"retained_reconnect", "delete"}

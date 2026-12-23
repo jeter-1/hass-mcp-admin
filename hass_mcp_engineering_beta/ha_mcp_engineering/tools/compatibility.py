@@ -45,7 +45,7 @@ from ..clients.websocket import (
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
-from ..health import HEALTH, compact_health
+from ..health import HEALTH, KEEP_LAST_HEALTH_PATHS, compact_health
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.contracts import parse_timestamp_ms
@@ -70,7 +70,7 @@ from ..errors import (
 from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
-from ..models.responses import FailureResponse, dump_json
+from ..models.responses import _DATA_LOST_WARNING, FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import (
@@ -432,6 +432,7 @@ async def get_server_health(
         "Returned safe beta operational health.",
         action,
         response_limit=SETTINGS.response_size_limit,
+        keep_last=KEEP_LAST_HEALTH_PATHS,
     )
 
 
@@ -2832,8 +2833,10 @@ _DISPATCH_METADATA_RESERVE = 4_096
 
 
 def _cut_only_data(cut: dict) -> bool:
-    paths = cut.get("omitted_paths") if "omitted_paths" in cut else [cut.get("list_path")]
-    return (cut.get("omitted_paths_complete", True) is True and bool(paths)
+    paths = [*cut.get("omitted_paths", []),
+             *([cut["list_path"]] if "list_path" in cut else [])]
+    return ((cut.get("omitted_paths_complete", True) is True
+             or cut.get("omitted_data_only") is True) and bool(paths)
             and all(type(path) is str and (path == "/data" or path.startswith("/data/"))
                     for path in paths))
 
@@ -2862,6 +2865,9 @@ async def _bound_config(reply: str, body: Any, operation: str, summary: str, met
         return reply
     if _cut_only_data(cut):
         envelope["data"] = None
+        # The data is rebuilt below, so a warning that it was left out is stale.
+        envelope["warnings"] = [warning for warning in envelope.get("warnings", [])
+                                if warning != _DATA_LOST_WARNING]
         budget = limit - len(dump(envelope, limit=limit)) - _DISPATCH_METADATA_RESERVE
         bounded = json.loads(dump(body, limit=budget)) if budget >= 2 else None
         # The budget cuts any configuration the reply could not carry; the

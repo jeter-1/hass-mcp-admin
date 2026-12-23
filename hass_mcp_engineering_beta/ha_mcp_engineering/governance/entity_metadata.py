@@ -425,9 +425,34 @@ def area_requires_own_name(
     )
 
 
+def normalize_device_class(value: Any) -> str | None:
+    """HAMCP-849: the one form a device class is classified in.
+
+    Surrounding whitespace is removed, so a padded protected class stays
+    protected. A blank or non-text value is no class.
+    """
+
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
 def effective_device_class(entry: dict[str, Any]) -> str | None:
-    value = entry.get("device_class") or entry.get("original_device_class")
-    return value if isinstance(value, str) else None
+    # Each field is normalized before the fallback, so a blank override
+    # cannot hide the integration's class.
+    return normalize_device_class(
+        entry.get("device_class")
+    ) or normalize_device_class(entry.get("original_device_class"))
+
+
+def reported_device_class(entry: dict[str, Any]) -> str | None:
+    """The same selection, untrimmed, for a caller that refuses padding."""
+
+    override = entry.get("device_class")
+    if isinstance(override, str) and override:
+        return override
+    original = entry.get("original_device_class")
+    return original if isinstance(original, str) else None
 
 
 def _registry_list_items(value: Any, category: str) -> list[dict[str, Any]]:
