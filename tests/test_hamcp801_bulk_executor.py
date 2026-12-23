@@ -322,15 +322,21 @@ def sweep(sources: list[tuple[str, str]] | None = None) -> tuple[Counter, Counte
     for relative, text in package_sources() if sources is None else sources:
         tree = ast.parse(text, filename=relative)
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        # ``x`` in ``x.method(...)``: the only use of the pool the counts below see.
+        receivers = {
+            id(node.func.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
         for node in ast.walk(tree):
-            # HAMCP-837: a thread class handed on uncalled starts threads too.
-            if (
-                isinstance(node, (ast.Name, ast.Attribute))
-                and _last_name(node) == "Thread"
-                and isinstance(node.ctx, ast.Load)
-                and id(node) not in called
-            ):
-                executor_calls[(relative, "reference:Thread")] += 1
+            # HAMCP-837: a thread class or pool class handed on uncalled starts
+            # threads too, and a pool (or its method) handed on is used unseen.
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                reference = _last_name(node)
+                if (reference in {"Thread", "BulkExecutor"} and id(node) not in called) or (
+                    reference == "BULK_EXECUTOR" and id(node) not in receivers
+                ):
+                    executor_calls[(relative, f"reference:{reference}")] += 1
             if isinstance(node, ast.Call):
                 name = _called_name(node)
                 if name in EXECUTOR_NAMES or name == "BulkExecutor":
@@ -374,6 +380,31 @@ class StaticSweepTests(unittest.TestCase):
             self.found("from .bulk_executor import BULK_EXECUTOR as pool\npool.run(f)\n"),
             {("synthetic.py", "alias:BULK_EXECUTOR"): 1},
         )
+
+    def test_an_aliased_pool_class_import_is_found(self):
+        self.assertEqual(
+            self.found("from .bulk_executor import BulkExecutor as Pool\nPool()\n"),
+            {("synthetic.py", "alias:BulkExecutor"): 1},
+        )
+
+    def test_a_pool_handed_on_is_found(self):
+        for source in (
+            "pool = BULK_EXECUTOR\n",
+            "pool = bulk_executor.BULK_EXECUTOR\n",
+            "fn = BULK_EXECUTOR.run\n",
+            "fn = bulk_executor.BULK_EXECUTOR.run\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.found(source), {("synthetic.py", "reference:BULK_EXECUTOR"): 1}
+                )
+
+    def test_an_uncalled_pool_class_reference_is_found(self):
+        for source in ("cls = BulkExecutor\n", "cls = bulk_executor.BulkExecutor\n"):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.found(source), {("synthetic.py", "reference:BulkExecutor"): 1}
+                )
 
     def test_a_qualified_pool_call_is_found(self):
         self.assertEqual(

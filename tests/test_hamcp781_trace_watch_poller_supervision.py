@@ -276,7 +276,7 @@ class WaitPathTests(SettledMixin, RetirementCase):
         # HAMCP-831: an interval under one second must not spin on a repeating fault.
         await self.watched()
         self.start()
-        self.poller.interval = 0
+        self.poller.interval = 0.25  # positive, so a falsy-only default is not enough
         real_sleep = self.clock.sleep
         slept = []
 
@@ -361,6 +361,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_start_after_shutdown_runs_a_new_task(self):
         first = self.poller.start()
+        self.addCleanup(first.cancel)
         await self.bounded(self.ticked.wait())
         await self.bounded(self.poller.shutdown())
         self.ticked.clear()
