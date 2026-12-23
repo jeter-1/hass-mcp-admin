@@ -72,6 +72,8 @@ CORE_RECOVERY_STATES = frozenset({
 # identical; plans created during each such outage stay stale. The windows
 # are bounded: an outage beyond this many voids every earlier plan instead.
 CORE_PLAN_OUTAGE_WINDOW_CAPACITY = 16
+# HAMCP-732: the retirements of admitted authority kept in memory, newest last.
+CORE_ADMITTED_RETIREMENT_CAPACITY = 16
 _PLAN_SEMANTIC_COMPONENTS = (
     "core_identity", "core_connection", "capability_evidence", "authority",
     "profile_registry", "release_registry", "decisions",
@@ -383,6 +385,8 @@ class CoreRuntime:
         # HAMCP-798: the last retirement, whichever site retired it.
         self._last_retirement_close_cause: str | None = None
         self._last_retirement_at: datetime | None = None
+        # HAMCP-732: only retirements of admitted authority, at full precision.
+        self._admitted_retirements: tuple[tuple[datetime, str], ...] = ()
         self._last_attempt_at: datetime | None = None
         self._next_recovery_attempt_at: datetime | None = None
         self._last_retry_delay_seconds: float | None = None
@@ -728,7 +732,7 @@ class CoreRuntime:
                 self._recovery_active, self._recovery_required, self._flap_count,
                 self._backoff_level, self._retired_at, self._last_restored_at,
                 self._last_restored_monotonic, self._last_retirement_close_cause,
-                self._last_retirement_at,
+                self._last_retirement_at, self._admitted_retirements,
             )
             self._reset_recovery_locked()
             if self._boot_exception_spent:
@@ -740,6 +744,7 @@ class CoreRuntime:
                     self._flap_count, self._backoff_level, self._retired_at,
                     self._last_restored_at, self._last_restored_monotonic,
                     self._last_retirement_close_cause, self._last_retirement_at,
+                    self._admitted_retirements,
                 ) = carried
                 if was_admitted:
                     self._enter_recovery_locked(datetime.now(timezone.utc))
@@ -1436,6 +1441,16 @@ class CoreRuntime:
         self._recovery_confirmation_key = None
         self._recovery_state = "retrying"
 
+    def admitted_retirements(self) -> tuple[tuple[datetime, str], ...]:
+        """The last retirements of admitted authority, oldest first.
+
+        Each is its full-precision UTC time and closed close cause. Read-only,
+        in memory only, and never evidence that an operation succeeded.
+        """
+
+        with self._lock:
+            return self._admitted_retirements
+
     def _retirement_record_locked(
         self,
         reason: str,
@@ -1449,6 +1464,10 @@ class CoreRuntime:
         close_cause = _close_cause(close_cause)
         self._last_retirement_close_cause = close_cause
         self._last_retirement_at = now
+        if admitted:
+            self._admitted_retirements = (
+                *self._admitted_retirements, (now, close_cause),
+            )[-CORE_ADMITTED_RETIREMENT_CAPACITY:]
         # ``_emit`` writes the retirement audit record from this log record.
         return self._recovery_record_locked(
             RETIREMENT_AUDIT_EVENT,

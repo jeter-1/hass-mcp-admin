@@ -1,0 +1,651 @@
+"""HAMCP-732: a governed Core restart reaches ``succeeded_verified``.
+
+The restart itself takes Core authority away. Losing it after the durable
+intent is "still waiting" up to the evidence deadline: nothing is read without
+authority, the restart is never sent again, and the task settles only from a
+read made once authority is back, or at the deadline.
+
+The Core runtime is the real one over synthetic transports; the lifecycle
+provider is synthetic and closes the Core connection when it is sent the
+restart, which is what Home Assistant does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from ha_mcp_engineering.errors import HomeAssistantUnavailableError
+from ha_mcp_engineering.governance import operational_lifecycle
+from ha_mcp_engineering.ha_core_readmission import CoreRuntime
+from ha_mcp_engineering.ha_core_readmission.runtime import (
+    CORE_ADMITTED_RETIREMENT_CAPACITY,
+)
+from ha_mcp_engineering.request_context import mark_provider_frame_written
+from tests import test_f3_runtime_integration as integration
+from tests.support.core_gate import reconcile_through_gate
+from tests.support.core_signed_reference_required import signed_reference_required
+from tests import test_hamcp644_restart_start_evidence as start_evidence
+from tests import test_hamcp798_core_authority_retired_audit as retired_audit
+from tests import test_ha_core_2026_9_integration as core_tests
+from tests.test_hamcp276_dispatch_authority import signed_core
+
+EVIDENCE_SECONDS = 1800
+
+
+class _RestartFixture(integration.F3OperationalActivationTests):
+    """The F3 operational fixture, without its tests, on a real Core runtime."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.authority = await signed_core(self)
+        self.clock.value = datetime.now(timezone.utc)
+        self.runtime.core_runtime = self.authority.core
+        self.sent_at = []
+        send = self.lifecycle.dispatch_home_assistant_restart
+
+        async def restart(*, before_dispatch):
+            result = await send(before_dispatch=before_dispatch)
+            self.sent_at.append(self.clock.value)
+            self.lose_core()
+            return result
+
+        self.lifecycle.dispatch_home_assistant_restart = restart
+
+    def lose_core(self, close_cause="server_closed"):
+        self.authority.core.request_reconciliation(
+            connection_changed=True, close_cause=close_cause
+        )
+
+    async def restore_core(self):
+        restored = await reconcile_through_gate(self.authority.core, "failure_retry")
+        self.assertEqual("restored", restored["recovery"]["recovery_state"])
+
+    async def apply_restart(self):
+        plan = await self._grant(
+            await self.service.create_home_assistant_restart_plan()
+        )
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        (declaration,) = self.runtime.children.declarations_for_task(result["task_id"])
+        return plan, result, declaration
+
+    def child(self, declaration):
+        return self.runtime.children.get(declaration["child_id"])
+
+    def state(self, result):
+        return self.service.get_execution_task(result["task_id"])["state"]
+
+    async def sweep(self, *, seconds=30):
+        self.clock.advance(seconds=seconds)
+        await self.runtime.recover_once("periodic")
+
+
+for _name in dir(_RestartFixture):
+    if _name.startswith("test_"):
+        setattr(_RestartFixture, _name, None)
+
+
+class AdmittedRetirementRecordTests(unittest.IsolatedAsyncioTestCase):
+    """The Core runtime's own bounded record of admitted authority it retired."""
+
+    async def asyncTearDown(self):
+        task = self.core._connection_monitor_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def admit(self, *, evidence=True):
+        snapshot = core_tests._core_2026_9_snapshot()
+        if not evidence:
+            snapshot["capability_evidence"] = []
+        self.source = retired_audit._WatchedSource(snapshot)
+        self.core = CoreRuntime()
+        self.core.configure(object(), source=self.source)
+        await self.core.reconcile_once("startup")
+        self.assertIs(self.core.acquire(retired_audit.CAPABILITY) is not None, evidence)
+
+    async def lose(self, cause):
+        self.source.cause = cause
+        self.source.lost.set()
+        await retired_audit._settle()
+        self.assertFalse(self.core.initialized)
+
+    async def test_a_retirement_is_recorded_with_its_cause_and_full_time(self):
+        for cause in sorted(retired_audit.CLOSE_CAUSES):
+            with self.subTest(cause=cause):
+                await self.admit()
+                self.assertEqual((), self.core.admitted_retirements())
+                before = datetime.now(timezone.utc)
+                await self.lose(cause)
+                after = datetime.now(timezone.utc)
+                ((at, recorded),) = self.core.admitted_retirements()
+                self.assertEqual(cause, recorded)
+                self.assertEqual(timedelta(0), at.utcoffset())
+                # Not cut to the whole seconds health shows.
+                self.assertTrue(before <= at <= after, (before, at, after))
+                self.assertEqual(self.core._last_retirement_at, at)
+
+    async def test_a_generation_that_was_never_admitted_is_not_recorded(self):
+        await self.admit(evidence=False)
+        self.core.request_reconciliation(
+            connection_changed=True, close_cause="server_closed"
+        )
+        # Health still names this retirement; the record does not.
+        recovery = self.core.health_projection()["recovery"]
+        self.assertEqual("server_closed", recovery["last_retirement_close_cause"])
+        self.assertEqual((), self.core.admitted_retirements())
+
+    async def test_a_version_change_is_recorded_as_other(self):
+        await self.admit()
+        self.assertTrue(self.core._retire_observed_version_change("2026.9.9"))
+        ((_at, cause),) = self.core.admitted_retirements()
+        self.assertEqual("other", cause)
+
+    async def test_a_later_retirement_keeps_the_earlier_one(self):
+        await self.admit()
+        await self.lose("server_closed")
+        (first,) = self.core.admitted_retirements()
+        await reconcile_through_gate(self.core, "failure_retry")
+        self.assertIsNotNone(self.core.acquire(retired_audit.CAPABILITY))
+        await self.lose("auth_failed")
+        kept, last = self.core.admitted_retirements()
+        self.assertEqual(first, kept)
+        self.assertEqual("auth_failed", last[1])
+        self.assertLess(kept[0], last[0])
+
+    async def test_only_the_last_sixteen_are_kept(self):
+        await self.admit()
+        self.assertEqual(16, CORE_ADMITTED_RETIREMENT_CAPACITY)
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        times = [start + timedelta(seconds=n) for n in range(18)]
+        for number, at in enumerate(times, 1):
+            with self.core._lock:
+                self.core._retirement_record_locked(
+                    "core_connection_changed", 1, at, admitted=True,
+                    close_cause="server_closed",
+                )
+            self.assertEqual(min(number, 16), len(self.core.admitted_retirements()))
+        self.assertEqual(times[2:], [at for at, _ in self.core.admitted_retirements()])
+
+    async def test_the_record_survives_a_reconfiguration_but_not_a_new_runtime(self):
+        await self.admit()
+        await self.lose("transport_error")
+        record = self.core.admitted_retirements()
+        self.assertEqual(1, len(record))
+        self.core.configure(object(), source=self.source)
+        self.assertEqual(record, self.core.admitted_retirements())
+        self.assertEqual((), CoreRuntime().admitted_retirements())
+
+    async def test_the_record_is_read_only_and_not_in_health(self):
+        await self.admit()
+        fields = set(self.core.health_projection()["recovery"])
+        await self.lose("server_closed")
+        record = self.core.admitted_retirements()
+        self.assertIsInstance(record, tuple)
+        self.assertIsInstance(record[0], tuple)
+        self.assertEqual(fields, set(self.core.health_projection()["recovery"]))
+        self.assertNotIn("admitted_retirements", str(self.core.health_snapshot()))
+
+
+@signed_reference_required
+class RestartApplyTests(_RestartFixture):
+    async def test_losing_core_authority_after_the_send_is_pending(self):
+        _plan, result, declaration = await self.apply_restart()
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual("observing", result["task_state"], self.child(declaration).events[-1])
+        self.assertFalse(self.child(declaration).terminal)
+        # Nothing was read without authority.
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+    async def test_the_restart_verifies_once_core_is_back(self):
+        _plan, result, declaration = await self.apply_restart()
+        for _ in range(3):
+            await self.sweep()
+            self.assertFalse(self.child(declaration).terminal, self.child(declaration).events[-1])
+        await self.restore_core()
+        for _ in range(12):
+            if self.child(declaration).terminal:
+                break
+            await self.sweep(seconds=60)
+        self.assertEqual("succeeded_verified", self.child(declaration).normalized_outcome)
+        self.assertEqual("succeeded_verified", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(1, self.child(declaration).dispatch_count)
+        self.assertEqual((), self.runtime.locks.records())
+
+    async def test_reapplying_while_core_is_away_never_sends_again(self):
+        plan, _result, declaration = await self.apply_restart()
+        try:
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        except integration.GovernanceError:
+            pass
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertFalse(self.child(declaration).terminal)
+
+    async def test_core_never_returning_settles_at_the_deadline(self):
+        _plan, result, declaration = await self.apply_restart()
+        waited = timedelta()
+        while waited < timedelta(seconds=EVIDENCE_SECONDS - 120):
+            await self.sweep(seconds=60)
+            waited += timedelta(seconds=60)
+            self.assertFalse(self.child(declaration).terminal, waited)
+        for _ in range(12):
+            await self.sweep(seconds=60)
+        self.assertEqual("manual_review_required", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+
+@signed_reference_required
+class FullSweepOwnershipTests(_RestartFixture):
+    """The production sweep runs two older reconcilers after F3 recovery.
+
+    F3 never writes the plan-level dispatch facts the older restart reconciler
+    reads, so without an owner check that one ends the parent of every pending
+    F3 restart on its first pass. The control for restarts from before F3 is
+    ``tests/test_beta11_restart_reconciliation.py``.
+    """
+
+    def lose_core(self, close_cause="server_closed"):
+        """These cases keep Core authority; only the evidence is pending."""
+
+    async def full_sweep(self, *, seconds=30):
+        from ha_mcp_engineering import application
+
+        self.clock.advance(seconds=seconds)
+        absent = SimpleNamespace(service=None)
+        with patch.multiple(
+            application,
+            GOVERNANCE=SimpleNamespace(service=self.service),
+            FAN_OPERATIONS=absent,
+            POWER_OPERATIONS=absent,
+            HELPER_VALUE_OPERATIONS=absent,
+            DEVICE_CONFIGURATION_OPERATIONS=absent,
+        ):
+            await application._run_f3_recovery_pass("periodic", strict=True)
+
+    async def assert_verifies(self, plan, result, declaration):
+        for _ in range(12):
+            if self.child(declaration).terminal:
+                break
+            await self.full_sweep()
+            self.assertIn(self.state(result), ("observing", "succeeded_verified"))
+        self.assertEqual("succeeded_verified", self.state(result))
+        self.assertEqual("applied", self.service._load(plan["plan_id"]).status.value)
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual((), self.runtime.locks.records())
+
+    async def test_a_pending_core_restart_is_left_to_f3(self):
+        plan, result, declaration = await self.apply_restart()
+        self.assertEqual("observing", self.state(result))
+        await self.assert_verifies(plan, result, declaration)
+
+    async def test_a_pending_addon_restart_is_left_to_f3(self):
+        self.lifecycle.verification_status = "pending"
+        plan = await self._grant(
+            await self.service.create_addon_restart_plan(addon_slug="local_test_addon")
+        )
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        (declaration,) = self.runtime.children.declarations_for_task(result["task_id"])
+        self.assertEqual("observing", self.state(result))
+        for _ in range(3):
+            await self.full_sweep()
+            self.assertEqual("observing", self.state(result))
+        self.lifecycle.verification_status = "verified"
+        await self.assert_verifies(plan, result, declaration)
+
+    async def test_a_crash_between_approval_use_and_send_never_claims_a_send(self):
+        plan = await self._grant(
+            await self.service.create_home_assistant_restart_plan()
+        )
+
+        def stop(*_args, **_kwargs):
+            raise asyncio.CancelledError("synthetic stop before the intent")
+
+        with patch.object(self.runtime.children, "commit_dispatch_intent", stop):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        stored = self.service._load(plan["plan_id"])
+        self.assertEqual("consumed", stored.approval.state.value)
+        task = self.service.task_repository.get_for_plan(plan["plan_id"])
+        (declaration,) = self.runtime.children.declarations_for_task(task.task_id)
+        # On its own, the older reconciler must not end what F3 still owns.
+        await self.service.reconcile_operational_plans(trigger="periodic")
+        for sweep in range(4):
+            failure = self.service._load(plan["plan_id"]).failure_information or {}
+            self.assertIsNot(failure.get("provider_dispatch_occurred"), True, sweep)
+            await self.full_sweep()
+        self.assertEqual(
+            "failed_pre_dispatch",
+            self.service.task_repository.get(task.task_id).state.value,
+        )
+        self.assertEqual("cancelled_pre_dispatch", self.child(declaration).normalized_outcome)
+        self.assertEqual(0, self.lifecycle.dispatch_count)
+        self.assertEqual((), self.runtime.locks.records())
+
+    async def test_the_24_hour_limit_still_ends_an_f3_restart(self):
+        _plan, result, _declaration = await self.apply_restart()
+        # F3 recovery is unable to settle it; only the older passes run.
+        for hours, expected in ((23, "observing"), (2, "manual_review_required")):
+            self.clock.advance(hours=hours)
+            await self.service.reconcile_execution_tasks(trigger="periodic")
+            await self.service.reconcile_operational_plans(trigger="periodic")
+            self.assertEqual(expected, self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+
+
+class _SentRestartFixture(_RestartFixture):
+    """The restart also reports its written frame, which records the send time."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # Mid-second, so a comparison cut to whole seconds shows.  Waited for
+        # rather than set: a plan dated before the real Core admission is
+        # refused, and the real retirement must fall after the send.
+        while not 250_000 <= datetime.now(timezone.utc).microsecond < 750_000:
+            await asyncio.sleep(0.02)
+        self.clock.value = datetime.now(timezone.utc)
+        send = self.lifecycle.dispatch_home_assistant_restart
+
+        async def restart(*, before_dispatch):
+            async def boundary():
+                await before_dispatch()
+                if self.frame_written:
+                    mark_provider_frame_written()
+
+            return await send(before_dispatch=boundary)
+
+        self.frame_written = True
+        self.lifecycle.dispatch_home_assistant_restart = restart
+
+    async def apply_restart(self):
+        applied = await super().apply_restart()
+        self.assertEqual(1, len(self.sent_at), self.child(applied[2]).events[-1])
+        return applied
+
+    def evidence(self, declaration):
+        return self.runtime.children.runtime(declaration["child_id"])["operation_evidence"]
+
+
+@signed_reference_required
+class RetirementEvidenceTests(_SentRestartFixture):
+    """Which Core retirements are evidence of the outage, and what waiting costs."""
+
+    def record(self, *retirements):
+        self.authority.core.admitted_retirements = lambda: tuple(retirements)
+
+    async def observed(self, offset, cause="server_closed"):
+        """The outage evidence one retirement ``offset`` from the send gives."""
+
+        self.record()
+        _plan, _result, declaration = await self.apply_restart()
+        self.assertFalse(self.child(declaration).terminal)
+        self.record((self.sent_at[-1] + offset, cause))
+        await self.sweep()
+        self.assertFalse(self.child(declaration).terminal)
+        self.assertEqual(0, self.lifecycle.verification_count)
+        return self.evidence(declaration)["outage_observed"]
+
+    async def test_a_retirement_just_after_the_send_counts(self):
+        self.assertTrue(await self.observed(timedelta(milliseconds=200)))
+
+    async def test_a_retirement_just_before_the_send_does_not_count(self):
+        self.assertFalse(await self.observed(timedelta(milliseconds=-200)))
+
+    async def test_a_retirement_at_the_send_does_not_count(self):
+        self.assertFalse(await self.observed(timedelta(0)))
+
+    async def test_a_retirement_at_the_deadline_counts(self):
+        self.assertTrue(await self.observed(timedelta(seconds=EVIDENCE_SECONDS)))
+
+    async def test_a_retirement_after_the_deadline_does_not_count(self):
+        self.assertFalse(await self.observed(
+            timedelta(seconds=EVIDENCE_SECONDS, microseconds=1)))
+
+    async def test_a_transport_error_counts(self):
+        self.assertTrue(await self.observed(timedelta(seconds=1), "transport_error"))
+
+    async def test_a_heartbeat_timeout_counts(self):
+        self.assertTrue(await self.observed(timedelta(seconds=1), "heartbeat_timeout"))
+
+    async def test_a_refused_login_never_counts(self):
+        self.assertFalse(await self.observed(timedelta(seconds=1), "auth_failed"))
+
+    async def test_an_unnamed_cause_never_counts(self):
+        self.assertFalse(await self.observed(timedelta(seconds=1), "other"))
+
+    async def test_no_recorded_send_time_means_no_evidence(self):
+        self.frame_written = False
+        self.assertFalse(await self.observed(timedelta(seconds=1)))
+
+    async def test_the_real_record_of_the_restart_itself_counts(self):
+        _plan, _result, declaration = await self.apply_restart()
+        ((at, cause),) = self.authority.core.admitted_retirements()
+        self.assertEqual("server_closed", cause)
+        self.assertGreater(at, self.sent_at[-1])
+        await self.sweep()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+    async def test_evidence_once_written_outlives_the_record(self):
+        self.assertTrue(await self.observed(timedelta(seconds=1)))
+        (declaration,) = self.runtime.children.all_declarations()
+        self.record((self.sent_at[-1] + timedelta(seconds=2), "auth_failed"))
+        await self.sweep()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        self.record()
+        await self.sweep()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+
+    async def test_waiting_to_the_deadline_costs_no_claim_event_or_read(self):
+        _plan, result, declaration = await self.apply_restart()
+
+        def cost():
+            child = self.child(declaration)
+            return (child.claim_generation, len(child.events),
+                    child.observation_attempts, child.verification_attempts)
+
+        waiting = cost()
+        waited = 30
+        # Every production sweep of the whole wait, thirty seconds apart.
+        while waited < EVIDENCE_SECONDS:
+            await self.sweep()
+            self.assertFalse(self.child(declaration).terminal, waited)
+            self.assertEqual(waiting, cost(), waited)
+            waited += 30
+        for _ in range(12):
+            await self.sweep(seconds=60)
+        self.assertEqual("manual_review_required", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+    async def test_no_other_operation_waits_for_core(self):
+        send = self.lifecycle.dispatch_reload
+
+        async def reload(target, *, before_dispatch):
+            result = await send(target, before_dispatch=before_dispatch)
+            self.lose_core()
+            return result
+
+        self.lifecycle.dispatch_reload = reload
+        plan = await self._grant(
+            await self.service.create_reload_plan(reload_target="automation")
+        )
+        result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual("manual_review_required", result["task_state"])
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+
+class _RealGatewayFixture(_SentRestartFixture):
+    """The shipped lifecycle gateway verifies; only its transport is synthetic.
+
+    The fixture gateway of the other cases reports the outage by itself, so it
+    cannot show that an outage alone is not success.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.identity = {"location_name": "Test Home", "version": "2026.7.4"}
+        self.validation = {"status": "valid"}
+        self.entries = []
+        self.unavailable_reads = 0
+        self.config_reads = 0
+        test = self
+
+        class Rest(start_evidence.FakeRest):
+            async def request(self, method, path, *args, **kwargs):
+                if str(path).startswith("/logbook/"):
+                    self.logbook = list(test.entries)
+                    return await super().request(method, path, *args, **kwargs)
+                test.config_reads += 1
+                if test.unavailable_reads:
+                    test.unavailable_reads -= 1
+                    raise HomeAssistantUnavailableError()
+                return dict(test.identity)
+
+        async def validation():
+            return dict(self.validation)
+
+        self.rest = Rest()
+        real = start_evidence.gateway(self.rest)
+        real.runtime_snapshot = lambda: deepcopy(self.lifecycle.runtime)
+        real.configuration_validation = validation
+        self.lifecycle.verify_home_assistant_restart = real.verify_home_assistant_restart
+        interval = patch.object(
+            operational_lifecycle, "RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS", 0
+        )
+        interval.start()
+        self.addCleanup(interval.stop)
+
+    def started(self, seconds):
+        """Core's own start entry, ``seconds`` from the send."""
+
+        when = self.sent_at[-1] + timedelta(seconds=seconds)
+        return start_evidence.started(0, when=when.isoformat())
+
+    async def restart_with_outage(self):
+        raise NotImplementedError
+
+    async def assert_waits(self, result, declaration):
+        for _ in range(6):
+            await self.sweep(seconds=60)
+            self.assertFalse(self.child(declaration).terminal,
+                             self.child(declaration).events[-1])
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        self.assertEqual("observing", self.state(result))
+        self.assertGreater(self.config_reads, 0)
+
+    async def assert_verifies(self, result, declaration):
+        for _ in range(12):
+            if self.child(declaration).terminal:
+                break
+            await self.sweep(seconds=60)
+        self.assertEqual("succeeded_verified", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(1, self.child(declaration).dispatch_count)
+        self.assertEqual((), self.runtime.locks.records())
+
+
+class _OutageCases:
+    """The same rules for each source of the outage evidence."""
+
+    async def test_an_outage_and_a_later_start_entry_verify(self):
+        result, declaration = await self.restart_with_outage()
+        self.entries = [self.started(20)]
+        await self.assert_verifies(result, declaration)
+
+    async def test_an_outage_without_a_start_entry_never_verifies(self):
+        result, declaration = await self.restart_with_outage()
+        await self.assert_waits(result, declaration)
+        self.assertGreater(len(self.rest.logbook_reads), 0)
+        for _ in range(40):
+            await self.sweep(seconds=60)
+        self.assertEqual("manual_review_required", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+
+    async def test_a_start_entry_from_before_the_send_does_not_verify(self):
+        result, declaration = await self.restart_with_outage()
+        self.entries = [self.started(-0.2), self.started(0)]
+        await self.assert_waits(result, declaration)
+        # The entry was all that was missing.
+        self.entries.append(self.started(0.2))
+        await self.assert_verifies(result, declaration)
+
+    async def test_another_identity_does_not_verify(self):
+        result, declaration = await self.restart_with_outage()
+        self.entries = [self.started(20)]
+        self.identity["location_name"] = "Other Home"
+        await self.assert_waits(result, declaration)
+        self.identity["location_name"] = "Test Home"
+        await self.assert_verifies(result, declaration)
+
+    async def test_an_invalid_configuration_does_not_verify(self):
+        result, declaration = await self.restart_with_outage()
+        self.entries = [self.started(20)]
+        self.validation["status"] = "invalid"
+        await self.assert_waits(result, declaration)
+        self.validation["status"] = "valid"
+        await self.assert_verifies(result, declaration)
+
+
+@signed_reference_required
+class ProbedOutageTests(_OutageCases, _RealGatewayFixture):
+    """Control: Core authority is kept and the gateway's own probe sees the outage."""
+
+    def lose_core(self, close_cause="server_closed"):
+        """The probe is the only source here."""
+
+    async def restart_with_outage(self):
+        self.unavailable_reads = 1
+        _plan, result, declaration = await self.apply_restart()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        return result, declaration
+
+    async def test_no_outage_never_verifies_despite_a_start_entry(self):
+        _plan, result, declaration = await self.apply_restart()
+        self.entries = [self.started(20)]
+        for _ in range(6):
+            await self.sweep(seconds=60)
+        self.assertFalse(self.evidence(declaration)["outage_observed"])
+        self.assertEqual("observing", self.state(result))
+        self.assertEqual([], self.rest.logbook_reads)
+
+
+@signed_reference_required
+class RetiredOutageTests(_OutageCases, _RealGatewayFixture):
+    """The outage is known only from the Core runtime's record.
+
+    Every REST read answers, so the gateway's probe never sees an outage.
+    """
+
+    close_cause = "server_closed"
+
+    def lose_core(self, close_cause=None):
+        super().lose_core(close_cause or self.close_cause)
+
+    async def restart_with_outage(self):
+        _plan, result, declaration = await self.apply_restart()
+        await self.sweep()
+        self.assertFalse(self.child(declaration).terminal)
+        self.assertEqual(0, self.config_reads)
+        await self.restore_core()
+        return result, declaration
+
+    async def test_a_refused_login_is_no_outage_even_with_a_start_entry(self):
+        self.close_cause = "auth_failed"
+        result, declaration = await self.restart_with_outage()
+        self.entries = [self.started(20)]
+        for _ in range(6):
+            await self.sweep(seconds=60)
+        self.assertFalse(self.evidence(declaration)["outage_observed"])
+        self.assertEqual("observing", self.state(result))
+        self.assertEqual([], self.rest.logbook_reads)
+
+
+if __name__ == "__main__":
+    unittest.main()
