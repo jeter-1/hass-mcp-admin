@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable
 from ..errors import ErrorCode, GovernanceError, client_error_name, map_exception
 from ..capabilities import capability_for_tool
 from ..models import FailureResponse, SuccessResponse
-from ..models.responses import dump_json_with_truncation
+from ..models.responses import dump_json, dump_json_with_truncation, earlier_marker
 from ..observability import METRICS
 from ..request_context import current_request_id, current_telemetry
 from ..tool_framework import timing_since
@@ -56,6 +56,8 @@ class CanonicalProviderDispatcher:
         telemetry = current_telemetry()
         provider_id = decision.preferred_provider or "policy"
         provider_result: ProviderResult | None = None
+        # HAMCP-869: filled only by _direct, never read from a reply's content.
+        carried: list[dict[str, Any]] = []
         try:
             if decision.route == CapabilityRoute.STANDARD_MCP_PREFERRED:
                 provider_result = (
@@ -86,7 +88,7 @@ class CanonicalProviderDispatcher:
                         details={"reason": "explicit_direct_policy_required"},
                     )
                 provider_result, data, inner_warnings, inner_metadata = await self._direct(
-                    decision.capability, action
+                    decision.capability, action, carried=carried
                 )
             elif decision.route == CapabilityRoute.PROHIBITED:
                 if tool_name == "upsert_automation":
@@ -117,7 +119,7 @@ class CanonicalProviderDispatcher:
                 if telemetry:
                     telemetry.result_status = "partial" if provider_result.completeness == ProviderCompleteness.PARTIAL else "success"
                     telemetry.completeness = provider_result.completeness.value
-                return SuccessResponse(
+                reply = SuccessResponse(
                     operation=tool_name,
                     summary=f"Completed {tool_name} through facilitator provider routing.",
                     data=data,
@@ -126,6 +128,9 @@ class CanonicalProviderDispatcher:
                     timing=timing_since(started),
                     request_id=current_request_id(),
                 ).as_dict()
+                if carried:
+                    reply["response_completeness"] = dict(carried[0])
+                return reply
 
             rendered, truncated = dump_json_with_truncation(envelope(), response_limit)
             if truncated and provider_result.completeness == ProviderCompleteness.COMPLETE:
@@ -176,7 +181,7 @@ class CanonicalProviderDispatcher:
                     provider_result.completeness.value if provider_result else "failed"
                 )
             metadata = _routing_metadata(tool_name, decision.route, provider_result, provider_id=provider_id)
-            return FailureResponse(
+            failure = FailureResponse(
                 operation=tool_name,
                 error=client_error_name(exc),
                 error_code=code.value,
@@ -187,7 +192,11 @@ class CanonicalProviderDispatcher:
                 metadata=metadata,
                 timing=timing_since(started),
                 request_id=current_request_id(),
-            ).to_json(response_limit)
+            ).as_dict()
+            cut = getattr(exc, "response_completeness", None)
+            if cut:
+                failure["response_completeness"] = cut
+            return dump_json(failure, response_limit)
 
     async def enforce_prevalidation(self, tool_name: str, *, response_limit: int) -> str:
         """Render one canonical argument-independent enforcement result.
@@ -252,14 +261,22 @@ class CanonicalProviderDispatcher:
             metadata={"implementation": "transitional_unavailable"},
         )
 
-    async def _direct(self, capability, action):
+    async def _direct(self, capability, action, *, carried: list | None = None):
         started = time.perf_counter()
         try:
             value = action()
             if inspect.isawaitable(value):
                 value = await value
-            data, warnings, metadata = _normalize_payload(value)
-            bounded = isinstance(data, dict) and (
+            # Only a reply from Engineering's own tool can carry our marker.
+            marker = _carried_marker(value)
+            try:
+                data, warnings, metadata = _normalize_payload(value)
+            except GovernanceError as error:
+                error.response_completeness = marker
+                raise
+            if marker and carried is not None:
+                carried.append(marker)
+            bounded = bool(marker) or isinstance(data, dict) and (
                 data.get("truncated") is True
                 # HAMCP-411: a tool's own size bound also cut the content.
                 or (isinstance(data.get("response_completeness"), dict)
@@ -297,6 +314,15 @@ class CanonicalProviderDispatcher:
                     "direct_ha_api", "failed", dispatched=True
                 )
             raise
+
+
+def _carried_marker(value):
+    if not isinstance(value, str) or '"response_completeness"' not in value:
+        return None
+    try:
+        return earlier_marker(json.loads(value))
+    except (json.JSONDecodeError, TypeError):
+        return None
 
 
 def _normalize_payload(value):
