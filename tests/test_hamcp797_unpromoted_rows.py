@@ -70,6 +70,23 @@ class ReloadRowTests(mismatch._Facts, unpromoted._Unpromoted):
         self.assert_held(declaration)
         self.assertEqual(0, self.runtime.health().get(mismatch.COUNT, 0))
 
+    async def test_only_the_declared_row_is_of_another_generation(self):
+        """Its ordinary shared rows end as usual; the row itself stays."""
+
+        _task, declaration = await self.unpromoted("failed")
+
+        def other(row):
+            row["generation"] += 100 * (row["key"] == KEY)
+
+        self.edit_rows(other)
+        (kept,) = [r for r in self.runtime.locks.records() if r.key == KEY]
+        self.clock.advance(seconds=300)
+        await self.sweeps(PASSES)
+        self.assertEqual((kept,), tuple(self.runtime.locks.records()))
+        self.assertFalse(kept.conflict_hold)
+        self.assertEqual([], self.tokens(declaration))
+        self.assertEqual(1, self.runtime.health()[mismatch.COUNT])
+
     async def test_an_undeclared_row_that_does_not_match_changes_nothing(self):
         """R814-02: a hold on a key the record never declared is not a shared
         row. It is neither removed nor written as a token, only counted."""

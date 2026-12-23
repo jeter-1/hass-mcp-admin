@@ -13,6 +13,7 @@ from datetime import timedelta
 import json
 import shutil
 import unittest
+from unittest.mock import patch
 
 from tests import test_hamcp797_missing_plan_undo as undo
 from tests import test_hamcp797_release_audit as releases
@@ -20,6 +21,9 @@ from tests import test_hamcp797_terminal_parent_holds as holds
 from tests import test_hamcp797_unpromoted_hold as unpromoted
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3_runtime.runtime import (
+    TERMINAL_PARENT_CLEANUP_PENDING,
+)
 
 COUNT = "undetermined_lock_count"
 OTHER = "f" * 64
@@ -128,6 +132,14 @@ class StartMismatchTests(_Facts, releases._Releases):
         # The stored tokens still match their own row, so only the comparison
         # with every row of this child shows it to an administrator.
         self.assertEqual(1, self.runtime.health()[COUNT])
+        # The same while a cleanup of the finished task is still marked.
+        children, child_id = self.runtime.children, declaration["child_id"]
+        marked = {
+            **children.runtime(child_id),
+            "reconciliation_result": TERMINAL_PARENT_CLEANUP_PENDING,
+        }
+        with patch.object(children, "runtime", lambda _child_id: marked):
+            self.assertEqual(1, self.runtime._unsettled_counts()[COUNT])
         self.assertEqual(1, (await self.runtime.async_health())[COUNT])
         self.readback_verifies()
         before = self.stored(declaration)
