@@ -101,6 +101,9 @@ EXPECTED_CONSUMERS = {
         "ChangeGovernanceService._dispatch_facts",
         # HAMCP-870: read-only display field, never an admission: may this
         # plan have sent a change? Reads the send phase only.
+        # HAMCP-745: the same display read, over the one task record the
+        # handoff row already loaded.
+        "ChangeGovernanceService._handoff_plan_evidence.f3_facts",
         "ChangeGovernanceService._dispatch_may_have_occurred",
         "ChangeGovernanceService._f3_plan_dispatch_facts",
         "ChangeGovernanceService._project_f3_operational_block",
