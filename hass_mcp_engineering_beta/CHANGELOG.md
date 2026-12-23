@@ -15,7 +15,8 @@ this entry with its Evidence, release CI, catalog and rollback.
 - Oversized replies: a reply over the size limit keeps what fits of its
   `data`, names what it left out in `response_completeness`, and keeps the
   truncation marker through later bounds; full `get_server_health` leaves out
-  its compact facts last (HAMCP-869).
+  its compact facts last. The smallest receipts carry earlier omissions only
+  when they fit (HAMCP-869).
 
 ## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
 

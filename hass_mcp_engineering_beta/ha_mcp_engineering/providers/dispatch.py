@@ -56,6 +56,8 @@ class CanonicalProviderDispatcher:
         telemetry = current_telemetry()
         provider_id = decision.preferred_provider or "policy"
         provider_result: ProviderResult | None = None
+        # HAMCP-869: filled only by _direct, never read from a reply's content.
+        carried: list[dict[str, Any]] = []
         try:
             if decision.route == CapabilityRoute.STANDARD_MCP_PREFERRED:
                 provider_result = (
@@ -86,7 +88,7 @@ class CanonicalProviderDispatcher:
                         details={"reason": "explicit_direct_policy_required"},
                     )
                 provider_result, data, inner_warnings, inner_metadata = await self._direct(
-                    decision.capability, action
+                    decision.capability, action, carried=carried
                 )
             elif decision.route == CapabilityRoute.PROHIBITED:
                 if tool_name == "upsert_automation":
@@ -112,8 +114,6 @@ class CanonicalProviderDispatcher:
                 # this wrapper; unsupported routes fail closed if encountered.
                 raise GovernanceError(ErrorCode.PROVIDER_ERROR)
 
-            carried = inner_metadata.pop(_CARRIED, None)
-
             def envelope():
                 routing_metadata = _routing_metadata(tool_name, decision.route, provider_result)
                 if telemetry:
@@ -129,7 +129,7 @@ class CanonicalProviderDispatcher:
                     request_id=current_request_id(),
                 ).as_dict()
                 if carried:
-                    reply["response_completeness"] = dict(carried)
+                    reply["response_completeness"] = dict(carried[0])
                 return reply
 
             rendered, truncated = dump_json_with_truncation(envelope(), response_limit)
@@ -261,22 +261,22 @@ class CanonicalProviderDispatcher:
             metadata={"implementation": "transitional_unavailable"},
         )
 
-    async def _direct(self, capability, action):
+    async def _direct(self, capability, action, *, carried: list | None = None):
         started = time.perf_counter()
         try:
             value = action()
             if inspect.isawaitable(value):
                 value = await value
             # Only a reply from Engineering's own tool can carry our marker.
-            carried = _carried_marker(value)
+            marker = _carried_marker(value)
             try:
                 data, warnings, metadata = _normalize_payload(value)
             except GovernanceError as error:
-                error.response_completeness = carried
+                error.response_completeness = marker
                 raise
-            if carried:
-                metadata[_CARRIED] = carried
-            bounded = bool(carried) or isinstance(data, dict) and (
+            if marker and carried is not None:
+                carried.append(marker)
+            bounded = bool(marker) or isinstance(data, dict) and (
                 data.get("truncated") is True
                 # HAMCP-411: a tool's own size bound also cut the content.
                 or (isinstance(data.get("response_completeness"), dict)
@@ -314,11 +314,6 @@ class CanonicalProviderDispatcher:
                     "direct_ha_api", "failed", dispatched=True
                 )
             raise
-
-
-# Private metadata key: an inner reply's truncation marker, moved to the top
-# level of the public reply by ``execute``.
-_CARRIED = "\x00response_completeness"
 
 
 def _carried_marker(value):

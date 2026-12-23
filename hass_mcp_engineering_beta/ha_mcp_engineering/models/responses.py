@@ -295,8 +295,28 @@ def _minimal_receipt(value: dict[str, Any], limit: int) -> str:
     def mapping(item: Any) -> dict:
         return item if isinstance(item, dict) else {}
 
+    # HAMCP-869: a receipt keeps what an earlier bound said it left out. It
+    # drops more than that itself, so its list of paths is never complete.
+    earlier = earlier_marker(value)
+    carried = {}
+    if earlier is not None:
+        paths = earlier.get("omitted_paths") or [
+            earlier[name] for name in ("list_path",) if name in earlier]
+        carried = {
+            "omitted_paths": paths,
+            "omitted_path_count": max(len(paths), earlier.get("omitted_path_count", 0)),
+            "omitted_paths_complete": False,
+            "omitted_data_only": False,
+        }
+        if "original_chars" in earlier:
+            carried["original_chars"] = earlier["original_chars"]
+
     if value.get("operation") == "get_logbook" and value.get("success") is True:
-        rendered = _compact_json(_logbook_receipt(value, limit))
+        receipt = _logbook_receipt(value, limit)
+        receipt["response_completeness"].update(carried)
+        rendered = _compact_json(receipt)
+        if len(rendered) > limit:
+            rendered = _compact_json(_logbook_receipt(value, limit))
         if len(rendered) > limit:
             raise ValueError("response bound cannot preserve the logbook receipt")
         return rendered
@@ -369,7 +389,13 @@ def _minimal_receipt(value: dict[str, Any], limit: int) -> str:
             "retrieval": reads,
         })
     receipt["response_completeness"] = completeness
+    completeness.update(carried)
     output = _compact_json(receipt)
+    if len(output) > limit and carried:
+        # Shed first: the receipt already says it is truncated.
+        for name in carried:
+            del completeness[name]
+        output = _compact_json(receipt)
     if len(output) > limit and reads:
         # These are navigation hints, not disclosure data or tool arguments.
         # The existing reader exposes the supported detail selections itself.
@@ -434,7 +460,58 @@ def earlier_marker(value: Any) -> dict[str, Any] | None:
     paths = marker.get("omitted_paths", [])
     if len(paths) > 16 or any(type(path) is not str for path in paths):
         return None
+    if any(type(item) is int and item < 0 for item in marker.values()):
+        return None
+    if "omitted_paths" in marker and marker.get("omitted_path_count", -1) < len(paths):
+        return None
+    reads = marker.get("retrieval", [])
+    if len(reads) > 2 or any(type(read) is not dict for read in reads):
+        return None
     return marker
+
+
+def _listed_under_data(marker: dict[str, Any]) -> bool:
+    """Whether the marker names a paged list that lies inside ``data``."""
+    listed = marker.get("list_path", "")
+    return listed == "/data" or listed.startswith("/data/")
+
+
+def _earlier_omissions(earlier: dict[str, Any], list_path: str | None = None) -> dict[str, Any]:
+    """The omission fields a later bound has to keep true.
+
+    A marker without paths (a receipt, or a page of another list) cannot say
+    what it left out, so the merged list of paths is not complete.
+    """
+    kept = {name: earlier[name] for name in (
+        "omitted_paths", "omitted_path_count", "omitted_paths_complete",
+        "omitted_data_only") if name in earlier}
+    listed = earlier.get("list_path")
+    if listed is not None and listed == list_path:
+        return kept
+    paths = list(kept.get("omitted_paths", []))
+    count = kept.get("omitted_path_count", 0)
+    complete = kept.get("omitted_paths_complete", True)
+    if listed is not None and list_path is not None:
+        # A page of another list: name the list that lost rows before.
+        if listed not in paths:
+            count += 1
+            if len(paths) < 16:
+                paths.append(listed)
+        complete = False
+    elif "omitted_paths" not in kept and listed is None:
+        complete = False
+    if complete:
+        return kept
+    data_only = kept.get("omitted_data_only")
+    if data_only is None:
+        data_only = _listed_under_data(earlier)
+    return {"omitted_paths": paths, "omitted_path_count": count,
+            "omitted_paths_complete": False, "omitted_data_only": data_only}
+
+
+def _hollow(item: Any) -> bool:
+    """A dictionary holding nothing but dictionaries that hold nothing."""
+    return isinstance(item, dict) and all(map(_hollow, item.values()))
 
 
 _GOVERNED_IDENTITY = frozenset({"plan_id", "plan_hash", "task_id"})
@@ -515,18 +592,23 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
     unmatched = [name for name in ("count", "returned")
                  if type(parent.get(name)) is int and parent[name] != received]
     original_parent = {name: parent[name] for name in (*counted, "truncated") if name in parent}
+    list_path = "/" + "/".join(
+        part.replace("~", "~0").replace("/", "~1") for part in path
+    )
+    # Rows an earlier page of this same list already left out.
+    dropped = earlier.get("omitted_count", 0) if earlier.get("list_path") == list_path else 0
     completeness = {
         "truncated": True,
         "reason": "response_size_limit",
         "completeness": "partial",
         "projection": "list_first_page",
-        "list_path": "/" + "/".join(
-            part.replace("~", "~0").replace("/", "~1") for part in path
-        ),
+        "list_path": list_path,
         "returned_count": received,
-        "omitted_count": received,
+        "omitted_count": received + dropped,
     }
     declared = parent.get("total_count") if path != ("data",) else None
+    if declared is None and dropped:
+        declared = earlier.get("total_count")
     if type(declared) is int and declared >= received:
         # Only a total the response itself declares is reported; the rows
         # Engineering received may already be an upstream page.
@@ -536,15 +618,16 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
             f"{' and '.join(unmatched)} is the tool's own value; "
             "returned_count is the rows in this reply."
         )
-    completeness.update({"limit_chars": limit, "original_chars": original_chars})
-    completeness.update({name: earlier[name] for name in (
-        "omitted_paths", "omitted_path_count", "omitted_paths_complete",
-        "omitted_data_only") if name in earlier})
+    completeness.update({"limit_chars": limit, "original_chars": max(
+        original_chars, earlier.get("original_chars", 0))})
+    if earlier:
+        completeness.update(_earlier_omissions(earlier, list_path))
 
     def notice(returned: int) -> str:
         # Keep the recognized prefix inside the JSON envelope.
         return (f"... [truncated at {limit} chars] Returned the first {returned} of "
-                f"{received} rows in the order returned; narrow the query to see the rest.")
+                f"{received + dropped} rows in the order returned; "
+                "narrow the query to see the rest.")
 
     # Size the envelope with the largest possible counts, then add rows.
     completeness["notice"] = notice(received)
@@ -565,7 +648,7 @@ def _list_first_page(value: dict[str, Any], protected: set[tuple],
         for name in counted:
             parent[name] = kept
         completeness["returned_count"] = kept
-        completeness["omitted_count"] = received - kept
+        completeness["omitted_count"] = received - kept + dropped
         completeness["notice"] = notice(kept)
         rendered = _compact_json(value)
         if len(rendered) <= limit:
@@ -608,9 +691,8 @@ def _bounded_json(output: str, limit: int,
     earlier = earlier_marker(value)
     if earlier is not None:
         omission.update({key: item for key, item in earlier.items()
-                         if key not in omission or key in {
-                             "omitted_paths", "omitted_path_count",
-                             "omitted_paths_complete"}})
+                         if key not in omission})
+        omission.update(_earlier_omissions(earlier))
         omission["omitted_paths"] = list(omission["omitted_paths"])
         omission["original_chars"] = max(len(output), earlier.get("original_chars", 0))
     data_only = omission.get("omitted_data_only", all(
@@ -621,7 +703,8 @@ def _bounded_json(output: str, limit: int,
     value["response_completeness"] = omission
     protected.add(("response_completeness",))
     size = len(_compact_json(value))
-    had_data = envelope and value.get("data") not in (None, {}, [], "")
+    had_data = envelope and value.get("data") not in (None, {}, [], "") \
+        and not _hollow(value.get("data"))
     kept_prefixes = {p[:i] for p in keep_last for i in range(1, len(p))}
 
     def splits(path: tuple, item: Any, item_size: int, parent_size: int) -> bool:
@@ -645,7 +728,8 @@ def _bounded_json(output: str, limit: int,
                 if child in protected:
                     continue
                 if child in prefixes:
-                    yield from candidates(item, prefixes, child)
+                    yield from candidates(item, prefixes, child,
+                                          len(_compact_json(item)))
                     continue
                 item_size = len(_compact_json(item))
                 if splits(child, item, item_size, node_size):
@@ -663,9 +747,14 @@ def _bounded_json(output: str, limit: int,
         item_size, _, _, path = item
         # HAMCP-869: split data is many small pieces; the envelope's own small
         # entries (warnings, success, metadata) must not be taken before them.
-        if envelope and path[0] != "data" and item_size <= limit // 8:
+        small = envelope and item_size <= limit // 8
+        if small and path[0] != "data":
+            return 3
+        if any(path[:i] in keep_last for i in range(2, len(path) + 1)):
             return 2
-        return int(any(path[:i] in keep_last for i in range(2, len(path) + 1)))
+        # The data's own small entries (its limitations, its file name)
+        # outlast the entries split out of a wrapper beside them.
+        return int(small and len(path) == 2)
 
     # Candidates are disjoint optional subtrees. Size each once per pass and
     # account for JSON punctuation and bounded omission metadata incrementally.
@@ -679,8 +768,8 @@ def _bounded_json(output: str, limit: int,
         for item_size, parent, key, path in options:
             if size <= limit:
                 return _compact_json(value)
-            if key not in parent:
-                continue  # already removed with its counter basis
+            if key not in parent or path in protected:
+                continue  # removed with its counter basis, or now a warning
             removals = [(item_size, key, path)]
             if key == _COUNTER_BASIS:
                 # HAMCP-181 S9: drop sibling counters with their basis.
@@ -701,7 +790,7 @@ def _bounded_json(output: str, limit: int,
                 count = previous + 1
                 size += len(str(count)) - len(str(previous))
                 omission["omitted_path_count"] = count
-                if count <= 16:
+                if len(omission["omitted_paths"]) < 16:
                     pointer = "/" + "/".join(
                         str(part).replace("~", "~0").replace("/", "~1")
                         for part in removed_path
@@ -714,12 +803,26 @@ def _bounded_json(output: str, limit: int,
             if not omission["omitted_paths_complete"]:
                 # Readers that rebuild the data need to know all of the cut was
                 # inside it, even when the paths are not all listed.
-                if "omitted_data_only" not in omission:
-                    size += len(',"omitted_data_only":false')
+                if "omitted_data_only" in omission:
+                    size -= len(_compact_json(omission["omitted_data_only"]))
+                else:
+                    size += len(',"omitted_data_only":')
+                size += len(_compact_json(data_only))
                 omission["omitted_data_only"] = data_only
-            if had_data and value.get("data") in (None, {}):
+            listed = omission.get("list_path")
+            if listed is not None and any(
+                    listed == pointer or listed.startswith(pointer + "/")
+                    for pointer in omission["omitted_paths"]):
+                # The paged list itself went: its row counts no longer hold.
+                for name in ("projection", "list_path", "returned_count",
+                             "omitted_count", "total_count", "count_note"):
+                    omission.pop(name, None)
+                size = len(_compact_json(value))
+            if had_data and (value.get("data") is None or _hollow(value["data"])):
                 had_data = False
-                value.setdefault("warnings", []).append(_DATA_LOST_WARNING)
+                if not isinstance(value.get("warnings"), list):
+                    value["warnings"] = []
+                value["warnings"].append(_DATA_LOST_WARNING)
                 protected.add(("warnings",))
                 size = len(_compact_json(value))
         if size <= limit:

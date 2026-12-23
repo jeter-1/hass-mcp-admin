@@ -16,6 +16,7 @@ from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.models.responses import (  # noqa: E402
     SuccessResponse,
     dump_json_with_truncation,
+    earlier_marker,
 )
 from ha_mcp_engineering.providers import dispatch  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
@@ -171,6 +172,192 @@ class EarlierMarkerTests(unittest.TestCase):
         self.assertEqual(reply["response_completeness"]["omitted_paths"], ["/big"])
 
 
+class SplitReviewTests(unittest.TestCase):
+    """agy r1 on #807: F2, F3, F6, F7."""
+
+    def test_flipping_data_only_never_passes_the_limit(self):
+        earlier = {**EARLIER, "omitted_paths": [f"/data/g{i}" for i in range(16)],
+                   "omitted_path_count": 20, "omitted_paths_complete": False,
+                   "omitted_data_only": True}
+        for limit in range(560, 1_400):
+            rendered, _ = dump_json_with_truncation(
+                envelope({"s": 1}, response_completeness=dict(earlier),
+                         extra="e" * 2_000), limit)
+            self.assertLessEqual(len(rendered), limit, limit)
+            marker = json.loads(rendered)["response_completeness"]
+            if "original_chars" in marker and "extra" not in json.loads(rendered):
+                self.assertFalse(marker.get("omitted_data_only", False), limit)
+
+    def test_a_receipt_fact_in_data_does_not_lift_the_key_cap(self):
+        reply, _ = bound(envelope(
+            {"status": "ok", "wide": rows(200), "other": rows(200, "o")}))
+        for name in ("wide", "other"):
+            self.assertIn(len(reply["data"].get(name, {})), (0, 200))
+
+    def test_a_receipt_fact_in_data_keeps_the_wrapper_split(self):
+        reply, _ = bound(envelope({"status": "ok", "entities": rows(500)}))
+        self.assertGreater(len(reply["data"]["entities"]), 50)
+
+    def test_the_datas_own_small_entries_outlast_the_split_entries(self):
+        notes = {"file": "a.yaml", "limitations": ["first limit", "second limit"],
+                 "redaction": {"redacted_field_count": 1}, "found": True}
+        data = {"value": {f"k{i:04d}": 1 for i in range(3_000)}, **notes}
+        reply, _ = bound(envelope(data))
+        for key, item in notes.items():
+            self.assertEqual(reply["data"].get(key), item, key)
+        self.assertGreater(len(reply["data"]["value"]), 50)
+
+    def test_an_indivisible_value_under_a_wrapper_is_warned(self):
+        reply, _ = bound(envelope({"wrapper": {"only": "q" * 20_000}}))
+        self.assertTrue(any(DATA_LOST in item for item in reply["warnings"]))
+
+    def test_the_data_warning_is_not_removed_to_fit(self):
+        for limit in range(500, 1_200, 7):
+            value = envelope({"only": "q" * 20_000}, summary="short")
+            value["metadata"] = {"provider": "eng", "big": "m" * 500}
+            rendered, _ = dump_json_with_truncation(value, limit)
+            reply = json.loads(rendered)
+            self.assertLessEqual(len(rendered), limit)
+            if "original_chars" in reply["response_completeness"]:
+                self.assertTrue(
+                    any(DATA_LOST in item for item in reply.get("warnings", [])), limit)
+
+    def test_a_null_warnings_entry_does_not_break_the_bound(self):
+        value = envelope({"only": "q" * 20_000})
+        value["warnings"] = None
+        reply, _ = bound(value)
+        self.assertTrue(any(DATA_LOST in item for item in reply["warnings"]))
+
+
+PAGE = {
+    "truncated": True, "reason": "response_size_limit", "completeness": "partial",
+    "projection": "list_first_page", "list_path": "/data/items",
+    "returned_count": 41, "omitted_count": 159, "total_count": 200,
+    "notice": "n", "limit_chars": 100, "original_chars": 90_000,
+}
+
+
+def house_snapshot():
+    """A made-up health snapshot at the size of a large house."""
+    facts = {"server_status": "ok", "ha_connectivity": {"reachable": True}}
+    return {**facts,
+            "providers": {f"provider_{i:02d}": {"notes": "n" * 1_500} for i in range(40)},
+            "plans": {f"plan_{i:03d}": {"state": "applied"} for i in range(450)},
+            "tasks": [{"task": f"task_{i:03d}"} for i in range(350)]}
+
+
+class HouseSizeTests(unittest.TestCase):
+    def test_a_house_size_reply_keeps_its_facts_and_stays_bounded(self):
+        reply, _ = bound(envelope(house_snapshot()), limit=60_000)
+        self.assertEqual(reply["data"]["server_status"], "ok")
+        self.assertIn("ha_connectivity", reply["data"])
+        self.assertTrue(reply["response_completeness"]["omitted_paths"])
+
+
+class MergeReviewTests(unittest.TestCase):
+    """agy r1 on #807: F4, F5, F8."""
+
+    def test_a_second_page_adds_to_the_first(self):
+        value = envelope({"items": [{"n": "y" * 200} for _ in range(41)]},
+                         response_completeness=dict(PAGE))
+        reply, _ = bound(value, limit=5_000)
+        marker = reply["response_completeness"]
+        kept = len(reply["data"]["items"])
+        self.assertEqual(marker["returned_count"], kept)
+        self.assertEqual(marker["omitted_count"], 200 - kept)
+        self.assertEqual(marker["original_chars"], 90_000)
+        self.assertEqual(marker["total_count"], 200)
+        self.assertIn(f"first {kept} of 200", marker["notice"])
+
+    def test_a_second_page_of_another_list_is_not_called_complete(self):
+        value = envelope({"rows": [{"n": "y" * 200} for _ in range(100)]},
+                         response_completeness=dict(PAGE))
+        reply, _ = bound(value, limit=5_000)
+        marker = reply["response_completeness"]
+        self.assertEqual(marker["list_path"], "/data/rows")
+        self.assertIn("/data/items", marker["omitted_paths"])
+        self.assertFalse(marker["omitted_paths_complete"])
+
+    def test_a_removed_list_drops_its_page_counts(self):
+        value = envelope({"items": [{"n": "y" * 20_000}], "keep": "ok"},
+                         response_completeness=dict(PAGE))
+        reply, _ = bound(value)
+        marker = reply["response_completeness"]
+        self.assertNotIn("items", reply["data"])
+        for key in ("projection", "list_path", "returned_count", "omitted_count",
+                    "total_count"):
+            self.assertNotIn(key, marker)
+        self.assertIn("/data/items", marker["omitted_paths"])
+
+    def test_an_earlier_marker_without_paths_is_incomplete(self):
+        reply, _ = bound(envelope(
+            {"big": "y" * 20_000, "s": 1},
+            response_completeness={"truncated": True, "notice": "n"}))
+        marker = reply["response_completeness"]
+        self.assertFalse(marker["omitted_paths_complete"])
+        self.assertFalse(marker["omitted_data_only"])
+
+    def test_sixteen_paths_are_the_most(self):
+        earlier = {**EARLIER, "omitted_paths": [f"/data/g{i}" for i in range(16)],
+                   "omitted_path_count": 16}
+        reply, _ = bound(envelope({"big": "y" * 20_000, "s": 1},
+                                  response_completeness=earlier))
+        marker = reply["response_completeness"]
+        self.assertEqual(len(marker["omitted_paths"]), 16)
+        self.assertEqual(marker["omitted_path_count"], 17)
+        self.assertFalse(marker["omitted_paths_complete"])
+
+    def test_marker_validation(self):
+        self.assertIsNotNone(earlier_marker(
+            envelope({}, response_completeness=dict(EARLIER))))
+        missing = {key: item for key, item in EARLIER.items() if key != "truncated"}
+        no_count = {key: item for key, item in EARLIER.items()
+                    if key != "omitted_path_count"}
+        for foreign in (
+            {**EARLIER, "truncated": False}, missing, no_count,
+            {**EARLIER, "omitted_paths": [123]},
+            {**EARLIER, "omitted_paths": ["/data/ok", None], "omitted_path_count": 2},
+            {**EARLIER, "omitted_path_count": 0},
+            {**EARLIER, "original_chars": -1},
+            {**EARLIER, "retrieval": [{}, {}, {}]},
+            {**EARLIER, "retrieval": ["x"]},
+        ):
+            with self.subTest(foreign=foreign):
+                self.assertIsNone(earlier_marker(
+                    envelope({}, response_completeness=foreign)))
+
+    def test_a_receipt_keeps_earlier_omissions_when_they_fit(self):
+        for operation, data in (("get_logbook", []), ("apply_change_plan", {})):
+            with self.subTest(operation=operation):
+                value = {"operation": operation, "success": True, "data": data,
+                         "metadata": {"status": "z" * 5_000},
+                         "response_completeness": dict(EARLIER)}
+                reply, _ = bound(value, limit=900)
+                marker = reply["response_completeness"]
+                self.assertEqual(marker["omitted_paths"], ["/data/gone"])
+                self.assertFalse(marker["omitted_paths_complete"])
+                self.assertFalse(marker["omitted_data_only"])
+                self.assertEqual(marker["original_chars"], 90_000)
+
+    def test_a_receipt_sheds_earlier_omissions_before_it_fails(self):
+        earlier = {**EARLIER, "omitted_paths": ["/data/" + "p" * 2_000]}
+        for operation, data in (("get_logbook", []), ("apply_change_plan", {})):
+            with self.subTest(operation=operation):
+                value = {"operation": operation, "success": True, "data": data,
+                         "metadata": {"status": "z" * 5_000},
+                         "response_completeness": dict(earlier)}
+                reply, _ = bound(value, limit=900)
+                marker = reply["response_completeness"]
+                self.assertTrue(marker["truncated"])
+                self.assertNotIn("omitted_paths", marker)
+
+    def test_incomplete_paths_do_not_claim_a_data_only_cut(self):
+        earlier = {**EARLIER, "omitted_paths_complete": False}
+        reply, _ = bound(envelope({"big": "y" * 20_000, "s": 1},
+                                  response_completeness=earlier))
+        self.assertFalse(reply["response_completeness"].get("omitted_data_only", False))
+
+
 class DispatcherTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self, reply, limit=60_000):
         with patch.object(dispatch, "direct_ha_exception_for_tool", return_value=True):
@@ -196,6 +383,35 @@ class DispatcherTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_bare_upstream_marker_does_not_pass_as_ours(self):
         reply = await self.execute(json.dumps({"rows": [], "response_completeness": dict(EARLIER)}))
+        self.assertNotIn("response_completeness", reply)
+
+    async def test_a_metadata_key_cannot_inject_a_marker(self):
+        for planted in ({"spoof": "yes"}, 123):
+            with self.subTest(planted=planted):
+                reply = await self.execute(json.dumps({
+                    **envelope({"kept": 1}),
+                    "metadata": {"\x00response_completeness": planted}}))
+                self.assertTrue(reply["success"])
+                self.assertNotIn("response_completeness", reply)
+
+    async def test_a_standard_reply_cannot_inject_a_marker(self):
+        payload = json.dumps({**envelope({"ok": 1}), "operation": "call_service",
+                              "metadata": {"\x00response_completeness": {"spoof": 1}}})
+
+        async def standard(*_):
+            return dispatch.ProviderResult(
+                provider_id="standard_ha_mcp", capability=None,
+                completeness=dispatch.ProviderCompleteness.COMPLETE, data=payload)
+
+        route = dispatch.routing_for_tool("get_history")
+        route = type(route)(**{**route.__dict__,
+                               "route": dispatch.CapabilityRoute.STANDARD_MCP_PREFERRED})
+        with patch.object(dispatch, "routing_for_tool", return_value=route), \
+                patch.object(dispatch.CANONICAL_DISPATCHER, "_standard", standard), \
+                patch.object(dispatch, "_routing_metadata", return_value={}):
+            reply = json.loads(await dispatch.CANONICAL_DISPATCHER.execute(
+                "get_history", lambda: None, arguments={}, response_limit=60_000))
+        self.assertTrue(reply["success"])
         self.assertNotIn("response_completeness", reply)
 
     async def test_an_uncut_reply_has_no_marker(self):
@@ -258,6 +474,25 @@ class ConfigurationReadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(
                     len([key for key in bounded["data"] if key.startswith("key_")]), 1)
                 self.assertFalse(any(DATA_LOST in item for item in bounded["warnings"]))
+
+    async def test_a_cut_reaching_outside_the_data_is_refused(self):
+        limit = compatibility.SETTINGS.response_size_limit
+        body = {f"key_{index:02d}": "v" * 4_000 for index in range(40)}
+        value = envelope(body)
+        value["metadata"] = {"note": "m" * limit}
+        reply, _ = dump_json_with_truncation(value, limit)
+        marker = json.loads(reply)["response_completeness"]
+        self.assertFalse(marker["omitted_paths_complete"])
+        self.assertFalse(marker["omitted_data_only"])
+        bounded = json.loads(await compatibility._bound_config(
+            reply, body, "get_script_config", "s", {}))
+        self.assertFalse(bounded["success"])
+        self.assertFalse(compatibility._cut_only_data(marker))
+        partial = {"omitted_paths": ["/data/key_00"], "omitted_paths_complete": False,
+                   "omitted_data_only": False}
+        self.assertFalse(compatibility._cut_only_data(partial))
+        self.assertTrue(compatibility._cut_only_data(
+            {**partial, "omitted_data_only": True}))
 
     async def test_a_configuration_left_out_whole_drops_the_data_warning(self):
         limit = compatibility.SETTINGS.response_size_limit
