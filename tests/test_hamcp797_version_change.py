@@ -12,17 +12,15 @@ from datetime import timedelta
 import unittest
 from unittest.mock import patch
 
-from tests.test_hamcp797_claimed_later_step import (
-    MINUTE,
-    RetryBundleUndoTests,
-    _ClaimedStep,
-)
+from tests import test_hamcp797_claimed_later_step as claimed
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.governance import policy, service
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
+# Only by name: an imported test class would run here a second time.
+MINUTE = claimed.MINUTE
 OLDER = "f2-v2"
 
 
@@ -51,7 +49,7 @@ async def never_claimed(case, created):
     case.assertIsNone(case.child(created, 1))
 
 
-class OrdinaryPlanTests(_ClaimedStep):
+class OrdinaryPlanTests(claimed._ClaimedStep):
     async def test_the_task_ends_at_once_and_its_step_with_it(self):
         self.assertNotEqual(OLDER, policy.POLICY_VERSION)
         async for stop_after in self.fresh(
@@ -83,7 +81,7 @@ class OrdinaryPlanTests(_ClaimedStep):
             self.assertEqual([self.first], self.sent())
 
 
-class RetryBundleUndoVersionTests(RetryBundleUndoTests):
+class RetryBundleUndoVersionTests(claimed.RetryBundleUndoTests):
     test_it_ends_by_its_own_rule = None
 
     async def test_a_step_with_recorded_rows_ends(self):

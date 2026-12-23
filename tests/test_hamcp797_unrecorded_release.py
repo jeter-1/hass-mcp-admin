@@ -14,7 +14,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from tests.test_hamcp797_claimed_later_step import MINUTE, ClaimedStepTests, _ClaimedStep
+from tests import test_hamcp797_claimed_later_step as claimed
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3.locks import (
@@ -36,6 +36,8 @@ from ha_mcp_engineering.f3_runtime.repository import (
 )
 from ha_mcp_engineering.governance.task_models import ExecutionTaskState
 
+# Only by name: an imported test class would run here a second time.
+MINUTE, STOPS = claimed.MINUTE, claimed.ClaimedStepTests.STOPS
 UNRECORDED = {
     "rows": SAME_CLAIM,
     "rows again": SAME_CLAIM,
@@ -46,7 +48,7 @@ RECORDED = ("record", "record, claimed")
 HOLD = [{"key": "script:made_up", "generation": 1, "mode": "exclusive"}]
 
 
-class _Release(_ClaimedStep):
+class _Release(claimed._ClaimedStep):
     async def stop(self, stop_after):
         """An hour later: the claim and the lease of every row are over."""
 
@@ -111,7 +113,7 @@ class _Release(_ClaimedStep):
 
 class LiveClaimTests(_Release):
     async def test_nothing_ends_while_the_claim_is_live(self):
-        async for stop_after in self.fresh(ClaimedStepTests.STOPS):
+        async for stop_after in self.fresh(STOPS):
             rows = await self.stop(stop_after)
             self.live_claim()
             before = self.record().to_dict()
@@ -442,7 +444,7 @@ class RecordedRowsTests(_Release):
 
 class DiagnosticsTests(_Release):
     async def test_both_diagnostics_use_the_rule_of_the_release(self):
-        async for stop_after in self.fresh(ClaimedStepTests.STOPS):
+        async for stop_after in self.fresh(STOPS):
             rows = await self.stop(stop_after)
             expected = stop_after in UNRECORDED
             read = LiveClaimTests.diagnostics(self)
