@@ -274,6 +274,8 @@ BULK_SITES = {
 # (E1-C3) and the two governance-owned jobs (E1-C2), plus the pool itself.
 EXECUTOR_ALLOWLIST = {
     ("bulk_executor.py", "ThreadPoolExecutor"): 1,
+    # HAMCP-837: the one process pool.
+    ("bulk_executor.py", "BulkExecutor"): 1,
     ("clients/websocket.py", "to_thread"): 1,
     ("governance/operational_lifecycle.py", "to_thread"): 1,
     ("governance/service.py", "to_thread"): 1,
@@ -301,25 +303,59 @@ def _called_name(node: ast.Call) -> str | None:
     return None
 
 
-def sweep() -> tuple[Counter, Counter]:
+def package_sources() -> list[tuple[str, str]]:
+    return [
+        (path.relative_to(PACKAGE).as_posix(), path.read_text(encoding="utf-8"))
+        for path in sorted(PACKAGE.rglob("*.py"))
+    ]
+
+
+def _last_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else None
+
+
+def sweep(sources: list[tuple[str, str]] | None = None) -> tuple[Counter, Counter]:
     executor_calls: Counter = Counter()
     bulk_calls: Counter = Counter()
-    for path in sorted(PACKAGE.rglob("*.py")):
-        relative = path.relative_to(PACKAGE).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=relative)):
+    for relative, text in package_sources() if sources is None else sources:
+        tree = ast.parse(text, filename=relative)
+        called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        # ``x`` in ``x.method(...)``: the only use of the pool the counts below see.
+        receivers = {
+            id(node.func.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        for node in ast.walk(tree):
+            # HAMCP-837: a thread class or pool class handed on uncalled starts
+            # threads too, and a pool (or its method) handed on is used unseen.
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                reference = _last_name(node)
+                if (reference in {"Thread", "BulkExecutor"} and id(node) not in called) or (
+                    reference == "BULK_EXECUTOR" and id(node) not in receivers
+                ):
+                    executor_calls[(relative, f"reference:{reference}")] += 1
             if isinstance(node, ast.Call):
                 name = _called_name(node)
-                if name in EXECUTOR_NAMES:
+                if name in EXECUTOR_NAMES or name == "BulkExecutor":
                     executor_calls[(relative, name)] += 1
                 elif (
                     isinstance(node.func, ast.Attribute)
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "BULK_EXECUTOR"
+                    # Bare or qualified (``bulk_executor.BULK_EXECUTOR.run``).
+                    and _last_name(node.func.value) == "BULK_EXECUTOR"
                 ):
                     executor_calls[(relative, f"BULK_EXECUTOR.{node.func.attr}")] += 1
                 elif name == "run_bulk" and relative != "bulk_executor.py":
                     bulk_calls[relative] += 1
-            elif isinstance(node, ast.ImportFrom) and node.module in EXECUTOR_MODULES:
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name in {"BULK_EXECUTOR", "BulkExecutor"} and alias.asname:
+                        # The pool under another name is not seen by the calls above.
+                        executor_calls[(relative, f"alias:{alias.name}")] += 1
+                if node.module not in EXECUTOR_MODULES:
+                    continue
                 for alias in node.names:
                     if alias.name in EXECUTOR_NAMES and relative != "bulk_executor.py":
                         # An aliased import would hide a call from the sweep.
@@ -334,6 +370,63 @@ class StaticSweepTests(unittest.TestCase):
     def test_thread_work_outside_the_bulk_pool_is_only_the_allowlist(self):
         executor_calls, _ = sweep()
         self.assertEqual(dict(executor_calls), {**EXECUTOR_ALLOWLIST, **POOL_CALLS})
+
+    def found(self, source: str) -> dict:
+        executor_calls, _ = sweep([("synthetic.py", source)])
+        return dict(executor_calls)
+
+    def test_an_aliased_pool_import_is_found(self):
+        self.assertEqual(
+            self.found("from .bulk_executor import BULK_EXECUTOR as pool\npool.run(f)\n"),
+            {("synthetic.py", "alias:BULK_EXECUTOR"): 1},
+        )
+
+    def test_an_aliased_pool_class_import_is_found(self):
+        self.assertEqual(
+            self.found("from .bulk_executor import BulkExecutor as Pool\nPool()\n"),
+            {("synthetic.py", "alias:BulkExecutor"): 1},
+        )
+
+    def test_a_pool_handed_on_is_found(self):
+        for source in (
+            "pool = BULK_EXECUTOR\n",
+            "pool = bulk_executor.BULK_EXECUTOR\n",
+            "fn = BULK_EXECUTOR.run\n",
+            "fn = bulk_executor.BULK_EXECUTOR.run\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.found(source), {("synthetic.py", "reference:BULK_EXECUTOR"): 1}
+                )
+
+    def test_an_uncalled_pool_class_reference_is_found(self):
+        for source in ("cls = BulkExecutor\n", "cls = bulk_executor.BulkExecutor\n"):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.found(source), {("synthetic.py", "reference:BulkExecutor"): 1}
+                )
+
+    def test_a_qualified_pool_call_is_found(self):
+        self.assertEqual(
+            self.found("from . import bulk_executor\nbulk_executor.BULK_EXECUTOR.run(f)\n"),
+            {("synthetic.py", "BULK_EXECUTOR.run"): 1},
+        )
+
+    def test_a_second_pool_is_found(self):
+        for source in ("BulkExecutor()\n", "bulk_executor.BulkExecutor()\n"):
+            with self.subTest(source=source):
+                self.assertEqual(self.found(source), {("synthetic.py", "BulkExecutor"): 1})
+
+    def test_an_uncalled_thread_reference_is_found(self):
+        for source in ("factory = threading.Thread\n", "start(cls=Thread)\n"):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.found(source), {("synthetic.py", "reference:Thread"): 1}
+                )
+        # A call is counted once, as a call.
+        self.assertEqual(
+            self.found("threading.Thread(target=f)\n"), {("synthetic.py", "Thread"): 1}
+        )
 
     def test_every_listed_bulk_site_uses_run_bulk(self):
         _, bulk_calls = sweep()
@@ -536,6 +629,56 @@ class AbandonedOptionsReadTests(BulkExecutorCase):
         self.assertEqual((result.status, result.cause), ("failed", "timeout"))
         self.saturation.release.set()
         await asyncio.gather(*self.saturation.tasks, return_exceptions=True)
+        self.assertFalse(ran.is_set())
+        self.assertEqual(abandoned["options_reads_abandoned"], 0)
+
+    async def test_a_started_read_whose_caller_is_cancelled_is_counted(self):
+        # HAMCP-837: an external cancellation abandons the thread as a timeout does.
+        from ha_mcp_engineering.dependency.yaml_sources import _read_options
+
+        began = threading.Event()
+        release = threading.Event()
+
+        def blocked():
+            began.set()
+            release.wait(FAILURE_BOUND_SECONDS)
+
+        abandoned = Counter()
+        task = asyncio.create_task(
+            _read_options(blocked, FAILURE_BOUND_SECONDS * 2, abandoned))
+        try:
+            async with asyncio.timeout(FAILURE_BOUND_SECONDS):
+                while not began.is_set():
+                    await asyncio.sleep(0.005)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+        self.assertEqual(abandoned["options_reads_abandoned"], 1)
+
+    async def test_a_cancelled_read_its_worker_reaches_later_never_starts(self):
+        # HAMCP-837. Mutant: re-raise without marking the job timed out.
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        claimed = []
+
+        async def held(call):
+            claimed.append(call)
+            await asyncio.Event().wait()
+
+        ran = threading.Event()
+        abandoned = Counter()
+        with patch.object(yaml_sources, "run_bulk", held):
+            task = asyncio.create_task(yaml_sources._read_options(
+                ran.set, FAILURE_BOUND_SECONDS * 2, abandoned))
+            async with asyncio.timeout(FAILURE_BOUND_SECONDS):
+                while not claimed:
+                    await asyncio.sleep(0.005)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertIsNone(claimed[0]())
         self.assertFalse(ran.is_set())
         self.assertEqual(abandoned["options_reads_abandoned"], 0)
 

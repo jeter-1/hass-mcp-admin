@@ -192,7 +192,9 @@ class TraceWatchPoller:
                 log_event(LOGGER, logging.WARNING, "trace_watch_wait_failed",
                           "Trace watch wait failed; retrying at the next interval.",
                           context={"reason": type(exc).__name__})
-                await asyncio.sleep(self.interval)
+                # HAMCP-831: floored like the regular wait, so a repeating
+                # fault cannot spin the loop.
+                await asyncio.sleep(max(1.0, self.interval))
 
     def start(self):
         if self.task is None or self.task.done():
