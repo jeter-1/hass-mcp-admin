@@ -21,7 +21,11 @@ from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3.locks import LockStorageError
 from ha_mcp_engineering.f3.models import parse_timestamp
 from ha_mcp_engineering.f3.persistence import ExecutionStorageError
-from ha_mcp_engineering.f3_runtime.runtime import TERMINAL_PARENT_CLEANUP_PENDING
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
+from ha_mcp_engineering.f3_runtime.runtime import (
+    TERMINAL_PARENT_CLEANUP_PENDING,
+    TERMINAL_PARENT_READBACK_RESULT,
+)
 
 SECOND = timedelta(seconds=1)
 
@@ -161,6 +165,11 @@ class FinishedParentTests(limits._Limits):
         self.clock[0] += timedelta(minutes=6)
         await self.recover()
         self.assertEqual((), self.runtime.locks.records())
+        # The cleanup itself ran, not only the release of expired leases.
+        self.assertEqual(
+            TERMINAL_PARENT_READBACK_RESULT,
+            self.runtime.children.runtime(child_id)["reconciliation_result"],
+        )
         self.assertEqual(calls, self.ha_calls())
 
 
@@ -230,36 +239,43 @@ class SchedulingTests(limits._Limits):
 
     async def test_after_the_window_an_unsent_child_holds_the_cursor_again(self):
         authority = await self.use_signed_core()
-        first = await self.retained("light.first")
-        second = await self.retained("light.second")
+        first, second = sorted(
+            [await self.retained("light.one"), await self.retained("light.two")],
+            key=lambda item: item["public_task_id"],
+        )
         self.no_time_limit()
         self.open_window(authority)
-        with self.admit_only(first):
-            await self.recover()
-        self.assertIsNone(self.cursor())
-        await self.restore(authority)
-        # The second one is finished; the first is not and has to stay next.
         with self.admit_only(second):
             await self.recover()
-        self.assertTrue(self.record(second).terminal)
-        self.assertIsNone(self.record(first))
+        self.assertIsNone(self.cursor())
+        self.assertEqual({second["child_id"]}, self.runtime._waiters_seen)
+        await self.restore(authority)
+        # This sweep has room for the first one only.
+        with patch.object(f3_runtime, "RECOVERY_BATCH_SIZE", 1):
+            await self.recover()
+        self.assertTrue(self.record(first).terminal)
+        self.assertIsNone(self.record(second))
         self.assertIsNone(self.cursor())
 
     async def test_what_was_seen_before_the_cursor_moved_counts_no_longer(self):
         authority = await self.use_signed_core()
-        both = [await self.retained("light.first"), await self.retained("light.second")]
+        waiting = [await self.retained(f"light.unsent_{i}") for i in range(3)]
         self.no_time_limit()
         self.open_window(authority)
         await self.recover()
         moved = self.cursor()
         (last,) = [
-            item for item in both if item["public_task_id"] == moved["public_task_id"]
+            item
+            for item in waiting
+            if item["public_task_id"] == moved["public_task_id"]
         ]
-        # That task is gone, so the next page would end somewhere else.
+        # That task is gone, so the next page ends at another one.
         await self.end_parents([last])
-        with self.admit_only():
+        with limits.limit(1):
             await self.recover()
-        self.assertEqual(moved, self.cursor())
+            self.assertEqual(moved, self.cursor())
+            await self.recover()
+        self.assertNotEqual(moved, self.cursor())
 
 
 @signed_reference_required
