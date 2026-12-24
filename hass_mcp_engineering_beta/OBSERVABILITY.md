@@ -1772,10 +1772,10 @@ repaired; a live lease does not raise it.
 **A read that finds Core restarting is not a failed attempt (HAMCP-797).** If
 Core starts to restart just as recovery is about to read a change back, the
 pass gives its claim back. The recovery record then shows
-`execution_claim_yielded` with the code `core_window_claim_returned` directly
-after that `recovery_claimed`; such a pair is not counted among the eight
-recovery attempts, and the two are removed only together. The executor's
-internal result for the pass carries `recovery_waiting_for_core`.
+`execution_claim_yielded` with the code `core_window_claim_returned` after that
+`recovery_claimed`; such a pair is not counted among the eight recovery
+attempts, and the two are removed only together. The executor's internal result
+for the pass carries `recovery_waiting_for_core`.
 
 **Recovery waits while Core restarts (HAMCP-797).** While the Core restart
 window is open (`recovery` of `home_assistant_core_authority`), recovery does
