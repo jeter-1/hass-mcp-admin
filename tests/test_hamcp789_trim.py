@@ -25,6 +25,8 @@ from ha_mcp_engineering.f3.models import (  # noqa: E402
     ExecutionRecord,
 )
 from ha_mcp_engineering.f3.persistence import (  # noqa: E402
+    CORE_WINDOW_CLAIM_RETURNED,
+    consecutive_recovery_claims,
     trim_plan,
     trimmed_events,
 )
@@ -165,6 +167,32 @@ class TrimPlanTests(unittest.TestCase):
         record = history(START, *RETRY * 41, *ATTEMPT, "cancellation_rejected")
         self.assertIsNone(self.plan(record, 1, 3))
         self.assertEqual((1, 2, 3), self.plan(record, 1, 4)[1])
+
+    def given_back(self, record):
+        """Every yield in this history marks its claim as given back unused."""
+
+        for event in record.events:
+            if event["event_type"] == YIELD:
+                event["diagnostic_codes"] = [CORE_WINDOW_CLAIM_RETURNED]
+        record.validate()
+        self.assertEqual(0, consecutive_recovery_claims(record.events))
+        return record
+
+    def test_a_claim_given_back_leaves_with_its_mark(self):
+        """HAMCP-797: a claim without its mark would count as an attempt."""
+
+        record = self.given_back(self.filled(START, *ATTEMPT))
+        for need, dropped in ((1, (4, 5)), (2, (4, 5)), (3, (4, 5, 6, 7))):
+            with self.subTest(need=need):
+                kept, removed = self.plan(record, need)
+                self.assertEqual(dropped, removed)
+                self.assertEqual(0, consecutive_recovery_claims(kept))
+
+    def test_a_claim_whose_mark_is_undelivered_stays(self):
+        record = self.given_back(self.filled(START, *ATTEMPT))
+        self.assertIsNone(self.plan(record, 1, 5))
+        self.assertEqual((4, 5), self.plan(record, 1, 6)[1])
+        self.assertIsNone(self.plan(record, 3, 7))
 
 
 class TrimmedHistoryTests(unittest.TestCase):

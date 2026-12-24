@@ -911,6 +911,7 @@ class SharedExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["durable_intents_committed"], 1)
         self.assertEqual(snapshot["dispatch_attempts"], 1)
         self.assertEqual(snapshot["verification_successes"], 1)
+        self.assertEqual(snapshot["lock_store_unreadable"], 0)
         events = self.events.snapshot()
         self.assertTrue(events)
         serialized = repr(events)

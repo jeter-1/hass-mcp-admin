@@ -656,9 +656,9 @@ jobs:
     name: Exact release unit tests shard ${{ matrix.shard }}
     needs: verify-release
     runs-on: ubuntu-24.04
-    # Run 42090788400: normal CI's 11 shards took 5m27s–17m00s including
-    # setup; 30m bounds each exact-release shard with 13m above that maximum.
-    timeout-minutes: 30
+    # Run 51359146138: normal CI's 11 shards took 1m26s–28m15s including
+    # setup; 45m bounds each exact-release shard with 16m above that maximum.
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
