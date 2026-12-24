@@ -3584,6 +3584,45 @@ class F3RuntimeIntegration:
             },
         )
 
+    def _unsent_lock_step(
+        self, declaration: dict[str, Any], record: Any, lock_records: Any
+    ) -> str | None:
+        """HAMCP-797: own rows of a never-sent child without a plan or task.
+
+        ``release_unsent``: the child has ended and the rows are its own.
+        ``undetermined``: rows without a record, which is no proof that
+        nothing was sent, or rows the record cannot prove; never changed.
+        None while the child is unfinished, without rows, and while its plan
+        and task exist: then the cleanup of an ended task owns the rows.
+        """
+
+        if record is not None and (
+            not record.terminal or record.dispatch_intent is not None
+        ):
+            return None
+        own = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"]
+        ]
+        missing = self._proven_missing(declaration) if own else frozenset()
+        if not missing:
+            return None
+        if record is None or any(item.conflict_hold for item in own):
+            return "undetermined"
+        if all(
+            self._lock_record_matches_execution_authority(
+                declaration, record, item
+            )
+            for item in own
+        ) or (
+            # Tokens never stored: today's rule needs the ended parent task.
+            self._rows_unrecorded(record, own)
+            and declaration["plan_contract_version"] in {1, 2}
+            and "task" not in missing
+        ):
+            return "release_unsent"
+        return "undetermined"
+
     def _terminal_duties(
         self,
         declaration: dict[str, Any],
@@ -3598,13 +3637,34 @@ class F3RuntimeIntegration:
         Always read from the child record, the audit cursor and the lock rows,
         never from an obligation file. ``lock_records`` is None when the lock
         store could not be read: then the lock duty stays open, undetermined.
+        A child without a record can owe only an answer about its lock rows.
         """
 
-        audit = self.service.audit is not None and int(
+        audit = record is not None and self.service.audit is not None and int(
             runtime["audited_event_count"]
         ) < len(record.events)
         if lock_records is None:
             return _TerminalDuties(audit, "undetermined", now, "undetermined")
+        step = self._unsent_lock_step(declaration, record, lock_records)
+        if step == "release_unsent":
+            # A lease that was renewed is waited for.
+            return _TerminalDuties(
+                audit,
+                step,
+                max(
+                    now,
+                    *(
+                        parse_timestamp(
+                            item.lease_expires_at, field_name="lease_expires_at"
+                        )
+                        for item in lock_records
+                        if item.task_id == declaration["child_id"]
+                    ),
+                ),
+                "release",
+            )
+        if step is not None or record is None:
+            return _TerminalDuties(audit, step, now, "undetermined")
         authority = runtime["hold_release_authority"]
         if authority is not None:
             # A release is decided. The lock goes first, then its audit event.
@@ -3722,11 +3782,10 @@ class F3RuntimeIntegration:
         """
 
         if (
-            record is None
-            or not record.terminal
-            or self.children.terminal_obligation_name(declaration["child_id"])
-            in names
-        ):
+            record is not None and not record.terminal
+        ) or self.children.terminal_obligation_name(
+            declaration["child_id"]
+        ) in names:
             return None
         duties = self._terminal_duties(
             declaration, record, runtime, lock_records, now=now
@@ -3782,6 +3841,8 @@ class F3RuntimeIntegration:
         step = duties.lock_step
         if step in {"promote", "record"}:
             self._finish_hold(declaration, step, lock_records)
+        elif step == "release_unsent":
+            self._release_orphaned_child_locks(declaration, record)
         elif step == "timed_release":
             self._release_timed_hold(declaration, record, runtime)
         elif step == "finish_release":
@@ -3823,7 +3884,7 @@ class F3RuntimeIntegration:
                 lock_records = None
             duties = (
                 None
-                if record is None or not record.terminal
+                if record is not None and not record.terminal
                 else self._terminal_duties(
                     declaration, record, runtime, lock_records, now=now
                 )
@@ -10427,6 +10488,21 @@ class F3RuntimeIntegration:
                     declaration, record, runtime, lock_records
                 )
             )
+        by_id = {record.identity["task_id"]: record for record in records}
+        for child_id in {item.task_id for item in lock_records}:
+            try:
+                declaration = (
+                    self.children.declaration(child_id) if collected is None
+                    else collected["envelopes"][child_id]["declaration"]
+                )
+            except (ExecutionRecordCorrupt, KeyError):
+                continue
+            undetermined += (
+                self._unsent_lock_step(
+                    declaration, by_id.get(child_id), lock_records
+                )
+                == "undetermined"
+            )
         return {
             "audit_blocked_count": waiting,
             "undetermined_lock_count": undetermined,
@@ -11497,6 +11573,66 @@ class F3RuntimeIntegration:
         except Exception:  # noqa: BLE001 - counted; the file remembers it
             self._sweep_failures += 1
 
+    def _unsent_end_due(
+        self, declaration: dict[str, Any], record: Any, parent: Any, *,
+        now: datetime,
+    ) -> bool | None:
+        """HAMCP-797: whether an unfinished, never-sent child may be ended.
+
+        None when its plan and its parent task are not proven gone: then the
+        cleanup of an ended task ends it. Its claim has to be over, and a plan
+        that still exists must have lost its authority to run.
+        """
+
+        missing = self._proven_missing(declaration)
+        if not missing or (parent is None and "task" not in missing):
+            return None
+        if parse_timestamp(
+            record.claim_expires_at, field_name="claim_expires_at"
+        ) > now:
+            return False
+        if "plan" in missing:
+            return True
+        plan = self.service.repository.read_for_inspection(
+            declaration["plan_id"]
+        )
+        return plan is not None and now >= _dispatch_authority_expiry(
+            plan
+        ) + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+
+    def _end_unsent_child(
+        self, declaration: dict[str, Any], record: Any, *, now: datetime
+    ) -> bool:
+        """End it as never sent, then release its own locks.
+
+        The obligation file comes first, so a stop between the two is
+        finished by the next pass. The answer of ``cancel`` decides nothing:
+        only the stored record tells whether the child has ended.
+        """
+
+        child_id = declaration["child_id"]
+        name = self._write_terminal_obligation(
+            declaration,
+            self.children.runtime(child_id),
+            _TerminalDuties(
+                self.service.audit is not None, None, None, "release"
+            ),
+            reason="child_settling",
+            now=now,
+        )
+        self.children.cancel(
+            child_id,
+            now=now,
+            diagnostic_codes=(ORPHAN_RECONCILIATION_REASON,),
+            expected_claim_generation=record.claim_generation,
+            require_expired_claim=True,
+        )
+        ended = self.children.get(child_id)
+        if ended is None or not ended.terminal:
+            return False
+        self._settle_terminal_obligation(name, now=now)
+        return True
+
     def _hold_without_sources(
         self, declaration: dict[str, Any], record: Any, *, now: datetime
     ) -> None:
@@ -11616,6 +11752,27 @@ class F3RuntimeIntegration:
                 runtime=runtime,
                 lock_records=lock_records,
             )
+            # HAMCP-797: with its plan or its parent task gone, a child that
+            # was never sent ends here, and its rows are an obligation.
+            unsent_end = None
+            if (
+                record is not None
+                and record.dispatch_intent is None
+                and (parent is None or parent.state in TERMINAL_TASK_STATES)
+            ):
+                if not record.terminal:
+                    unsent_end = self._unsent_end_due(
+                        declaration, record, parent, now=now
+                    )
+                elif self._unsent_lock_step(
+                    declaration, record, lock_records
+                ) is not None:
+                    unsent_end = False
+            without_sources = unsent_end is not None
+            if without_sources:
+                pending = False
+                if record.terminal:
+                    self._clear_readiness_fault(fault_key, fault_revision)
             # HAMCP-263 R1: a terminal-parent child whose durable cleanup
             # marker survived a fault or restart only finishes releasing its
             # exact-owner locks. It never reads, dispatches or projects.
@@ -11640,6 +11797,7 @@ class F3RuntimeIntegration:
                 and parent is not None and parent.state in TERMINAL_TASK_STATES
                 and record is not None and record.terminal
                 and not pending
+                and not without_sources
                 and not terminal_parent_cleanup
             )
             # HAMCP-263: a possibly dispatched child under an already
@@ -11744,6 +11902,7 @@ class F3RuntimeIntegration:
                 and not terminal_fault
                 and not terminal_parent_readback
                 and not settle_unread
+                and not unsent_end
                 and not finish_hold
             ):
                 next_cursor = cursor
@@ -11785,6 +11944,16 @@ class F3RuntimeIntegration:
                     )
                     terminalized += 1
                     finished = True
+                elif unsent_end:
+                    finished = self._end_unsent_child(
+                        declaration, record, now=now
+                    )
+                    obligation_names.add(
+                        self.children.terminal_obligation_name(
+                            declaration["child_id"]
+                        )
+                    )
+                    terminalized += int(finished)
                 else:
                     finished, child_terminalized = self._reconcile_orphaned_child(
                         declaration, now=now
@@ -13279,6 +13448,7 @@ class F3RuntimeIntegration:
         stale_release_decisions = {}
         inverse_settled = set()
         held_without_sources = set()
+        proven_missing: dict[str, frozenset[str]] = {}
         for lock_record in (
             () if deadline_reached() else self.locks.expired_records(now=now)
         ):
@@ -13289,10 +13459,16 @@ class F3RuntimeIntegration:
             except Exception:
                 self._readiness_fault("storage_read")
                 continue
-            # HAMCP-797: a plan or task proven gone does not fail the pass.
-            context, missing = self._inverse_context_or_missing(
-                lock_record.task_id
-            )
+            # HAMCP-797: a plan or task proven gone does not fail the pass. It
+            # is proven once per child: an undo has a row for each of its keys
+            # and may keep them all, and its plan is slow to read.
+            context, missing = None, proven_missing.get(lock_record.task_id)
+            if missing is None:
+                context, missing = self._inverse_context_or_missing(
+                    lock_record.task_id
+                )
+                if missing:
+                    proven_missing[lock_record.task_id] = missing
             if context is not None:
                 _plan, inverse_task, _declarations, _records = context
                 if inverse_task.task_id not in inverse_settled:

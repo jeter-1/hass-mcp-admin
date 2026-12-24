@@ -108,6 +108,10 @@ class _PreparedStub:
 # before deciding whether to read its parent. An orphan-shaped stub (no
 # dispatch intent, not terminal) still requires the parent read.
 _ORPHAN_SHAPED_CHILD = SimpleNamespace(dispatch_intent=None, terminal=False)
+# Its parent has ended, as in every real orphan (HAMCP-797 reads that state).
+_ENDED_PARENT = SimpleNamespace(
+    state=ExecutionTaskState.MANUAL_REVIEW_REQUIRED
+)
 
 
 class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
@@ -4423,8 +4427,10 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
                 return_value=candidate_runtime,
             ),
             patch.object(
-                self.service.task_repository, "get", return_value=object()
+                self.service.task_repository, "get", return_value=_ENDED_PARENT
             ),
+            # Its plan and its task are both present.
+            patch.object(self.runtime, "_unsent_end_due", return_value=None),
             patch.object(
                 self.runtime,
                 "_reconcile_orphaned_child",
@@ -4487,8 +4493,10 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
                 return_value=candidate_runtime,
             ),
             patch.object(
-                self.service.task_repository, "get", return_value=object()
+                self.service.task_repository, "get", return_value=_ENDED_PARENT
             ),
+            # Its plan and its task are both present.
+            patch.object(self.runtime, "_unsent_end_due", return_value=None),
             patch.object(
                 self.runtime,
                 "_reconcile_orphaned_child",
