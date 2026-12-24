@@ -300,6 +300,28 @@ _FIRST_CONTRACT_RESTART_MARK = {
 }
 # HAMCP-797: the reason the executor gives a hold on an unresolved dispatch.
 UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
+# HAMCP-797: why a sent child was settled without a read after its parent ended.
+TERMINAL_PARENT_UNVERIFIED_REASON = "terminal_parent_unverified"
+# HAMCP-797, D137b: the closed set whose unconfirmed lock ends 24 hours after
+# the operation was sent. A new capability is not in it by itself.
+_TIMED_HOLD_CAPABILITIES = frozenset(
+    {
+        "create_full_home_assistant_backup",
+        "reload_home_assistant_configuration_domain",
+        "restart_installed_home_assistant_addon",
+        "restart_engineering_addon_self",
+        "restart_home_assistant_core",
+    }
+)
+# HAMCP-797: held until an administrator releases it, like every undo.
+_LASTING_HOLD_CAPABILITIES = frozenset(
+    {
+        "start_installed_home_assistant_addon",
+        "stop_installed_home_assistant_addon",
+        "update_installed_home_assistant_addon",
+        "set_installed_home_assistant_addon_options",
+    }
+)
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
@@ -11012,6 +11034,110 @@ class F3RuntimeIntegration:
         parent = parents[public_task_id]
         return parent is None or parent.state in TERMINAL_TASK_STATES
 
+    def _undoes_a_change(self, declaration: dict[str, Any], plan: Any = None) -> bool:
+        """Whether the child's own plan undoes an earlier one. Doubt raises."""
+
+        if plan is None:
+            plan = self.service._load_for_projection(declaration["plan_id"])
+        if (
+            plan.plan_id != declaration["plan_id"]
+            or self.service.plan_hash(plan) != declaration["plan_hash"]
+        ):
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        return "rollback_source_plan_id" in plan.caller_context or any(
+            inverse_eligibility.markers(op) for op in plan.operations
+        )
+
+    def _ended_parent_disposition(
+        self, declaration: dict[str, Any], record: Any, plan: Any = None
+    ) -> str:
+        """HAMCP-797: what becomes of a sent child whose parent has ended.
+
+        ``readback``: the reviewed families of HAMCP-263/271 get their one
+        read. ``hold``: nothing is read; manual review and a real conflict
+        hold. An undo of any family is held, also one of a readback family.
+        ``undetermined``: an unknown family or a failed lookup; nothing is
+        settled or released, and a later pass asks again.
+        """
+
+        capability_id = declaration["capability_id"]
+        try:
+            readback = self._terminal_parent_readback_family(
+                declaration, record, plan
+            )
+            if self._undoes_a_change(declaration, plan):
+                return "hold"
+            if readback:
+                return "readback"
+            if (
+                capability_id in _TIMED_HOLD_CAPABILITIES | _LASTING_HOLD_CAPABILITIES
+                and self.registry.entry(capability_id).adapter_id
+                == record.adapter_id
+            ):
+                return "hold"
+        except Exception:  # noqa: BLE001 - doubt settles and releases nothing
+            pass
+        return "undetermined"
+
+    @staticmethod
+    def _unread_settlement_due(record: Any, *, now: datetime) -> bool:
+        """Its own evidence deadline has passed and no claim is live."""
+
+        return now >= max(
+            parse_timestamp(
+                record.dispatch_intent["evidence_deadline"],
+                field_name="evidence_deadline",
+            ),
+            parse_timestamp(
+                record.claim_expires_at, field_name="claim_expires_at"
+            ),
+        )
+
+    def _settle_unread_child(
+        self, declaration: dict[str, Any], record: Any, *, now: datetime
+    ) -> None:
+        """HAMCP-797: manual review without a read, then the hold.
+
+        The obligation file comes first, so a stop anywhere later still ends
+        in a delivered audit event and a real hold. The plan and the ended
+        parent are never rewritten.
+        """
+
+        child_id = declaration["child_id"]
+        self._write_terminal_obligation(
+            declaration,
+            self.children.runtime(child_id),
+            _TerminalDuties(self.service.audit is not None, "promote", now, "hold"),
+            reason="child_settling",
+            now=now,
+        )
+        # Also takes away the cleanup marker of an unfinished readback, which
+        # would release the lock instead of holding it.
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": "transition_processed",
+                "backoff_seconds": 0,
+                "next_eligible_at": None,
+            },
+        )
+        record = self.children.settle_unread_child(
+            child_id,
+            expected_claim_generation=record.claim_generation,
+            reason_code=TERMINAL_PARENT_UNVERIFIED_REASON,
+            now=now,
+        )
+        try:
+            lock_records = self.locks.records()
+            step = self._unfinished_hold(
+                declaration, record, self.children.runtime(child_id), lock_records
+            )
+            if step in {"promote", "record"}:
+                self._finish_hold(declaration, step, lock_records)
+        except Exception:  # noqa: BLE001 - counted; the file remembers it
+            self._sweep_failures += 1
+
     def _reconcile_orphaned_children(
         self,
         *,
@@ -11136,22 +11262,15 @@ class F3RuntimeIntegration:
             # read-only readback; the parent itself is never changed.
             # HAMCP-271: every family listed in
             # _terminal_parent_readback_operations reads once at its expired
-            # deadline; any other family keeps its existing recovery.
+            # deadline. HAMCP-797: every other one is settled without a read.
             terminal_parent_readback = False
+            settle_unread = False
             if (
                 not pending
                 and not terminal_fault
                 and record is not None
                 and record.dispatch_intent is not None
-                and (
-                    terminal_parent_cleanup
-                    or (
-                        not record.terminal
-                        and self._terminal_parent_readback_family(
-                            declaration, record
-                        )
-                    )
-                )
+                and (terminal_parent_cleanup or not record.terminal)
             ):
                 # Only nonterminal post-intent children, or terminal ones with
                 # a pending cleanup marker, reach this read; any other
@@ -11165,14 +11284,43 @@ class F3RuntimeIntegration:
                     readback_parent = parents[public_task_id]
                 except Exception:
                     readback_parent = None
-                terminal_parent_readback = bool(
+                disposition = None
+                if (
                     readback_parent is not None
                     and readback_parent.state in TERMINAL_TASK_STATES
                     and readback_parent.legacy_projection.get(
                         "execution_authority"
                     )
                     == F3_EXECUTION_AUTHORITY
-                )
+                ):
+                    disposition = (
+                        "readback" if terminal_parent_cleanup
+                        else self._ended_parent_disposition(declaration, record)
+                    )
+                terminal_parent_readback = disposition == "readback"
+                if (
+                    disposition in {"hold", "undetermined"}
+                    and self._unread_settlement_due(record, now=now)
+                ):
+                    settle_unread = disposition == "hold"
+                    if not settle_unread and self.children.terminal_obligation_name(
+                        declaration["child_id"]
+                    ) not in obligation_names:
+                        # Counted until it is known what may happen to it.
+                        if processed >= transition_limit:
+                            break
+                        processed += 1
+                        obligation_names.add(
+                            self._write_terminal_obligation(
+                                declaration,
+                                runtime,
+                                _TerminalDuties(
+                                    False, "undetermined", now, "undetermined"
+                                ),
+                                reason="adopted",
+                                now=now,
+                            )
+                        )
                 if (
                     terminal_parent_readback
                     and not terminal_parent_cleanup
@@ -11189,6 +11337,7 @@ class F3RuntimeIntegration:
                 not pending
                 and not terminal_fault
                 and not terminal_parent_readback
+                and not settle_unread
                 and not finish_hold
             ):
                 next_cursor = cursor
@@ -11219,6 +11368,15 @@ class F3RuntimeIntegration:
             try:
                 if terminal_fault:
                     self._reconcile_terminal_child_fault(declaration, now=now)
+                elif settle_unread:
+                    self._settle_unread_child(declaration, record, now=now)
+                    obligation_names.add(
+                        self.children.terminal_obligation_name(
+                            declaration["child_id"]
+                        )
+                    )
+                    terminalized += 1
+                    finished = True
                 else:
                     finished, child_terminalized = self._reconcile_orphaned_child(
                         declaration, now=now
@@ -11317,8 +11475,9 @@ class F3RuntimeIntegration:
                 or self.service.plan_hash(plan) != current["plan_hash"]
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            if not self._terminal_parent_readback_family(
-                current, record, plan
+            if (
+                self._ended_parent_disposition(current, record, plan)
+                != "readback"
             ):
                 # An unlisted family has no final read past its deadline;
                 # releasing its locks without a read is not authorized here.
@@ -11575,6 +11734,24 @@ class F3RuntimeIntegration:
                 or parent.legacy_projection.get("execution_authority")
                 != F3_EXECUTION_AUTHORITY
             ):
+                return False
+            if (
+                record.normalized_outcome == "manual_review_required"
+                and self._undoes_a_change(declaration)
+            ):
+                # HAMCP-797: an earlier version read this undo and marked it
+                # for release. An undo keeps its locks: without the marker
+                # the next pass makes the hold.
+                self.children.update_runtime(
+                    child_id,
+                    changes={
+                        "last_reconciliation_at": now.isoformat(),
+                        "reconciliation_result": "transition_processed",
+                        "backoff_seconds": 0,
+                        "next_eligible_at": None,
+                    },
+                )
+                self._clear_readiness_fault(fault_key, fault_revision)
                 return False
             if self._release_terminal_parent_child_locks(declaration, record):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)

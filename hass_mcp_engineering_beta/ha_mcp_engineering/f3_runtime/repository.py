@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -19,7 +20,9 @@ from ..f3.models import (
     EXECUTION_CLASS_TERMINAL_PRE_DISPATCH,
     ExecutionRecord,
     LockHandle,
+    NORMALIZED_OUTCOME_TO_TASK_STATE,
     append_execution_event,
+    bounded_diagnostics,
     LockToken,
     parse_timestamp,
     validate_identifier,
@@ -30,6 +33,7 @@ from ..f3.persistence import (
     RECORD_AUDIT_PENDING_REASON,
     DurableExecutionRepository,
     ExecutionClaim,
+    ExecutionClaimLost,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
     record_audit_pending,
@@ -622,6 +626,62 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 task_id, **kwargs
             ),
         )
+
+    def settle_unread_child(
+        self,
+        child_id: str,
+        *,
+        expected_claim_generation: int,
+        reason_code: str,
+        now: datetime,
+    ) -> ExecutionRecord:
+        """HAMCP-797: manual review for a sent child that nothing reads.
+
+        Its parent has ended, so no pass claims it again. As for abandoned
+        unsent work there is no owner to claim through: only an expired claim
+        of the expected generation qualifies. The new generation fences an
+        owner that is still running. The last recorded readback evidence
+        stays; only the reason is added.
+        """
+
+        def settle() -> ExecutionRecord:
+            with self._exclusive_transaction():
+                record = self._read_unlocked(child_id)
+                if record is None:
+                    raise ExecutionRecordCorrupt("execution record is missing")
+                if record.dispatch_intent is None or record.terminal:
+                    raise ExecutionStorageError("only sent, open work settles here")
+                if (
+                    record.claim_generation != expected_claim_generation
+                    or parse_timestamp(
+                        record.claim_expires_at, field_name="claim_expires_at"
+                    )
+                    > now
+                ):
+                    raise ExecutionClaimLost("execution claim is live or has changed")
+                self._make_room(record, 1)
+                outcome = "manual_review_required"
+                record.claim_generation += 1
+                record.verification_attempts += 1
+                record.normalized_outcome = outcome
+                record.task_state = NORMALIZED_OUTCOME_TO_TASK_STATE[outcome]
+                record.state = "terminal"
+                record.terminal = True
+                record.evidence = self._bounded_evidence(
+                    {**record.evidence, "manual_review_reason_code": reason_code}
+                )
+                append_execution_event(
+                    record,
+                    event_type="verification_recorded",
+                    occurred_at=timestamp(now),
+                    diagnostic_codes=bounded_diagnostics((reason_code,)),
+                )
+                record.validate()
+                self._write_unlocked(record)
+                self.metrics.increment("manual_review_transitions")
+                return record
+
+        return self._with_audit_flush(child_id, settle)
 
     def advance_audit_cursor(
         self,

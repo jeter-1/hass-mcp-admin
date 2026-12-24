@@ -1,8 +1,9 @@
-"""HAMCP-797 (R220-02): an undo whose hold was not made is held later.
+"""HAMCP-797 (C4): an add-on update or an undo under an ended parent is held.
 
-The process stopped, or the lock store refused, after the undo ended in manual
-review and before its lock became a conflict hold. A later pass makes the hold,
-and time alone never ends it. Nothing is sent again.
+Rule 1 releases the lock of five named operations only. Every other unlisted
+family keeps a real conflict hold with its tokens stored, so the existing
+administrator recheck and release still work on it. Nothing is sent again.
+A hold that was lost and is made later is never timed out either (R220-02).
 """
 
 from __future__ import annotations
@@ -12,9 +13,13 @@ import unittest
 from unittest.mock import patch
 
 from tests import test_hamcp271_stranded_children as stranded
+from tests import test_hamcp809_addon_update_service as update
 
 from ha_mcp_engineering.f3.locks import DurableLockError
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
+
+setUpModule = update.setUpModule
+tearDownModule = update.tearDownModule
 
 PRINCIPAL = "home_assistant_admin_ingress:synthetic-admin"
 SWEEPS = 3
@@ -67,6 +72,39 @@ class _Holds:
         )
 
 
+class _Update(update.F3AddonUpdateTests):
+    """The add-on update fixture without its tests."""
+
+
+for _name in dir(_Update):
+    if _name.startswith("test_"):
+        setattr(_Update, _name, None)
+
+
+class AddonUpdateHoldTests(_Holds, _Update):
+    async def test_it_is_held_and_an_admin_can_release_it(self):
+        self.supervisor.post_failure = update.sa.TransportFailure(
+            sent=True, timeout=True
+        )
+        service, plan = await self.granted()
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        runtime = service.f3_runtime
+        declaration = self.only_child(runtime, result["task_id"])
+        self.clock.advance(seconds=1000)
+        await self.end_the_parent(service, result["task_id"])
+        self.assertFalse(runtime.children.get(declaration["child_id"]).terminal)
+        self.clock.advance(days=2)
+        sends = len(self.supervisor.posts)
+        for _ in range(SWEEPS):
+            self.clock.advance(seconds=30)
+            await runtime.recover_once("periodic")
+        self.assert_held(runtime, declaration)
+        self.supervisor.addons[update.SLUG]["version"] = "1.1.0"
+        await self.release(runtime, declaration)
+        self.assertEqual((), runtime.locks.records())
+        self.assertEqual(sends, len(self.supervisor.posts))
+
+
 class UndoHoldTests(_Holds, stranded._StrandedFamilyHarness):
     def writes(self):
         return sum(call[0] == "write" for call in self.gateway.calls)
@@ -98,6 +136,19 @@ class UndoHoldTests(_Holds, stranded._StrandedFamilyHarness):
         self.assertEqual("observing", result["task_state"])
         return result, self.only_child(self.runtime, result["task_id"]), lost
 
+    async def test_it_is_held_and_an_admin_can_release_it(self):
+        result, declaration, lost = await self.sent_undo()
+        await self.end_the_parent(self.service, result["task_id"])
+        self.clock[0] += timedelta(days=2)
+        writes = self.writes()
+        for _ in range(SWEEPS):
+            self.clock[0] += timedelta(seconds=30)
+            await self.runtime.recover_once("periodic")
+        self.assert_held(self.runtime, declaration)
+        lost[0] = False
+        await self.release(self.runtime, declaration)
+        self.assertEqual((), self.runtime.locks.records())
+        self.assertEqual(writes, self.writes())
 
     async def test_a_lost_promotion_is_finished_and_never_timed_out(self):
         """R220-02: the undo's hold is made later and 24 hours do not end it."""

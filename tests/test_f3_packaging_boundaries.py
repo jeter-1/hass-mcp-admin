@@ -143,6 +143,8 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp797_damaged_sibling.py",  # HAMCP-797: f3 record store error
     "tests/test_hamcp797_intent_expiry.py",  # HAMCP-797: f3 executor
     "tests/test_hamcp797_lost_record_readiness.py",  # HAMCP-797: f3 record store errors
+    "tests/test_hamcp797_release_audit.py",  # HAMCP-797: f3 lock error
+    "tests/test_hamcp797_terminal_event_delivery.py",  # HAMCP-789: event bound
     "tests/test_hamcp797_terminal_parent_holds.py",  # HAMCP-797: f3 lock error
     "tests/test_hamcp797_unpromoted_hold.py",  # HAMCP-797: f3 record store
     "tests/test_hamcp797_unrecorded_release.py",  # HAMCP-797: f3 record and lock stores
