@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 from datetime import timedelta
 import unittest
 from unittest.mock import patch
@@ -484,7 +485,9 @@ class NoLongerWaitingTests(limits._Limits):
     async def test_children_under_another_policy_version(self):
         def older(plan):
             plan = copy.deepcopy(plan)
-            plan.policy_decision.policy_version = "synthetic-older-policy"
+            plan.policy_decision = replace(
+                plan.policy_decision, policy_version="f2-v1"
+            )
             return plan
 
         await self.held_only_with(await self.three_unsent(), self.loads(older))
@@ -667,6 +670,18 @@ class ReapplyTests(limits._Limits):
         with self.no_preparation(), self.assertRaises(GovernanceError) as refused:
             await self.apply(created)
         self.assert_refused(refused.exception, sent=True)
+        self.assertEqual(before, self.records_of((first, second)))
+        self.assertEqual(calls, self.ha_calls())
+        # Recovery waits too, also while Core does not admit the plan: that
+        # check is for a task of which nothing was sent.
+        with (
+            self.no_preparation(),
+            patch.object(self.runtime, "_entry_admitted", return_value=False),
+            self.examined() as seen,
+        ):
+            await self.recover()
+        self.assertEqual({second["child_id"]}, {i for part in seen for i in part})
+        self.assertIsNotNone(self.cursor())
         self.assertEqual(before, self.records_of((first, second)))
         self.assertEqual(calls, self.ha_calls())
 
