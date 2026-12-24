@@ -146,6 +146,8 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp797_terminal_parent_holds.py",  # HAMCP-797: f3 lock error
     "tests/test_hamcp797_unpromoted_hold.py",  # HAMCP-797: f3 record store
     "tests/test_hamcp797_unrecorded_release.py",  # HAMCP-797: f3 record and lock stores
+    "tests/test_hamcp797_window_recovery.py",  # HAMCP-797: f3 executor and record store
+    "tests/test_hamcp848_lock_store_unreadable.py",  # HAMCP-848: f3 executor
     "tests/test_hamcp695_config_entry_read_lease.py",  # HAMCP-695: f3.contracts.OperationTarget for the 40 reviewed F3 identities
 }
 

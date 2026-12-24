@@ -1776,3 +1776,16 @@ pass gives its claim back. The recovery record then shows
 after that `recovery_claimed`; such a pair is not counted among the eight
 recovery attempts, and the two are removed only together. The executor's
 internal result for the pass carries `recovery_waiting_for_core`.
+
+**Recovery waits while Core restarts (HAMCP-797).** While the Core restart
+window is open (`recovery` of `home_assistant_core_authority`), recovery does
+not touch a change whose next step needs Core: no claim, no event, no read.
+A change that was already sent is read back once after the window. Families
+that get a final read wait until the window closes, even past their evidence
+deadline; the others wait up to that deadline. Applying such a plan again, or
+asking for a new observation or verification in the Ingress page, is refused
+with the retryable `core_authority_recovering`, after the stored attempt was
+made public. Its details then say `execution_state_persisted: true`. A waiting
+change shows as unfinished in health; it does not count in
+`recovery_transitions` or `recovery_failures`. One sweep looks at up to 64
+waiting changes per phase and goes on from there in the next one.

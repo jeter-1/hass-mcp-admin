@@ -266,6 +266,9 @@ RECOVERY_SWEEP_TIME_BUDGET_SECONDS = 5.0
 # regardless. Any unfenced sweep restores the full allowance.
 RECOVERY_CURSOR_HEALTH_DEFERRAL_LIMIT = 3
 ORPHAN_RECOVERY_SCAN_LIMIT = RECOVERY_DECLARATION_PAGE_SIZE
+# HAMCP-797: children set aside for an open Core restart window, per phase and
+# sweep. A phase that stops there resumes at the next child.
+CORE_WAITER_LIMIT = 64
 ORPHAN_RECONCILIATION_REASON = "orphaned_terminal_parent_recovery"
 # O3: a durable operator cancel is recorded on the child before any provider
 # contact; recovery and projection honor it by this exact marker.
@@ -3116,6 +3119,11 @@ class F3RuntimeIntegration:
         # consecutive idle historical-cursor writes deferred on their behalf.
         self._health_fence_holders = 0
         self._recovery_cursor_deferrals = 0
+        # Navigation only: where a phase stopped among waiting children.
+        self._waiter_resume: dict[str, str] = {}
+        # Navigation only: children found waiting since the active cursor last
+        # moved. More than one sweep may be needed to look at all of them.
+        self._waiters_seen: set[str] = set()
         self._approval_consumption_failures = 0
         self._fallback_count = 0
         self._recovery_monotonic = time.monotonic
@@ -5961,6 +5969,110 @@ class F3RuntimeIntegration:
                 retryable=True,
             )
 
+    def _waits_for_core(
+        self, declaration: dict[str, Any], record: Any, *, now: datetime
+    ) -> bool:
+        """HAMCP-797: whether a sent child's readback waits for Core.
+
+        Inside an open Core restart window that read has no authority. A
+        family that still gets one final read after its evidence deadline
+        waits until the window closes; any other waits up to that deadline.
+        """
+
+        return bool(
+            record is not None
+            and not record.terminal
+            and record.dispatch_intent is not None
+            and _open_core_recovery_window(self.core_runtime)
+            and (
+                now
+                < parse_timestamp(
+                    record.dispatch_intent["evidence_deadline"],
+                    field_name="evidence_deadline",
+                )
+                or self._terminal_parent_readback_family(declaration, record)
+            )
+        )
+
+    def _refuse_sent_task_in_window(self, task: Any) -> None:
+        """HAMCP-797: the retryable window refusal for a task already sent.
+
+        What was sent becomes public first, so the refusal hides nothing.
+        """
+
+        window = _open_core_recovery_window(self.core_runtime)
+        if not window:
+            return
+        self._publish_task_intents(task.task_id, skip_locked=False)
+        facts = self.dispatch_facts_for_task(self.service._load_task(task.task_id))
+        raise GovernanceError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            details={
+                **window,
+                "execution_state_persisted": True,
+                "provider_dispatch_occurred": facts.provider_dispatch_occurred,
+            },
+            retryable=True,
+        )
+
+    def _refuse_sent_reapply_in_window(self, task: Any) -> None:
+        """Refuse a re-apply whose next step has to wait for Core."""
+
+        if task.state in TERMINAL_TASK_STATES or self._pre_intent_task(task):
+            return
+        for declaration in self.children.declarations_for_task(task.task_id):
+            record = self.children.get(declaration["child_id"])
+            if record is not None and record.terminal:
+                if record.normalized_outcome != "succeeded_verified":
+                    return
+                continue
+            if (
+                record is None
+                or record.dispatch_intent is None
+                or self._waits_for_core(
+                    declaration, record, now=self.service.now()
+                )
+            ):
+                self._refuse_sent_task_in_window(task)
+            return
+
+    def _from_waiter_resume(self, phase: str, candidates: Any) -> tuple[Any, ...]:
+        """The candidates, starting where this phase stopped among waiters."""
+
+        resume = self._waiter_resume.pop(phase, None)
+        for index, (declaration, _record) in enumerate(candidates):
+            if declaration["child_id"] == resume:
+                return (*candidates[index:], *candidates[:index])
+        return tuple(candidates)
+
+    def _set_waiters_aside(
+        self,
+        candidates: tuple[Any, ...],
+        *,
+        now: datetime,
+        stop: Callable[[], bool],
+    ) -> tuple[tuple[Any, ...], tuple[str, ...]]:
+        """Split fresh sent children into (ready to read, waiting for Core).
+
+        Waiting children take no checkpoint slot and no transition. Children
+        not looked at are in neither part, so the cursor cannot pass them.
+        """
+
+        ready: set[str] = set()
+        waiting: list[str] = []
+        for declaration, record in self._from_waiter_resume("sent", candidates):
+            if waiting and (len(waiting) >= CORE_WAITER_LIMIT or stop()):
+                self._waiter_resume["sent"] = declaration["child_id"]
+                break
+            if self._waits_for_core(declaration, record, now=now):
+                waiting.append(declaration["child_id"])
+            else:
+                ready.add(declaration["child_id"])
+        return (
+            tuple(item for item in candidates if item[0]["child_id"] in ready),
+            tuple(waiting),
+        )
+
     def _pre_intent_task(self, task: Any) -> bool:
         """Whether no child of ``task`` holds a durable dispatch intent."""
 
@@ -6014,6 +6126,7 @@ class F3RuntimeIntegration:
                     ) from None
                 existing = winner
                 task = winner
+                self._refuse_sent_reapply_in_window(task)
                 prepared, requests = await self._load_prepared(plan, task)
         else:
             task = existing
@@ -6030,6 +6143,7 @@ class F3RuntimeIntegration:
             if task.state not in TERMINAL_TASK_STATES and self._pre_intent_task(task):
                 self._refuse_unadmitted_entry(plan)
                 self._refuse_core_recovery_window()
+            self._refuse_sent_reapply_in_window(task)
             prepared, requests = await self._load_prepared(plan, task)
         task = self._enter_public_preflight(task)
         if task.state in TERMINAL_TASK_STATES:
@@ -6044,8 +6158,21 @@ class F3RuntimeIntegration:
                     if record.normalized_outcome != "succeeded_verified":
                         break
                     continue
+                # HAMCP-797: a sent child gets the sweep's one final read, also
+                # after its evidence deadline; it can never send again.
                 result = await self._execute_child(
-                    plan, task, declaration, operation, requests
+                    plan,
+                    task,
+                    declaration,
+                    operation,
+                    requests,
+                    readback_only=bool(
+                        record is not None
+                        and record.dispatch_intent is not None
+                        and self._terminal_parent_readback_family(
+                            declaration, record, plan
+                        )
+                    ),
                 )
                 if result.duplicate_execution:
                     self._emit_f3_audit_event(
@@ -9208,6 +9335,10 @@ class F3RuntimeIntegration:
                     record=record,
                 )
             else:
+                if self._waits_for_core(
+                    declaration, record, now=self.service.now()
+                ):
+                    self._refuse_sent_task_in_window(task)
                 prepared, requests = await self._load_prepared(
                     plan,
                     task,
@@ -10474,11 +10605,16 @@ class F3RuntimeIntegration:
         processed = 0
         terminalized = 0
         examined = 0
+        waiting_for_core = 0
         next_cursor = start_cursor
         for declaration in declarations:
-            if examined >= ORPHAN_RECOVERY_SCAN_LIMIT or (
-                clock() - sweep_started
-                >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+            if (
+                examined >= ORPHAN_RECOVERY_SCAN_LIMIT
+                or waiting_for_core >= CORE_WAITER_LIMIT
+                or (
+                    clock() - sweep_started
+                    >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                )
             ):
                 break
             examined += 1
@@ -10587,6 +10723,14 @@ class F3RuntimeIntegration:
                     )
                     == F3_EXECUTION_AUTHORITY
                 )
+                if (
+                    terminal_parent_readback
+                    and not terminal_parent_cleanup
+                    and _open_core_recovery_window(self.core_runtime)
+                ):
+                    # HAMCP-797: a waiting readback takes no slot here.
+                    waiting_for_core += 1
+                    terminal_parent_readback = False
             hold_step = self._unfinished_hold(
                 declaration, record, runtime, lock_records
             )
@@ -10729,6 +10873,9 @@ class F3RuntimeIntegration:
                 # An unlisted family has no final read past its deadline;
                 # releasing its locks without a read is not authorized here.
                 raise GovernanceError(ErrorCode.POLICY_SNAPSHOT_MISMATCH)
+            if _open_core_recovery_window(self.core_runtime):
+                # HAMCP-797: before the cleanup marker; nothing is recorded.
+                return False
             prepared, requests = await self._load_prepared(
                 plan, task, readback_child_id=child_id
             )
@@ -11247,11 +11394,21 @@ class F3RuntimeIntegration:
         settled: list[str] = []
         dismissed: list[str] = []
         retry: list[str] = []
-        for reference, _selected_record in candidates:
-            if transitions >= transition_limit or (
-                clock() - sweep_started
-                >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+        # HAMCP-797: waiting for Core is neither a transition nor a retry.
+        waiting_for_core: list[str] = []
+        for reference, _selected_record in self._from_waiter_resume(
+            recovery_mode, candidates
+        ):
+            if (
+                transitions >= transition_limit
+                or len(waiting_for_core) >= CORE_WAITER_LIMIT
+                or (
+                    clock() - sweep_started
+                    >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                )
             ):
+                if waiting_for_core:
+                    self._waiter_resume[recovery_mode] = reference["child_id"]
                 break
             disposition, declaration, _current_record = (
                 self._reload_active_candidate(
@@ -11349,11 +11506,17 @@ class F3RuntimeIntegration:
                         # applicable and no readiness fault is recorded.  An
                         # unreadable projection adds no wait (the entry
                         # refusal's doubt rule).
-                        try:
-                            self._refuse_core_recovery_window()
-                        except GovernanceError:
-                            retry.append(declaration["child_id"])
+                        if _open_core_recovery_window(self.core_runtime):
+                            transitions -= 1
+                            waiting_for_core.append(declaration["child_id"])
                             continue
+                    if post_intent_readback and self._waits_for_core(
+                        declaration, record, now=now
+                    ):
+                        # HAMCP-797: before any preparation, claim or event.
+                        transitions -= 1
+                        waiting_for_core.append(declaration["child_id"])
+                        continue
                     if post_intent_readback:
                         prepared, requests = await self._load_prepared(
                             plan,
@@ -11488,6 +11651,7 @@ class F3RuntimeIntegration:
             "settled_child_ids": tuple(settled),
             "dismissed_child_ids": tuple(dismissed),
             "retry_child_ids": tuple(retry),
+            "waiting_child_ids": tuple(waiting_for_core),
         }
 
     def owns_post_intent_reconciliation(self, public_task_id: str) -> bool:
@@ -11745,6 +11909,8 @@ class F3RuntimeIntegration:
             *checkpoint_selection["dismissed_child_ids"],
             *checkpoint_recovery["settled_child_ids"],
             *checkpoint_recovery["dismissed_child_ids"],
+            # A waiting child leaves the checkpoint; discovery finds it again.
+            *checkpoint_recovery["waiting_child_ids"],
         }
         checkpoint_remaining = (
             *(
@@ -11795,6 +11961,9 @@ class F3RuntimeIntegration:
             for item in active_candidates
             if self._active_recovery_mode(item[1])
             == _RECOVERY_MODE_POST_INTENT
+        )
+        post_intent_candidates, sent_waiting_ids = self._set_waiters_aside(
+            post_intent_candidates, now=now, stop=deadline_reached
         )
         terminal_projection_candidates = tuple(
             item
@@ -11904,6 +12073,7 @@ class F3RuntimeIntegration:
         fresh_handled_ids = {
             *fresh_priority["settled_child_ids"],
             *fresh_priority["dismissed_child_ids"],
+            *fresh_priority["waiting_child_ids"],
         }
         fresh_remaining = tuple(
             declaration
@@ -11947,6 +12117,11 @@ class F3RuntimeIntegration:
                 *checkpoint_selection["deferred_child_ids"],
                 *checkpoint_recovery["retry_child_ids"],
                 *fresh_priority["retry_child_ids"],
+            ),
+            "waiting_child_ids": (
+                *checkpoint_recovery["waiting_child_ids"],
+                *sent_waiting_ids,
+                *fresh_priority["waiting_child_ids"],
             ),
         }
 
@@ -12015,6 +12190,7 @@ class F3RuntimeIntegration:
             "settled_child_ids": (),
             "dismissed_child_ids": (),
             "retry_child_ids": (),
+            "waiting_child_ids": (),
         }
         if (
             pre_intent_candidates
@@ -12125,10 +12301,20 @@ class F3RuntimeIntegration:
                     next_cursor=orphaned["next_cursor"],
                 )
                 self._recovery_cursor_deferrals = 0
+        # HAMCP-797: a child that is ready again has to be settled first.
+        self._waiters_seen.difference_update(
+            declaration["child_id"]
+            for declaration, _record in post_intent_candidates
+        )
+        self._waiters_seen.update(priority_recovery["waiting_child_ids"])
+        self._waiters_seen.update(pre_intent["waiting_child_ids"])
+        if not _open_core_recovery_window(self.core_runtime):
+            self._waiters_seen.clear()
         safely_navigated_ids = {
             *settled_ids,
             *priority_recovery["dismissed_child_ids"],
             *pre_intent["dismissed_child_ids"],
+            *self._waiters_seen,
             *(
                 item["child_id"]
                 for item in (
@@ -12155,6 +12341,7 @@ class F3RuntimeIntegration:
                 expected=active_selection["expected_cursor"],
                 next_cursor=active_selection["next_cursor"],
             )
+            self._waiters_seen.clear()
 
         processed = (
             priority_recovery["processed"] + pre_intent["processed"]
