@@ -322,6 +322,20 @@ _TIMED_HOLD_CAPABILITIES = frozenset(
 _TIMED_HOLD_PERIOD = timedelta(hours=24)
 _TIMED_HOLD_RELEASE_REASON = "unconfirmed_24h_release"
 _VERIFIED_HOLD_RELEASE_REASON = "verified_resolution"
+# HAMCP-797 (rule 4): what must be zero before an older version is installed.
+_DOWNGRADE_DUTIES = (
+    "child_not_finished",
+    "parent_not_finished",
+    "audit_tail_undelivered",
+    "hold_not_made",
+    "timed_hold_waiting",
+    "release_audit_owed",
+    "parent_cleanup_pending",
+    "unsent_lock_cleanup",
+    "finished_lock_cleanup",
+    "lock_undetermined",
+    "obligation_file",
+)
 _HOLD_RELEASE_EVENT = "conflict_hold_release_recorded"
 # HAMCP-797: held until an administrator releases it, like every undo.
 _LASTING_HOLD_CAPABILITIES = frozenset(
@@ -10292,6 +10306,7 @@ class F3RuntimeIntegration:
                 except StopIteration as complete:
                     data["reconciliation"] = complete.value
                     break
+            pending, permanent = await self._downgrade_duties(data, fence)
             await fence.verify_files()
             if parent_repository.generation != task_generation:
                 fence.superseded()
@@ -10314,6 +10329,13 @@ class F3RuntimeIntegration:
             )
             result = self._health(collected=data)
             fence.check()
+            # HAMCP-797 (rule 4): said only now, when nothing moved.
+            result["downgrade_inventory"] = {
+                "status": "pending" if any(pending.values()) else "drained",
+                "checked_at": self.service.now().isoformat(),
+                "pending": pending,
+                "permanent_holds": permanent,
+            }
             return result
         except TaskHealthSnapshotSuperseded:
             HealthScanFence.superseded()
@@ -10328,6 +10350,112 @@ class F3RuntimeIntegration:
                 fence.check_after_failure()
             self._readiness_fault("health")
             raise
+
+    async def _downgrade_duties(
+        self, data: dict[str, Any], fence: HealthScanFence
+    ) -> tuple[dict[str, int], int]:
+        """HAMCP-797 (rule 4): every duty an older version could lose.
+
+        Counted from the child records, the parents and the lock rows of this
+        walk. An obligation file is never proof that nothing is owed; a file
+        no open duty explains is counted itself. The second value counts
+        children whose hold only an administrator ends: beta.24 keeps those.
+        """
+
+        pending = dict.fromkeys(_DOWNGRADE_DUTIES, 0)
+        permanent = 0
+        now = self.service.now()
+        parents = data["parents"]
+        for task in parents.values():
+            pending["parent_not_finished"] += (
+                task.legacy_projection.get("execution_authority")
+                == F3_EXECUTION_AUTHORITY
+                and task.state not in TERMINAL_TASK_STATES
+            )
+        rows: dict[str, list[Any]] = {}
+        for item in data["lock_records"]:
+            rows.setdefault(item.task_id, []).append(item)
+        explained = set()
+        for child_id, envelope in data["envelopes"].items():
+            await yield_to_due_work()
+            fence.check()
+            declaration, runtime = envelope["declaration"], envelope["runtime"]
+            record = data["records"][child_id]
+            own = rows.pop(child_id, [])
+            if record is None:
+                parent = parents.get(declaration["public_task_id"])
+                if parent is not None and parent.state not in TERMINAL_TASK_STATES:
+                    continue
+                found = {"unsent_lock_cleanup"} if own else set()
+                if self._unsent_lock_step(declaration, None, own) is not None:
+                    found = {"lock_undetermined"}
+            elif not record.terminal:
+                found = {"child_not_finished"}
+            else:
+                found = self._finished_child_duties(
+                    declaration, record, runtime, own, now=now
+                )
+                permanent += (
+                    not found - {"audit_tail_undelivered"}
+                    and any(item.conflict_hold for item in own)
+                )
+            for kind in found:
+                pending[kind] += 1
+            if found:
+                explained.add(self.children.terminal_obligation_name(child_id))
+        # Rows of a child that has no record here: nobody can attribute them.
+        pending["lock_undetermined"] += len(rows)
+        for name in self.children.terminal_obligation_names():
+            await yield_to_due_work()
+            fence.check()
+            fence.watch(self.children.terminal_obligation_directory / name)
+            try:
+                self.children.terminal_obligation(name)
+            except ExecutionStorageError:
+                pending["obligation_file"] += 1
+                continue
+            pending["obligation_file"] += name not in explained
+        return pending, permanent
+
+    def _finished_child_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        own: list[Any],
+        *,
+        now: datetime,
+    ) -> set[str]:
+        """The kinds of duty one finished child still has."""
+
+        found = set()
+        if self.service.audit is not None and int(
+            runtime["audited_event_count"]
+        ) < len(record.events):
+            found.add("audit_tail_undelivered")
+        if runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING:
+            found.add("parent_cleanup_pending")
+        if runtime["hold_release_authority"] is not None:
+            return found | {"release_audit_owed"}
+        step = self._terminal_duties(
+            declaration, record, runtime, own, now=now
+        ).lock_step
+        if step == "undetermined" or self._hold_mismatch_contained(
+            declaration, record, runtime, own
+        ):
+            found.add("lock_undetermined")
+        elif step == "timed_release":
+            found.add("timed_hold_waiting")
+        elif step in {"promote", "record"}:
+            found.add("hold_not_made")
+        elif own and record.dispatch_intent is None:
+            found.add("unsent_lock_cleanup")
+        elif own and not (
+            self._finished_unresolved(record, runtime)
+            and all(item.conflict_hold for item in own)
+        ):
+            found.add("finished_lock_cleanup")
+        return found
 
     def health(self) -> dict[str, Any]:
         try:
@@ -10419,6 +10547,8 @@ class F3RuntimeIntegration:
             "terminal_obligations_pending": self._pending_obligation_count(
                 collected
             ),
+            # Only a complete asynchronous walk replaces this.
+            "downgrade_inventory": {"status": "not_checked"},
             "recovery_backlog": {
                 "returned_count": len(reconciliation),
                 "count_precision": "lower_bound" if len(reconciliation) == 100 else "exact",
@@ -10516,8 +10646,11 @@ class F3RuntimeIntegration:
         """
 
         names = set(self.children.terminal_obligation_names())
-        rows = (self.locks.records() if collected is None
-                else collected["lock_records"])
+        if collected is None:
+            rows = self.locks.records()
+            known = set(self.service.task_repository.f3_task_ids())
+        else:
+            rows, known = collected["lock_records"], collected["parents"]
         for child_id in {item.task_id for item in rows}:
             if collected is None:
                 try:
@@ -10528,7 +10661,11 @@ class F3RuntimeIntegration:
                 declaration = collected["envelopes"][child_id]["declaration"]
             else:
                 continue
-            if "task" in self._proven_missing(declaration):
+            # A listed parent is there: no plan or task is read for its child.
+            if (
+                declaration["public_task_id"] not in known
+                and "task" in self._proven_missing(declaration)
+            ):
                 names.add(self.children.terminal_obligation_name(child_id))
         return len(names)
 

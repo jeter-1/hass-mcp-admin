@@ -319,6 +319,11 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "nonterminal_execution_count", "manual_review_count",
                 "manual_review_count_basis", "corrupt_record_count",
                 "dispatch_outcome_count_basis",
+                # HAMCP-797: what recovery still owes, and whether an older
+                # version may take over.
+                "downgrade_inventory",
+                "terminal_obligations_pending",
+                "undetermined_lock_count",
             )
         },
         # HAMCP-813: every task record in manual review (F3 parents and
