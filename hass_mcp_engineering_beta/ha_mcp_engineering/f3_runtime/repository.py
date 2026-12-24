@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -61,6 +62,22 @@ ACTIVE_RECOVERY_CHECKPOINT_SCHEMA_VERSION = 1
 ACTIVE_RECOVERY_CHECKPOINT_FILE = ".active-recovery-checkpoint.json"
 ACTIVE_RECOVERY_CHECKPOINT_LIMIT = 16
 RECOVERY_DECLARATION_PAGE_SIZE = 1_024
+# HAMCP-789/797: one small file per finished child that is still owed work
+# after its parent has ended. It is an index with retry times. The child
+# record, the audit cursor and the lock rows are the truth and are read again
+# before anything is done.
+TERMINAL_OBLIGATION_MODEL = "f3-terminal-obligation-v1"
+TERMINAL_OBLIGATION_CURSOR_MODEL = "f3-terminal-obligation-cursor-v1"
+TERMINAL_OBLIGATION_SCHEMA_VERSION = 1
+TERMINAL_OBLIGATION_DIRECTORY = "terminal-obligations"
+TERMINAL_OBLIGATION_CURSOR_FILE = "cursor.json"
+TERMINAL_OBLIGATION_MAX_BYTES = 65_536
+TERMINAL_OBLIGATION_MAX_ATTEMPTS = 1_000_000
+TERMINAL_OBLIGATION_REASONS = frozenset(
+    {"parent_ending", "child_settling", "adopted"}
+)
+TERMINAL_OBLIGATION_DISPOSITIONS = frozenset({"release", "hold", "undetermined"})
+_TERMINAL_OBLIGATION_NAME = re.compile(r"[0-9a-f]{64}\.json")
 
 
 class UnrecordedLockAuthorityError(ExecutionStorageError):
@@ -235,6 +252,12 @@ class ChildExecutionRepository(DurableExecutionRepository):
         )
         self.active_recovery_checkpoint_path = (
             self.root / ACTIVE_RECOVERY_CHECKPOINT_FILE
+        )
+        self.terminal_obligation_directory = (
+            self.root / TERMINAL_OBLIGATION_DIRECTORY
+        )
+        self.terminal_obligation_cursor_path = (
+            self.terminal_obligation_directory / TERMINAL_OBLIGATION_CURSOR_FILE
         )
         self.retention_days = retention_days
         self.metrics = metrics or ExecutorMetrics()
@@ -722,7 +745,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
             self._health_generation += 1
-            directory_fd = os.open(self.root, os.O_RDONLY)
+            directory_fd = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory_fd)
             finally:
@@ -1396,6 +1419,172 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 raise ExecutionStorageError(
                     "atomic active recovery checkpoint removal failed"
                 ) from exc
+
+    @staticmethod
+    def terminal_obligation_name(child_id: str) -> str:
+        validate_identifier(child_id, field_name="child_id")
+        return hashlib.sha256(child_id.encode()).hexdigest() + ".json"
+
+    def _terminal_obligation_path(self, name: str) -> Path:
+        if _TERMINAL_OBLIGATION_NAME.fullmatch(name) is None:
+            raise ValueError("terminal obligation name is invalid")
+        return self.terminal_obligation_directory / name
+
+    @staticmethod
+    def _validate_terminal_obligation(value: Any, name: str) -> dict[str, Any]:
+        try:
+            if (
+                set(value) != {
+                    "model", "schema_version", "child_id", "plan_hash",
+                    "prepared_operation_hash", "reason", "disposition",
+                    "locks", "audit", "lock",
+                }
+                or value["model"] != TERMINAL_OBLIGATION_MODEL
+                or value["schema_version"] != TERMINAL_OBLIGATION_SCHEMA_VERSION
+                or ChildExecutionRepository.terminal_obligation_name(
+                    value["child_id"]
+                ) != name
+                or value["reason"] not in TERMINAL_OBLIGATION_REASONS
+                or value["disposition"] not in TERMINAL_OBLIGATION_DISPOSITIONS
+                or not isinstance(value["locks"], list)
+                or len(value["locks"]) > 16
+            ):
+                raise ValueError
+            for field in ("plan_hash", "prepared_operation_hash"):
+                validate_sha256(value[field], field_name=field)
+            for item in value["locks"]:
+                if set(item) != {"key", "generation", "mode"} or not isinstance(
+                    item["key"], str
+                ):
+                    raise ValueError
+                if item["generation"] is not None or item["mode"] is not None:
+                    LockToken(item["key"], item["generation"], item["mode"]).validate()
+            for duty in ("audit", "lock"):
+                entry = value[duty]
+                if (
+                    set(entry) != {"attempts", "next_eligible_at"}
+                    or type(entry["attempts"]) is not int
+                    or not 0 <= entry["attempts"] <= TERMINAL_OBLIGATION_MAX_ATTEMPTS
+                ):
+                    raise ValueError
+                if entry["next_eligible_at"] is not None:
+                    parse_timestamp(
+                        entry["next_eligible_at"], field_name="next_eligible_at"
+                    )
+            if all(
+                value[duty]["next_eligible_at"] is None
+                for duty in ("audit", "lock")
+            ):
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ExecutionRecordCorrupt("terminal obligation is corrupt") from None
+        return value
+
+    def terminal_obligation_names(self) -> tuple[str, ...]:
+        """Every obligation file's name in order. No file is opened."""
+
+        try:
+            with os.scandir(self.terminal_obligation_directory) as entries:
+                return tuple(sorted(
+                    entry.name for entry in entries
+                    if _TERMINAL_OBLIGATION_NAME.fullmatch(entry.name)
+                ))
+        except FileNotFoundError:
+            return ()
+        except OSError as exc:
+            raise ExecutionStorageError("terminal obligation listing failed") from exc
+
+    def terminal_obligation(self, name: str) -> dict[str, Any] | None:
+        """One file. Spoiled content is corrupt; a failed read is storage."""
+
+        try:
+            with open(self._terminal_obligation_path(name), "rb") as handle:
+                raw = handle.read(TERMINAL_OBLIGATION_MAX_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ExecutionStorageError("terminal obligation read failed") from exc
+        try:
+            if len(raw) > TERMINAL_OBLIGATION_MAX_BYTES:
+                raise ValueError
+            value = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError):
+            raise ExecutionRecordCorrupt("terminal obligation is corrupt") from None
+        return self._validate_terminal_obligation(value, name)
+
+    def terminal_obligation_child(self, name: str) -> dict[str, Any] | None:
+        """The stored declaration of the child a file's name stands for."""
+
+        path = self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            envelope = self._envelope_at(
+                self.root / path.name.replace(".json", ".child.json")
+            )
+            return None if envelope is None else dict(envelope["declaration"])
+
+    def write_terminal_obligation(self, value: dict[str, Any]) -> str:
+        name = self.terminal_obligation_name(value["child_id"])
+        self._validate_terminal_obligation(value, name)
+        with self._exclusive_transaction():
+            if not self.terminal_obligation_directory.is_dir():
+                try:
+                    self.terminal_obligation_directory.mkdir()
+                    directory_fd = os.open(self.root, os.O_RDONLY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError as exc:
+                    raise ExecutionStorageError(
+                        "terminal obligation directory failed"
+                    ) from exc
+            self._atomic_write(self._terminal_obligation_path(name), value)
+        return name
+
+    def remove_terminal_obligation(self, name: str) -> None:
+        path = self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            try:
+                path.unlink()
+                self._health_generation += 1
+                directory_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                raise ExecutionStorageError(
+                    "terminal obligation removal failed"
+                ) from exc
+
+    def terminal_obligation_cursor(self) -> str | None:
+        """The last name read. A missing or unreadable cursor starts over."""
+
+        try:
+            value = json.loads(
+                self.terminal_obligation_cursor_path.read_text(encoding="utf-8")
+            )
+            if (
+                set(value) != {"model", "schema_version", "name"}
+                or value["model"] != TERMINAL_OBLIGATION_CURSOR_MODEL
+                or value["schema_version"] != TERMINAL_OBLIGATION_SCHEMA_VERSION
+                or _TERMINAL_OBLIGATION_NAME.fullmatch(value["name"]) is None
+            ):
+                return None
+        except (OSError, RecursionError, TypeError, ValueError):
+            return None
+        return value["name"]
+
+    def advance_terminal_obligation_cursor(self, name: str) -> None:
+        self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            self._atomic_write(self.terminal_obligation_cursor_path, {
+                "model": TERMINAL_OBLIGATION_CURSOR_MODEL,
+                "schema_version": TERMINAL_OBLIGATION_SCHEMA_VERSION,
+                "name": name,
+            })
 
     def update_runtime(self, child_id: str, *, changes: dict[str, Any]) -> dict[str, Any]:
         allowed = {

@@ -1,0 +1,338 @@
+"""HAMCP-789/797 (R220-05): the clean-up scan reaches every open duty.
+
+A duty that stays open under an ended parent has one small file. Each sweep
+reads at most 16 of them, acts on at most 4 that are due and remembers where
+it stopped, also across a restart. A duty that keeps failing, or a file that
+cannot be read, must never stop a later one from being reached.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+from tests import test_hamcp797_release_audit as releases
+
+from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
+
+DIRECTORY = "terminal-obligations"
+CURSOR = "cursor.json"
+READS, ACTIONS = 16, 4
+HOLD_TARGETS = ("automation", "input_boolean", "input_number")
+TAIL_TARGET = "script"
+
+_listeners: list = []
+
+
+def _on_event(event, args):
+    for listener in tuple(_listeners):
+        listener(event, args)
+
+
+# An audit hook cannot be removed, so one is installed and stays idle.
+sys.addaudithook(_on_event)
+
+
+def name_of(declaration):
+    return hashlib.sha256(declaration["child_id"].encode()).hexdigest() + ".json"
+
+
+class _Scan(releases._Releases):
+    @property
+    def directory(self):
+        return self.runtime.children.root / DIRECTORY
+
+    async def tails(self, count):
+        """Finished reloads whose last audit events were refused."""
+
+        self.lifecycle.mode = "success"
+        found = []
+        with self.refusing():
+            for _ in range(count):
+                plan = await self._grant(
+                    await self.service.create_reload_plan(reload_target=TAIL_TARGET)
+                )
+                result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+                self.assertIn(
+                    self.task(result["task_id"]).state, TERMINAL_TASK_STATES
+                )
+                (declaration,) = self.runtime.children.declarations_for_task(
+                    result["task_id"]
+                )
+                self.assertTrue(self.child(declaration).terminal)
+                self.assertGreater(self.undelivered(declaration), 0)
+                found.append(declaration)
+        return found
+
+    def unreadable_files(self, count):
+        """Files nobody can read, all sorted before any real one."""
+
+        self.directory.mkdir(exist_ok=True)
+        paths = [self.directory / f"{'0' * 60}{n:04x}.json" for n in range(count)]
+        for path in paths:
+            path.write_bytes(b"not json")
+        return paths
+
+    @contextmanager
+    def refusing_only(self, declarations):
+        """The audit refuses these children; yields the refused attempts."""
+
+        wanted = [item["child_id"] for item in declarations]
+        write, attempts = self.service.audit.write_batch, []
+
+        def batch(entries, **kwargs):
+            entries = list(entries)
+            text = json.dumps(entries, default=str)
+            for child_id in wanted:
+                if child_id in text:
+                    attempts.append(child_id)
+                    return 0
+            return write(entries, **kwargs)
+
+        with patch.object(self.service.audit, "write_batch", batch):
+            yield attempts
+
+    @contextmanager
+    def disk(self):
+        """Counts file reads and listings of the obligation directory."""
+
+        directory, seen = str(self.directory), {"reads": 0, "listings": 0}
+
+        def listener(event, args):
+            if event in ("os.listdir", "os.scandir"):
+                seen["listings"] += str(args[0]) == directory
+            elif event == "open" and isinstance(args[0], (str, os.PathLike)):
+                parent, name = os.path.split(os.fspath(args[0]))
+                seen["reads"] += (
+                    parent == directory
+                    and name != CURSOR
+                    and args[2] & os.O_ACCMODE == os.O_RDONLY
+                )
+
+        _listeners.append(listener)
+        try:
+            yield seen
+        finally:
+            _listeners.remove(listener)
+
+
+class ObligationScanTests(_Scan):
+    async def test_a_later_due_release_behind_four_that_keep_failing(self):
+        holds = []
+        for target in HOLD_TARGETS:
+            _plan, _task, declaration = await self.started(
+                lambda: self.service.create_reload_plan(reload_target=target)
+            )
+            holds.append(declaration)
+        self.clock.advance(seconds=1900)
+        await self.sweeps(2)
+        self.assertEqual(
+            {(f"reload:{target}", True) for target in HOLD_TARGETS}, set(self.rows())
+        )
+        last, failing = max(holds, key=name_of), []
+        while sum(name_of(item) < name_of(last) for item in failing) < 4:
+            self.assertLess(len(failing), 400)
+            failing += await self.tails(1)
+        self.clock.advance(hours=25)
+        limit = len(failing) + len(holds) + 4
+        with self.refusing_only(failing) as attempts:
+            await self.sweeps(limit)
+            with self.subTest("every due release happened"):
+                self.assertEqual([], self.rows())
+            with self.subTest("each failing duty was tried, and backed off"):
+                for item in failing:
+                    self.assertIn(attempts.count(item["child_id"]), range(1, limit))
+            # They never succeed: an hour is the longest wait between tries.
+            attempts.clear()
+            for _ in range(12 + len(failing)):
+                self.clock.advance(hours=2)
+                await self.runtime.recover_once("periodic")
+            with self.subTest("a failure is retried without an end"):
+                for item in failing:
+                    self.assertGreaterEqual(attempts.count(item["child_id"]), 2)
+                    self.assertTrue((self.directory / name_of(item)).exists())
+        for _ in range(4 + len(failing)):
+            self.clock.advance(hours=2)
+            await self.runtime.recover_once("periodic")
+        self.assertEqual([0] * len(failing), [self.undelivered(i) for i in failing])
+        self.assertFalse([p for p in self.directory.glob("*.json") if p.name != CURSOR])
+
+    async def reached(self, *, restart, count=5, unreadable=20):
+        failing = await self.tails(count)
+        paths = self.unreadable_files(unreadable)
+        with self.refusing_only(failing) as attempts:
+            for _ in range(8):
+                if restart:
+                    self.restart()
+                await self.sweeps(1)
+        self.assertEqual({i["child_id"] for i in failing}, set(attempts))
+        self.assertEqual({b"not json"}, {path.read_bytes() for path in paths})
+
+    async def test_more_unreadable_files_than_one_sweep_reads(self):
+        await self.reached(restart=False)
+
+    async def test_a_restart_in_the_middle_of_every_scan(self):
+        await self.reached(restart=True)
+
+    async def test_an_unusable_cursor_starts_at_the_first_name(self):
+        failing = await self.tails(2)
+        self.directory.mkdir(exist_ok=True)
+        (self.directory / CURSOR).write_bytes(b"not json")
+        await self.sweeps(3)
+        self.assertEqual([0, 0], [self.undelivered(item) for item in failing])
+
+    async def test_at_most_four_are_acted_on_in_one_sweep(self):
+        failing = await self.tails(9)
+        reached = set()
+        with self.refusing_only(failing) as attempts:
+            for _ in range(6):
+                attempts.clear()
+                await self.sweeps(1)
+                self.assertLessEqual(len(attempts), ACTIONS)
+                reached |= set(attempts)
+        self.assertEqual({item["child_id"] for item in failing}, reached)
+
+    async def test_reads_stay_bounded_with_350_files(self):
+        failing = await self.tails(5)
+        self.unreadable_files(345)
+        with self.refusing_only(failing) as attempts:
+            for _ in range(350 // READS + 6):
+                with self.disk() as seen:
+                    await self.sweeps(1)
+                self.assertLessEqual(seen["reads"], READS)
+                self.assertLessEqual(seen["listings"], 1)
+        self.assertEqual({item["child_id"] for item in failing}, set(attempts))
+
+    # -- a file whose content is wrong --------------------------------------
+
+    def spoil(self, declaration, content=b"not json"):
+        self.directory.mkdir(exist_ok=True)
+        path = self.directory / name_of(declaration)
+        path.write_bytes(content)
+        return path
+
+    async def test_a_spoiled_file_is_rebuilt_from_its_child(self):
+        """Wrong content is the same as a lost file: the child record decides."""
+
+        for content in (b"not json", b"", b"[]", b"{}", b"\xff\xfe"):
+            with self.subTest(content):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                (declaration,) = await self.tails(1)
+                path = self.spoil(declaration, content)
+                with self.refusing():
+                    await self.sweeps(3)
+                self.assertTrue(path.exists())
+                self.assertNotEqual(content, path.read_bytes())
+                self.assertTrue(json.loads(path.read_text(encoding="utf-8")))
+                self.assertGreater(self.undelivered(declaration), 0)
+                self.clock.advance(hours=2)
+                await self.sweeps(3)
+                self.assertEqual(0, self.undelivered(declaration))
+                self.assertFalse(path.exists())
+
+    async def test_a_spoiled_file_of_a_child_that_owes_nothing_is_removed(self):
+        (declaration,) = await self.tails(1)
+        await self.sweeps(3)
+        self.assertEqual(0, self.undelivered(declaration))
+        path = self.spoil(declaration)
+        await self.sweeps(3)
+        self.assertFalse(path.exists())
+
+    async def test_a_file_the_storage_refuses_to_read_stays(self):
+        """A read error says nothing about the content; it may pass."""
+
+        failing = await self.tails(3)
+        with self.refusing():
+            await self.sweeps(2)
+        blocked = self.directory / name_of(min(failing, key=name_of))
+        content = blocked.read_bytes()
+        aside = blocked.with_suffix(".aside")
+        blocked.rename(aside)
+        # A link to itself: opening fails, replacing or removing would work.
+        blocked.symlink_to(blocked.name)
+        with self.assertRaises(OSError):
+            blocked.read_bytes()
+        self.clock.advance(hours=2)
+        await self.sweeps(3)
+        self.assertTrue(blocked.is_symlink())
+        others = [item for item in failing if name_of(item) != blocked.name]
+        self.assertEqual([0, 0], [self.undelivered(item) for item in others])
+        blocked.unlink()
+        aside.rename(blocked)
+        self.assertEqual(content, blocked.read_bytes())
+        self.clock.advance(hours=2)
+        await self.sweeps(3)
+        self.assertEqual([0] * 3, [self.undelivered(item) for item in failing])
+        self.assertFalse(blocked.exists())
+
+    # -- one decision for both scan positions -------------------------------
+
+    def positions(self):
+        paths = self.runtime.children.recovery_cursor_path, self.directory / CURSOR
+        return [path.read_bytes() if path.exists() else None for path in paths]
+
+    async def moved(self):
+        """Which of the two scan positions one sweep saved."""
+
+        before = self.positions()
+        await self.sweeps(1)
+        return tuple(a != b for a, b in zip(before, self.positions()))
+
+    async def two_scans_that_always_move(self):
+        await self.tails(3)
+        await self.sweeps(3)
+        self.unreadable_files(20)
+        self.assertEqual([(True, True)] * 3, [await self.moved() for _ in range(3)])
+
+    @contextmanager
+    def walking(self):
+        self.runtime._health_fence_holders += 1
+        try:
+            yield
+        finally:
+            self.runtime._health_fence_holders -= 1
+
+    async def test_both_positions_wait_together_and_are_saved_together(self):
+        await self.two_scans_that_always_move()
+        with self.walking():
+            moved = [await self.moved() for _ in range(8)]
+        wait, save = (False, False), (True, True)
+        self.assertEqual([wait, wait, wait, save] * 2, moved)
+        self.assertEqual(save, await self.moved())
+
+    async def test_an_obligation_that_was_worked_on_saves_both(self):
+        await self.two_scans_that_always_move()
+        failing = await self.tails(1)
+        with self.refusing_only(failing) as attempts, self.walking():
+            for _ in range(12):
+                attempts.clear()
+                self.clock.advance(hours=2)
+                moved = await self.moved()
+                self.assertEqual(moved[0], moved[1])
+                if attempts:
+                    self.assertEqual((True, True), moved)
+                    return
+        self.fail("the obligation was never reached")
+
+    async def test_an_orphan_that_was_worked_on_saves_both(self):
+        await self.two_scans_that_always_move()
+        scan = self.runtime._reconcile_orphaned_children
+
+        def worked(*args, **kwargs):
+            found = scan(*args, **kwargs)
+            return {**found, "processed": found["processed"] + 1}
+
+        with self.walking(), patch.object(
+            self.runtime, "_reconcile_orphaned_children", worked
+        ):
+            self.assertEqual((True, True), await self.moved())
+
+
+if __name__ == "__main__":
+    unittest.main()
