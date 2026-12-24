@@ -56,6 +56,7 @@ from ..f3.contracts import (
     VerificationResult,
 )
 from ..f3.locks import (
+    DurableLockError,
     DurableLockStore,
     LockConflict,
     LockLeaseExpired,
@@ -87,6 +88,7 @@ from ..f3.persistence import (
     PRE_INTENT_SETTLE_BOUND,
     RECORD_AUDIT_PENDING_REASON,
     DuplicateExecutionActive,
+    ExecutionClaimLost,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
     record_audit_pending,
@@ -313,6 +315,10 @@ _TIMED_HOLD_CAPABILITIES = frozenset(
         "restart_home_assistant_core",
     }
 )
+_TIMED_HOLD_PERIOD = timedelta(hours=24)
+_TIMED_HOLD_RELEASE_REASON = "unconfirmed_24h_release"
+_VERIFIED_HOLD_RELEASE_REASON = "verified_resolution"
+_HOLD_RELEASE_EVENT = "conflict_hold_release_recorded"
 # HAMCP-797: held until an administrator releases it, like every undo.
 _LASTING_HOLD_CAPABILITIES = frozenset(
     {
@@ -400,6 +406,10 @@ _RECOVERY_READINESS: ContextVar[tuple[object, int] | None] = ContextVar(
 )
 _ACTIVE_F3_CHILD: ContextVar[str | None] = ContextVar(
     "f3_active_child", default=None
+)
+# HAMCP-797: one item, the runtime facts an administrator's release is bound to.
+_BOUND_CHILD_FACTS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "f3_bound_child_facts", default=None
 )
 # HAMCP-177 R1 (display only): a dashboard refusal proven to precede the
 # setter tools/call keeps its post-intent F3 phase and stored counters; the
@@ -3307,9 +3317,14 @@ class F3RuntimeIntegration:
         existing["evidence_hash"] = stable_hash(
             {name: value for name, value in existing.items() if name != "evidence_hash"}
         )
-        self.children.update_runtime(
-            child_id, changes={"operation_evidence": existing}
+        bound = _BOUND_CHILD_FACTS.get()
+        stored = self.children.update_runtime(
+            child_id,
+            changes={"operation_evidence": existing},
+            expected=None if bound is None else bound[0],
         )
+        if bound is not None:
+            bound[0] = stored
 
     def _audit_provider_boundary(self, event_type: str) -> None:
         if event_type == "provider_invocation_started":
@@ -3570,7 +3585,28 @@ class F3RuntimeIntegration:
         ) < len(record.events)
         if lock_records is None:
             return _TerminalDuties(audit, "undetermined", now, "undetermined")
+        authority = runtime["hold_release_authority"]
+        if authority is not None:
+            # A release is decided. The lock goes first, then its audit event.
+            if self._authorized_rows(authority, lock_records):
+                return _TerminalDuties(audit, "finish_release", now, "release")
+            if self.service.audit is None:
+                return _TerminalDuties(False, "conclude_release", now, "release")
+            return _TerminalDuties(True, None, None, "release")
         step = self._unfinished_hold(declaration, record, runtime, lock_records)
+        if (
+            step is None
+            and declaration["capability_id"] in _TIMED_HOLD_CAPABILITIES
+            and runtime["selective_hold_tokens"]
+            and self._finished_unresolved(record, runtime)
+            and runtime["reconciliation_result"] != TERMINAL_PARENT_CLEANUP_PENDING
+        ):
+            return _TerminalDuties(
+                audit,
+                "timed_release",
+                self._committed_at(record) + _TIMED_HOLD_PERIOD,
+                "hold",
+            )
         if step is None:
             return _TerminalDuties(audit, None, None, "release")
         return _TerminalDuties(
@@ -3718,11 +3754,22 @@ class F3RuntimeIntegration:
     def _run_terminal_lock_step(
         self,
         declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
         duties: _TerminalDuties,
         lock_records: Any,
     ) -> None:
-        if duties.lock_step in {"promote", "record"}:
-            self._finish_hold(declaration, duties.lock_step, lock_records)
+        step = duties.lock_step
+        if step in {"promote", "record"}:
+            self._finish_hold(declaration, step, lock_records)
+        elif step == "timed_release":
+            self._release_timed_hold(declaration, record, runtime)
+        elif step == "finish_release":
+            self._release_decided_hold(
+                declaration, record, runtime["hold_release_authority"]
+            )
+        elif step == "conclude_release":
+            self._conclude_hold_release(declaration, record)
 
     def _settle_terminal_obligation(
         self, name: str, *, now: datetime
@@ -3791,16 +3838,40 @@ class F3RuntimeIntegration:
             return result
         result["acted"] = result["changed"] = True
         if lock_due:
-            try:
-                self._run_terminal_lock_step(declaration, duties, lock_records)
-            except Exception:  # noqa: BLE001 - counted, retried
-                self._sweep_failures += 1
-            record, runtime, lock_records, duties = reload()
-            if duties.lock_step is not None:
-                entries["lock"] = self._failed_duty(entries["lock"], now=now)
+            failed = False
+            # Hold, release and conclusion are at most four steps in a row.
+            for _attempt in range(4):
+                step = duties.lock_step
+                try:
+                    self._run_terminal_lock_step(
+                        declaration, record, runtime, duties, lock_records
+                    )
+                except DurableLockError as exc:
+                    self._sweep_failures += 1
+                    failed = True
+                    if step in {"timed_release", "finish_release"}:
+                        # A decided release that cannot be done is reported.
+                        result["error"] = exc
+                except Exception:  # noqa: BLE001 - counted, retried
+                    self._sweep_failures += 1
+                    failed = True
+                record, runtime, lock_records, duties = reload()
+                failed = failed or duties.lock_step == step
+                if failed or duties.lock_step is None or duties.lock_due > now:
+                    break
+            entries["lock"] = (
+                self._failed_duty(entries["lock"], now=now)
+                if failed
+                else {"attempts": 0, "next_eligible_at": None}
+            )
+            # A lock released just now has its audit event owed from now on.
+            audit_due = duties.audit and self._duty_time(
+                entries["audit"], now, now=now
+            ) <= now
         if audit_due:
             try:
-                self._audit_record_events(declaration, record)
+                if self._audit_record_events(declaration, record):
+                    self._conclude_hold_release(declaration, record)
             except Exception:  # noqa: BLE001 - counted, retried
                 self._sweep_failures += 1
             record, runtime, lock_records, duties = reload()
@@ -3881,8 +3952,149 @@ class F3RuntimeIntegration:
             attempt_id=identity.attempt_id,
         )
 
+    @staticmethod
+    def _committed_at(record: Any) -> datetime:
+        return parse_timestamp(
+            record.dispatch_intent["committed_at"], field_name="committed_at"
+        )
+
+    @staticmethod
+    def _authorized_rows(
+        authority: dict[str, Any], lock_records: Any
+    ) -> list[dict[str, Any]]:
+        """The tokens of a decided release whose lock rows still exist."""
+
+        held = {
+            (item.key, item.generation)
+            for item in lock_records if item.conflict_hold
+        }
+        return [
+            token for token in authority["tokens"]
+            if (token["key"], token["generation"]) in held
+        ]
+
+    def _release_decided_hold(
+        self, declaration: dict[str, Any], record: Any, authority: dict[str, Any]
+    ) -> None:
+        """Release exactly the rows a stored authority names. Safe to repeat."""
+
+        tokens = authority["tokens"]
+        present = self._authorized_rows(authority, self.locks.records())
+        if not present:
+            return
+        if len(present) != len(tokens):
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        self.locks.release_conflict_hold(
+            owner=self._hold_owner(declaration, record, tokens),
+            tokens=tuple(
+                LockToken(item["key"], item["generation"], item["mode"])
+                for item in tokens
+            ),
+            reason_code=authority["reason_code"],
+        )
+
+    def _release_timed_hold(
+        self, declaration: dict[str, Any], record: Any, runtime: dict[str, Any]
+    ) -> None:
+        """HAMCP-797 (J1): the 24 hours after the send are over.
+
+        The outcome stays manual review: nothing is read, sent or marked
+        verified. The caller found every row to match the stored tokens and
+        this child's exact authority; the owner is checked before the
+        authority is written, because a mismatch afterwards would stop the
+        next start. No await between the checks, the authority and the release.
+        """
+
+        tokens = runtime["selective_hold_tokens"]
+        self._hold_owner(declaration, record, tokens)
+        authority = {
+            "authority_hash": stable_hash({
+                "policy": _TIMED_HOLD_RELEASE_REASON,
+                "child_id": declaration["child_id"],
+                "committed_at": record.dispatch_intent["committed_at"],
+            }),
+            "authorized_at": self.service.now().isoformat(),
+            "reason_code": _TIMED_HOLD_RELEASE_REASON,
+            "evidence_hash": stable_hash(record.evidence or {}),
+            "tokens": tokens,
+        }
+        self.children.update_runtime(
+            declaration["child_id"],
+            changes={"hold_release_authority": authority},
+            expected=runtime,
+        )
+        self._release_decided_hold(declaration, record, authority)
+
+    def _hold_release_entry(
+        self, declaration: dict[str, Any], record: Any, authority: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The one release event, built from the authority and the record only.
+
+        A repeat after a crash therefore has the same identity and content.
+        """
+
+        intent = record.dispatch_intent
+        entry = self._f3_audit_entry(
+            {
+                "event_type": _HOLD_RELEASE_EVENT,
+                "task_id": declaration["child_id"],
+                "audit_event_id": stable_hash({
+                    "event": _HOLD_RELEASE_EVENT,
+                    "child_id": declaration["child_id"],
+                    "authority": authority,
+                }),
+                "phase": record.state,
+                "reason_code": authority["reason_code"],
+                "dispatch_count": record.dispatch_count,
+                "observation_count": record.observation_attempts,
+                "verification_count": record.verification_attempts,
+            },
+            declaration=declaration,
+        )
+        return {
+            **entry,
+            "authority_hash": authority["authority_hash"],
+            "authorized_at": authority["authorized_at"],
+            "committed_at": None if intent is None else intent["committed_at"],
+        }
+
+    def _conclude_hold_release(
+        self, declaration: dict[str, Any], record: Any
+    ) -> bool:
+        """Deliver the release event, then clear tokens and authority together.
+
+        Until the audit log has accepted the event the authority stays: it is
+        the durable note that the event is owed.
+        """
+
+        child_id = declaration["child_id"]
+        authority = self.children.runtime(child_id)["hold_release_authority"]
+        if authority is None:
+            return True
+        if self._authorized_rows(authority, self.locks.records()):
+            return False
+        audit = self.service.audit
+        if audit is not None and audit.write_batch(
+            [self._hold_release_entry(declaration, record, authority)]
+        ) != 1:
+            return False
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "selective_hold_tokens": [],
+                "hold_release_authority": None,
+                "last_reconciliation_at": self.service.now().isoformat(),
+                "reconciliation_result": "hold_release_finalized",
+            },
+        )
+        return True
+
     def _finish_pending_hold_releases(self) -> None:
-        """Complete a previously authorized release without provider access."""
+        """Release the lock of a decided release, without provider access.
+
+        A start never needs the audit log: the authority stays, and the next
+        sweep delivers the release event and clears it.
+        """
 
         for declaration in self.children.all_declarations():
             runtime = self.children.runtime(declaration["child_id"])
@@ -3892,38 +4104,7 @@ class F3RuntimeIntegration:
             record = self.children.get(declaration["child_id"])
             if record is None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            tokens = authority["tokens"]
-            lock_records = self.locks.records()
-            present = [
-                token for token in tokens
-                if any(
-                    item.key == token["key"]
-                    and item.generation == token["generation"]
-                    and item.conflict_hold
-                    for item in lock_records
-                )
-            ]
-            if present and len(present) != len(tokens):
-                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            if present:
-                owner = self._hold_owner(declaration, record, tokens)
-                self.locks.release_conflict_hold(
-                    owner=owner,
-                    tokens=tuple(
-                        LockToken(item["key"], item["generation"], item["mode"])
-                        for item in tokens
-                    ),
-                    reason_code=authority["reason_code"],
-                )
-            self.children.update_runtime(
-                declaration["child_id"],
-                changes={
-                    "selective_hold_tokens": [],
-                    "hold_release_authority": None,
-                    "last_reconciliation_at": self.service.now().isoformat(),
-                    "reconciliation_result": "hold_release_finalized",
-                },
-            )
+            self._release_decided_hold(declaration, record, authority)
 
     def _f3_audit_entry(
         self,
@@ -9628,7 +9809,14 @@ class F3RuntimeIntegration:
         task: Any,
         declaration: dict[str, Any],
         record: Any,
-    ) -> dict[str, Any]:
+        expected: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Read once and store a summary; return it and the stored facts.
+
+        With ``expected`` the summary is stored only if nobody else changed
+        the record during the read. Otherwise nothing is stored and it refuses.
+        """
+
         if record.dispatch_intent is None:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
         prepared, _requests = await self._load_prepared(
@@ -9641,11 +9829,17 @@ class F3RuntimeIntegration:
         adapter = _ReadbackOnlyRecoveryAdapter(
             self._unsigned_profile_admission(plan, adapter)
         )
+        # The read may store evidence itself; that write moves the binding on.
+        bound = None if expected is None else [expected]
         token = _ACTIVE_F3_CHILD.set(declaration["child_id"])
+        bound_token = _BOUND_CHILD_FACTS.set(bound)
         try:
             observation = await adapter.observe(operation, None)
             verification = await adapter.verify(operation, observation)
+        except ExecutionClaimLost as exc:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE) from exc
         finally:
+            _BOUND_CHILD_FACTS.reset(bound_token)
             _ACTIVE_F3_CHILD.reset(token)
         outcome = getattr(verification.outcome, "value", verification.outcome)
         observed_hash = (
@@ -9658,11 +9852,15 @@ class F3RuntimeIntegration:
             "observed_hash": observed_hash,
             "checked_at": self.service.now().isoformat(),
         }
-        self.children.update_runtime(
-            declaration["child_id"],
-            changes={"last_readback_summary": summary},
-        )
-        return summary
+        try:
+            stored = self.children.update_runtime(
+                declaration["child_id"],
+                changes={"last_readback_summary": summary},
+                expected=None if bound is None else bound[0],
+            )
+        except ExecutionClaimLost as exc:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE) from exc
+        return summary, stored
 
     def _audit_reconciliation_action(
         self,
@@ -9784,55 +9982,66 @@ class F3RuntimeIntegration:
                 self._project(plan, task)
             outcome = "read_only_reconciliation_completed"
         elif action == "retain_hold":
-            if not hold_tokens:
+            # A decided release keeps its tokens until its audit is delivered.
+            if not hold_tokens or runtime["hold_release_authority"] is not None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
             outcome = "hold_retained"
         elif action == "release_hold_after_verified_resolution":
             if (
                 record is None
                 or not hold_tokens
+                or runtime["hold_release_authority"] is not None
                 # HAMCP-797: rows that do not match are never released here.
                 or self._hold_mismatch_contained(
                     declaration, record, runtime, self.locks.records()
                 )
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
-            summary = await self._read_only_reconciliation(
+            # HAMCP-797 (R220-07): bound to the record this request named, and
+            # then to the generation that storing the summary returns.
+            summary, bound = await self._read_only_reconciliation(
                 plan=plan,
                 task=task,
                 declaration=declaration,
                 record=record,
+                expected=runtime,
             )
             if not summary["verified"]:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
-            lock_owner = self._hold_owner(declaration, record, hold_tokens)
+            try:
+                self._hold_owner(declaration, record, hold_tokens)
+            except GovernanceError:
+                if (
+                    self.children.runtime(child_id)["record_generation"]
+                    != bound["record_generation"]
+                ):
+                    # Another release finished meanwhile; this one is refused.
+                    raise GovernanceError(
+                        ErrorCode.EXECUTION_TASK_INVALID_STATE
+                    ) from None
+                raise
             authority = {
                 "authority_hash": stable_hash(
                     {"principal": authorized_principal}
                 ),
                 "authorized_at": self.service.now().isoformat(),
-                "reason_code": "verified_resolution",
+                "reason_code": _VERIFIED_HOLD_RELEASE_REASON,
                 "evidence_hash": summary["observed_hash"] or stable_hash(summary),
                 "tokens": hold_tokens,
             }
-            self.children.update_runtime(
-                child_id, changes={"hold_release_authority": authority}
-            )
-            self.locks.release_conflict_hold(
-                owner=lock_owner,
-                tokens=tuple(
-                    LockToken(item["key"], item["generation"], item["mode"])
-                    for item in hold_tokens
-                ),
-                reason_code="verified_resolution",
-            )
-            self.children.update_runtime(
-                child_id,
-                changes={
-                    "selective_hold_tokens": [],
-                    "hold_release_authority": None,
-                },
-            )
+            try:
+                self.children.update_runtime(
+                    child_id,
+                    changes={"hold_release_authority": authority},
+                    expected=bound,
+                )
+            except ExecutionClaimLost as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_INVALID_STATE
+                ) from exc
+            self._release_decided_hold(declaration, record, authority)
+            # A refused audit write leaves the event owed to the next sweep.
+            self._conclude_hold_release(declaration, record)
             outcome = "hold_released_after_verified_resolution"
         elif action == "create_governed_rollback_plan":
             result = await self.create_rollback_plan(

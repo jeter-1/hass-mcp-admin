@@ -15,6 +15,7 @@ from unittest.mock import patch
 from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp809_addon_update_service as update
 
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3.locks import DurableLockError
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
@@ -82,7 +83,7 @@ for _name in dir(_Update):
 
 
 class AddonUpdateHoldTests(_Holds, _Update):
-    async def test_it_is_held_and_an_admin_can_release_it(self):
+    async def held_update(self):
         self.supervisor.post_failure = update.sa.TransportFailure(
             sent=True, timeout=True
         )
@@ -99,10 +100,42 @@ class AddonUpdateHoldTests(_Holds, _Update):
             self.clock.advance(seconds=30)
             await runtime.recover_once("periodic")
         self.assert_held(runtime, declaration)
+        self.assertEqual(sends, len(self.supervisor.posts))
         self.supervisor.addons[update.SLUG]["version"] = "1.1.0"
+        return runtime, declaration
+
+    async def test_it_is_held_and_an_admin_can_release_it(self):
+        """The read stores evidence itself, which must not refuse the release."""
+
+        runtime, declaration = await self.held_update()
+        sends = len(self.supervisor.posts)
         await self.release(runtime, declaration)
         self.assertEqual((), runtime.locks.records())
         self.assertEqual(sends, len(self.supervisor.posts))
+
+    async def test_a_change_before_the_read_stores_its_evidence_refuses(self):
+        runtime, declaration = await self.held_update()
+        store, seen = runtime.children.update_runtime, []
+
+        def changed_first(child_id, *, changes, **kwargs):
+            if "operation_evidence" in changes:
+                seen.append(child_id)
+                store(child_id, changes={"backoff_seconds": 0})
+            return store(child_id, changes=changes, **kwargs)
+
+        with (
+            patch.object(runtime.children, "update_runtime", changed_first),
+            self.assertRaises(GovernanceError) as refused,
+        ):
+            await self.release(runtime, declaration)
+        self.assertEqual(
+            ErrorCode.EXECUTION_TASK_INVALID_STATE, refused.exception.code
+        )
+        self.assertEqual([declaration["child_id"]], seen)
+        self.assert_held(runtime, declaration)
+        self.assertIsNone(
+            runtime.children.runtime(declaration["child_id"])["hold_release_authority"]
+        )
 
 
 class UndoHoldTests(_Holds, stranded._StrandedFamilyHarness):

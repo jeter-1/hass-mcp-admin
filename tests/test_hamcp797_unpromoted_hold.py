@@ -86,10 +86,10 @@ class _Unpromoted(writers._Parents):
         self.assertEqual(sends, self.lifecycle.dispatch_count)
         return declaration
 
-    async def still_held_after_a_day(self, declaration):
-        """Only an administrator ends this hold; R3 adds the 24-hour release."""
+    async def still_held_before_24_hours(self, declaration):
+        """The timed release has its own file, test_hamcp797_timed_hold_release."""
 
-        self.clock.advance(hours=25)
+        self.clock.advance(hours=22)
         await self.sweeps(PASSES)
         self.assertEqual([(KEY, True)], self.rows())
         self.assertEqual([KEY], [i["key"] for i in self.tokens(declaration)])
@@ -108,19 +108,19 @@ class _Unpromoted(writers._Parents):
 class UnpromotedHoldTests(_Unpromoted):
     async def test_the_process_stopped_first(self):
         declaration = await self.case("stopped", restart=False)
-        await self.still_held_after_a_day(declaration)
+        await self.still_held_before_24_hours(declaration)
 
     async def test_the_process_stopped_first_then_restarted(self):
         declaration = await self.case("stopped", restart=True)
-        await self.still_held_after_a_day(declaration)
+        await self.still_held_before_24_hours(declaration)
 
     async def test_the_promotion_failed(self):
         declaration = await self.case("failed", restart=True)
-        await self.still_held_after_a_day(declaration)
+        await self.still_held_before_24_hours(declaration)
 
     async def test_there_was_no_handle(self):
         declaration = await self.case("no_handle", restart=True)
-        await self.still_held_after_a_day(declaration)
+        await self.still_held_before_24_hours(declaration)
 
     async def test_a_row_of_another_generation_is_left_alone(self):
         _task, _declaration = await self.unpromoted("failed")

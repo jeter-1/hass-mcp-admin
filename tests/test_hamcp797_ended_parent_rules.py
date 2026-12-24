@@ -235,6 +235,8 @@ class SettlementTests(_Child):
 
     async def test_a_stop_before_the_hold_is_finished_from_the_file(self):
         _task, declaration = await self.stranded_reload()
+        # Still inside the 24 hours in which the hold is kept.
+        self.clock.advance(days=-2, hours=2)
         with patch.object(
             F3RuntimeIntegration, "_finish_hold", side_effect=stranded._Crash()
         ):

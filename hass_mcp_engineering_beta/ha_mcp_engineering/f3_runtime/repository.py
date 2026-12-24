@@ -1646,7 +1646,21 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 "name": name,
             })
 
-    def update_runtime(self, child_id: str, *, changes: dict[str, Any]) -> dict[str, Any]:
+    def update_runtime(
+        self,
+        child_id: str,
+        *,
+        changes: dict[str, Any],
+        expected: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Change bounded runtime facts and raise the record's generation.
+
+        With ``expected``, the facts the caller read, the write happens only
+        if nothing changed since: same generation, same hold tokens and no
+        release decided. The check and the write share one transaction, so the
+        first release authority always wins.
+        """
+
         allowed = {
             "approval_consumption_reference", "next_eligible_at", "backoff_seconds",
             "selective_hold_tokens", "last_reconciliation_at", "reconciliation_result",
@@ -1663,6 +1677,13 @@ class ChildExecutionRepository(DurableExecutionRepository):
             if envelope is None:
                 raise ExecutionRecordCorrupt("child record is missing")
             runtime = dict(envelope["runtime"])
+            if expected is not None and (
+                runtime["record_generation"] != expected["record_generation"]
+                or runtime["selective_hold_tokens"]
+                != expected["selective_hold_tokens"]
+                or runtime["hold_release_authority"] is not None
+            ):
+                raise ExecutionClaimLost("child runtime changed since it was read")
             runtime.update(changes)
             runtime["record_generation"] = int(runtime["record_generation"]) + 1
             envelope["runtime"] = runtime

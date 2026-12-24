@@ -80,7 +80,7 @@ class _Releases(unpromoted._Unpromoted):
         children, locks = self.runtime.children, self.runtime.locks
         write, drop = children.update_runtime, locks.release_conflict_hold
 
-        def update(child_id, *, changes):
+        def update(child_id, *, changes, **options):
             authority = changes.get("hold_release_authority", self)
             step = (
                 None if authority is self
@@ -88,7 +88,7 @@ class _Releases(unpromoted._Unpromoted):
             )
             if step and point == ("before", step):
                 raise stranded._Crash()
-            result = write(child_id, changes=changes)
+            result = write(child_id, changes=changes, **options)
             if step and point == ("after", step):
                 raise stranded._Crash()
             return result
@@ -172,6 +172,37 @@ class ReleaseAuditTests(_Releases):
                 self.assertEqual([], self.reasons())
                 await self.sweeps(2)
                 self.assert_finished(declaration, reason)
+
+    async def test_health_while_a_release_waits_for_its_audit(self):
+        """The key is free and usable; health names the child and never fails."""
+
+        declaration = await self.held()
+        self.clock.advance(hours=25)
+        with self.refusing():
+            await self.sweeps(3)
+            self.assertEqual([], self.rows())
+            self.assertTrue(self.tokens(declaration))
+            for restarted in (False, True):
+                with self.subTest(restarted=restarted):
+                    if restarted:
+                        self.restart()
+                        await self.runtime.recover_once("startup")
+                    self.assertEqual(
+                        [declaration["child_id"]],
+                        [
+                            item["child_id"]
+                            for item in self.runtime._reconciliation_items()
+                        ],
+                    )
+                    self.runtime.health()
+                    await self.runtime.async_health()
+                    self.assertEqual({}, dict(self.runtime._readiness_faults))
+            again = await self.reload_again()
+            self.assertEqual("succeeded_verified", again["task_state"])
+        # The refused audit has backed off by now; an hour is its longest wait.
+        self.clock.advance(hours=1)
+        await self.sweeps(2)
+        self.assert_finished(declaration, TIMED)
 
     async def test_a_schedule_is_not_a_release(self):
         await self.held()
