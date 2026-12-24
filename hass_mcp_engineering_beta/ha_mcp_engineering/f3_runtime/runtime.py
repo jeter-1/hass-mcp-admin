@@ -9479,6 +9479,7 @@ class F3RuntimeIntegration:
             "duplicate_execution_prevention_count": int(self.children.metrics.snapshot().get("duplicate_execution_preventions", 0)),
             "blind_redispatch_prevention_count": int(self.children.metrics.snapshot().get("blind_redispatch_preventions", 0)),
             "dispatch_intent_failure_count": int(self.children.metrics.snapshot().get("durable_intent_failures", 0)),
+            "lock_store_unreadable_count": int(self.children.metrics.snapshot().get("lock_store_unreadable", 0)),
             "verification_mismatch_count": int(self.children.metrics.snapshot().get("verification_mismatches", 0)),
             "fallback_count": self._fallback_count,
             "recovery_single_flight_collisions": self._sweep_collisions,

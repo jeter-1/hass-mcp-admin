@@ -993,6 +993,8 @@ class FanService:
         return {"configured": True, "active_executions": len(self.active),
                 "nonterminal_tasks": sum(not item.terminal for item in records),
                 "recovery_failures": self.recovery_failures, "fallback_count": 0,
+                "lock_store_unreadable_count": int(
+                    self.executions.metrics.snapshot().get("lock_store_unreadable", 0)),
                 "receipt_count": len(list(self.root.glob("*.json"))),
                 "receipt_capacity": MAX_RECORDS,
                 "audit_projection_failures": self.executions.audit_projection_failures,

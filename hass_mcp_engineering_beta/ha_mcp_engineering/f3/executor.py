@@ -1055,9 +1055,21 @@ class SharedOperationExecutor:
             if not settle:
                 raise
             handle = None
-        if settle and (
-            handle is not None or not self._recovery_lease_live(identity.task_id)
-        ):
+        waiting_code = "recovery_waiting_for_lock_lease"
+        lease_live = False
+        if settle and handle is None:
+            try:
+                lease_live = self._recovery_lease_live(identity.task_id)
+            except DurableLockError:
+                # HAMCP-834: rows this check cannot read count as a live lease
+                # (fails closed), so the task waits instead of settling over
+                # rows it cannot see. HAMCP-848: the fault is counted, and F3
+                # names it; the typed write families keep the lease code.
+                lease_live = True
+                self.metrics.increment("lock_store_unreadable")
+                if self.execution_repository.settles_at_event_bound:
+                    waiting_code = "recovery_lock_store_unreadable"
+        if settle and not lease_live:
             return self._manual_review(
                 claim, identity, handle, reason_code=RECOVERY_BOUND_REASON
             )
@@ -1072,7 +1084,7 @@ class SharedOperationExecutor:
             return self._result(
                 yielded,
                 duplicate=True,
-                extra_codes=("recovery_waiting_for_lock_lease",),
+                extra_codes=(waiting_code,),
             )
         return await self._observe_and_verify(
             adapter=adapter,
@@ -1088,23 +1100,19 @@ class SharedOperationExecutor:
         """HAMCP-379: a previous pass still holds this task's lock lease.
 
         The bound settlement then waits for that lease (appending nothing) so
-        the settling pass owns the locks it retains or releases. HAMCP-834: a
-        lock store this check cannot read counts as a live lease (fails
-        closed), so the task waits instead of settling over rows it cannot see.
+        the settling pass owns the locks it retains or releases. A lock store
+        it cannot read raises; the caller then waits too (HAMCP-834).
         """
         now = self.now()
-        try:
-            return any(
-                item.task_id == task_id
-                and not item.conflict_hold
-                and parse_timestamp(
-                    item.lease_expires_at, field_name="lease_expires_at"
-                )
-                > now
-                for item in self.lock_store.records()
+        return any(
+            item.task_id == task_id
+            and not item.conflict_hold
+            and parse_timestamp(
+                item.lease_expires_at, field_name="lease_expires_at"
             )
-        except DurableLockError:
-            return True
+            > now
+            for item in self.lock_store.records()
+        )
 
     def _recovery_handle(
         self,

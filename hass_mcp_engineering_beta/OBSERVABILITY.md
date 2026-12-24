@@ -1698,8 +1698,9 @@ a readable live lease, and the task stays in recovery holding all its lock
 rows. That code is the executor's internal result: the task's receipt does
 not carry it and shows only that the task is still in recovery. Waiting at
 the bound appends no events. A long wait shows only as
-repeated waiting; there is no separate signal for an unreadable lock store
-at the bound. Below the bound an unreadable lock store is still counted in
+repeated waiting; in 2.19.0 there is no separate signal for an unreadable
+lock store at the bound (2.20.0 adds `lock_store_unreadable_count`, below).
+Below the bound an unreadable lock store is still counted in
 `recovery_failures`, as before.
 
 The 30-second sweep and `reconcile` no longer promote a terminal
@@ -1758,3 +1759,12 @@ lease is left. An administrator can then recheck and release it as before.
 **`undetermined_lock_count`** counts finished changes whose lock rows do not
 match their record. Recovery changes nothing for them, an administrator's
 release refuses them, and their target stays blocked.
+
+**An unreadable lock store has its own signal (HAMCP-848).** At the recovery
+bound a pass that cannot read the lock store waits, as in 2.19.0. For changes
+that run through the shared executor its internal result code is now
+`recovery_lock_store_unreadable` instead of `recovery_waiting_for_lock_lease`.
+The four typed write families keep the old code. **`lock_store_unreadable_count`**
+(governance health `f3`, and each typed family's own health) counts these
+passes since the add-on started. A count that grows means the lock store must be
+repaired; a live lease does not raise it.
