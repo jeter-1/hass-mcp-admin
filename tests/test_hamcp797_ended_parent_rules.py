@@ -456,7 +456,7 @@ class LeftoverCleanupMarkTests(stranded._StrandedFamilyHarness):
         settle, marks = runtime.children.settle_unread_child, []
 
         def settled(identifier, **kwargs):
-            marks.append(runtime._terminal_parent_cleanup_marked(identifier))
+            marks.append(runtime.children.runtime(identifier)["reconciliation_result"])
             return settle(identifier, **kwargs)
 
         with patch.object(
@@ -467,7 +467,7 @@ class LeftoverCleanupMarkTests(stranded._StrandedFamilyHarness):
                 await runtime.recover_once("periodic")
         self.assertTrue(runtime.children.get(child_id).terminal)
         # The release mark is gone before the child ends, not after.
-        self.assertEqual([] if ended else [False], marks)
+        self.assertEqual([] if ended else ["transition_processed"], marks)
         self.assertEqual(reads, self.gateway.post_write_reads)
         rows = [i for i in runtime.locks.records() if i.task_id == child_id]
         self.assertTrue(rows)

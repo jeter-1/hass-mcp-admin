@@ -381,7 +381,9 @@ class HoldSafetyTests(_MissingPlan):
             self.clock[0] = parse_timestamp(
                 deadline, field_name="evidence_deadline"
             ) - timedelta(seconds=1)
-            self.hold_without_sources(child_id)
+            with patch.object(self.runtime, "_finish_hold") as finish:
+                self.hold_without_sources(child_id)
+            finish.assert_not_called()
             self.assertEqual(rows, self.rows(child_id))
         self.clock[0] = now
         with self.subTest("under an active parent"), patch.object(
@@ -450,15 +452,21 @@ class MarkedCleanupTests(_MissingPlan):
         self.assertFalse(runtime._terminal_parent_cleanup_marked(child_id))
         self.assertEqual({}, dict(runtime._readiness_faults))
 
-    async def test_a_pass_releases_the_others_and_ends_nothing_twice(self):
-        child_id, path, _task_id = await self.sent_helper()
-        path.unlink()
+    async def released(self, gone):
+        child_id, plan, task_id = await self.sent_helper()
+        (plan if gone == "plan" else self.task_path(task_id)).unlink()
         self.mark(child_id)
         with patch.object(self.runtime, "_settle_unread_child") as settle:
             await self.recover()
         settle.assert_not_called()
         self.assert_settled(child_id)
         self.assertEqual(set(), self.keys(child_id))
+
+    async def test_without_its_plan_it_is_released_and_not_ended_twice(self):
+        await self.released("plan")
+
+    async def test_without_its_task_it_is_released_and_not_ended_twice(self):
+        await self.released("task")
 
 
 class ProvenMissingTaskTests(_MissingPlan):
@@ -490,6 +498,29 @@ class ProvenMissingTaskTests(_MissingPlan):
         task = self.service.task_repository.get_for_plan(plan_id).task_id
         await self.settle(child_id, path, self.task_path(task))
         self.assert_held(child_id)
+
+    async def test_a_sent_child_before_its_deadline_is_not_ended_as_unsent(self):
+        child_id, path, plan_id = await self.sent_script()
+        task = self.service.task_repository.get_for_plan(plan_id).task_id
+        for gone in (path, self.task_path(task)):
+            gone.unlink()
+        children = self.runtime.children
+        record = children.get(child_id)
+        self.assertIsNotNone(record.dispatch_intent)
+        self.clock[0] = parse_timestamp(
+            record.dispatch_intent["evidence_deadline"],
+            field_name="evidence_deadline",
+        ) - timedelta(seconds=1)
+        # Its claim is over already; only its deadline is still to come.
+        record.claim_expires_at = (
+            self.clock[0] - timedelta(seconds=1)
+        ).isoformat()
+        rows, names = self.rows(child_id), children.terminal_obligation_names()
+        with patch.object(children, "get", return_value=record):
+            self.scan(child_id)
+        self.assertEqual(names, children.terminal_obligation_names())
+        self.assertEqual(rows, self.rows(child_id))
+        self.assertFalse(children.get(child_id).terminal)
 
     async def test_a_corrupt_task_is_not_missing(self):
         child_id, path, plan_id = await self.sent_script()
