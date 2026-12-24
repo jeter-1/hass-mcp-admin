@@ -1785,7 +1785,79 @@ that get a final read wait until the window closes, even past their evidence
 deadline; the others wait up to that deadline. Applying such a plan again, or
 asking for a new observation or verification in the Ingress page, is refused
 with the retryable `core_authority_recovering`, after the stored attempt was
-made public. Its details then say `execution_state_persisted: true`. A waiting
+made public. Its details then say `execution_state_persisted: true`. Reload the
+Ingress page before you try again, because each request uses up the page's
+token. The same applies when an administrator's release is refused because
+recovery changed the record meanwhile; nothing was released then. A waiting
 change shows as unfinished in health; it does not count in
 `recovery_transitions` or `recovery_failures`. One sweep looks at up to 64
 waiting changes per phase and goes on from there in the next one.
+
+**Work that outlives its task (HAMCP-789, HAMCP-797).** A task can end while a
+child of it still owes something: audit entries, or a lock to hold or release.
+Recovery now finishes both, also after restarts, and each with its own retry
+time (30 seconds up to 1 hour): a refusing audit log does not delay a lock, and
+a waiting lock does not delay the audit entries. It keeps one small file per
+such child in `terminal-obligations`. A lost or damaged file is made again from
+the stored records, and the file goes when nothing is owed. One sweep reads at
+most 16 of these files and acts on at most four.
+**`terminal_obligations_pending`** (governance health `f3`, also in the compact
+answer) counts these children, and children that still hold a lock after their
+task record was removed.
+
+**A sent change whose task already ended is not read again.** Once its evidence
+deadline has passed it goes to manual review with the reason
+`terminal_parent_unverified`; nothing is read and nothing is sent. The families
+that already get one final read keep it. Its target stays held until an
+administrator rechecks and releases it. A lock that belongs to another change
+is never released.
+
+**Five operations give their lock back after 24 hours.** If a backup, a reload,
+an add-on restart, a restart of this add-on or a Core restart was sent and
+never confirmed, its lock is released 24 hours after the send. The change stays
+in manual review; it is not reported as done. The reason in the audit log is
+`unconfirmed_24h_release`. This also releases such locks left by 2.0.0-beta.24.
+An undo, an add-on update, start, stop or options change, and every other hold
+stay until an administrator releases them. Every release of a hold is written
+to the audit log as `f3_conflict_hold_release_recorded`, also if the log
+refused at first. One release can appear in both the old and the new form, and
+twice after a crash; it is never missing.
+
+**When the plan or the task record is gone.** Finished plans are removed after
+90 days. A sent child without its plan or task goes to manual review like any
+other. A change of an `input_boolean` state or of a dashboard can never be an
+undo, so its own lock is released; the five operations above follow their
+24 hours; everything else stays held, because it may be an undo. A multi-step
+undo holds every key, `home_assistant:core` included, so all other governed
+changes are then refused with `lock_conflict`: look for that held undo first.
+**Nobody can clear a hold whose plan is gone (HAMCP-878).** Clear a
+manual-review hold before its plan is 90 days old. A child that was never sent
+ends as `cancelled_pre_dispatch` and gives its own locks back. If it cannot be
+proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
+and it can block unrelated changes; it does not stop a start. One corrupt task
+record still stops every start (HAMCP-879): restore an add-on backup, never
+delete a record.
+
+**Before a downgrade to 2.0.0-beta.24.** An older version does not know these
+files and loses what they stand for, so wait until recovery has finished:
+
+1. Approve and apply nothing new.
+2. Call `get_server_health` with `detail="compact"` and read
+   `governance.f3.downgrade_inventory`.
+3. Stop the add-on while its `status` is `drained`. `pending` lists what is
+   still open, per kind.
+
+| `pending` kind | What is still open | What ends it |
+|---|---|---|
+| `child_not_finished`, `parent_not_finished` | a change that is not finished | recovery |
+| `audit_tail_undelivered`, `release_audit_owed` | audit entries the log has not taken | recovery, once the log accepts writes |
+| `hold_not_made`, `parent_cleanup_pending`, `unsent_lock_cleanup`, `finished_lock_cleanup` | a lock to hold or to give back | recovery |
+| `timed_hold_waiting` | a lock of one of the five operations | recovery, 24 hours after the send, or an administrator |
+| `lock_undetermined` | a lock that no record explains | nothing yet; it stays |
+| `obligation_file` | a file in `terminal-obligations` that cannot be read or that no open work explains | recovery removes or repairs it; one that belongs to no change stays |
+
+A later change makes the answer stale (`checked_at` says when it was read). No
+answer, an error, an answer without the inventory and `not_checked` all mean
+"not drained": wait and ask again. `permanent_holds` counts holds that only an
+administrator ends. They do not block the downgrade, because beta.24 keeps
+them. An undetermined lock does block it. No other older version was tested.
