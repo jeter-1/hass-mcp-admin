@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import fcntl
@@ -76,6 +77,20 @@ RECOVERY_BOOKKEEPING_EVENT_TYPES = frozenset(
 _SETTLEMENT_EVENTS = 2
 # Diagnostic code prefix; the suffix is the number of dropped events.
 RECOVERY_DROPPED_CODE_PREFIX = "recovery_bookkeeping_dropped_"
+
+# HAMCP-789: the F3 child store only (``settles_at_event_bound``).
+#
+# A pre-intent claim that finds this many events settles the child instead of
+# trying again. One dispatching pass from a reclaim at n ends at n + 8 at most
+# and the recovery after it needs 5 more, so n + 7 + 5 <= MAX_EXECUTION_EVENTS
+# gives n <= 116; 112 leaves a margin (a test derives both numbers).
+PRE_INTENT_SETTLE_BOUND = MAX_EXECUTION_EVENTS - 16
+PRE_INTENT_BOUND_REASON = "pre_intent_event_bound"
+# The record is full, and events that could make room are not yet in the audit
+# log. Nothing was changed; the same step can be tried again later.
+RECORD_AUDIT_PENDING_REASON = "execution_record_audit_pending"
+# One whole pre-intent retry: nothing of it is evidence once it was delivered.
+_RETRY_CYCLE = ("locks_acquired", "preflight_completed", "pre_intent_retry_required")
 
 
 def _completed_observation(event: dict[str, Any]) -> bool:
@@ -181,6 +196,88 @@ class ExecutionRecordCorrupt(ExecutionStorageError):
     pass
 
 
+def record_audit_pending(error: BaseException) -> bool:
+    """Is this the retryable refusal of a full, not fully audited record?"""
+    return (
+        isinstance(error, ExecutionStorageError)
+        and error.args == (RECORD_AUDIT_PENDING_REASON,)
+    )
+
+
+def _trim_steps(record: ExecutionRecord, delivered_through: int):
+    """Yield (kept, dropped indexes) for each further event group removed.
+
+    Only recovery bookkeeping, pre-intent reclaims and whole pre-intent retry
+    cycles, and only events the audit log already has. The lifecycle validator
+    checks every candidate, so a removal that would make the history invalid
+    (the oldest reclaim of an interrupted lock acquisition, for example) is
+    passed over and a later one is tried. The record itself is not changed.
+    """
+    types = [event["event_type"] for event in record.events[:delivered_through]]
+    groups: list[tuple[int, ...]] = []
+    for index, event_type in enumerate(types):
+        if (
+            event_type in RECOVERY_BOOKKEEPING_EVENT_TYPES
+            or event_type == "execution_reclaimed"
+        ):
+            groups.append((index,))
+        elif tuple(types[index : index + len(_RETRY_CYCLE)]) == _RETRY_CYCLE:
+            groups.append(tuple(range(index, index + len(_RETRY_CYCLE))))
+    groups.sort(
+        key=lambda group: (
+            types[group[0]] not in RECOVERY_BOOKKEEPING_EVENT_TYPES,
+            group,
+        )
+    )
+    trial = copy.deepcopy(record)
+    dropped: set[int] = set()
+    for group in groups:
+        candidate = dropped | set(group)
+        trial.events = [
+            {**event, "sequence": sequence}
+            for sequence, event in enumerate(
+                (
+                    event
+                    for index, event in enumerate(record.events)
+                    if index not in candidate
+                ),
+                start=1,
+            )
+        ]
+        try:
+            trial.validate()
+        except ValueError:
+            continue
+        dropped = candidate
+        yield trial.events, tuple(sorted(dropped))
+
+
+def trim_plan(
+    record: ExecutionRecord, need: int, delivered_through: int
+) -> tuple[list[dict[str, Any]], tuple[int, ...]] | None:
+    """The smallest trim that leaves room for ``need`` events, or None."""
+    if len(record.events) + need <= MAX_EXECUTION_EVENTS:
+        return list(record.events), ()
+    for kept, dropped in _trim_steps(record, delivered_through):
+        if len(kept) + need <= MAX_EXECUTION_EVENTS:
+            return kept, dropped
+    return None
+
+
+def trimmed_events(
+    stored: ExecutionRecord,
+    events: list[dict[str, Any]],
+    delivered_through: int,
+) -> tuple[int, ...] | None:
+    """Which stored events does this history lack? None: not a valid trim."""
+    if events[: len(stored.events)] == stored.events:
+        return ()
+    for kept, dropped in _trim_steps(stored, delivered_through):
+        if events[: len(kept)] == kept:
+            return dropped
+    return None
+
+
 class DuplicateExecutionActive(ExecutionStorageError):
     def __init__(self, record: ExecutionRecord):
         super().__init__("execution task is already active")
@@ -208,6 +305,20 @@ T = TypeVar("T")
 
 class DurableExecutionRepository:
     """Versioned attempt records with a durable one-dispatch boundary."""
+
+    # HAMCP-789: only the F3 child store settles pre-intent work at the event
+    # bound and trims a full record. The typed write families, which also use
+    # recovery containment, keep their behaviour.
+    settles_at_event_bound = False
+
+    def _make_room(self, record: ExecutionRecord, need: int) -> int:
+        """Drop events so ``need`` more fit; return how many were dropped.
+
+        Called in the transaction, on the record as it was read, before any
+        other change to it. This store drops nothing here.
+        """
+        del record, need
+        return 0
 
     def __init__(
         self,
@@ -433,8 +544,11 @@ class DurableExecutionRepository:
                 record.claim_generation += 1
                 record.claim_expires_at = claim_expiry
                 dropped = (
-                    self._reserve_settlement_events(record)
-                    if recovery_containment
+                    self._make_room(record, _SETTLEMENT_EVENTS)
+                    if self.settles_at_event_bound
+                    and len(record.events) >= MAX_EXECUTION_EVENTS
+                    else self._reserve_settlement_events(record)
+                    if recovery_containment and not self.settles_at_event_bound
                     else 0
                 )
                 if dropped:
@@ -458,6 +572,21 @@ class DurableExecutionRepository:
                     )
                 self._write_unlocked(record)
                 return ExecutionClaim(record, record.claim_generation, False)
+            if (
+                self.settles_at_event_bound
+                and len(record.events) >= PRE_INTENT_SETTLE_BOUND
+            ):
+                # Nothing was sent. The caller finds a finished record.
+                self._make_room(record, 1)
+                record.claim_generation += 1
+                self._finish_pre_dispatch(
+                    record,
+                    outcome="failed_pre_dispatch",
+                    occurred_at=now_text,
+                    diagnostic_codes=(PRE_INTENT_BOUND_REASON,),
+                )
+                self._write_unlocked(record)
+                return ExecutionClaim(record, record.claim_generation, False)
             record.identity["owner_id"] = identity.owner_id
             record.identity["request_id"] = identity.request_id
             record.claim_generation += 1
@@ -470,6 +599,25 @@ class DurableExecutionRepository:
             )
             self._write_unlocked(record)
             return ExecutionClaim(record, record.claim_generation, False)
+
+    @staticmethod
+    def _finish_pre_dispatch(
+        record: ExecutionRecord,
+        *,
+        outcome: str,
+        occurred_at: str,
+        diagnostic_codes: tuple[str, ...],
+    ) -> None:
+        record.normalized_outcome = outcome
+        record.task_state = NORMALIZED_OUTCOME_TO_TASK_STATE[outcome]
+        record.state = "terminal"
+        record.terminal = True
+        append_execution_event(
+            record,
+            event_type="pre_dispatch_terminal",
+            occurred_at=occurred_at,
+            diagnostic_codes=diagnostic_codes,
+        )
 
     @staticmethod
     def _reserve_settlement_events(record: ExecutionRecord) -> int:
@@ -604,6 +752,8 @@ class DurableExecutionRepository:
                     raise BlindRedispatchProhibited("post-intent locks require recovery")
                 if record.terminal:
                     raise ExecutionStorageError("terminal execution cannot be reclassified")
+                # Before the cleanup, which must not run for a refused step.
+                self._make_room(record, 2)
                 record.normalized_outcome = "failed_pre_dispatch"
                 record.task_state = "failed_pre_dispatch"
                 record.state = "terminal"
@@ -724,7 +874,14 @@ class DurableExecutionRepository:
         provider_arguments_hash: str,
         timing: ExecutorTiming,
         now: datetime | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> ExecutionRecord:
+        """Store the intent; ``authorize`` may still refuse it by raising.
+
+        It runs inside the transaction, after the wait for the lock and the
+        checks of the record, right before the intent is set.
+        """
+
         validate_identifier(request_id, field_name="request_id")
         validate_identifier(provider_operation, field_name="provider_operation")
         validate_sha256(
@@ -760,6 +917,8 @@ class DurableExecutionRepository:
                     "durable intent requires preflight and held locks"
                 )
             self._inject("before_durable_intent_persistence")
+            if authorize is not None:
+                authorize()
             record.dispatch_intent = {
                 "committed_at": now_text,
                 "evidence_deadline": deadline,
@@ -1010,13 +1169,10 @@ class DurableExecutionRepository:
                 raise BlindRedispatchProhibited(
                     "post-intent work cannot become pre-dispatch"
                 )
-            record.normalized_outcome = outcome
-            record.task_state = NORMALIZED_OUTCOME_TO_TASK_STATE[outcome]
-            record.state = "terminal"
-            record.terminal = True
-            append_execution_event(
+            self._make_room(record, 1)
+            self._finish_pre_dispatch(
                 record,
-                event_type="pre_dispatch_terminal",
+                outcome=outcome,
                 occurred_at=now_text,
                 diagnostic_codes=bounded_diagnostics(diagnostic_codes),
             )
@@ -1067,15 +1223,10 @@ class DurableExecutionRepository:
                 raise ExecutionClaimLost(
                     "execution claim is live or has changed"
                 )
-            record.normalized_outcome = "preflight_rejected"
-            record.task_state = NORMALIZED_OUTCOME_TO_TASK_STATE[
-                "preflight_rejected"
-            ]
-            record.state = "terminal"
-            record.terminal = True
-            append_execution_event(
+            self._make_room(record, 1)
+            self._finish_pre_dispatch(
                 record,
-                event_type="pre_dispatch_terminal",
+                outcome="preflight_rejected",
                 occurred_at=now_text,
                 diagnostic_codes=codes,
             )
@@ -1184,6 +1335,7 @@ class DurableExecutionRepository:
                 raise ExecutionStorageError(
                     "verified no-dispatch boundary is invalid"
                 )
+            self._make_room(record, 1)
             record.preflight_completed = True
             record.normalized_outcome = "succeeded_verified"
             record.task_state = "succeeded_verified"
@@ -1235,6 +1387,13 @@ class DurableExecutionRepository:
             if require_expired_claim and parse_timestamp(record.claim_expires_at, field_name="claim_expires_at") > (now or utc_now()):
                 return False
             if record.dispatch_intent is not None:
+                if (
+                    self.settles_at_event_bound
+                    and len(record.events) >= RECOVERY_SETTLE_BOUND
+                ):
+                    # The last events are kept for the settlement: a refused
+                    # cancel is never removed again, so it must not fill them.
+                    return False
                 append_execution_event(
                     record,
                     event_type="cancellation_rejected",
@@ -1245,6 +1404,7 @@ class DurableExecutionRepository:
                 return False
             if record.terminal:
                 return record.normalized_outcome == "cancelled_pre_dispatch"
+            self._make_room(record, 1)
             record.normalized_outcome = "cancelled_pre_dispatch"
             record.task_state = "cancelled_pre_dispatch"
             record.state = "terminal"

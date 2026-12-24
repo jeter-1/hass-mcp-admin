@@ -60,7 +60,9 @@ CAP_SECONDS = 300
 # backup that never verifies reaches the 128-event bound: N=600 verifies at 27).
 # TODAY_READS_BEFORE_EVENT_BOUND is that measured count, not a design constant.
 TODAY = {600: (780, 5, 27), 1200: (1380, 7, 35)}
-TODAY_READS_BEFORE_EVENT_BOUND = 30
+# 2.20.0 (HAMCP-789, D128b item 2): recovery stops earlier, so that the record
+# keeps room to settle. A never-finishing backup then gets one read less.
+READS_BEFORE_SETTLEMENT = 29
 
 TERMINAL = ("succeeded", "failed", "manual", "cancel")
 
@@ -284,10 +286,11 @@ class PromptVerificationTests(unittest.TestCase):
                     run.event_count / len(run.reads), events / reads, run.events
                 )
 
-    def test_reads_before_the_event_bound_are_not_fewer_than_todays(self):
+    def test_reads_before_the_record_settles_are_at_least_29(self):
         run = self.backup(None, until=24 * 3600, stop_at_event_bound=True)
-        self.assertEqual(run.event_count, MAX_EXECUTION_EVENTS, run.events)
-        self.assertGreaterEqual(len(run.reads), TODAY_READS_BEFORE_EVENT_BOUND)
+        self.assertEqual(run.state, "manual_review_required", run)
+        self.assertLess(run.event_count, MAX_EXECUTION_EVENTS, run.events)
+        self.assertGreaterEqual(len(run.reads), READS_BEFORE_SETTLEMENT)
         self.assertEqual(run.dispatches, 1)
 
     # -- other children -----------------------------------------------------

@@ -88,10 +88,14 @@ Step = Callable[["House", Any], Awaitable[Any]]
 # HAMCP-738 D2-F1: ``task_name_checks`` is the task store's names-only
 # staleness check (one directory listing, no record opened) on each index
 # read; pinned here so its cost per path is reported.
+# HAMCP-797: the two interrupted applies stay open (``verification_required``)
+# until recovery settles them. Before, the start closed their plans as failed.
+# So each path reads two more open plans and two fewer terminal ones, and a
+# recovery pass reads a fixed number of records more for each open change.
 PINS: dict[str, dict[str, int]] = {
     "startup: service constructed": {
         "plan_records_deserialized": 202,
-        "plan_terminal_records_deserialized": 138,
+        "plan_terminal_records_deserialized": 136,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 2,
         "task_records_deserialized": 210,
@@ -103,40 +107,40 @@ PINS: dict[str, dict[str, int]] = {
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
     "startup: runtime recovery and first pass": {
-        "plan_records_deserialized": 4,
-        "plan_terminal_records_deserialized": 4,
-        "task_records_deserialized": 310,
+        "plan_records_deserialized": 8,
+        "task_records_deserialized": 316,
         "task_terminal_records_deserialized": 288,
-        "task_name_checks": 185,
+        "task_name_checks": 192,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
-        "plan_terminal_records_deserialized": 6,
+        "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
         "task_name_checks": 300,
     },
     "list_change_plans warm": {
         "plan_records_deserialized": 20,
-        "plan_terminal_records_deserialized": 6,
+        "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
         "task_name_checks": 300,
     },
     "list_change_plans awaiting_approval": {
-        "plan_records_deserialized": 14,
-        "task_name_checks": 174,
+        "plan_records_deserialized": 16,
+        "task_name_checks": 176,
+        "task_records_deserialized": 2,
     },
     "list_change_plans applied": {
-        "plan_records_deserialized": 34,
+        "plan_records_deserialized": 36,
         "plan_terminal_records_deserialized": 20,
-        "task_records_deserialized": 260,
+        "task_records_deserialized": 262,
         "task_terminal_records_deserialized": 260,
-        "task_name_checks": 274,
+        "task_name_checks": 276,
     },
     "navigation rebuild": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
@@ -145,14 +149,14 @@ PINS: dict[str, dict[str, int]] = {
     # Evidence probe reports its event-loop block).
     "projection rebuild job": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
     },
     "GET /records cold": {"task_name_checks": 1},
     "GET /records warm": {"task_name_checks": 1},
     "navigation rebuild again": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
@@ -162,7 +166,7 @@ PINS: dict[str, dict[str, int]] = {
     # plan record through the same health collector, so the plan side reads
     # only the records its memo does not cover.
     "get_server_health cold": {
-        "plan_records_deserialized": 14,
+        "plan_records_deserialized": 16,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 140,
         "task_terminal_records_deserialized": 136,
@@ -170,14 +174,14 @@ PINS: dict[str, dict[str, int]] = {
         "task_name_checks": 101,
     },
     "get_server_health warm": {
-        "plan_records_deserialized": 14,
+        "plan_records_deserialized": 16,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 2,
         "task_full_history_scans": 1,
         "task_name_checks": 1,
     },
     "create plan": {
-        "plan_records_deserialized": 15,
+        "plan_records_deserialized": 17,
         "task_name_checks": 9,
     },
     # HAMCP-738 D2: ownership uniqueness answers from a current task index
@@ -192,16 +196,14 @@ PINS: dict[str, dict[str, int]] = {
         "task_name_checks": 31,
     },
     "30 s pass 1": {
-        "plan_records_deserialized": 4,
-        "plan_terminal_records_deserialized": 4,
-        "task_records_deserialized": 14,
-        "task_name_checks": 21,
+        "plan_records_deserialized": 8,
+        "task_records_deserialized": 18,
+        "task_name_checks": 26,
     },
     "30 s pass 2": {
-        "plan_records_deserialized": 2,
-        "plan_terminal_records_deserialized": 2,
-        "task_records_deserialized": 8,
-        "task_name_checks": 15,
+        "plan_records_deserialized": 6,
+        "task_records_deserialized": 12,
+        "task_name_checks": 20,
     },
 }
 
@@ -473,13 +475,21 @@ class HouseCompositionTests(_HouseCase):
         tasks = self.house.service.task_repository.list()
         self.assertEqual(len(plans.list()), CI_HOUSE.plans)
         self.assertEqual(len(tasks), CI_HOUSE.applies)
-        # As written: the interrupted applies are left applying on disk.
+        # As written: a cut-off apply already says that it needs verification
+        # (HAMCP-797), because its write may have been sent.
         written = {
             json.loads(path.read_text(encoding="utf-8"))["status"]
             for path in (_TEMPLATE.root / "plans").glob("*.json")
         }
         self.assertLessEqual(
-            {"applied", "failed", "awaiting_approval", "approved", "applying"}, written
+            {
+                "applied",
+                "failed",
+                "awaiting_approval",
+                "approved",
+                "verification_required",
+            },
+            written,
         )
         # As served after the restart: the expired plans read as expired.
         served = {plan.status.value for plan in plans.list()}
