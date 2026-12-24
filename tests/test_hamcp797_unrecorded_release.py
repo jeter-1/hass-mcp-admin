@@ -386,9 +386,11 @@ class UnrecordedRowsTests(_Release):
                     "_write_state",
                     side_effect=LockStorageError("synthetic"),
                 ):
-                    for _ in range(MAX_EXECUTION_EVENTS + 2):
+                    for tried in range(1, MAX_EXECUTION_EVENTS + 3):
                         with self.assertRaises(LockStorageError):
                             self.release()
+                        if tried == 2:
+                            self.assertEqual(1, len(self.released_events()))
                 self.assertEqual(rows, self.rows(self.created))
                 self.assertEqual(1, len(self.released_events()))
                 self.assertEqual(before + 1, len(self.record().events))

@@ -461,7 +461,10 @@ class ChangedReleaseTests(_Facts, downgrade._Inventory, releases._Releases):
                         self.restart()
                     self.assert_unchanged(before, declaration)
                     continue
-                self.restart()
+                try:
+                    self.restart()
+                except GovernanceError as error:
+                    self.fail(f"the start failed: {error}")
                 self.assert_unchanged(before, declaration)
                 await self.runtime.recover_once("startup")
                 self.clock.advance(hours=1)
