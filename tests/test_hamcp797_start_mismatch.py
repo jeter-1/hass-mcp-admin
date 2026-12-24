@@ -540,6 +540,46 @@ class DecidedReleaseRuleTests(_Facts, releases._Releases):
         unnamed = replace(record, lock_tokens=type(record.lock_tokens)())
         self.assertEqual({"audit_blocked_count": 0, COUNT: 1}, counts(unnamed, rows))
         self.assertEqual({"audit_blocked_count": 0, COUNT: 0}, counts(unnamed, ()))
+        # The row names another child: its own question, and this child's too.
+        moved = tuple(replace(row, task_id=OTHER) for row in rows)
+        self.assertEqual({"audit_blocked_count": 0, COUNT: 2}, counts(record, moved))
+
+    async def test_a_row_that_differs_is_no_release_that_is_due(self):
+        """The sweep leaves it alone; it is no attempt that failed."""
+
+        declaration = await self.decided()
+        record, rows = self.child(declaration), self.runtime.locks.records()
+        state = self.runtime.children.runtime(declaration["child_id"])
+        for field in (None, *CHANGED):
+            with self.subTest(field):
+                changes = {} if field is None else {field: CHANGED[field]}
+                duties = self.runtime._terminal_duties(
+                    declaration,
+                    record,
+                    state,
+                    tuple(replace(row, **changes) for row in rows),
+                    now=self.clock(),
+                )
+                self.assertEqual(
+                    ("finish_release", "release")
+                    if field is None
+                    else ("undetermined", "undetermined"),
+                    (duties.lock_step, duties.disposition),
+                )
+
+    async def test_a_row_that_is_no_hold_any_more_was_not_released(self):
+        declaration = await self.decided()
+        record, state = self.child(declaration), self.stored(declaration)[1]
+        authority = state["hold_release_authority"]
+        self.edit_rows(lambda row: row.update(conflict_hold=False))
+        self.assertEqual(
+            authority["tokens"],
+            self.runtime._authorized_rows(authority, self.runtime.locks.records()),
+        )
+        before = self.stored(declaration)
+        with self.assertRaises(GovernanceError):
+            self.runtime._release_decided_hold(declaration, record, authority)
+        self.assertEqual(before, self.stored(declaration))
 
     async def test_the_mode_of_the_token_is_the_mode_of_the_row(self):
         declaration = await self.decided()

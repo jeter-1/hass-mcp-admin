@@ -573,6 +573,50 @@ class SweepBudgetTests(_Scan):
         self.assertEqual(READS, reads)
         self.assertEqual(2, result["acted"])
 
+    async def test_a_file_that_was_settled_is_not_read_again(self):
+        ended = await self.never_sent(HOLD_TARGETS[:2])
+        with self.refusing_only(ended):
+            result, reads = await self.sweep()
+        self.assert_ended(ended)
+        self.assertEqual((2, 2), (reads, result["acted"]))
+        self.assertEqual(
+            {name_of(item) for item in ended},
+            {p.name for p in self.directory.glob("*.json")} - {CURSOR},
+        )
+
+    async def test_a_child_that_ends_after_the_limit_waits_with_its_file(self):
+        ended = await self.never_sent(HOLD_TARGETS[:2])
+        rows = self.rows()
+        used = {"read": set(), "acted": ACTIONS, "changed": False, "error": None}
+        self.runtime._reconcile_orphaned_children(
+            declarations=self.runtime.children.all_declarations(),
+            now=self.clock(),
+            sweep_started=0.0,
+            transition_limit=READS,
+            monotonic=lambda: 0.0,
+            progress=used,
+        )
+        self.assert_ended(ended)
+        self.assertEqual((set(), ACTIONS), (used["read"], used["acted"]))
+        self.assertEqual(rows, self.rows())
+        self.assertEqual(
+            {name_of(item) for item in ended},
+            {p.name for p in self.directory.glob("*.json")} - {CURSOR},
+        )
+        result, _reads = await self.sweep()
+        self.assertEqual(2, result["acted"])
+        self.assertEqual([], self.rows())
+
+    async def test_a_read_that_fails_uses_its_place(self):
+        self.unreadable_files(20)
+        with patch.object(
+            self.runtime.children,
+            "terminal_obligation",
+            side_effect=ExecutionStorageError("synthetic"),
+        ) as reads:
+            await self.sweep()
+        self.assertEqual(READS, reads.call_count)
+
 
 if __name__ == "__main__":
     unittest.main()

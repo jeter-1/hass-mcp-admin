@@ -256,12 +256,18 @@ class LastingHoldRuleTests(_LastingHold):
         await self.assert_kept(child_id)
         children = self.runtime.children
         declaration, runtime = children.declaration(child_id), children.runtime(child_id)
+        record = children.get(child_id)
 
-        def kinds(runtime=runtime, **changes):
-            rows = [replace(item, **changes) for item in self.runtime.locks.records()]
+        def kinds(runtime=runtime, *, more=(), **changes):
+            held = self.runtime.locks.records()
+            rows = [replace(item, **changes) for item in held]
+            rows += [replace(item, key=key, conflict_hold=False)
+                     for item in held for key in more]
+            tokens = [{**item, "key": key}
+                      for item in record.lock_tokens for key in more]
             return self.runtime._finished_child_duties(
                 declaration,
-                children.get(child_id),
+                replace(record, lock_tokens=[*record.lock_tokens, *tokens]),
                 runtime,
                 rows,
                 rows,
@@ -273,6 +279,8 @@ class LastingHoldRuleTests(_LastingHold):
         self.assertEqual(cleanup, kinds(conflict_hold=False))
         self.assertEqual(cleanup, kinds({**runtime, "selective_hold_tokens": []}))
         self.assertEqual(cleanup, kinds(owner_id="runtime-" + "0" * 32))
+        # The child's own ordinary row of a key outside its hold still waits.
+        self.assertEqual(cleanup, kinds(more=("synthetic:not-declared",)))
         with patch.object(self.runtime, "_proven_missing", return_value=frozenset()):
             self.assertEqual(cleanup, kinds())
 
