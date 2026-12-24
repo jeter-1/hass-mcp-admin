@@ -1816,7 +1816,7 @@ is never released.
 an add-on restart, a restart of this add-on or a Core restart was sent and
 never confirmed, its lock is released 24 hours after the send. The change stays
 in manual review; it is not reported as done. The reason in the audit log is
-`unconfirmed_24h_release`. This also releases such locks left by 2.0.0-beta.24.
+`unconfirmed_24h_release`. This also releases such locks left by 2.4.2-beta.24.
 An undo, an add-on update, start, stop or options change, and every other hold
 stay until an administrator releases them. Every release of a hold is written
 to the audit log as `f3_conflict_hold_release_recorded`, also if the log
@@ -1838,7 +1838,7 @@ and it can block unrelated changes; it does not stop a start. One corrupt task
 record still stops every start (HAMCP-879): restore an add-on backup, never
 delete a record.
 
-**Before a downgrade to 2.0.0-beta.24.** An older version does not know these
+**Before a downgrade to 2.4.2-beta.24.** An older version does not know these
 files and loses what they stand for, so wait until recovery has finished:
 
 1. Approve and apply nothing new.
