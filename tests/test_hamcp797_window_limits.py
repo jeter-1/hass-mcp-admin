@@ -76,6 +76,30 @@ class _Limits(projection._ProductionSweep):
             for index in range(count)
         ]
 
+    async def claim(self, created):
+        """The child of a plan whose apply stopped just before its intent."""
+
+        def stop(*_args, **_kwargs):
+            raise asyncio.CancelledError("synthetic stop before the intent")
+
+        with patch.object(self.runtime.children, "commit_dispatch_intent", stop):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.apply(created)
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        (declaration,) = self.runtime.children.declarations_for_task(task.task_id)
+        return declaration
+
+    def checkpoint(self, declarations):
+        """An earlier sweep stopped after it had stored this choice."""
+
+        children = self.runtime.children
+        children.replace_active_recovery_checkpoint(
+            expected=children.active_recovery_checkpoint(),
+            next_checkpoint=children.active_recovery_checkpoint_for_candidates(
+                declarations
+            ),
+        )
+
     async def end_parents(self, only=None):
         """The generic sweep ends the parents, as older versions did.
 
@@ -128,6 +152,13 @@ class _Limits(projection._ProductionSweep):
 
     def no_time_limit(self):
         self.runtime._recovery_monotonic = lambda: 0.0
+
+    def locks_of(self, declaration):
+        return [
+            item
+            for item in self.runtime.locks.records()
+            if item.task_id == declaration["child_id"]
+        ]
 
     def ids(self, declarations):
         return {item["child_id"] for item in declarations}
@@ -304,7 +335,7 @@ class RoomForOtherWorkTests(_Limits):
     async def everything_else_proceeds(self, batch):
         authority = await self.use_signed_core()
         old = await self.sent(2, "old")
-        orphan = await self.retained("light.orphan")
+        orphan = await self.claim(await self.approved_rename("light.orphan"))
         expiring = await self.retained("light.expiring")
         plan = self.service._load(
             self.service.task_repository.get(expiring["public_task_id"]).plan_id
@@ -316,9 +347,12 @@ class RoomForOtherWorkTests(_Limits):
         self.clock[0] = f3_runtime._dispatch_authority_expiry(plan) + timedelta(
             seconds=f3_runtime.EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS + 1
         )
+        self.assertFalse(self.record(orphan).terminal)
+        self.checkpoint(waiting[:batch])
         self.open_window(authority)
         before = self.records_of((*old, *waiting))
         self.no_time_limit()
+        orphans_ended = 0
         with patch.object(f3_runtime, "RECOVERY_BATCH_SIZE", batch):
             for sweep in range(6):
                 if sweep == 2:
@@ -327,6 +361,7 @@ class RoomForOtherWorkTests(_Limits):
                     self.no_time_limit()
                 result = await self.recover()
                 self.assertLessEqual(result["recovery_transitions"], batch)
+                orphans_ended += result["orphaned_children_terminalized"]
                 self.assertIsNone(self.runtime.children.active_recovery_checkpoint())
         self.assertEqual(before, self.records_of((*old, *waiting)))
         self.assertEqual(
@@ -334,12 +369,10 @@ class RoomForOtherWorkTests(_Limits):
             self.service.task_repository.get(projected).state.value,
         )
         self.assertTrue(self.record(expiring).terminal)
-        self.assertIn(
-            self.service.task_repository.get(orphan["public_task_id"]).state,
-            TERMINAL_TASK_STATES,
-        )
-        ended = self.record(orphan)
-        self.assertTrue(ended is None or ended.terminal)
+        # The finished parent's child that was never sent, and only that one.
+        self.assertEqual(1, orphans_ended)
+        self.assertTrue(self.record(orphan).terminal)
+        self.assertEqual([], self.locks_of(orphan))
         self.assertEqual(writes, len(self.ws.writes()))
         self.assertEqual({}, self.runtime._readiness_faults)
         # Once Core is back, every one of them gets its one read.
@@ -365,25 +398,37 @@ class RoomForOtherWorkTests(_Limits):
 
     async def test_waiting_costs_no_transition(self):
         authority = await self.use_signed_core()
+        old = await self.sent(2, "old")
+        await self.end_parents(old)
         await self.sent(3)
         await self.retained("light.unsent")
         self.clock[0] += timedelta(minutes=5)
         self.open_window(authority)
+        self.no_time_limit()
         result = await self.recover()
         self.assertEqual(
-            (0, 0), (result["processed"], result["recovery_transitions"])
+            {
+                "processed": 0,
+                "recovery_transitions": 0,
+                "orphaned_children_processed": 0,
+                "orphaned_children_terminalized": 0,
+            },
+            {
+                name: result[name]
+                for name in (
+                    "processed",
+                    "recovery_transitions",
+                    "orphaned_children_processed",
+                    "orphaned_children_terminalized",
+                )
+            },
         )
 
     async def test_a_child_that_starts_to_wait_leaves_the_checkpoint(self):
         authority = await self.use_signed_core()
         waiting = await self.sent(2)
         self.no_time_limit()
-        # An earlier sweep stopped after it had stored its choice.
-        children = self.runtime.children
-        children.replace_active_recovery_checkpoint(
-            expected=children.active_recovery_checkpoint(),
-            next_checkpoint=children.active_recovery_checkpoint_for_candidates(waiting),
-        )
+        self.checkpoint(waiting)
         self.clock[0] += timedelta(minutes=5)
         self.open_window(authority)
         await self.recover()
