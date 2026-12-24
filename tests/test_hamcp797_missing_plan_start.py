@@ -91,5 +91,15 @@ class StartWithRemovedPlanTests(writers._Parents):
         self.assertEqual([[8100, 8110]] * STARTS, await self.outcomes())
 
 
+def tearDownModule():
+    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
+    # secret-path redaction and known-secret set; reset both, so this module's
+    # synthetic values do not reach another module in the same test process.
+    from ha_mcp_engineering import secret_paths, secret_set
+
+    secret_paths.reset()
+    secret_set.reset()
+
+
 if __name__ == "__main__":
     unittest.main()
