@@ -17,9 +17,11 @@ from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_terminal_parent_settlement as settlement
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3.locks import LockStorageError
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.f3_runtime.repository import ExecutionClaimLost
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
+from ha_mcp_engineering.governance.configuration_rollback_eligibility import TRIGGER
 from ha_mcp_engineering.governance.models import ChangeOperation
 
 READ = {
@@ -55,11 +57,15 @@ class _Child(settlement._OperationalChild):
 
 
 class DispositionTests(_Child):
-    def disposition(self, capability, adapter, operation, *, undo=False, plan_id="p"):
+    def disposition(
+        self, capability, adapter, operation, *, undo=False, plan_id="p", evidence=()
+    ):
         plan = SimpleNamespace(
             plan_id=plan_id,
             operation=operation,
-            operations=(SimpleNamespace(risk=SimpleNamespace(evidence=[])),),
+            operations=(
+                SimpleNamespace(risk=SimpleNamespace(evidence=list(evidence))),
+            ),
             caller_context={"rollback_source_plan_id": "earlier"} if undo else {},
         )
         with (
@@ -116,6 +122,24 @@ class DispositionTests(_Child):
                     self.disposition(capability, adapter, operation, plan_id="q"),
                 )
         self.assertLessEqual(held, seen)
+
+    def test_a_marked_undo_without_a_source_plan_is_held(self):
+        operation = READ["set_exact_input_boolean_state"]
+        for evidence, expected in (
+            ((), "readback"),
+            (({"trigger": "something_else"},), "readback"),
+            (({"trigger": TRIGGER},), "hold"),
+        ):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(
+                    expected,
+                    self.disposition(
+                        "set_exact_input_boolean_state",
+                        "operational_administration",
+                        operation,
+                        evidence=evidence,
+                    ),
+                )
 
     def test_an_unknown_capability_is_undetermined(self):
         for adapter in ("configuration_operation", "operational_administration"):
@@ -260,11 +284,27 @@ class SettlementTests(_Child):
         with patch.object(
             F3RuntimeIntegration, "_finish_hold", side_effect=ValueError("synthetic")
         ):
+            failures = self.runtime._sweep_failures
             result = self.scan()
         self.assertEqual(1, result["terminalized"])
+        self.assertEqual(failures + 1, self.runtime._sweep_failures)
         self.assertTrue(self.child(declaration).terminal)
         self.scan()
         self.assertTrue(all(i.conflict_hold for i in self.runtime.locks.records()))
+
+    async def test_an_unreadable_lock_store_keeps_the_file(self):
+        _task, declaration = await self.stranded_reload()
+        # Still inside the 24 hours in which the hold is kept.
+        self.clock.advance(days=-2, hours=2)
+        self.scan()
+        name = self.runtime.children.terminal_obligation_name(declaration["child_id"])
+        with patch.object(
+            self.runtime.locks, "records", side_effect=LockStorageError("synthetic")
+        ):
+            for _ in range(3):
+                self.clock.advance(hours=1)
+                self.runtime._settle_terminal_obligation(name, now=self.clock())
+        self.assertIsNotNone(self.file(declaration))
 
 
 class UndeterminedTests(_Child):
@@ -296,6 +336,54 @@ class UndeterminedTests(_Child):
                 self.assertEqual(0, self.scan()["processed"])
 
 
+class LeftoverCleanupStepTests(_Child):
+    """The step that ends the locks of a child with the release mark."""
+
+    async def marked(self):
+        task_id, declaration = await self.stranded_reload()
+        children = self.runtime.children
+        children.settle_unread_child(
+            declaration["child_id"],
+            expected_claim_generation=self.child(declaration).claim_generation,
+            reason_code="terminal_parent_unverified",
+            now=self.clock(),
+        )
+        children.update_runtime(
+            declaration["child_id"],
+            changes={"reconciliation_result": f3_runtime.TERMINAL_PARENT_CLEANUP_PENDING},
+        )
+        return task_id, declaration
+
+    def unchanged(self, declaration):
+        rows = self.runtime.locks.records()
+        self.assertTrue(rows)
+        self.assertFalse(
+            self.runtime._finish_terminal_parent_child_cleanup(
+                declaration, now=self.clock()
+            )
+        )
+        self.assertEqual(rows, self.runtime.locks.records())
+        self.assertTrue(
+            self.runtime._terminal_parent_cleanup_marked(declaration["child_id"])
+        )
+
+    async def test_a_family_that_is_never_read_keeps_its_locks(self):
+        _task, declaration = await self.marked()
+        self.unchanged(declaration)
+
+    async def test_an_undetermined_child_keeps_its_locks(self):
+        task_id, declaration = await self.marked()
+        self.service.task_repository._path(task_id).unlink()
+        with patch.object(
+            F3RuntimeIntegration,
+            "_ended_parent_disposition",
+            return_value="undetermined",
+        ), patch.object(
+            F3RuntimeIntegration, "_terminal_parent_readback_family", return_value=True
+        ):
+            self.unchanged(declaration)
+
+
 class LeftoverCleanupMarkTests(stranded._StrandedFamilyHarness):
     """An undo with the release mark of an earlier version."""
 
@@ -304,6 +392,47 @@ class LeftoverCleanupMarkTests(stranded._StrandedFamilyHarness):
 
     async def test_a_finished_one_is_held_and_not_released(self):
         await self._marked(True)
+
+    async def test_an_undo_is_not_read_after_its_parent_ended(self):
+        task_id = await self._dispatch_script_observing(failed_reads=100)
+        child_id, _parent = await self._strand(task_id)
+        runtime = self.runtime
+        (declaration,) = runtime.children.declarations_for_task(task_id)
+        reads, rows = self.gateway.post_write_reads, runtime.locks.records()
+        with patch.object(F3RuntimeIntegration, "_undoes_a_change", return_value=True):
+            self.assertFalse(
+                await runtime._recover_terminal_parent_child(
+                    declaration, now=self.clock[0]
+                )
+            )
+        self.assertEqual(reads, self.gateway.post_write_reads)
+        self.assertEqual(rows, runtime.locks.records())
+        self.assertFalse(runtime.children.get(child_id).terminal)
+        self.assertFalse(runtime._terminal_parent_cleanup_marked(child_id))
+
+    async def test_a_confirmed_undo_is_released(self):
+        task_id = await self._dispatch_script_observing(failed_reads=100)
+        child_id, _parent = await self._strand(task_id)
+        runtime = self.runtime
+        (declaration,) = runtime.children.declarations_for_task(task_id)
+        self.gateway.fail_reads_after_write = 0
+        with patch.object(runtime.locks, "release", return_value=()), patch.object(
+            F3RuntimeIntegration, "_release_terminal_parent_child_locks",
+            return_value=1,
+        ):
+            await runtime._recover_terminal_parent_child(
+                declaration, now=self.clock[0]
+            )
+        record = runtime.children.get(child_id)
+        self.assertEqual("succeeded_verified", record.normalized_outcome)
+        self.assertTrue(runtime._terminal_parent_cleanup_marked(child_id))
+        self.assertTrue(runtime.locks.records())
+        with patch.object(F3RuntimeIntegration, "_undoes_a_change", return_value=True):
+            runtime._finish_terminal_parent_child_cleanup(
+                declaration, now=self.clock[0]
+            )
+        self.assertEqual((), tuple(runtime.locks.records()))
+        self.assertFalse(runtime._terminal_parent_cleanup_marked(child_id))
 
     async def _marked(self, ended):
         self.gateway.fail_reads_after_write = 0
@@ -324,11 +453,21 @@ class LeftoverCleanupMarkTests(stranded._StrandedFamilyHarness):
             changes={"reconciliation_result": f3_runtime.TERMINAL_PARENT_CLEANUP_PENDING},
         )
         reads = self.gateway.post_write_reads
-        with patch.object(F3RuntimeIntegration, "_undoes_a_change", return_value=True):
+        settle, marks = runtime.children.settle_unread_child, []
+
+        def settled(identifier, **kwargs):
+            marks.append(runtime._terminal_parent_cleanup_marked(identifier))
+            return settle(identifier, **kwargs)
+
+        with patch.object(
+            F3RuntimeIntegration, "_undoes_a_change", return_value=True
+        ), patch.object(runtime.children, "settle_unread_child", settled):
             for _ in range(3):
                 self.clock[0] += timedelta(seconds=301)
                 await runtime.recover_once("periodic")
         self.assertTrue(runtime.children.get(child_id).terminal)
+        # The release mark is gone before the child ends, not after.
+        self.assertEqual([] if ended else [False], marks)
         self.assertEqual(reads, self.gateway.post_write_reads)
         rows = [i for i in runtime.locks.records() if i.task_id == child_id]
         self.assertTrue(rows)

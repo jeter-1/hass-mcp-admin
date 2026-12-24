@@ -7,6 +7,7 @@ nobody can prove are left alone, counted, and never fail a start or a pass.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 import shutil
 import unittest
@@ -15,8 +16,9 @@ from unittest.mock import patch
 from tests import test_hamcp797_missing_plan_passes as missing
 from tests import test_hamcp797_missing_plan_undo as marked
 
-from ha_mcp_engineering.f3.models import ExecutorTiming
+from ha_mcp_engineering.f3.models import ExecutorTiming, parse_timestamp
 from ha_mcp_engineering.f3_runtime import repository, runtime as runtime_module
+from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
 PENDING = "terminal_obligations_pending"
 UNDETERMINED = "undetermined_lock_count"
@@ -313,6 +315,136 @@ class GuardTests(_OneStep):
                     await self.start()
                 self.assertEqual(child, self.runtime.children.get(child_id).to_dict())
                 self.assertEqual(rows, self.rows(child_id))
+
+
+class StepRuleTests(_OneStep):
+    """Each step by itself: a later pass would hide a rule that is missing."""
+
+    async def child(self, column="both", *, seconds=230):
+        plan_id, task_id, child_id = await self.stopped("script")
+        self.remove(plan_id, task_id, column)
+        self.clock[0] += timedelta(seconds=seconds)
+        children = self.runtime.children
+        return child_id, children.declaration(child_id), children.get(child_id)
+
+    def end(self, declaration, record):
+        return self.runtime._end_unsent_child(declaration, record, now=self.clock[0])
+
+    async def test_both_steps_wait_for_a_live_claim(self):
+        child_id, declaration, record = await self.child(seconds=30)
+        rows = self.rows(child_id)
+        self.assertIs(
+            False,
+            self.runtime._unsent_end_due(
+                declaration, record, None, now=self.clock[0]
+            ),
+        )
+        self.assertFalse(self.end(declaration, record))
+        self.assertFalse(self.runtime.children.get(child_id).terminal)
+        self.assertEqual(rows, self.rows(child_id))
+
+    async def test_another_generation_is_not_ended(self):
+        child_id, declaration, record = await self.child()
+        rows = self.rows(child_id)
+        seen = replace(record, claim_generation=record.claim_generation + 1)
+        self.assertFalse(self.end(declaration, seen))
+        self.assertFalse(self.runtime.children.get(child_id).terminal)
+        self.assertEqual(rows, self.rows(child_id))
+
+    async def test_the_file_is_first_and_the_record_decides(self):
+        child_id, declaration, record = await self.child()
+        children, real, files = self.runtime.children, CHILDREN.cancel, []
+
+        def lost(owner, *args, **options):
+            files.extend(children.terminal_obligation_names())
+            self.assertTrue(real(owner, *args, **options))
+            return False
+
+        with patch.object(CHILDREN, "cancel", lost):
+            self.assertTrue(self.end(declaration, record))
+        self.assertEqual([children.terminal_obligation_name(child_id)], files)
+        self.assert_ended(child_id)
+
+    async def test_a_parent_not_found_once_is_not_gone(self):
+        _child_id, declaration, record = await self.child("plan")
+        self.assertIsNone(
+            self.runtime._unsent_end_due(
+                declaration, record, None, now=self.clock[0]
+            )
+        )
+
+    async def test_locks_are_proven_for_either_unsent_ending_but_no_hold(self):
+        child_id, declaration, record = await self.child()
+        rows = [
+            item for item in self.runtime.locks.records() if item.task_id == child_id
+        ]
+        for outcome in ("cancelled_pre_dispatch", "preflight_rejected"):
+            with self.subTest(outcome):
+                ended = replace(
+                    record, terminal=True, state="terminal", normalized_outcome=outcome
+                )
+                step = self.runtime._unsent_lock_step
+                self.assertEqual("release_unsent", step(declaration, ended, rows))
+                held = [replace(rows[0], conflict_hold=True), *rows[1:]]
+                self.assertEqual("undetermined", step(declaration, ended, held))
+
+    async def test_the_hold_of_another_child_of_its_plan_stays(self):
+        child_id, declaration, record = await self.child()
+        other = "another-child"
+
+        def add(state):
+            own = next(i for i in state["records"] if i.task_id == child_id)
+            generation = state["next_generation"]
+            state["next_generation"] += 1
+            state["records"].append(replace(
+                own, key="script:zz_other", task_id=other,
+                generation=generation, conflict_hold=True,
+            ))
+            return None, True
+
+        self.runtime.locks._transact(add)
+        self.assertTrue(self.end(declaration, record))
+        self.assertEqual([], self.mine(child_id))
+        (held,) = self.mine(other)
+        self.assertTrue(held.conflict_hold)
+
+    async def test_a_child_of_an_open_task_is_not_ended_here(self):
+        child_id, declaration, _record = await self.child("plan")
+        parent = self.service.task_repository.get(declaration["public_task_id"])
+        self.assertNotIn(parent.state, TERMINAL_TASK_STATES)
+        rows = self.rows(child_id)
+        self.scan(child_id)
+        self.assertFalse(self.runtime.children.get(child_id).terminal)
+        self.assertEqual(rows, self.rows(child_id))
+
+    async def test_an_older_fault_of_an_unsent_child_is_cleared(self):
+        plan_id, task_id, child_id = await self.stopped("script", tokens=False)
+        await self.settle(plan_id, task_id, "both")
+        self.assertTrue(self.mine(child_id))
+        self.runtime._readiness_fault("recovery_child:" + child_id)
+        self.scan(child_id)
+        self.assertEqual({}, dict(self.runtime._readiness_faults))
+
+    async def test_a_sent_child_is_not_ended_before_its_deadline(self):
+        child_id, path, plan_id = await self.sent_script()
+        task_id = self.service.task_repository.get_for_plan(plan_id).task_id
+        path.unlink()
+        self.task_path(task_id).unlink()
+        record = self.runtime.children.get(child_id)
+        self.clock[0] = parse_timestamp(
+            record.claim_expires_at, field_name="claim_expires_at"
+        ) + timedelta(seconds=1)
+        self.assertFalse(
+            self.runtime._unread_settlement_due(record, now=self.clock[0])
+        )
+        rows = self.rows(child_id)
+        with patch.object(CHILDREN, "cancel") as cancel:
+            self.scan(child_id)
+        cancel.assert_not_called()
+        self.assertEqual(rows, self.rows(child_id))
+        self.assertEqual(
+            record.to_dict(), self.runtime.children.get(child_id).to_dict()
+        )
 
 
 class CancelAnswerTests(_OneStep):

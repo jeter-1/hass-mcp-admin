@@ -142,6 +142,24 @@ class ShippedFullRecordTests(unittest.IsolatedAsyncioTestCase):
             [], [call for call in harness.gateway.calls if call[0] == "write"]
         )
 
+    async def test_post_intent_record_settles_unread(self):
+        harness = await self.reopen("post_intent_full")
+        before = self.child(harness)
+        self.now = datetime.fromisoformat(before.claim_expires_at) + timedelta(
+            seconds=1
+        )
+        record = harness.runtime.children.settle_unread_child(
+            self.facts["child_id"],
+            expected_claim_generation=before.claim_generation,
+            reason_code="terminal_parent_unverified",
+            now=self.now,
+        )
+        self.assertEqual(record.to_dict(), self.child(harness).to_dict())
+        self.assertEqual("manual_review_required", record.normalized_outcome)
+        self.assertEqual("verification_recorded", record.events[-1]["event_type"])
+        self.assertLessEqual(len(record.events), MAX_EXECUTION_EVENTS)
+        self.assertEqual(sent(before), sent(record))
+
 
 if __name__ == "__main__":
     unittest.main()

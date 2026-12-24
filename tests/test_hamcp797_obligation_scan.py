@@ -69,6 +69,17 @@ class _Scan(releases._Releases):
                 found.append(declaration)
         return found
 
+    def adopt(self, limit):
+        """One slice of the historical scan that may make ``limit`` changes."""
+
+        return self.runtime._reconcile_orphaned_children(
+            declarations=self.runtime.children.all_declarations(),
+            now=self.clock(),
+            sweep_started=0.0,
+            transition_limit=limit,
+            monotonic=lambda: 0.0,
+        )
+
     def unreadable_files(self, count):
         """Files nobody can read, all sorted before any real one."""
 
@@ -173,6 +184,17 @@ class ObligationScanTests(_Scan):
         self.assertEqual({i["child_id"] for i in failing}, set(attempts))
         self.assertEqual({b"not json"}, {path.read_bytes() for path in paths})
 
+    async def test_lost_files_come_back_within_the_limit_of_a_sweep(self):
+        await self.tails(3)
+        for path in self.directory.glob("*.json"):
+            if path.name != CURSOR:
+                path.unlink()
+        names = self.runtime.children.terminal_obligation_names
+        for left, limit in ((1, 1), (3, 2)):
+            with self.subTest(limit=limit):
+                self.assertEqual(limit, self.adopt(limit)["processed"])
+                self.assertEqual(left, len(names()))
+
     async def test_more_unreadable_files_than_one_sweep_reads(self):
         await self.reached(restart=False)
 
@@ -270,6 +292,37 @@ class ObligationScanTests(_Scan):
         await self.sweeps(3)
         self.assertEqual([0] * 3, [self.undelivered(item) for item in failing])
         self.assertFalse(blocked.exists())
+
+    async def drain(self, *, late=False):
+        """One scan over the files alone; nothing else puts a file back."""
+
+        return await self.runtime._drain_terminal_obligations(
+            self.runtime.children.terminal_obligation_names(),
+            now=self.service.now(),
+            stop=lambda: late,
+        )
+
+    async def test_a_late_sweep_still_reads_one_file_and_no_more(self):
+        failing = sorted(await self.tails(3), key=name_of)
+        for done in (1, 2):
+            result = await self.drain(late=True)
+            self.assertEqual(1, result["acted"])
+            self.assertEqual(done, [self.undelivered(i) for i in failing].count(0))
+
+    async def test_a_file_that_cannot_be_read_does_not_end_the_scan(self):
+        failing = sorted(await self.tails(3), key=name_of)
+        blocked = self.directory / name_of(failing[0])
+        blocked.unlink()
+        blocked.symlink_to(blocked.name)
+        self.assertEqual(2, (await self.drain())["acted"])
+        self.assertEqual([0, 0], [self.undelivered(i) for i in failing[1:]])
+
+    async def test_a_spoiled_file_is_written_again_in_the_same_step(self):
+        (declaration,) = await self.tails(1)
+        path = self.spoil(declaration)
+        result = await self.drain()
+        self.assertEqual((0, True), (result["acted"], result["changed"]))
+        self.assertEqual("adopted", json.loads(path.read_bytes())["reason"])
 
     # -- one decision for both scan positions -------------------------------
 

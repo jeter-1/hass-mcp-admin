@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 import os
+import time
 import unittest
 from unittest.mock import patch
 
 from tests import test_hamcp271_stranded_children as stranded
 
-from ha_mcp_engineering.errors import GovernanceError
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3.models import parse_timestamp
 from ha_mcp_engineering.f3_runtime import registry, runtime as runtime_module
 
 
@@ -155,6 +157,32 @@ class _MissingPlan(stranded._StrandedFamilyHarness):
             for item in self.runtime.locks.records()
             if item.task_id == child_id
         }
+
+    def release(self, child_id):
+        """The ordinary release of the child's own locks."""
+
+        return self.runtime.locks.release(
+            self.runtime._observed_lock_handle(
+                [i for i in self.runtime.locks.records() if i.task_id == child_id],
+                runtime_module.PRODUCTION_LOCK_TIMING,
+            )
+        )
+
+    def hold_without_sources(self, child_id):
+        children = self.runtime.children
+        self.runtime._hold_without_sources(
+            children.declaration(child_id), children.get(child_id), now=self.clock[0]
+        )
+
+    def scan(self, child_id):
+        """The scan of ended work alone, without the steps after it."""
+
+        return self.runtime._reconcile_orphaned_children(
+            declarations=(self.runtime.children.declaration(child_id),),
+            now=self.clock[0],
+            sweep_started=time.monotonic(),
+            transition_limit=4,
+        )
 
     async def recover(self, trigger="periodic"):
         self.clock[0] += timedelta(seconds=301)
@@ -316,6 +344,123 @@ class HoldSafetyTests(_MissingPlan):
         )
 
 
+    async def test_an_ordinary_release_leaves_the_locks_of_a_sent_child(self):
+        child_id, path, _plan_id = await self.sent_script()
+        path.unlink()
+        rows = self.rows(child_id)
+        self.assertEqual((), self.release(child_id))
+        self.assertEqual(rows, self.rows(child_id))
+
+    async def test_an_open_child_gets_no_hold(self):
+        child_id, path, _plan_id = await self.sent_script()
+        path.unlink()
+        rows = self.rows(child_id)
+        self.hold_without_sources(child_id)
+        self.assertEqual(rows, self.rows(child_id))
+
+    async def test_a_child_whose_release_is_not_finished_gets_no_hold(self):
+        child_id, path = await self.finished_script()
+        path.unlink()
+        rows, children = self.rows(child_id), self.runtime.children
+        for marker in (
+            runtime_module.TERMINAL_PARENT_CLEANUP_PENDING, "transition_processed"
+        ):
+            self.assertEqual(rows, self.rows(child_id))
+            children.update_runtime(
+                child_id, changes={"reconciliation_result": marker}
+            )
+            self.hold_without_sources(child_id)
+        self.assert_held(child_id)
+
+    async def test_a_finished_child_gets_its_hold_only_when_all_is_over(self):
+        child_id, path = await self.finished_script()
+        path.unlink()
+        rows, children, now = self.rows(child_id), self.runtime.children, self.clock[0]
+        deadline = children.get(child_id).dispatch_intent["evidence_deadline"]
+        with self.subTest("before its deadline"):
+            self.clock[0] = parse_timestamp(
+                deadline, field_name="evidence_deadline"
+            ) - timedelta(seconds=1)
+            self.hold_without_sources(child_id)
+            self.assertEqual(rows, self.rows(child_id))
+        self.clock[0] = now
+        with self.subTest("under an active parent"), patch.object(
+            self.runtime, "_parent_ended_or_missing", return_value=False
+        ):
+            self.hold_without_sources(child_id)
+            self.assertEqual(rows, self.rows(child_id))
+        released = {**children.runtime(child_id), "hold_release_authority": {}}
+        with self.subTest("already released"), patch.object(
+            children, "runtime", return_value=released
+        ):
+            self.hold_without_sources(child_id)
+            self.assertEqual(rows, self.rows(child_id))
+        self.hold_without_sources(child_id)
+        self.assert_held(child_id)
+
+    async def test_a_sent_child_is_no_unsent_one(self):
+        child_id, path = await self.finished_script()
+        path.unlink()
+        children = self.runtime.children
+        self.assertIsNotNone(children.get(child_id).dispatch_intent)
+        self.assertIsNone(
+            self.runtime._unsent_lock_step(
+                children.declaration(child_id),
+                children.get(child_id),
+                self.runtime.locks.records(),
+            )
+        )
+
+    async def test_a_child_without_a_record_keeps_its_locks(self):
+        child_id, path, _plan_id = await self.sent_script()
+        path.unlink()
+        rows = self.rows(child_id)
+        with patch.object(self.runtime.children, "get", return_value=None):
+            self.assertEqual((), self.release(child_id))
+        self.assertEqual(rows, self.rows(child_id))
+
+
+class MarkedCleanupTests(_MissingPlan):
+    """The plan of a finished child with the release mark is gone."""
+
+    def mark(self, child_id):
+        children = self.runtime.children
+        children.settle_unread_child(
+            child_id,
+            expected_claim_generation=children.get(child_id).claim_generation,
+            reason_code="terminal_parent_unverified",
+            now=self.clock[0],
+        )
+        children.update_runtime(
+            child_id,
+            changes={
+                "reconciliation_result": runtime_module.TERMINAL_PARENT_CLEANUP_PENDING
+            },
+        )
+
+    async def test_the_cleanup_step_leaves_what_may_be_an_undo(self):
+        child_id, path, _plan_id = await self.sent_script()
+        path.unlink()
+        self.mark(child_id)
+        rows, runtime = self.rows(child_id), self.runtime
+        runtime._finish_terminal_parent_child_cleanup(
+            runtime.children.declaration(child_id), now=self.clock[0]
+        )
+        self.assertEqual(rows, self.rows(child_id))
+        self.assertFalse(runtime._terminal_parent_cleanup_marked(child_id))
+        self.assertEqual({}, dict(runtime._readiness_faults))
+
+    async def test_a_pass_releases_the_others_and_ends_nothing_twice(self):
+        child_id, path, _task_id = await self.sent_helper()
+        path.unlink()
+        self.mark(child_id)
+        with patch.object(self.runtime, "_settle_unread_child") as settle:
+            await self.recover()
+        settle.assert_not_called()
+        self.assert_settled(child_id)
+        self.assertEqual(set(), self.keys(child_id))
+
+
 class ProvenMissingTaskTests(_MissingPlan):
     """The parent task record is gone; the plan may still be there."""
 
@@ -360,6 +505,48 @@ class ProvenMissingTaskTests(_MissingPlan):
                 self.assertEqual(rows, self.rows(child_id))
 
 
+    async def test_a_plan_that_owns_another_task_has_one(self):
+        child_id, _path, plan_id = await self.sent_script()
+        tasks = self.service.task_repository
+        path = self.task_path(tasks.get_for_plan(plan_id).task_id)
+        declaration = {
+            **self.runtime.children.declaration(child_id),
+            "public_task_id": "f" * 32,
+        }
+        self.assertEqual(frozenset(), self.runtime._missing_sources(declaration))
+        path.write_text("{", encoding="utf-8")
+        with self.assertRaises(GovernanceError):
+            self.runtime._missing_sources(declaration)
+        # The question alone moves no damaged file.
+        self.assertTrue(path.exists())
+        with self.assertRaises(Exception):
+            tasks.get(self.runtime.children.declaration(child_id)["public_task_id"])
+        self.assertFalse(path.exists())
+        with self.assertRaises(GovernanceError):
+            self.runtime._missing_sources(declaration)
+
+    async def test_only_a_child_whose_task_is_proven_gone_is_counted(self):
+        child_id, path, task_id = await self.sent_helper()
+        count = self.runtime._pending_obligation_count
+        self.assertTrue(self.keys(child_id))
+        self.assertEqual(0, count())
+        with patch.object(
+            self.service.task_repository, "f3_task_ids", return_value=()
+        ):
+            self.assertEqual(0, count())
+            path.unlink()
+            self.task_path(task_id).unlink()
+            self.assertEqual(1, count())
+
+    async def test_asking_for_a_damaged_task_moves_nothing(self):
+        child_id, _path, plan_id = await self.sent_script()
+        path = self.task_path(self.service.task_repository.get_for_plan(plan_id).task_id)
+        path.write_text("{", encoding="utf-8")
+        with self.assertRaises(GovernanceError):
+            self.runtime._missing_sources(self.runtime.children.declaration(child_id))
+        self.assertTrue(path.exists())
+
+
 class NeverAnUndoListTests(unittest.TestCase):
     """A closed list: a new capability is held until somebody decides."""
 
@@ -389,6 +576,29 @@ class NotProvenMissingTests(_MissingPlan):
                 with self.assertRaises(GovernanceError):
                     await self.recover()
                 self.assertEqual(held, self.keys(child_id))
+
+    async def test_a_parent_not_found_once_settles_nothing(self):
+        child_id, path, _plan_id = await self.sent_script()
+        path.unlink()
+        rows = self.rows(child_id)
+        with patch.object(self.service.task_repository, "get", return_value=None):
+            self.scan(child_id)
+        self.assertFalse(self.runtime.children.get(child_id).terminal)
+        self.assertEqual(rows, self.rows(child_id))
+        self.scan(child_id)
+        self.assert_settled(child_id)
+
+    async def test_not_found_once_is_no_proof(self):
+        child_id, _path, _plan_id = await self.sent_script()
+        rows = self.rows(child_id)
+        with patch.object(
+            self.runtime,
+            "_inverse_lock_context",
+            side_effect=GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND),
+        ):
+            with self.assertRaises(GovernanceError):
+                self.release(child_id)
+        self.assertEqual(rows, self.rows(child_id))
 
     async def test_a_corrupt_plan_fails_the_first_and_the_second_pass(self):
         child_id, path, _plan_id = await self.sent_script()

@@ -12,6 +12,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 import json
 import unittest
+from unittest.mock import patch
 
 from tests import test_hamcp797_obligation_scan as scan
 from tests import test_hamcp797_release_audit as releases
@@ -187,6 +188,111 @@ class TwoDutiesTests(scan._Scan):
             return json.dumps(state).encode()
 
         await self.timed_release_backs_off(other)
+
+    def one_file(self, declaration):
+        """This child's duties alone, now; what its file says afterwards."""
+
+        children = self.runtime.children
+        self.runtime._settle_terminal_obligation(
+            children.terminal_obligation_name(declaration["child_id"]),
+            now=self.service.now(),
+        )
+        path = self.file(declaration)
+        return json.loads(path.read_text("utf-8"))["lock"] if path.exists() else None
+
+    async def test_a_lock_step_that_fails_or_does_nothing_backs_off(self):
+        declaration = await self.settled()
+        await self.sweeps(3)
+        self.until(declaration, seconds=1)
+        for number, effect in enumerate((DurableLockError("synthetic"), None), 1):
+            with self.subTest(effect), patch.object(
+                self.runtime, "_run_terminal_lock_step", side_effect=effect
+            ) as step:
+                entry = self.one_file(declaration)
+                self.assertEqual(number, entry["attempts"])
+                self.assertGreater(
+                    datetime.fromisoformat(entry["next_eligible_at"]),
+                    self.service.now(),
+                )
+                self.assertEqual(entry, self.one_file(declaration))
+                step.assert_called_once()
+            self.clock.advance(seconds=LONGEST_WAIT.total_seconds())
+        self.assertEqual(HELD, self.rows())
+        await self.sweeps(2)
+        self.assert_done(declaration)
+
+    async def test_a_lock_error_is_counted_and_only_a_release_reports_it(self):
+        declaration = await self.settled()
+        error = DurableLockError("synthetic")
+
+        def refused():
+            before = self.runtime._sweep_failures
+            with patch.object(
+                self.runtime, "_run_terminal_lock_step", side_effect=error
+            ) as step:
+                result = self.runtime._settle_terminal_obligation(
+                    scan.name_of(declaration), now=self.service.now()
+                )
+            step.assert_called_once()
+            return result["error"], self.runtime._sweep_failures - before
+
+        with patch.object(
+            self.runtime.locks, "promote_to_conflict_hold", side_effect=error
+        ):
+            await self.sweeps(2)
+        self.clock.advance(seconds=LONGEST_WAIT.total_seconds())
+        self.assertNotIn(HELD[0], self.rows())
+        self.assertEqual((None, 1), refused())
+        self.clock.advance(seconds=LONGEST_WAIT.total_seconds())
+        await self.sweeps(1)
+        self.assertEqual(HELD, self.rows())
+        self.until(declaration, seconds=1)
+        self.assertEqual((error, 1), refused())
+
+    async def test_a_retry_time_only_moves_a_duty_back_and_an_hour_at_most(self):
+        now = self.service.now()
+        due = now + timedelta(minutes=30)
+        for attempts, minutes, expected in (
+            (0, 45, 30), (1, 10, 30), (1, 45, 45), (1, 60, 60), (1, 61, 30)
+        ):
+            with self.subTest(attempts=attempts, minutes=minutes):
+                retry = (now + timedelta(minutes=minutes)).isoformat()
+                self.assertEqual(
+                    now + timedelta(minutes=expected),
+                    self.runtime._duty_time(
+                        {"attempts": attempts, "next_eligible_at": retry}, due, now=now
+                    ),
+                )
+        self.assertEqual(due, self.runtime._duty_time(None, due, now=now))
+
+    async def test_a_hold_made_at_last_starts_the_count_again(self):
+        declaration = await self.settled()
+        with patch.object(
+            self.runtime.locks,
+            "promote_to_conflict_hold",
+            side_effect=DurableLockError("synthetic"),
+        ):
+            await self.sweeps(2)
+            self.assertNotIn(HELD[0], self.rows())
+            self.assertLess(0, self.one_file(declaration)["attempts"])
+        self.clock.advance(seconds=LONGEST_WAIT.total_seconds())
+        entry = self.one_file(declaration)
+        self.assertEqual(HELD, self.rows())
+        self.assertEqual(0, entry["attempts"])
+        sent = self.child(declaration).dispatch_intent["committed_at"]
+        self.assertEqual(
+            datetime.fromisoformat(sent) + timedelta(hours=24),
+            datetime.fromisoformat(entry["next_eligible_at"]),
+        )
+
+    async def test_steps_that_follow_each_other_run_in_one_go(self):
+        with self.no_audit():
+            declaration = await self.settled()
+            await self.sweeps(3)
+            self.until(declaration, seconds=1)
+            self.assertIsNone(self.one_file(declaration))
+            self.assertEqual([], self.rows())
+            self.assertEqual([], self.tokens(declaration))
 
     async def test_no_audit_log_skips_only_the_audit(self):
         with self.no_audit():

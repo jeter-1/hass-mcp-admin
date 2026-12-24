@@ -9,6 +9,7 @@ changes nothing for its sent child, and the child of a removed plan settles too.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -85,6 +86,25 @@ class _Parents(settlement._OperationalChild):
         )
         self.service.f3_runtime = self.runtime
 
+    def file_name(self, declaration):
+        return self.runtime.children.terminal_obligation_name(
+            declaration["child_id"]
+        )
+
+    @contextmanager
+    def files_as_the_parent_ends(self):
+        """Yields the names stored just before each terminal parent event."""
+
+        seen, record = [], self.service._record_task_event
+
+        def recorded(task, event, **kwargs):
+            if kwargs.get("new_state") in TERMINAL_TASK_STATES:
+                seen.append(tuple(self.runtime.children.terminal_obligation_names()))
+            return record(task, event, **kwargs)
+
+        with patch.object(self.service, "_record_task_event", recorded):
+            yield seen
+
     async def generic_sweep(self):
         await self.service.reconcile_execution_tasks(trigger="periodic")
 
@@ -104,11 +124,37 @@ class AuditTailPerWriterTests(_Parents):
     async def test_f3_projection_with_a_refused_batch(self):
         _plan, task_id, declaration = await self.started(self.reload)
         self.clock.advance(seconds=1900)
-        with patch.object(
+        with self.files_as_the_parent_ends() as seen, patch.object(
             self.service.audit, "write_batch", lambda entries, **_kwargs: 0
         ):
             await self.runtime.recover_once("periodic")
+        self.assertEqual([(self.file_name(declaration),)], seen)
         await self.assert_delivered_after_restart(task_id, declaration)
+
+    async def test_no_file_without_an_audit_log(self):
+        _plan, task_id, _declaration = await self.started(self.reload)
+        self.clock.advance(seconds=1900)
+        with self.files_as_the_parent_ends() as seen, patch.object(
+            self.service, "audit", None
+        ):
+            await self.runtime.recover_once("periodic")
+        self.assertEqual([()], seen)
+        self.assertIn(self.task(task_id).state, TERMINAL_TASK_STATES)
+
+    async def test_no_file_while_the_parent_is_still_active(self):
+        _plan, _task, declaration = await self.finished_child_active_parent(
+            self.reload
+        )
+        self.runtime._reconcile_orphaned_children(
+            declarations=(declaration,),
+            now=self.clock(),
+            sweep_started=0.0,
+            transition_limit=8,
+            monotonic=lambda: 0.0,
+        )
+        self.assertEqual(
+            [], list(self.runtime.children.terminal_obligation_names())
+        )
 
     async def test_missing_plan(self):
         plan_id, task_id, declaration = await self.finished_child_active_parent(
@@ -177,7 +223,9 @@ class AuditTailPerWriterTests(_Parents):
         (task,) = self.service.task_repository.list()
         (declaration,) = self.runtime.children.declarations_for_task(task.task_id)
         self.assertFalse(self.child(declaration).terminal)
-        await self.service.cancel_execution_task(task.task_id)
+        with self.files_as_the_parent_ends() as seen:
+            await self.service.cancel_execution_task(task.task_id)
+        self.assertEqual([(self.file_name(declaration),)], seen)
         self.assertEqual(
             "cancelled_pre_dispatch", self.child(declaration).normalized_outcome
         )

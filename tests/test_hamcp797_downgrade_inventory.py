@@ -81,6 +81,15 @@ class DowngradeInventoryTests(_Inventory, scan._Scan):
         await self.tails(1)
         await self.assert_pending("audit_tail_undelivered")
 
+    async def test_a_file_whose_duty_is_counted_is_not_counted_again(self):
+        await self.tails(1)
+        self.assertTrue(self.runtime.children.terminal_obligation_names())
+        pending = (await self.inventory())["pending"]
+        self.assertEqual(
+            {"audit_tail_undelivered": 1},
+            {kind: count for kind, count in pending.items() if count},
+        )
+
     async def test_a_lock_that_never_became_a_hold(self):
         await self.unpromoted("failed")
         await self.assert_pending("hold_not_made")
@@ -88,6 +97,7 @@ class DowngradeInventoryTests(_Inventory, scan._Scan):
     async def test_a_hold_that_waits_for_24_hours(self):
         await self.held()
         await self.assert_pending("timed_hold_waiting")
+        self.assertEqual(0, (await self.inventory())["permanent_holds"])
 
     async def test_a_release_whose_audit_entry_is_owed(self):
         declaration = await self.held()
@@ -250,6 +260,23 @@ class DowngradeInventoryTests(_Inventory, scan._Scan):
         with self.assertRaises(GovernanceError):
             await self.during_the_walk(lambda: self.unreadable_files(1))
 
+    async def test_a_file_that_appears_while_the_answer_is_put_together(self):
+        await self.done()
+        self.directory.mkdir(exist_ok=True)
+        answer = self.runtime._health
+
+        def then(**kwargs):
+            result = answer(**kwargs)
+            self.unreadable_files(1)
+            return result
+
+        # Asked of the runtime itself: the caller above it checks once more.
+        full = await self.runtime.async_health()
+        self.assertEqual("drained", full[BLOCK]["status"])
+        with patch.object(self.runtime, "_health", then):
+            with self.assertRaises(GovernanceError):
+                await self.runtime.async_health()
+
     async def test_an_idle_scan_does_not_end_the_walk(self):
         """Saving the scan position is no duty; it waits for the walk."""
 
@@ -270,6 +297,17 @@ class DowngradeInventoryTests(_Inventory, scan._Scan):
         await self.done()
         await self.sweeps(3)
         self.assertFalse((self.directory / scan.CURSOR).exists())
+
+    async def test_a_scan_that_stays_at_one_file_writes_its_position_once(self):
+        await self.done()
+        self.unreadable_files(1)
+        await self.sweeps(2)
+        self.assertTrue((self.directory / scan.CURSOR).exists())
+        with patch.object(
+            self.runtime.children, "advance_terminal_obligation_cursor"
+        ) as write:
+            await self.sweeps(2)
+        write.assert_not_called()
 
     async def test_a_child_record_nobody_can_read(self):
         declaration = await self.done()

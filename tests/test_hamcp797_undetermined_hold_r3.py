@@ -15,6 +15,8 @@ from tests import test_hamcp797_release_audit as releases
 from tests import test_hamcp797_start_mismatch as mismatch
 from tests import test_hamcp797_unpromoted_hold as unpromoted
 
+from ha_mcp_engineering.f3_runtime.runtime import TERMINAL_PARENT_CLEANUP_PENDING
+
 
 class UndeterminedHoldTests(
     mismatch._Facts, inventory._Inventory, releases._Releases
@@ -48,6 +50,16 @@ class UndeterminedHoldTests(
 
     async def test_the_inventory_is_not_drained(self):
         await self.after_a_day(differs=True, restart=False)
+        await self.assert_pending("lock_undetermined")
+
+    async def test_it_is_counted_beside_an_open_clean_up_too(self):
+        declaration = await self.held()
+        self.edit_rows(self.newer)
+        self.runtime.children.update_runtime(
+            declaration["child_id"],
+            changes={"reconciliation_result": TERMINAL_PARENT_CLEANUP_PENDING},
+        )
+        await self.assert_pending("parent_cleanup_pending")
         await self.assert_pending("lock_undetermined")
 
     async def test_a_matching_hold_is_released_and_drained(self):
