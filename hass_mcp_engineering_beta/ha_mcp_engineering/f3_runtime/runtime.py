@@ -30,6 +30,7 @@ from ..governance.task_storage import (
 )
 from ..governance.operational_lifecycle import LifecycleGatewayError
 from ..f3.executor import (
+    CORE_AUTHORITY_RECOVERING,
     DispatchAuthorityRefused,
     PreIntentRetryRequired,
     SharedOperationExecutor,
@@ -1417,6 +1418,21 @@ class _ReadbackOnlyRecoveryAdapter:
         return await self._adapter.verify(prepared, observation)
 
 
+def _open_core_recovery_window(core_runtime: Any) -> dict[str, Any]:
+    """The open Core restart window, or ``{}`` (HAMCP-742).
+
+    A projection that cannot be read is no window: doubt never newly blocks.
+    """
+
+    projection = getattr(core_runtime, "health_projection", None)
+    if not callable(projection):
+        return {}
+    try:
+        return core_recovery_window(projection().get("recovery"))
+    except Exception:  # noqa: BLE001 - doubt never newly blocks work
+        return {}
+
+
 class _CoreVerificationAdapter:
     """Require current Core readback authority without enabling redispatch."""
 
@@ -1434,22 +1450,25 @@ class _CoreVerificationAdapter:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._adapter, name)
 
-    @staticmethod
-    def _held_observation() -> ObservationResult:
+    def _held_observation(self) -> ObservationResult:
+        if _open_core_recovery_window(self._core_runtime):
+            # HAMCP-797: authority is only being re-verified; the executor
+            # waits for it instead of settling without a read.
+            outcome = NormalizedOperationOutcome.OBSERVING
+            code = CORE_AUTHORITY_RECOVERING
+        else:
+            outcome = NormalizedOperationOutcome.MANUAL_REVIEW_REQUIRED
+            code = "core_verification_authority_unavailable"
         return ObservationResult(
-            outcome=NormalizedOperationOutcome.MANUAL_REVIEW_REQUIRED,
+            outcome=outcome,
             attempt_count=1,
             observation_complete=False,
             provider_reachable=None,
             target_reachable=None,
             readback_state_fingerprint=None,
             intended_result_observed=None,
-            evidence_hash=stable_hash(
-                {"category": "core_verification_authority_unavailable"}
-            ),
-            diagnostic_codes=(
-                "core_verification_authority_unavailable",
-            ),
+            evidence_hash=stable_hash({"category": code}),
+            diagnostic_codes=(code,),
         )
 
     async def _observe_with_authority(
@@ -5934,14 +5953,7 @@ class F3RuntimeIntegration:
         cannot be read adds no refusal: the existing gates still decide.
         """
 
-        core = self.core_runtime
-        projection = getattr(core, "health_projection", None)
-        if not callable(projection):
-            return
-        try:
-            window = core_recovery_window(projection().get("recovery"))
-        except Exception:  # noqa: BLE001 - doubt never newly blocks an apply
-            return
+        window = _open_core_recovery_window(self.core_runtime)
         if window:
             raise GovernanceError(
                 ErrorCode.PROVIDER_UNAVAILABLE,

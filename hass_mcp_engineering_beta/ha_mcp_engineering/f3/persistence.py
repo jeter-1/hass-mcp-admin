@@ -89,6 +89,9 @@ PRE_INTENT_BOUND_REASON = "pre_intent_event_bound"
 # The record is full, and events that could make room are not yet in the audit
 # log. Nothing was changed; the same step can be tried again later.
 RECORD_AUDIT_PENDING_REASON = "execution_record_audit_pending"
+# HAMCP-797: on ``execution_claim_yielded``, the claim just before it was given
+# back unused, because a Core restart window opened before its read.
+CORE_WINDOW_CLAIM_RETURNED = "core_window_claim_returned"
 # One whole pre-intent retry: nothing of it is evidence once it was delivered.
 _RETRY_CYCLE = ("locks_acquired", "preflight_completed", "pre_intent_retry_required")
 
@@ -107,10 +110,30 @@ def _claim_counts(anchor: datetime | None, occurred_at: datetime) -> bool:
     )
 
 
+def _returned_claims(events: list[dict[str, Any]]) -> dict[int, int]:
+    """HAMCP-797: index of each claim given back unused -> index of its mark.
+
+    The mark is written only by the pass that recorded the claim, so it always
+    belongs to the latest ``recovery_claimed`` before it.
+    """
+    returned: dict[int, int] = {}
+    claimed: int | None = None
+    for index, event in enumerate(events):
+        if event["event_type"] == "recovery_claimed":
+            claimed = index
+        elif (
+            claimed is not None
+            and event["event_type"] == "execution_claim_yielded"
+            and CORE_WINDOW_CLAIM_RETURNED in event["diagnostic_codes"]
+        ):
+            returned[claimed] = index
+    return returned
+
+
 def _counted_recovery_claims(
     events: list[dict[str, Any]],
 ) -> tuple[int, datetime | None, int | None]:
-    """Walk the record once (see above).
+    """Walk the record (see above); a claim given back unused never counts.
 
     Returns the counted claims since the last completed observation, the
     ``occurred_at`` of the latest of them (None when there is none), and the
@@ -119,11 +142,12 @@ def _counted_recovery_claims(
     count = 0
     anchor: datetime | None = None
     latest: int | None = None
+    returned = _returned_claims(events)
     for index, event in enumerate(events):
         if _completed_observation(event):
             count, anchor = 0, None
             continue
-        if event["event_type"] != "recovery_claimed":
+        if event["event_type"] != "recovery_claimed" or index in returned:
             continue
         occurred_at = parse_timestamp(
             event["occurred_at"], field_name="occurred_at"
@@ -212,11 +236,20 @@ def _trim_steps(record: ExecutionRecord, delivered_through: int):
     checks every candidate, so a removal that would make the history invalid
     (the oldest reclaim of an interrupted lock acquisition, for example) is
     passed over and a later one is tried. The record itself is not changed.
+    A claim that was given back unused goes together with its mark (HAMCP-797):
+    without the mark it would count, and the mark alone would hit another claim.
     """
     types = [event["event_type"] for event in record.events[:delivered_through]]
     groups: list[tuple[int, ...]] = []
+    returned = _returned_claims(record.events)
+    marks = set(returned.values())
     for index, event_type in enumerate(types):
-        if (
+        if index in marks:
+            continue
+        if index in returned:
+            if returned[index] < len(types):
+                groups.append((index, returned[index]))
+        elif (
             event_type in RECOVERY_BOOKKEEPING_EVENT_TYPES
             or event_type == "execution_reclaimed"
         ):
@@ -297,6 +330,8 @@ class ExecutionClaim:
     record: ExecutionRecord
     claim_generation: int
     created: bool
+    # This claim itself appended a ``recovery_claimed`` event.
+    recovery_event: bool = False
 
 
 FaultHook = Callable[[str], None]
@@ -551,6 +586,7 @@ class DurableExecutionRepository:
                     if recovery_containment and not self.settles_at_event_bound
                     else 0
                 )
+                claimed_after = len(record.events)
                 if dropped:
                     # The one event a trimmed record gains before it settles.
                     append_execution_event(
@@ -571,7 +607,12 @@ class DurableExecutionRepository:
                         diagnostic_codes=("redispatch_prohibited",),
                     )
                 self._write_unlocked(record)
-                return ExecutionClaim(record, record.claim_generation, False)
+                return ExecutionClaim(
+                    record,
+                    record.claim_generation,
+                    False,
+                    recovery_event=len(record.events) > claimed_after,
+                )
             if (
                 self.settles_at_event_bound
                 and len(record.events) >= PRE_INTENT_SETTLE_BOUND
@@ -1077,14 +1118,27 @@ class DurableExecutionRepository:
         claim_generation: int,
         now: datetime | None = None,
         recovery_containment: bool = False,
+        returned: bool = False,
     ) -> ExecutionRecord:
-        """End an in-process single-flight claim while work remains observable."""
+        """End an in-process single-flight claim while work remains observable.
+
+        ``returned`` (HAMCP-797): the claim that this pass recorded was never
+        used, so it is marked and does not count towards the recovery bound.
+        """
         now_text = timestamp(now or utc_now())
 
         def update(record: ExecutionRecord) -> None:
             if record.terminal:
                 raise ExecutionStorageError("terminal execution cannot yield a claim")
             record.claim_expires_at = now_text
+            if returned:
+                append_execution_event(
+                    record,
+                    event_type="execution_claim_yielded",
+                    occurred_at=now_text,
+                    diagnostic_codes=(CORE_WINDOW_CLAIM_RETURNED,),
+                )
+                return
             _append_recovery_bookkeeping(
                 record,
                 containment=recovery_containment,

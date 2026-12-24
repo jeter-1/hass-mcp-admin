@@ -61,6 +61,9 @@ from .persistence import (
 
 # HAMCP-379: manual-review reason for a task settled at the recovery bound.
 RECOVERY_BOUND_REASON = "recovery_bound_reached"
+# HAMCP-797: an observation that could not run because a Core restart window is
+# open. The claim is given back and the read is still owed.
+CORE_AUTHORITY_RECOVERING = "core_verification_authority_recovering"
 
 
 class OperationExecutorError(RuntimeError):
@@ -1307,6 +1310,25 @@ class SharedOperationExecutor:
                     prepared, dispatch
                 )
             self._validate_observation(observation)
+            if CORE_AUTHORITY_RECOVERING in self._diagnostic_codes(
+                observation
+            ) and (
+                self.final_read_at_deadline or not self._deadline_expired(record)
+            ):
+                # HAMCP-797: a Core restart window opened before the read. That
+                # is a wait, not evidence: no read is recorded or used up.
+                return self._result(
+                    self.execution_repository.yield_claim(
+                        identity.task_id,
+                        owner_id=identity.owner_id,
+                        claim_generation=claim.claim_generation,
+                        now=self.now(),
+                        recovery_containment=self.recovery_containment,
+                        returned=claim.recovery_event,
+                    ),
+                    duplicate=recovering,
+                    extra_codes=("recovery_waiting_for_core",),
+                )
             self.metrics.increment("observations")
             observation_outcome = enum_value(getattr(observation, "outcome"))
             record = self.execution_repository.record_observation(
