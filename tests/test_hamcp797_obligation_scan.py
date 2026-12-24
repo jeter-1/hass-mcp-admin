@@ -507,6 +507,23 @@ class SweepBudgetTests(_Scan):
             await self.sweep()
         self.assertEqual([(releases.unpromoted.KEY, True)], self.rows())
 
+    async def test_the_first_failed_release_of_a_sweep_is_reported(self):
+        for target in HOLD_TARGETS:
+            await self.started(
+                lambda: self.service.create_reload_plan(reload_target=target)
+            )
+        self.clock.advance(seconds=1900)
+        await self.sweeps(2)
+        self.clock.advance(hours=25)
+        errors = [DurableLockError(f"synthetic {n}") for n in range(3)]
+        with patch.object(
+            self.runtime.locks, "release_conflict_hold", side_effect=errors
+        ) as tried, self.assertRaises(DurableLockError) as reported:
+            await self.sweep()
+        self.assertEqual(3, tried.call_count)
+        self.assertIs(errors[0], reported.exception)
+        self.assertEqual(3, len(self.rows()))
+
     async def never_sent(self, targets):
         """Reloads stopped just before the send, then plan and task are lost."""
 

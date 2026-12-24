@@ -3971,7 +3971,7 @@ class F3RuntimeIntegration:
                     failed = True
                     if step in {"timed_release", "finish_release"}:
                         # A decided release that cannot be done is reported.
-                        result["error"] = exc
+                        result["error"] = result["error"] or exc
                 except Exception:  # noqa: BLE001 - counted, retried
                     self._sweep_failures += 1
                     failed = True
