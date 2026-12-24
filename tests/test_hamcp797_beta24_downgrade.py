@@ -10,6 +10,7 @@ why a decided release rules "drained" out: beta.24 finishes it without an entry.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 import io
 import json
@@ -21,10 +22,15 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from tests import test_hamcp797_downgrade_inventory as inventory
+from tests import test_hamcp797_missing_plan_passes as missing
 from tests import test_hamcp797_obligation_scan as scan
 from tests import test_hamcp797_release_audit as releases
 from tests import test_hamcp797_unpromoted_hold as unpromoted
+
+from ha_mcp_engineering.health import compact_health
 
 ROOT = Path(__file__).resolve().parents[1]
 READER = ROOT / "tests/hamcp797_beta24_reader.py"
@@ -43,8 +49,9 @@ def _available() -> bool:
         return False
 
 
-@unittest.skipUnless(_available(), "the beta.24 commit is not in this checkout")
-class DowngradeTests(scan._Scan):
+class _Shipped:
+    """Runs the shipped beta.24 code on a copy of the store of a test."""
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -57,16 +64,23 @@ class DowngradeTests(scan._Scan):
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(cls.source, filter="data")
 
+    def place(self):
+        """Where the store of this test is, and its time."""
+
+        return Path(self.temp.name), self.clock()
+
+    def pass_hours(self, hours):
+        self.clock.advance(hours=hours)
+
     def beta24(self, declaration, *hours, reload_again=False):
         """Beta.24 starts now, then sweeps after each number of hours."""
 
-        root = Path(self.temp.name)
+        root, now = self.place()
         store = root / "downgraded"
         store.mkdir()
         shutil.copytree(root / "plans", store / "plans")
         log = Path(self.service.audit.path)
         (store / "audit.jsonl").write_bytes(log.read_bytes() if log.exists() else b"")
-        now = self.clock()
         request = {
             "child_id": declaration["child_id"],
             "times": [
@@ -96,11 +110,14 @@ class DowngradeTests(scan._Scan):
         shutil.copytree(store / "plans", root / "plans")
         shutil.copyfile(store / "audit.jsonl", self.service.audit.path)
         shutil.rmtree(store)
-        self.clock.advance(hours=max((0, *hours)))
+        self.pass_hours(max((0, *hours)))
         self.assertTrue(answer["ready"], answer)
         self.assertEqual(0, answer["sends"])
         return answer
 
+
+@unittest.skipUnless(_available(), "the beta.24 commit is not in this checkout")
+class DowngradeTests(_Shipped, scan._Scan):
     def files(self):
         if not self.directory.exists():
             return {}
@@ -207,6 +224,85 @@ class DowngradeTests(scan._Scan):
                 self.assertFalse(answer["authority"])
                 self.assertEqual(0, answer["hold_tokens"])
                 self.assertEqual([], self.reasons())
+
+
+class _LastingHold(inventory._Inventory, missing._MissingPlan):
+    """A verified change whose plan is gone: Codex R3-C04."""
+
+    async def lasting(self):
+        child_id, path = await self.finished_script()
+        path.unlink()
+        await self.recover()
+        self.assert_held(child_id)
+        return child_id
+
+    async def assert_kept(self, child_id):
+        self.assert_held(child_id)
+        self.assertEqual(
+            "succeeded_verified", self.runtime.children.get(child_id).normalized_outcome
+        )
+        found = await self.inventory()
+        self.assertEqual("drained", found["status"], found)
+        self.assertFalse(any(found["pending"].values()), found)
+        self.assertEqual(1, found["permanent_holds"])
+        f3 = compact_health(await self.health())["governance"]["f3"]
+        self.assertEqual(found["status"], f3[inventory.BLOCK]["status"])
+        self.assertEqual(1, f3[inventory.BLOCK]["permanent_holds"])
+
+
+class LastingHoldRuleTests(_LastingHold):
+    async def test_only_the_complete_hold_of_a_lost_plan_is_lasting(self):
+        child_id = await self.lasting()
+        await self.assert_kept(child_id)
+        children = self.runtime.children
+        declaration, runtime = children.declaration(child_id), children.runtime(child_id)
+
+        def kinds(runtime=runtime, **changes):
+            rows = [replace(item, **changes) for item in self.runtime.locks.records()]
+            return self.runtime._finished_child_duties(
+                declaration,
+                children.get(child_id),
+                runtime,
+                rows,
+                rows,
+                now=self.clock[0],
+            )
+
+        cleanup = {"finished_lock_cleanup"}
+        self.assertEqual(set(), kinds())
+        self.assertEqual(cleanup, kinds(conflict_hold=False))
+        self.assertEqual(cleanup, kinds({**runtime, "selective_hold_tokens": []}))
+        self.assertEqual(cleanup, kinds(owner_id="runtime-" + "0" * 32))
+        with patch.object(self.runtime, "_proven_missing", return_value=frozenset()):
+            self.assertEqual(cleanup, kinds())
+
+
+@unittest.skipUnless(_available(), "the beta.24 commit is not in this checkout")
+class LastingHoldTests(_Shipped, _LastingHold):
+    """The shipped beta.24 keeps that hold, so it does not block a downgrade."""
+
+    KEPT = [[missing._MissingPlan.SCRIPT_KEY, True]]
+
+    def place(self):
+        return self.root, self.clock[0]
+
+    def pass_hours(self, hours):
+        self.clock[0] += timedelta(hours=hours)
+
+    async def test_beta24_keeps_the_hold_of_a_verified_child(self):
+        child_id = await self.lasting()
+        declaration = self.runtime.children.declaration(child_id)
+        answer = self.beta24(declaration, 1, 23, 25, 49)
+        with self.subTest("beta.24 keeps the row and its tokens"):
+            self.assertEqual(self.KEPT, answer["rows"])
+            self.assertEqual(1, answer["hold_tokens"])
+            self.assertFalse(answer["authority"])
+            self.assertEqual("succeeded_verified", answer["outcome"])
+        with self.subTest("forward again"):
+            self._compose()
+            await self.recover("startup")
+            await self.recover()
+            await self.assert_kept(child_id)
 
 
 if __name__ == "__main__":

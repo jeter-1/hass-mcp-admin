@@ -16,8 +16,12 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_release_audit as releases
 
+from ha_mcp_engineering.f3.locks import DurableLockError
+from ha_mcp_engineering.f3.persistence import ExecutionStorageError
+from ha_mcp_engineering.f3_runtime.repository import ChildExecutionRepository
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
 DIRECTORY = "terminal-obligations"
@@ -88,6 +92,12 @@ class _Scan(releases._Releases):
         for path in paths:
             path.write_bytes(b"not json")
         return paths
+
+    def spoil(self, declaration, content=b"not json"):
+        self.directory.mkdir(exist_ok=True)
+        path = self.directory / name_of(declaration)
+        path.write_bytes(content)
+        return path
 
     @contextmanager
     def refusing_only(self, declarations):
@@ -231,12 +241,6 @@ class ObligationScanTests(_Scan):
         self.assertEqual({item["child_id"] for item in failing}, set(attempts))
 
     # -- a file whose content is wrong --------------------------------------
-
-    def spoil(self, declaration, content=b"not json"):
-        self.directory.mkdir(exist_ok=True)
-        path = self.directory / name_of(declaration)
-        path.write_bytes(content)
-        return path
 
     async def test_a_spoiled_file_is_rebuilt_from_its_child(self):
         """Wrong content is the same as a lost file: the child record decides."""
@@ -385,6 +389,189 @@ class ObligationScanTests(_Scan):
             self.runtime, "_reconcile_orphaned_children", worked
         ):
             self.assertEqual((True, True), await self.moved())
+
+
+class SweepBudgetTests(_Scan):
+    """Codex R3-C02: 16 reads and 4 actions for a whole sweep, errors included.
+
+    An action counts before its effects, so a storage error after it neither
+    gives its place away nor hides that something may have changed. A child
+    that ends in this sweep settles its own file from the same two numbers.
+    """
+
+    async def sweep(self):
+        """One sweep: what its scan reported, and the files it read."""
+
+        drain, found = self.runtime._drain_terminal_obligations, []
+
+        async def reported(*args, **kwargs):
+            found.append(await drain(*args, **kwargs))
+            return found[-1]
+
+        with self.disk() as seen, patch.object(
+            self.runtime, "_drain_terminal_obligations", reported
+        ):
+            await self.sweeps(1)
+        (result,) = found
+        return result, seen["reads"]
+
+    def failing(self, kind):
+        """One storage step after the action's own effect fails."""
+
+        children = self.runtime.children
+        error = ExecutionStorageError("synthetic")
+        if kind == "the retry write":
+            return patch.object(
+                children, "write_terminal_obligation", side_effect=error
+            )
+        if kind == "the removal":
+            return patch.object(
+                children, "remove_terminal_obligation", side_effect=error
+            )
+        audit, read, broken = self.runtime._audit_record_events, children.get, []
+
+        def tried(*args, **kwargs):
+            try:
+                return audit(*args, **kwargs)
+            finally:
+                broken.append(True)
+
+        def get(child_id):
+            if broken:
+                broken.clear()
+                raise error
+            return read(child_id)
+
+        @contextmanager
+        def reload_fails():
+            with patch.object(
+                self.runtime, "_audit_record_events", tried
+            ), patch.object(children, "get", get):
+                yield
+
+        return reload_fails()
+
+    async def test_a_storage_error_after_an_action_keeps_the_limits(self):
+        due = await self.tails(6)
+        for kind in ("the retry write", "the reload"):
+            with self.subTest(kind), self.failing(kind):
+                with self.refusing_only(due) as attempts:
+                    reached = set()
+                    for _ in range(2):
+                        attempts.clear()
+                        result, reads = await self.sweep()
+                        self.assertEqual(ACTIONS, len(attempts))
+                        self.assertEqual(ACTIONS, len(set(attempts)))
+                        self.assertEqual(
+                            (ACTIONS, True), (result["acted"], result["changed"])
+                        )
+                        self.assertLessEqual(reads, READS)
+                        reached |= set(attempts)
+                    self.assertEqual({item["child_id"] for item in due}, reached)
+        with self.subTest("the removal"), self.failing("the removal"):
+            for delivered in (4, 6):
+                result, reads = await self.sweep()
+                self.assertEqual(
+                    delivered, [self.undelivered(i) for i in due].count(0)
+                )
+                self.assertIs(True, result["changed"])
+                self.assertLessEqual(result["acted"], ACTIONS)
+                self.assertLessEqual(reads, READS)
+            self.assertEqual(
+                {name_of(item) for item in due},
+                {p.name for p in self.directory.glob("*.json")} - {CURSOR},
+            )
+            # Nothing is due any more; a removal that fails may have happened.
+            result, _reads = await self.sweep()
+            self.assertEqual((0, True), (result["acted"], result["changed"]))
+        await self.sweep()
+        self.assertEqual(
+            set(), {p.name for p in self.directory.glob("*.json")} - {CURSOR}
+        )
+
+    async def test_a_spoiled_file_that_cannot_be_written_again(self):
+        (declaration,) = await self.tails(1)
+        self.spoil(declaration)
+        with self.failing("the retry write"):
+            result, _reads = await self.sweep()
+        self.assertEqual((0, True), (result["acted"], result["changed"]))
+
+    async def test_a_failed_release_is_reported_although_the_write_fails(self):
+        await self.held()
+        self.clock.advance(hours=25)
+        with patch.object(
+            self.runtime.locks,
+            "release_conflict_hold",
+            side_effect=DurableLockError("synthetic"),
+        ), self.failing("the retry write"), self.assertRaises(DurableLockError):
+            await self.sweep()
+        self.assertEqual([(releases.unpromoted.KEY, True)], self.rows())
+
+    async def never_sent(self, targets):
+        """Reloads stopped just before the send, then plan and task are lost."""
+
+        found = []
+        for target in targets:
+            plan = await self._grant(
+                await self.service.create_reload_plan(reload_target=target)
+            )
+            with patch.object(
+                ChildExecutionRepository,
+                "commit_dispatch_intent",
+                side_effect=stranded._Crash(),
+            ), self.assertRaises(stranded._Crash):
+                await self.service.apply(plan["plan_id"], plan["plan_hash"])
+            tasks = self.service.task_repository
+            task_id = tasks.get_for_plan(plan["plan_id"]).task_id
+            found += self.runtime.children.declarations_for_task(task_id)
+            self.plan_path(plan["plan_id"]).unlink()
+            tasks._path(task_id).unlink()
+        self.assertLessEqual(
+            {(f"reload:{target}", False) for target in targets}, set(self.rows())
+        )
+        self.clock.advance(seconds=230)
+        return found
+
+    def assert_ended(self, declarations):
+        for item in declarations:
+            self.assertEqual(
+                "cancelled_pre_dispatch", self.child(item).normalized_outcome
+            )
+
+    async def test_children_that_end_now_share_the_actions(self):
+        due = await self.tails(2)
+        ended = await self.never_sent((*HOLD_TARGETS, TAIL_TARGET))
+        everyone, reached = [*due, *ended], set()
+        deliver, attempts = self.runtime._audit_record_events, []
+
+        def tried(declaration, record):
+            attempts.append(declaration["child_id"])
+            return deliver(declaration, record)
+
+        # The refused lock events of a release are no action of their own.
+        with self.refusing_only(everyone), patch.object(
+            self.runtime, "_audit_record_events", tried
+        ):
+            for _ in range(3):
+                attempts.clear()
+                result, reads = await self.sweep()
+                self.assert_ended(ended)
+                self.assertLessEqual(len(attempts), ACTIONS)
+                self.assertEqual(len(attempts), len(set(attempts)))
+                self.assertLessEqual(reads, READS)
+                reached |= set(attempts)
+        self.assertEqual({item["child_id"] for item in everyone}, reached)
+        self.assertEqual([], self.rows())
+        self.assertEqual({}, dict(self.runtime._readiness_faults))
+
+    async def test_children_that_end_now_share_the_reads(self):
+        ended = await self.never_sent(HOLD_TARGETS[:2])
+        self.unreadable_files(20)
+        result, reads = await self.sweep()
+        self.assert_ended(ended)
+        self.assertEqual([], self.rows())
+        self.assertEqual(READS, reads)
+        self.assertEqual(2, result["acted"])
 
 
 if __name__ == "__main__":

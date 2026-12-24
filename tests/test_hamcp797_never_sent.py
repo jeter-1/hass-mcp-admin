@@ -447,6 +447,111 @@ class StepRuleTests(_OneStep):
         )
 
 
+class NoAuditLogTests(_OneStep):
+    """Codex R3-C03: without an audit log every child still ends and is released.
+
+    ``_compose`` builds a service with an audit log, so each start takes it
+    away again, and the recovery steps themselves record what they found.
+    """
+
+    def without_audit(self):
+        """Compose again without a log; yields what the recovery scan saw."""
+
+        self._compose()
+        self.service.audit = None
+        scan, seen = self.runtime._reconcile_orphaned_children, []
+
+        def observed(*args, **options):
+            seen.append(self.service.audit)
+            return scan(*args, **options)
+
+        return seen, patch.object(
+            self.runtime, "_reconcile_orphaned_children", observed
+        )
+
+    async def start(self):
+        seen, observed = self.without_audit()
+        with observed:
+            await self.runtime.recover_once("startup")
+            self.clock[0] += timedelta(seconds=301)
+            await self.runtime.recover_once("periodic")
+        self.assertEqual([None, None], seen)
+
+    def assert_no_file(self):
+        self.assertEqual((), self.runtime.children.terminal_obligation_names())
+        self.assert_counts(0)
+
+    async def test_plan_task_or_both_gone(self):
+        for column in COLUMNS:
+            with self.subTest(column):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                plan_id, task_id, child_id = await self.stopped("script")
+                await self.settle(plan_id, task_id, column)
+                self.assert_ended(child_id)
+                self.assert_no_file()
+
+    async def test_no_rows_left(self):
+        plan_id, task_id, child_id = await self.stopped("script")
+        self.runtime.locks._transact(
+            lambda state: (state["records"].clear(), True)
+        )
+        self.assertEqual([], self.mine(child_id))
+        await self.settle(plan_id, task_id, "both")
+        self.assert_ended(child_id)
+        self.assert_no_file()
+
+    async def test_a_stop_between_ending_and_releasing(self):
+        plan_id, task_id, child_id = await self.stopped("script")
+        self.remove(plan_id, task_id, "both")
+        self.clock[0] += timedelta(days=2)
+        seen, observed = self.without_audit()
+        with observed, patch.object(
+            runtime_module.RuntimeLockStore, "release", side_effect=_Stop()
+        ), self.assertRaises(_Stop):
+            await self.runtime.recover_once("startup")
+        self.assertEqual([None], seen)
+        ended = self.runtime.children.get(child_id)
+        self.assertEqual("cancelled_pre_dispatch", ended.normalized_outcome)
+        self.assertTrue(self.mine(child_id))
+        self.assertEqual(1, len(self.runtime.children.terminal_obligation_names()))
+        with patch.object(
+            CHILDREN, "cancel", side_effect=AssertionError("ended twice")
+        ):
+            await self.start()
+        self.assert_ended(child_id)
+        self.assert_no_file()
+
+    async def sent_child(self, *, stop):
+        """A sent change that no undo can own: settled, then released."""
+
+        child_id, path, _task_id = await self.sent_helper()
+        path.unlink()
+        self.clock[0] += timedelta(seconds=301)
+        self.assertTrue(self.mine(child_id))
+        if stop:
+            seen, observed = self.without_audit()
+            with observed, patch.object(
+                self.runtime,
+                "_finish_terminal_parent_child_cleanup",
+                side_effect=_Stop(),
+            ), self.assertRaises(_Stop):
+                await self.runtime.recover_once("startup")
+            self.assertEqual([None], seen)
+            self.assertTrue(self.runtime.children.get(child_id).terminal)
+            self.assertTrue(self.mine(child_id))
+        await self.start()
+        self.assert_settled(child_id)
+        self.assertEqual([], self.mine(child_id))
+        self.assert_no_file()
+
+    async def test_a_sent_child_to_release(self):
+        await self.sent_child(stop=False)
+
+    async def test_a_sent_child_whose_release_was_cut_off(self):
+        await self.sent_child(stop=True)
+
+
 class CancelAnswerTests(_OneStep):
     """[E1] When ``cancel`` is called, and what its answer means."""
 

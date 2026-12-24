@@ -9,18 +9,21 @@ done is not such a child; it completes.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 import json
 import shutil
 import unittest
 from unittest.mock import patch
 
+from tests import test_hamcp797_downgrade_inventory as downgrade
 from tests import test_hamcp797_missing_plan_undo as undo
 from tests import test_hamcp797_release_audit as releases
 from tests import test_hamcp797_terminal_parent_holds as holds
 from tests import test_hamcp797_unpromoted_hold as unpromoted
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.f3_runtime.runtime import (
     TERMINAL_PARENT_CLEANUP_PENDING,
 )
@@ -362,6 +365,193 @@ class DecidedReleaseTests(_Facts, releases._Releases):
                 self.assertEqual(0, self.runtime.health().get(COUNT, 0))
                 self.assertEqual(
                     "succeeded_verified", (await self.reload_again())["task_state"]
+                )
+
+
+# A release was decided, then one fact of the row changed. The first group is
+# the row's owner; its key and generation still are the decided ones.
+CHANGED = {
+    "owner_id": "runtime-" + "0" * 32,
+    "task_id": OTHER,
+    "plan_id": "0" * 32,
+    "attempt_id": "attempt-9-" + "0" * 24,
+    "operation_id": "another_operation",
+    "mode": "shared",
+    "conflict_hold": False,
+}
+
+
+class ChangedReleaseTests(_Facts, downgrade._Inventory, releases._Releases):
+    """Codex R3-C01: only the exact owner of the exact rows is released.
+
+    The rows are compared with the record before every release. A row that was
+    changed after the decision stays, with the decision, and is counted.
+    """
+
+    async def decided(self, kind):
+        declaration = await self.held()
+        if kind == "admin":
+            self.readback_verifies()
+            await self.stopped(
+                ("after", "authority"), lambda: self.release(self.runtime, declaration)
+            )
+        else:
+            self.clock.advance(hours=25)
+            await self.stopped(("after", "authority"), self.timed)
+        self.assertIsNotNone(self.stored(declaration)[1]["hold_release_authority"])
+        self.assertEqual([(unpromoted.KEY, True)], self.rows())
+        return declaration
+
+    def change(self, field):
+        def changed(row):
+            self.assertNotEqual(CHANGED[field], row[field])
+            row[field] = CHANGED[field]
+
+        self.edit_rows(changed)
+
+    async def assert_kept_and_counted(self, before, declaration, field):
+        self.assert_unchanged(before, declaration)
+        self.assertEqual([], self.reasons())
+        # A row of an unknown child is also that child's own open question.
+        count = 2 if field == "task_id" else 1
+        self.assertEqual(count, self.runtime.health()[COUNT])
+        self.assertEqual(count, (await self.runtime.async_health())[COUNT])
+        found = await self.inventory()
+        self.assertEqual("pending", found["status"])
+        self.assertEqual(count, found["pending"]["lock_undetermined"], found)
+        self.assertEqual({}, dict(self.runtime._readiness_faults))
+
+    async def test_a_sweep_releases_nothing(self):
+        """Every case starts from the same decided release, which must last."""
+
+        for kind, reason in (("admin", releases.ADMIN), ("timed", releases.TIMED)):
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+            declaration = await self.decided(kind)
+            good = self.runtime.locks.state_path.read_bytes()
+            for field in CHANGED:
+                with self.subTest(kind=kind, field=field):
+                    self.change(field)
+                    before = self.stored(declaration)
+                    # An hour is the longest wait after a refused attempt.
+                    self.clock.advance(hours=1)
+                    await self.sweeps(2)
+                    await self.assert_kept_and_counted(before, declaration, field)
+                self.runtime.locks.state_path.write_bytes(good)
+            with self.subTest(kind=kind, field="nothing"):
+                self.assertEqual([], self.reasons())
+                self.assertEqual(0, self.runtime.health()[COUNT])
+                self.clock.advance(hours=1)
+                await self.sweeps(2)
+                self.assert_finished(declaration, reason)
+                self.assertEqual(1, len(self.recorded()))
+                self.assertEqual(0, self.runtime.health()[COUNT])
+
+    async def test_a_start_releases_nothing(self):
+        """No difference starts to fail a start; another mode always did."""
+
+        declaration = await self.decided("timed")
+        good = self.runtime.locks.state_path.read_bytes()
+        for field in sorted(CHANGED, key="mode".__eq__):
+            with self.subTest(field):
+                self.change(field)
+                before = self.stored(declaration)
+                if field == "mode":
+                    with self.assertRaises(GovernanceError):
+                        self.restart()
+                    self.assert_unchanged(before, declaration)
+                    continue
+                self.restart()
+                self.assert_unchanged(before, declaration)
+                await self.runtime.recover_once("startup")
+                self.clock.advance(hours=1)
+                await self.sweeps(2)
+                await self.assert_kept_and_counted(before, declaration, field)
+            self.runtime.locks.state_path.write_bytes(good)
+
+    async def test_the_row_changes_during_the_administrators_read(self):
+        declaration = await self.held()
+        self.readback_verifies()
+        read, changed = self.runtime._read_only_reconciliation, []
+        good = self.runtime.locks.state_path.read_bytes()
+        for field in CHANGED:
+
+            async def then_changed(**kwargs):
+                summary = await read(**kwargs)
+                self.change(field)
+                changed.append(self.runtime.locks.state_path.read_bytes())
+                return summary
+
+            with self.subTest(field):
+                with patch.object(
+                    self.runtime, "_read_only_reconciliation", then_changed
+                ), self.assertRaises(GovernanceError) as refused:
+                    await self.release(self.runtime, declaration)
+                self.assertEqual(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR, refused.exception.code
+                )
+                rows, state = self.stored(declaration)
+                self.assertEqual(changed[-1], rows)
+                self.assertIsNone(state["hold_release_authority"])
+                self.assertEqual(1, len(state["selective_hold_tokens"]))
+                self.assertEqual([], self.reasons())
+            self.runtime.locks.state_path.write_bytes(good)
+        # Control: the same request with the unchanged row is granted.
+        await self.release(self.runtime, declaration)
+        self.assert_finished(declaration, releases.ADMIN)
+
+
+class DecidedReleaseRuleTests(_Facts, releases._Releases):
+    """Which children and which rows the check of a decided release looks at."""
+
+    async def decided(self):
+        declaration = await self.held()
+        self.clock.advance(hours=25)
+        await self.stopped(("after", "authority"), self.timed)
+        return declaration
+
+    async def test_the_count_looks_at_settled_children_with_a_row(self):
+        declaration = await self.decided()
+        child_id = declaration["child_id"]
+        record = replace(
+            self.child(declaration), normalized_outcome="succeeded_verified"
+        )
+        rows = self.runtime.locks.records()
+        runtime = {
+            **self.runtime.children.runtime(child_id),
+            # Only an unsettled child waits for the audit log.
+            "reconciliation_result": runtime_module.RECORD_AUDIT_PENDING_REASON,
+            "audited_event_count": 0,
+        }
+
+        def counts(record, rows):
+            return self.runtime._unsettled_counts(
+                {
+                    "materialized": [record],
+                    "lock_records": rows,
+                    "envelopes": {
+                        child_id: {"declaration": declaration, "runtime": runtime}
+                    },
+                }
+            )
+
+        self.assertEqual({"audit_blocked_count": 0, COUNT: 0}, counts(record, rows))
+        # An older version may have stored a hold without its owner.
+        unnamed = replace(record, lock_tokens=type(record.lock_tokens)())
+        self.assertEqual({"audit_blocked_count": 0, COUNT: 1}, counts(unnamed, rows))
+        self.assertEqual({"audit_blocked_count": 0, COUNT: 0}, counts(unnamed, ()))
+
+    async def test_the_mode_of_the_token_is_the_mode_of_the_row(self):
+        declaration = await self.decided()
+        record, rows = self.child(declaration), self.runtime.locks.records()
+        (token,) = self.stored(declaration)[1]["hold_release_authority"]["tokens"]
+        for changes, differs in (({}, False), ({"mode": "shared"}, True)):
+            with self.subTest(differs=differs):
+                self.assertIs(
+                    differs,
+                    self.runtime._release_rows_differ(
+                        declaration, record, [{**token, **changes}], rows
+                    ),
                 )
 
 

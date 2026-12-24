@@ -1757,8 +1757,10 @@ accepted. The way back is to restore an add-on backup; never delete a record.
 review" and the hold on the target, recovery now makes the hold, once no live
 lease is left. An administrator can then recheck and release it as before.
 **`undetermined_lock_count`** counts finished changes whose lock rows do not
-match their record. Recovery changes nothing for them, an administrator's
-release refuses them, and their target stays blocked.
+match their record, also when the release was already decided, and changes that
+hold a lock but have no stored definition (once per change). Recovery changes
+nothing for them, an administrator's release refuses them, and their target
+stays blocked. A decided release whose lock differs is not reported as done.
 
 **An unreadable lock store has its own signal (HAMCP-848).** At the recovery
 bound a pass that cannot read the lock store waits, as in 2.19.0. For changes
@@ -1800,7 +1802,8 @@ time (30 seconds up to 1 hour): a refusing audit log does not delay a lock, and
 a waiting lock does not delay the audit entries. It keeps one small file per
 such child in `terminal-obligations`. A lost or damaged file is made again from
 the stored records, and the file goes when nothing is owed. One sweep reads at
-most 16 of these files and acts on at most four.
+most 16 of these files and acts on at most four, together with the changes that
+end in the same sweep; an action that fails counts too.
 **`terminal_obligations_pending`** (governance health `f3`, also in the compact
 answer) counts these children, and children that still hold a lock after their
 task record was removed.
@@ -1858,6 +1861,7 @@ files and loses what they stand for, so wait until recovery has finished:
 
 A later change makes the answer stale (`checked_at` says when it was read). No
 answer, an error, an answer without the inventory and `not_checked` all mean
-"not drained": wait and ask again. `permanent_holds` counts holds that only an
-administrator ends. They do not block the downgrade, because beta.24 keeps
-them. An undetermined lock does block it. No other older version was tested.
+"not drained": wait and ask again. `permanent_holds` counts complete holds that
+recovery never ends, also that of a verified change whose plan is gone (perhaps
+an undo). They do not block the downgrade, because beta.24 keeps them. An
+undetermined lock does block it. No other older version was tested.

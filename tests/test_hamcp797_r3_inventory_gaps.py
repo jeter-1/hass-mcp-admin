@@ -99,13 +99,30 @@ class InventoryGapTests(inventory._Inventory, scan._Scan):
         await self.assert_pending("finished_lock_cleanup")
 
     async def test_a_lock_row_of_a_child_that_is_not_here(self):
+        """Codex R3-C05: every view counts it, once for each such child."""
+
         await self.unpromoted("failed")
         path = self.runtime.locks.state_path
         state = json.loads(path.read_text(encoding="utf-8"))
         for row in state["records"]:
             row["task_id"] = "f3child_" + "0" * 32
+        state["records"].append(
+            {
+                **state["records"][-1],
+                "key": "reload:script",
+                "generation": state["next_generation"],
+            }
+        )
+        state["next_generation"] += 1
         path.write_text(json.dumps(state), encoding="utf-8")
+        before = path.read_bytes()
         await self.assert_pending("lock_undetermined")
+        count = "undetermined_lock_count"
+        self.assertEqual(1, self.runtime.health()[count])
+        self.assertEqual(1, (await self.runtime.async_health())[count])
+        await self.sweeps(unpromoted.PASSES)
+        self.assertEqual(1, self.runtime.health()[count])
+        self.assertEqual(before, path.read_bytes())
 
 
 class BackedOffPlaceTests(scan._Scan):
