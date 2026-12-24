@@ -931,6 +931,14 @@ class ChildExecutionRepository(DurableExecutionRepository):
             self._finish_initialization(manifest, task_repository)
             return True
 
+    def manifest_task_ids(self) -> frozenset[str]:
+        """The parent task of every manifest, from the file names alone."""
+
+        return frozenset(
+            path.name.removesuffix(".manifest.json")
+            for path in self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+        )
+
     def manifest_for_task(
         self, public_task_id: str, *, locked: bool = False
     ) -> dict[str, Any] | None:

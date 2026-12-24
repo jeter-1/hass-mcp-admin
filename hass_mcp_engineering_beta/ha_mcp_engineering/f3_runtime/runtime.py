@@ -217,7 +217,11 @@ from ..governance.resources import (
     storage_helper_unrecognized_fields,
 )
 from ..governance.task_models import ExecutionTaskState, TERMINAL_TASK_STATES
-from ..governance.storage import TERMINAL_STATUSES, is_terminal_plan
+from ..governance.storage import (
+    ChangePlanStorageError,
+    TERMINAL_STATUSES,
+    is_terminal_plan,
+)
 from ..governance.task_storage import ExecutionTaskStorageError
 from ..request_context import begin_request, current_telemetry, end_request
 from .registry import (
@@ -327,6 +331,11 @@ _LASTING_HOLD_CAPABILITIES = frozenset(
         "update_installed_home_assistant_addon",
         "set_installed_home_assistant_addon_options",
     }
+)
+# HAMCP-797: no rollback plan is ever built with these operations, so such a
+# child is not an undo even when its plan is gone. Closed: anything new is held.
+_NEVER_AN_UNDO_CAPABILITIES = frozenset(
+    {"set_exact_input_boolean_state", "update_existing_dashboard"}
 )
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
 # outcome are released; an unresolved manual-review child keeps only its
@@ -3482,6 +3491,17 @@ class F3RuntimeIntegration:
             or runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
         ):
             return None
+        return self._hold_step(declaration, record, runtime, lock_records)
+
+    def _hold_step(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+    ) -> str | None:
+        """The part of ``_unfinished_hold`` that compares the lock rows."""
+
         declared = set(declaration["selective_hold_keys"])
         own = [
             item for item in lock_records
@@ -7026,7 +7046,7 @@ class F3RuntimeIntegration:
         else:
             plan = health_data["plans"].get(declaration["plan_id"])
             if plan is None:
-                raise LockOwnershipError("inverse source plan is missing")
+                raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
             # Service collection has validated safety, but projection failures
             # must never grant an inverse lock-retention context.
             if plan.policy_decision is not None:
@@ -7070,8 +7090,73 @@ class F3RuntimeIntegration:
             health_data["inverse_contexts"][task_id] = result
         return result
 
+    def _missing_sources(self, declaration: dict[str, Any]) -> frozenset[str]:
+        """HAMCP-797: which of a child's plan and parent task are proven gone.
+
+        "Not found" is no proof: an earlier read may have quarantined a
+        corrupt plan. Only the inspection reads tell a missing file from a
+        damaged one, and anything damaged or unreadable raises here.
+        """
+
+        missing = set()
+        plan_id = declaration["plan_id"]
+        try:
+            if self.service.repository.read_for_inspection(plan_id) is None:
+                missing.add("plan")
+        except ChangePlanStorageError as exc:
+            raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR) from exc
+        tasks = self.service.task_repository
+        try:
+            if (
+                tasks.read_for_inspection(declaration["public_task_id"]) is None
+                and tasks.plan_task_for_inspection(plan_id) is None
+            ):
+                missing.add("task")
+        except ExecutionTaskStorageError as exc:
+            raise GovernanceError(
+                ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+            ) from exc
+        return frozenset(missing)
+
+    def _proven_missing(self, declaration: dict[str, Any]) -> frozenset[str]:
+        """``_missing_sources``, where a damaged source proves nothing."""
+
+        try:
+            return self._missing_sources(declaration)
+        except GovernanceError:
+            return frozenset()
+
+    def _inverse_context_or_missing(
+        self, child_id: str, *, health_data: Any = None
+    ) -> tuple[Any, frozenset[str]]:
+        """The undo context, or the proof that its plan or task is gone."""
+
+        try:
+            return (
+                self._inverse_lock_context(child_id, health_data=health_data),
+                frozenset(),
+            )
+        except GovernanceError as exc:
+            if exc.code not in {
+                ErrorCode.CHANGE_PLAN_NOT_FOUND,
+                ErrorCode.EXECUTION_TASK_NOT_FOUND,
+            }:
+                raise
+            missing = self._missing_sources(self.children.declaration(child_id))
+            if not missing:
+                raise
+            return None, missing
+
     def _retain_inverse_locks(self, child_id):
-        context = self._inverse_lock_context(child_id)
+        context, missing = self._inverse_context_or_missing(child_id)
+        if missing:
+            # HAMCP-797: perhaps an undo. Sent, or without a record, it keeps
+            # its keys; a step that ended before it was sent may release them.
+            record = self.children.get(child_id)
+            return record is None or record.execution_class() not in {
+                EXECUTION_CLASS_TERMINAL_PRE_DISPATCH,
+                EXECUTION_CLASS_VERIFIED_NO_DISPATCH,
+            }
         if context is None:
             return False
         _plan, _task, declarations, records = context
@@ -9738,8 +9823,11 @@ class F3RuntimeIntegration:
                 # pending reconciliation work until its marker clears.
                 and runtime["reconciliation_result"]
                 != TERMINAL_PARENT_CLEANUP_PENDING
+                # HAMCP-797: also a child whose plan or task is gone.
                 and not (declaration["child_id"] in lock_task_ids
-                         and self._inverse_lock_context(declaration["child_id"], health_data=health_data) is not None)
+                         and self._inverse_context_or_missing(
+                             declaration["child_id"], health_data=health_data
+                         ) != (None, frozenset()))
             ):
                 continue
             if record is None and parent is not None:
@@ -10267,8 +10355,8 @@ class F3RuntimeIntegration:
             "recovery_single_flight_collisions": self._sweep_collisions,
             "recovery_failures": self._sweep_failures,
             **self._unsettled_counts(collected),
-            "terminal_obligations_pending": len(
-                self.children.terminal_obligation_names()
+            "terminal_obligations_pending": self._pending_obligation_count(
+                collected
             ),
             "recovery_backlog": {
                 "returned_count": len(reconciliation),
@@ -10343,6 +10431,30 @@ class F3RuntimeIntegration:
             "audit_blocked_count": waiting,
             "undetermined_lock_count": undetermined,
         }
+
+    def _pending_obligation_count(self, collected=None) -> int:
+        """Children with an obligation file, or with locks and no parent task.
+
+        The item list walks the parent tasks, so a child that holds its locks
+        after its task was removed is shown only here.
+        """
+
+        names = set(self.children.terminal_obligation_names())
+        rows = (self.locks.records() if collected is None
+                else collected["lock_records"])
+        for child_id in {item.task_id for item in rows}:
+            if collected is None:
+                try:
+                    declaration = self.children.declaration(child_id)
+                except ExecutionRecordCorrupt:
+                    continue
+            elif child_id in collected["envelopes"]:
+                declaration = collected["envelopes"][child_id]["declaration"]
+            else:
+                continue
+            if "task" in self._proven_missing(declaration):
+                names.add(self.children.terminal_obligation_name(child_id))
+        return len(names)
 
     def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
@@ -11288,6 +11400,28 @@ class F3RuntimeIntegration:
             pass
         return "undetermined"
 
+    def _disposition_without_sources(
+        self, declaration: dict[str, Any], record: Any, missing: frozenset[str]
+    ) -> str | None:
+        """HAMCP-797: a sent child whose plan or parent task is proven gone.
+
+        It is never read or sent. ``release``: its own exact locks end.
+        Without the plan nothing tells whether it was an undo, so all but the
+        closed list are held. With the plan, the plan tells. None: both are
+        there, or neither lookup proved anything.
+        """
+
+        if "plan" in missing:
+            return (
+                "release"
+                if declaration["capability_id"] in _NEVER_AN_UNDO_CAPABILITIES
+                else "hold"
+            )
+        if "task" in missing:
+            disposition = self._ended_parent_disposition(declaration, record)
+            return "release" if disposition == "readback" else disposition
+        return None
+
     @staticmethod
     def _unread_settlement_due(record: Any, *, now: datetime) -> bool:
         """Its own evidence deadline has passed and no claim is live."""
@@ -11303,30 +11437,43 @@ class F3RuntimeIntegration:
         )
 
     def _settle_unread_child(
-        self, declaration: dict[str, Any], record: Any, *, now: datetime
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        *,
+        now: datetime,
+        release: bool = False,
     ) -> None:
         """HAMCP-797: manual review without a read, then the hold.
 
         The obligation file comes first, so a stop anywhere later still ends
         in a delivered audit event and a real hold. The plan and the ended
-        parent are never rewritten.
+        parent are never rewritten. With ``release`` the child's own locks
+        end instead, through the cleanup marker of an ended parent.
         """
 
         child_id = declaration["child_id"]
+        audit = self.service.audit is not None
         self._write_terminal_obligation(
             declaration,
             self.children.runtime(child_id),
-            _TerminalDuties(self.service.audit is not None, "promote", now, "hold"),
+            _TerminalDuties(audit, None, None, "release")
+            if release
+            else _TerminalDuties(audit, "promote", now, "hold"),
             reason="child_settling",
             now=now,
         )
-        # Also takes away the cleanup marker of an unfinished readback, which
-        # would release the lock instead of holding it.
+        # For a hold this also takes away the cleanup marker of an unfinished
+        # readback, which would release the lock instead of holding it.
         self.children.update_runtime(
             child_id,
             changes={
                 "last_reconciliation_at": now.isoformat(),
-                "reconciliation_result": "transition_processed",
+                "reconciliation_result": (
+                    TERMINAL_PARENT_CLEANUP_PENDING
+                    if release
+                    else "transition_processed"
+                ),
                 "backoff_seconds": 0,
                 "next_eligible_at": None,
             },
@@ -11337,6 +11484,9 @@ class F3RuntimeIntegration:
             reason_code=TERMINAL_PARENT_UNVERIFIED_REASON,
             now=now,
         )
+        if release:
+            self._finish_terminal_parent_child_cleanup(declaration, now=now)
+            return
         try:
             lock_records = self.locks.records()
             step = self._unfinished_hold(
@@ -11346,6 +11496,33 @@ class F3RuntimeIntegration:
                 self._finish_hold(declaration, step, lock_records)
         except Exception:  # noqa: BLE001 - counted; the file remembers it
             self._sweep_failures += 1
+
+    def _hold_without_sources(
+        self, declaration: dict[str, Any], record: Any, *, now: datetime
+    ) -> None:
+        """HAMCP-797: a finished child with ordinary rows whose plan is gone.
+
+        Perhaps an undo, whatever its outcome, so its declared keys become a
+        real hold. While its parent is still active nothing changes: the
+        generic sweep ends the parent first.
+        """
+
+        child_id = declaration["child_id"]
+        runtime = self.children.runtime(child_id)
+        if (
+            not record.terminal
+            or runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
+            or runtime["hold_release_authority"] is not None
+            or not self._unread_settlement_due(record, now=now)
+            or not self._parent_ended_or_missing(
+                declaration["public_task_id"], {}
+            )
+        ):
+            return
+        lock_records = self.locks.records()
+        step = self._hold_step(declaration, record, runtime, lock_records)
+        if step in {"promote", "record"}:
+            self._finish_hold(declaration, step, lock_records)
 
     def _reconcile_orphaned_children(
         self,
@@ -11474,6 +11651,7 @@ class F3RuntimeIntegration:
             # deadline. HAMCP-797: every other one is settled without a read.
             terminal_parent_readback = False
             settle_unread = False
+            release_unread = False
             if (
                 not pending
                 and not terminal_fault
@@ -11506,12 +11684,31 @@ class F3RuntimeIntegration:
                         "readback" if terminal_parent_cleanup
                         else self._ended_parent_disposition(declaration, record)
                     )
+                if (
+                    readback_parent is None or disposition == "undetermined"
+                ) and (
+                    terminal_parent_cleanup
+                    or self._unread_settlement_due(record, now=now)
+                ):
+                    # HAMCP-797: its plan or its parent task may be gone.
+                    missing = self._proven_missing(declaration)
+                    if readback_parent is not None or "task" in missing:
+                        disposition = (
+                            self._disposition_without_sources(
+                                declaration, record, missing
+                            )
+                            or disposition
+                        )
+                        if terminal_parent_cleanup:
+                            # Its cleanup step asks again before it releases.
+                            disposition = "readback"
                 terminal_parent_readback = disposition == "readback"
                 if (
-                    disposition in {"hold", "undetermined"}
+                    disposition in {"hold", "release", "undetermined"}
                     and self._unread_settlement_due(record, now=now)
                 ):
-                    settle_unread = disposition == "hold"
+                    settle_unread = disposition != "undetermined"
+                    release_unread = disposition == "release"
                     if not settle_unread and self.children.terminal_obligation_name(
                         declaration["child_id"]
                     ) not in obligation_names:
@@ -11578,7 +11775,9 @@ class F3RuntimeIntegration:
                 if terminal_fault:
                     self._reconcile_terminal_child_fault(declaration, now=now)
                 elif settle_unread:
-                    self._settle_unread_child(declaration, record, now=now)
+                    self._settle_unread_child(
+                        declaration, record, now=now, release=release_unread
+                    )
                     obligation_names.add(
                         self.children.terminal_obligation_name(
                             declaration["child_id"]
@@ -11930,22 +12129,32 @@ class F3RuntimeIntegration:
             # HAMCP-271 R1-M1: unknown eligibility raises and retries with
             # the marker kept; only a proven other family returns here, and
             # neither releases anything.
-            if not self._terminal_parent_readback_family(
-                declaration, record, strict=True
+            # HAMCP-797: a plan or parent proven gone cannot answer. Then the
+            # closed rule for such a child does, in place of the family.
+            missing = self._missing_sources(declaration)
+            unsourced = self._disposition_without_sources(
+                declaration, record, missing
+            )
+            if unsourced == "undetermined" or (
+                unsourced is None
+                and not self._terminal_parent_readback_family(
+                    declaration, record, strict=True
+                )
             ):
                 return False
             parent = self.service.task_repository.get(
                 declaration["public_task_id"]
             )
-            if (
+            if "task" not in missing and (
                 parent is None
                 or parent.state not in TERMINAL_TASK_STATES
                 or parent.legacy_projection.get("execution_authority")
                 != F3_EXECUTION_AUTHORITY
             ):
                 return False
-            if (
-                record.normalized_outcome == "manual_review_required"
+            if unsourced == "hold" or (
+                unsourced is None
+                and record.normalized_outcome == "manual_review_required"
                 and self._undoes_a_change(declaration)
             ):
                 # HAMCP-797: an earlier version read this undo and marked it
@@ -12828,6 +13037,10 @@ class F3RuntimeIntegration:
         has_terminal_history = (
             navigation["record_count"]
             > navigation["nonterminal_record_count"]
+            # HAMCP-797: also when a child's parent task is gone.
+            or not self.children.manifest_task_ids().issubset(
+                self.service.task_repository.f3_task_ids()
+            )
         )
 
         # Nonterminal possibly-dispatched work retains first priority. Exact
@@ -13065,6 +13278,7 @@ class F3RuntimeIntegration:
 
         stale_release_decisions = {}
         inverse_settled = set()
+        held_without_sources = set()
         for lock_record in (
             () if deadline_reached() else self.locks.expired_records(now=now)
         ):
@@ -13075,7 +13289,10 @@ class F3RuntimeIntegration:
             except Exception:
                 self._readiness_fault("storage_read")
                 continue
-            context = self._inverse_lock_context(lock_record.task_id)
+            # HAMCP-797: a plan or task proven gone does not fail the pass.
+            context, missing = self._inverse_context_or_missing(
+                lock_record.task_id
+            )
             if context is not None:
                 _plan, inverse_task, _declarations, _records = context
                 if inverse_task.task_id not in inverse_settled:
@@ -13085,6 +13302,22 @@ class F3RuntimeIntegration:
                 # sequence settlement above can release retained generations.
                 continue
             execution = self.children.get(lock_record.task_id)
+            if (
+                missing
+                and declaration["capability_id"]
+                not in _NEVER_AN_UNDO_CAPABILITIES
+                and (execution is None or execution.dispatch_intent is not None)
+            ):
+                # Perhaps an undo: a sent child is held, never released. The
+                # first row makes the hold, which covers the others.
+                if execution is not None and (
+                    lock_record.task_id not in held_without_sources
+                ):
+                    held_without_sources.add(lock_record.task_id)
+                    self._hold_without_sources(
+                        declaration, execution, now=now
+                    )
+                continue
             execution_class = (
                 None
                 if execution is None
