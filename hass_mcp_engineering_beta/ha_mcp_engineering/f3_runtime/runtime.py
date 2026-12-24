@@ -265,7 +265,9 @@ PRODUCTION_LOCK_TIMING = LockTiming(120, 20, 0, 0.05)
 RECOVERY_CADENCE_SECONDS = 30
 # HAMCP-789/797: one sweep reads at most this many obligation files, acts on
 # at most this many that are due, and waits this long after a failed duty. The
-# drain and the children that end in the same sweep share both limits.
+# drain and the children that end in the same sweep share both limits. They
+# cover the obligation files only: the later pass over expired locks is an
+# older, separate path with its own exact-authority check and time limit.
 TERMINAL_OBLIGATION_READS = 16
 TERMINAL_OBLIGATION_ACTIONS = 4
 TERMINAL_OBLIGATION_RETRY_SECONDS = 30
@@ -4238,9 +4240,10 @@ class F3RuntimeIntegration:
         """Release the lock of a decided release, without provider access.
 
         A start never needs the audit log: the authority stays, and the next
-        sweep delivers the release event and clears it. Rows that differ from
-        the child's record are left alone and never fail the start; health
-        and the inventory count them.
+        sweep delivers the release event and clears it. The start refuses
+        holds that are partly gone and holds of more than one owner. Other
+        rows that differ from the child's record are left alone and do not
+        fail it here; health and the inventory count them.
         """
 
         for declaration in self.children.all_declarations():
@@ -4251,8 +4254,20 @@ class F3RuntimeIntegration:
             record = self.children.get(declaration["child_id"])
             if record is None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            tokens, lock_records = authority["tokens"], self.locks.records()
+            # Only holds count here: a row that is no hold any more is a
+            # difference, not a half-done release.
+            holds = [
+                item
+                for item in self._token_rows(tokens, lock_records)
+                if item.conflict_hold
+            ]
+            if holds and len(holds) != len(tokens):
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            if len({item.owner_id for item in holds}) > 1:
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
             if self._release_rows_differ(
-                declaration, record, authority["tokens"], self.locks.records()
+                declaration, record, tokens, lock_records
             ):
                 continue
             self._release_decided_hold(declaration, record, authority)

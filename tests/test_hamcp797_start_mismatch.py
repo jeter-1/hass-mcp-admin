@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 import json
+from pathlib import Path
 import shutil
 import unittest
 from unittest.mock import patch
@@ -598,6 +599,115 @@ class DecidedReleaseRuleTests(_Facts, releases._Releases):
                 )
 
 
+CORE = "home_assistant:core"
+# One change to one row, as an outside writer could leave it.
+ROW_STATES = {
+    "gone": lambda row: False,
+    "exact": lambda row: None,
+    "no hold": lambda row: row.update(conflict_hold=False),
+    "owner": lambda row: row.update(owner_id=CHANGED["owner_id"]),
+    "owner 2": lambda row: row.update(owner_id="runtime-" + "1" * 32),
+    **{
+        name: lambda row, name=name: row.update({name: CHANGED[name]})
+        for name in ("task_id", "plan_id", "attempt_id", "operation_id")
+    },
+}
+ALTERED = ("task_id", "plan_id", "attempt_id", "operation_id")
+# Did the shipped start of 2035f01c, before the release check was made exact,
+# go on ("S") or refuse ("R")? The first row is down, the second across.
+BEFORE = {
+    #            gone exact no-hold owner owner2 task plan attempt operation
+    "gone":         "S R S R R R R R R",
+    "exact":        "R S R R R R R R R",
+    "no hold":      "S R S R R R R R R",
+    "owner":        "R R R S R R R R R",
+    "owner 2":      "R R R R S R R R R",
+    "task_id":      "R R R R R R R R R",
+    "plan_id":      "R R R R R R R R R",
+    "attempt_id":   "R R R R R R R R R",
+    "operation_id": "R R R R R R R R R",
+}
+# The one accepted difference: every row is still a hold of one owner, and a
+# task, plan, attempt or operation was changed. A row of another task beside a
+# row of this child still refuses, because this child then holds too few keys.
+NOW_GOES_ON = {("task_id", "task_id")} | {
+    (first, second)
+    for first in ("exact", *ALTERED[1:])
+    for second in ("exact", *ALTERED[1:])
+} - {("exact", "exact")}
+
+
+class TwoTokenReleaseTests(_Facts, releases._Releases):
+    """Codex R3-C01, second round: a decided release that names two locks.
+
+    A start must never accept what the start before the exact check refused,
+    except for the one difference above.
+    """
+
+    async def decided(self):
+        """A 24-hour release of two rows, stopped before the locks go."""
+
+        declare = runtime_module.child_declaration
+
+        def two_keys(**fields):
+            return declare(
+                **{**fields, "selective_hold_keys": (CORE, unpromoted.KEY)}
+            )
+
+        with patch.object(runtime_module, "child_declaration", two_keys):
+            _plan, _task, declaration = await self.started(self.reload)
+        self.clock.advance(seconds=1900)
+        await self.sweeps(2)
+        self.clock.advance(hours=25)
+        await self.stopped(("after", "authority"), self.timed)
+        self.assertEqual([(CORE, True), (unpromoted.KEY, True)], self.rows())
+        authority = self.stored(declaration)[1]["hold_release_authority"]
+        self.assertEqual(2, len(authority["tokens"]))
+        return declaration
+
+    async def test_every_pair_of_rows_at_a_start(self):
+        declaration = await self.decided()
+        plans = Path(self.temp.name) / "plans"
+        copy = Path(self.temp.name) / "copy"
+        shutil.copytree(plans, copy)
+        sends = self.lifecycle.dispatch_count
+        for first, line in BEFORE.items():
+            self.assertEqual(len(BEFORE), len(line.split()))
+            for second, before in zip(BEFORE, line.split(), strict=True):
+                shutil.rmtree(plans)
+                shutil.copytree(copy, plans)
+                change = {CORE: first, unpromoted.KEY: second}
+                self.edit_rows(lambda row: ROW_STATES[change[row["key"]]](row))
+                facts, rows = self.stored(declaration), self.rows()
+                try:
+                    self.restart()
+                    now = "S"
+                except GovernanceError as error:
+                    self.assertEqual(
+                        ErrorCode.EXECUTION_TASK_STORAGE_ERROR, error.code
+                    )
+                    now = "R"
+                with self.subTest(first=first, second=second):
+                    allowed = (first, second) in NOW_GOES_ON
+                    if allowed:
+                        self.assertEqual("R", before)
+                    self.assertEqual("S" if allowed else before, now)
+                    if (first, second) == ("exact", "exact"):
+                        self.assertEqual([], self.rows())
+                        self.assertEqual(
+                            facts[1], self.stored(declaration)[1]
+                        )
+                        continue
+                    # Nothing is released or concluded, refused or not.
+                    self.assert_unchanged(facts, declaration)
+                    if now == "S":
+                        self.assertEqual(
+                            bool(rows), bool(self.runtime.health().get(COUNT, 0))
+                        )
+        self.assertEqual(sends, self.lifecycle.dispatch_count)
+        self.assertEqual([], self.reasons())
+
+
 class _SeveralKeys(_Facts, undo._Undo):
     """A marked undo declares many keys, so one of them can differ."""
 
@@ -676,6 +786,77 @@ class SeveralKeysTests(_SeveralKeys):
                     )
             self.assert_unchanged(before, declaration)
             self.assertEqual(writes, len(self.writes()))
+
+
+class SeveralKeysReleaseTests(_SeveralKeys):
+    """Codex R3-C01, second round, on an undo with all its keys held."""
+
+    stop_at = releases._Releases.stop_at
+    stopped = releases._Releases.stopped
+    release = holds._Holds.release
+    recorded = releases._Releases.recorded
+    reasons = releases._Releases.reasons
+
+    async def test_an_administrators_release_cut_off_before_the_locks(self):
+        """Every case starts from a copy of the one interrupted release."""
+
+        declaration = await self.held()
+        await self.stopped(
+            ("after", "authority"), lambda: self.release(self.runtime, declaration)
+        )
+        authority = self.stored(declaration)[1]["hold_release_authority"]
+        keys = sorted(token["key"] for token in authority["tokens"])
+        self.assertEqual(set(declaration["selective_hold_keys"]), set(keys))
+        plans, copy = self.root / "plans", self.root / "copy"
+        shutil.copytree(plans, copy)
+        writes, log = len(self.writes()), self.audit_path.read_bytes()
+        self.assertEqual([], self.reasons())
+        last = keys[-1]
+
+        def only_last(row):
+            return None if row["key"] == last else False
+
+        def last_of_another_task(row):
+            return self.foreign(row) if row["key"] == last else False
+
+        for name, change, starts, left in (
+            ("some gone, the last one of another task", last_of_another_task, False, 1),
+            ("some gone, the last one exact", only_last, False, 1),
+            ("all of another task", self.foreign, True, len(keys)),
+            ("all gone", self.free, True, 0),
+            ("unchanged", lambda _row: None, True, 0),
+        ):
+            shutil.rmtree(plans)
+            shutil.copytree(copy, plans)
+            # The log accepts one event once, so every case has its own.
+            self.audit_path.write_bytes(log)
+            self.edit_rows(change)
+            before = self.stored(declaration)
+            with self.subTest(name):
+                if not starts:
+                    with self.assertRaises(GovernanceError) as refused:
+                        await self.restart_runtime()
+                    self.assertEqual(
+                        ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
+                        refused.exception.code,
+                    )
+                    self.assert_unchanged(before, declaration)
+                    self.assertEqual([], self.reasons())
+                    continue
+                await self.restart_runtime()
+                self.assertEqual(left, len(self.runtime.locks.records()))
+                self.clock[0] += timedelta(seconds=301)
+                await self.runtime.recover_once("periodic")
+                if left:
+                    self.assert_unchanged(before, declaration)
+                    self.assertEqual([], self.reasons())
+                    self.assertGreater(self.runtime.health()[COUNT], 0)
+                else:
+                    now = self.stored(declaration)[1]
+                    self.assertIsNone(now["hold_release_authority"])
+                    self.assertEqual([], now["selective_hold_tokens"])
+                    self.assertEqual([releases.ADMIN], self.reasons())
+        self.assertEqual(writes, len(self.writes()))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ CURSOR = "cursor.json"
 READS, ACTIONS = 16, 4
 HOLD_TARGETS = ("automation", "input_boolean", "input_number")
 TAIL_TARGET = "script"
+ADDONS = ("local_test_addon", "local_other_addon")
 
 _listeners: list = []
 
@@ -525,12 +526,14 @@ class SweepBudgetTests(_Scan):
         self.assertEqual(3, len(self.rows()))
 
     async def never_sent(self, targets):
-        """Reloads stopped just before the send, then plan and task are lost."""
+        """Changes stopped just before the send, then plan and task are lost."""
 
-        found = []
+        found, service = [], self.service
         for target in targets:
             plan = await self._grant(
-                await self.service.create_reload_plan(reload_target=target)
+                await service.create_addon_restart_plan(addon_slug=target)
+                if target in ADDONS
+                else await service.create_reload_plan(reload_target=target)
             )
             with patch.object(
                 ChildExecutionRepository,
@@ -544,7 +547,11 @@ class SweepBudgetTests(_Scan):
             self.plan_path(plan["plan_id"]).unlink()
             tasks._path(task_id).unlink()
         self.assertLessEqual(
-            {(f"reload:{target}", False) for target in targets}, set(self.rows())
+            {
+                (f"{'addon' if target in ADDONS else 'reload'}:{target}", False)
+                for target in targets
+            },
+            set(self.rows()),
         )
         self.clock.advance(seconds=230)
         return found
@@ -623,6 +630,97 @@ class SweepBudgetTests(_Scan):
         result, _reads = await self.sweep()
         self.assertEqual(2, result["acted"])
         self.assertEqual([], self.rows())
+
+    def lock_rows(self):
+        return {
+            (row.task_id, row.key, row.generation, row.conflict_hold)
+            for row in self.runtime.locks.records()
+        }
+
+    @contextmanager
+    def lock_changes(self):
+        """Every change of the lock store in a sweep: the step, and its rows."""
+
+        locks, seen = self.runtime.locks, []
+
+        def recorded(name, change):
+            def run(*args, **kwargs):
+                before = self.lock_rows()
+                try:
+                    return change(*args, **kwargs)
+                finally:
+                    after = self.lock_rows()
+                    if after != before:
+                        self.assertLess(after, before)
+                        seen.append((name, before - after))
+
+            return patch.object(locks, name, run)
+
+        with recorded("release", locks.release), recorded(
+            "recover_expired", locks.recover_expired
+        ), recorded("release_conflict_hold", locks.release_conflict_hold):
+            yield seen
+
+    async def test_a_full_sweep_also_releases_the_expired_locks(self):
+        """Codex R3-C02: the limit of four covers the obligation files only.
+
+        Six children end in one sweep. Four are finished with their file. The
+        expired locks of the other two go in the separate, older step of the
+        same sweep; their files wait for the next one.
+        """
+
+        ended = await self.never_sent((*HOLD_TARGETS, TAIL_TARGET, *ADDONS))
+        held = self.lock_rows()
+        self.assertEqual({i["child_id"] for i in ended}, {row[0] for row in held})
+        deliver, attempts = self.runtime._audit_record_events, []
+
+        def tried(declaration, record):
+            attempts.append(declaration["child_id"])
+            return deliver(declaration, record)
+
+        with patch.object(
+            self.runtime, "_audit_record_events", tried
+        ), self.lock_changes() as changes:
+            result, reads = await self.sweep()
+            self.assert_ended(ended)
+            self.assertEqual((ACTIONS, ACTIONS), (result["acted"], reads))
+            self.assertEqual((ACTIONS, ACTIONS), (len(attempts), len(set(attempts))))
+            waiting = [i for i in ended if i["child_id"] not in attempts]
+            self.assertEqual(
+                {name_of(item) for item in waiting},
+                {p.name for p in self.directory.glob("*.json")} - {CURSOR},
+            )
+            self.assertEqual(
+                [item in waiting for item in ended],
+                [self.undelivered(item) > 0 for item in ended],
+            )
+            # One change for each finished file, then one for all that is left.
+            self.assertEqual(
+                ["release"] * ACTIONS + ["recover_expired"],
+                [step for step, _rows in changes],
+            )
+            self.assertEqual(
+                [{child_id} for child_id in attempts],
+                [{row[0] for row in rows} for _step, rows in changes[:ACTIONS]],
+            )
+            self.assertEqual(
+                {item["child_id"] for item in waiting},
+                {row[0] for row in changes[-1][1]},
+            )
+            self.assertEqual(held, set().union(*(rows for _step, rows in changes)))
+            self.assertEqual([], self.rows())
+            changes.clear()
+            attempts.clear()
+            result, reads = await self.sweep()
+            self.assertEqual((2, 2), (result["acted"], reads))
+            self.assertEqual({i["child_id"] for i in waiting}, set(attempts))
+            self.assertEqual([], changes)
+        self.assertEqual([0] * len(ended), [self.undelivered(i) for i in ended])
+        self.assertEqual(
+            set(), {p.name for p in self.directory.glob("*.json")} - {CURSOR}
+        )
+        self.assertEqual({}, dict(self.runtime._readiness_faults))
+        self.assertEqual(0, self.lifecycle.dispatch_count)
 
     async def test_a_read_that_fails_uses_its_place(self):
         self.unreadable_files(20)
