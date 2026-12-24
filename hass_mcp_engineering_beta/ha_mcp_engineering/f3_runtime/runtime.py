@@ -422,6 +422,15 @@ def _dispatch_authority_expiry(plan: Any) -> datetime:
     return min(instants)
 
 
+def _historical_policy(plan: Any) -> bool:
+    """Whether the plan was decided under another policy version."""
+
+    return bool(
+        plan.policy_decision is not None
+        and plan.policy_decision.policy_version != POLICY_VERSION
+    )
+
+
 def _operator_cancelled(record: Any) -> bool:
     """Return whether a child carries a durable pre-intent operator cancel."""
 
@@ -3122,7 +3131,8 @@ class F3RuntimeIntegration:
         # Navigation only: where a phase stopped among waiting children.
         self._waiter_resume: dict[str, str] = {}
         # Navigation only: children found waiting since the active cursor last
-        # moved. More than one sweep may be needed to look at all of them.
+        # moved. More than one sweep may be needed to look at all of them, so
+        # ``_still_waits`` looks again before the cursor passes them.
         self._waiters_seen: set[str] = set()
         self._approval_consumption_failures = 0
         self._fallback_count = 0
@@ -5993,6 +6003,59 @@ class F3RuntimeIntegration:
                 or self._terminal_parent_readback_family(declaration, record)
             )
         )
+
+    def _unsent_waits_for_core(self, plan: Any, task: Any) -> bool:
+        """HAMCP-742/797: whether an unsent child's recovery waits for Core.
+
+        Inside an open Core restart window nothing is prepared or sent. A
+        child that is not covered here has something else to be done or
+        reported first: another policy version, or a plan Core does not admit.
+        """
+
+        return bool(
+            _open_core_recovery_window(self.core_runtime)
+            and not _historical_policy(plan)
+            and (not self._pre_intent_task(task) or self._entry_admitted(plan))
+        )
+
+    def _still_waits(
+        self, declaration: dict[str, Any], *, now: datetime
+    ) -> bool:
+        """HAMCP-797: whether recovery would only leave this child waiting.
+
+        Reads only, by the decisions recovery itself uses. Only such a child
+        may be passed by the active cursor without another look. Doubt is no.
+        """
+
+        try:
+            record = self.children.get(declaration["child_id"])
+            if self._active_recovery_mode(record) != _RECOVERY_MODE_PRE_INTENT:
+                return self._waits_for_core(declaration, record, now=now)
+            plan = self.service._load_for_projection(declaration["plan_id"])
+            task = self.service._load_task(declaration["public_task_id"])
+            return self._unsent_waits_for_core(
+                plan, task
+            ) and not self._terminate_expired_pre_intent(
+                declaration, now=now, check_plan=plan
+            )
+        except Exception:  # noqa: BLE001 - recovery itself reports the fault
+            return False
+
+    async def _all_still_wait(
+        self,
+        declarations: tuple[dict[str, Any], ...],
+        *,
+        now: datetime,
+        stop: Callable[[], bool],
+    ) -> bool:
+        """Whether every child still waits; one not checked in time does not."""
+
+        for declaration in declarations:
+            if stop() or not self._still_waits(declaration, now=now):
+                return False
+            # Many waiters must not hold the event loop.
+            await asyncio.sleep(0)
+        return True
 
     def _refuse_sent_task_in_window(self, task: Any) -> None:
         """HAMCP-797: the retryable window refusal for a task already sent.
@@ -11158,7 +11221,11 @@ class F3RuntimeIntegration:
             return False
 
     def _terminate_expired_pre_intent(
-        self, declaration: dict[str, Any], *, now: datetime
+        self,
+        declaration: dict[str, Any],
+        *,
+        now: datetime,
+        check_plan: Any = None,
     ) -> bool:
         """O9: reject abandoned pre-intent work after its expiry deadline.
 
@@ -11168,12 +11235,17 @@ class F3RuntimeIntegration:
         configuration preflight gives an expired plan, its exact locks are
         released and the task is projected.  Anything less certain keeps the
         bounded retry.  The executor is never called.
+
+        HAMCP-797: given ``check_plan``, the plan as loaded, it only says
+        whether it would and writes nothing.
         """
 
         child_id = declaration["child_id"]
         record = self.children.get(child_id)
         if record is None:
-            return self._terminate_expired_unclaimed(declaration, now=now)
+            return self._terminate_expired_unclaimed(
+                declaration, now=now, check_plan=check_plan
+            )
         if (
             record.terminal
             or record.dispatch_intent is not None
@@ -11181,7 +11253,9 @@ class F3RuntimeIntegration:
             or datetime.fromisoformat(record.claim_expires_at) > now
         ):
             return False
-        plan = self.service._load_for_projection(declaration["plan_id"])
+        plan = check_plan or self.service._load_for_projection(
+            declaration["plan_id"]
+        )
         task = self.service._load_task(declaration["public_task_id"])
         if (
             self.service.plan_hash(plan) != declaration["plan_hash"]
@@ -11212,6 +11286,8 @@ class F3RuntimeIntegration:
         ):
             # A hold or another generation needs its own reconciler.
             return False
+        if check_plan is not None:
+            return True
         record = self.children.terminalize_expired_claim_pre_dispatch(
             child_id,
             expected_claim_generation=record.claim_generation,
@@ -11235,7 +11311,11 @@ class F3RuntimeIntegration:
         return True
 
     def _terminate_expired_unclaimed(
-        self, declaration: dict[str, Any], *, now: datetime
+        self,
+        declaration: dict[str, Any],
+        *,
+        now: datetime,
+        check_plan: Any = None,
     ) -> bool:
         """O9: reject expired declared work whose child was never claimed.
 
@@ -11251,7 +11331,9 @@ class F3RuntimeIntegration:
         """
 
         child_id = declaration["child_id"]
-        plan = self.service._load_for_projection(declaration["plan_id"])
+        plan = check_plan or self.service._load_for_projection(
+            declaration["plan_id"]
+        )
         task = self.service._load_task(declaration["public_task_id"])
         if (
             self.service.plan_hash(plan) != declaration["plan_hash"]
@@ -11292,6 +11374,8 @@ class F3RuntimeIntegration:
                 }
             if not open_task or self._cancel_recorded(task.task_id):
                 return False
+            if check_plan is not None:
+                return True
             record = self.children.materialize_expired_pre_dispatch(
                 identity=ExecutionIdentity(
                     task_id=child_id,
@@ -11439,12 +11523,8 @@ class F3RuntimeIntegration:
                     declaration["public_task_id"]
                 )
                 record = self.children.get(declaration["child_id"])
-                historical_policy = bool(
-                    plan.policy_decision is not None
-                    and plan.policy_decision.policy_version != POLICY_VERSION
-                )
                 if (
-                    historical_policy
+                    _historical_policy(plan)
                     and self._active_recovery_mode(record)
                     not in {
                         _RECOVERY_MODE_POST_INTENT,
@@ -11489,6 +11569,20 @@ class F3RuntimeIntegration:
                         self._clear_readiness_fault(fault_key, fault_revision)
                         continue
                     if (
+                        self._waits_for_core(declaration, record, now=now)
+                        if post_intent_readback
+                        else self._unsent_waits_for_core(plan, task)
+                    ):
+                        # HAMCP-742/797: work inside an open Core restart
+                        # window waits before any preparation, preflight,
+                        # claim or event, so an unsent task stays applicable
+                        # and no readiness fault is recorded.  An unreadable
+                        # projection adds no wait (the entry refusal's doubt
+                        # rule).  ``_still_waits`` decides the same way.
+                        transitions -= 1
+                        waiting_for_core.append(declaration["child_id"])
+                        continue
+                    if (
                         not post_intent_readback
                         and self._pre_intent_task(task)
                         and not self._entry_admitted(plan)
@@ -11496,26 +11590,6 @@ class F3RuntimeIntegration:
                         # HAMCP-232/145 M1: pre-intent recovery of an
                         # unadmitted plan waits, unchanged, for admission.
                         retry.append(declaration["child_id"])
-                        continue
-                    if not post_intent_readback and (
-                        record is None or record.dispatch_intent is None
-                    ):
-                        # HAMCP-742: pre-intent recovery inside an open Core
-                        # restart window waits the same way, before any
-                        # preparation or preflight, so the task stays
-                        # applicable and no readiness fault is recorded.  An
-                        # unreadable projection adds no wait (the entry
-                        # refusal's doubt rule).
-                        if _open_core_recovery_window(self.core_runtime):
-                            transitions -= 1
-                            waiting_for_core.append(declaration["child_id"])
-                            continue
-                    if post_intent_readback and self._waits_for_core(
-                        declaration, record, now=now
-                    ):
-                        # HAMCP-797: before any preparation, claim or event.
-                        transitions -= 1
-                        waiting_for_core.append(declaration["child_id"])
                         continue
                     if post_intent_readback:
                         prepared, requests = await self._load_prepared(
@@ -12301,20 +12375,12 @@ class F3RuntimeIntegration:
                     next_cursor=orphaned["next_cursor"],
                 )
                 self._recovery_cursor_deferrals = 0
-        # HAMCP-797: a child that is ready again has to be settled first.
-        self._waiters_seen.difference_update(
-            declaration["child_id"]
-            for declaration, _record in post_intent_candidates
-        )
         self._waiters_seen.update(priority_recovery["waiting_child_ids"])
         self._waiters_seen.update(pre_intent["waiting_child_ids"])
-        if not _open_core_recovery_window(self.core_runtime):
-            self._waiters_seen.clear()
         safely_navigated_ids = {
             *settled_ids,
             *priority_recovery["dismissed_child_ids"],
             *pre_intent["dismissed_child_ids"],
-            *self._waiters_seen,
             *(
                 item["child_id"]
                 for item in (
@@ -12328,9 +12394,23 @@ class F3RuntimeIntegration:
             priority_recovery["retry_child_ids"]
             or pre_intent["retry_child_ids"]
         )
-        unprocessed_active = unsettled_active or any(
-            declaration["child_id"] not in safely_navigated_ids
+        not_navigated = tuple(
+            declaration
             for declaration, _record in active_candidates
+            if declaration["child_id"] not in safely_navigated_ids
+        )
+        # HAMCP-797: a child found waiting, now or in an earlier sweep, is
+        # passed only if it still waits. One that this sweep has no time to
+        # check holds the cursor, as does any other unsettled child.
+        unprocessed_active = (
+            unsettled_active
+            or any(
+                declaration["child_id"] not in self._waiters_seen
+                for declaration in not_navigated
+            )
+            or not await self._all_still_wait(
+                not_navigated, now=now, stop=deadline_reached
+            )
         )
         if (
             not unprocessed_active
