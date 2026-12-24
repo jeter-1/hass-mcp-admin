@@ -1,0 +1,128 @@
+"""HAMCP-797 (R220-02): an undo whose hold was not made is held later.
+
+The process stopped, or the lock store refused, after the undo ended in manual
+review and before its lock became a conflict hold. A later pass makes the hold,
+and time alone never ends it. Nothing is sent again.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+import unittest
+from unittest.mock import patch
+
+from tests import test_hamcp271_stranded_children as stranded
+
+from ha_mcp_engineering.f3.locks import DurableLockError
+from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
+
+PRINCIPAL = "home_assistant_admin_ingress:synthetic-admin"
+SWEEPS = 3
+
+
+class _Holds:
+    def only_child(self, runtime, task_id):
+        (declaration,) = runtime.children.declarations_for_task(task_id)
+        return declaration
+
+    async def end_the_parent(self, service, task_id):
+        """The generic sweep ends the parent, as beta versions did."""
+
+        with patch.object(
+            service, "_f3_owns_post_dispatch_reconciliation", return_value=False
+        ):
+            await service.reconcile_execution_tasks(trigger="periodic")
+        self.assertIn(
+            service.task_repository.get(task_id).state, TERMINAL_TASK_STATES
+        )
+
+    def assert_held(self, runtime, declaration):
+        child = runtime.children.get(declaration["child_id"])
+        self.assertTrue(child.terminal, child.normalized_outcome)
+        self.assertEqual("manual_review_required", child.normalized_outcome)
+        held = runtime.locks.records()
+        self.assertTrue(held)
+        self.assertTrue(all(item.conflict_hold for item in held), held)
+        stored = runtime.children.runtime(declaration["child_id"])
+        self.assertEqual(
+            {(item.key, item.generation) for item in held},
+            {
+                (item["key"], item["generation"])
+                for item in stored["selective_hold_tokens"]
+            },
+        )
+
+    async def release(self, runtime, declaration):
+        state = runtime.children.runtime(declaration["child_id"])
+        return await runtime.reconcile_child(
+            child_id=declaration["child_id"],
+            action="release_hold_after_verified_resolution",
+            record_generation=state["record_generation"],
+            prepared_hash=declaration["prepared_operation_hash"],
+            hold_generation_binding=",".join(
+                f"{item['key']}:{item['generation']}"
+                for item in state["selective_hold_tokens"]
+            ),
+            authorized_principal=PRINCIPAL,
+        )
+
+
+class UndoHoldTests(_Holds, stranded._StrandedFamilyHarness):
+    def writes(self):
+        return sum(call[0] == "write" for call in self.gateway.calls)
+
+    async def sent_undo(self):
+        """An undo that was sent and whose result cannot be read."""
+
+        created = await self.create_automation_plan()
+        await self.approve(created)
+        await self.service.apply(created["plan_id"], created["plan_hash"])
+        undo = await self.service.rollback_change(
+            created["plan_id"], created["plan_hash"]
+        )
+        plan = self.service._load(undo["rollback_plan_id"])
+        undo = {
+            "plan_id": plan.plan_id,
+            "plan_hash": self.service.plan_hash(plan),
+        }
+        await self.approve(undo)
+        forward, read, lost = self.writes(), self.gateway.read, [True]
+
+        async def read_after_the_undo(*target):
+            if lost[0] and self.writes() > forward:
+                raise RuntimeError("synthetic readback unavailable")
+            return await read(*target)
+
+        self.gateway.read = read_after_the_undo
+        result = await self.service.apply(undo["plan_id"], undo["plan_hash"])
+        self.assertEqual("observing", result["task_state"])
+        return result, self.only_child(self.runtime, result["task_id"]), lost
+
+
+    async def test_a_lost_promotion_is_finished_and_never_timed_out(self):
+        """R220-02: the undo's hold is made later and 24 hours do not end it."""
+
+        _result, declaration, _lost = await self.sent_undo()
+        writes = self.writes()
+        self.clock[0] += timedelta(seconds=1900)
+        with patch.object(
+            self.runtime.locks,
+            "promote_to_conflict_hold",
+            side_effect=DurableLockError("synthetic"),
+        ):
+            await self.runtime.recover_once("periodic")
+        self.assertTrue(
+            self.runtime.children.get(declaration["child_id"]).terminal
+        )
+        self.assertFalse(
+            any(item.conflict_hold for item in self.runtime.locks.records())
+        )
+        for _ in range(SWEEPS):
+            self.clock[0] += timedelta(hours=25)
+            await self.runtime.recover_once("periodic")
+        self.assert_held(self.runtime, declaration)
+        self.assertEqual(writes, self.writes())
+
+
+if __name__ == "__main__":
+    unittest.main()

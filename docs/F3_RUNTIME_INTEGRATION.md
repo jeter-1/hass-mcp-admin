@@ -382,37 +382,58 @@ sequence lock hash. Execution records use the capability name as `operation`;
 the declaration's `operation_id` is the plan's step label. Recovery compares the
 capability identity for these contracts. Other contract identities are unchanged.
 
-A terminal zero-dispatch parent and child may settle retained tokenless locks
-only when the child has no preflight/intent, its claim has expired, and the exact
-plan/hash/child membership, adapter, target and attempt agree. Under the child
-execution transaction and then the lock-store transaction, recovery rechecks:
+A terminal zero-dispatch child may settle retained locks that its record does
+not name only when its parent has ended too, the child has no intent, no hold
+tokens and no hold release authority, its claim has expired, and the exact
+plan/hash/child membership, adapter, target and attempt agree. The record then
+has no tokens and no preflight, or only the tokens (and the preflight) of an
+earlier attempt whose rows are gone. The parent may have sent an earlier step.
+Under the child execution transaction and then the lock-store transaction,
+recovery rechecks:
 
-- all records for that child are the exact observed snapshot and exact owner;
+- all records for that child are the exact observed snapshot and of one owner;
 - the entire immutable key/scope/mode/reason union hashes identically;
 - no hold, active lease or renewal exists;
 - acquisition is one timestamp within the execution's recorded lifetime with
   consecutive byte-sorted generations.
 
-The existing generations are first written to the child record, preserving the
-terminal outcome, and only then removed from the lock store. A binding failure
+That owner is normally the one the child record names. The existing generations
+are then first written to the child record, preserving the terminal outcome, and
+only then removed from the lock store. Another process may have claimed the step
+after the rows were taken, so the record can name that later owner. Its record
+then gets the event below but not the tokens of the earlier owner. That event
+is written once: after a crash or a failed lock write, the next try finds it as
+the record's last event and goes on with the removal. A binding failure
 leaves all locks; a crash or lock write failure after binding leaves normal
 exact-token recovery available. A raced replacement, later acquisition, partial
-union, different owner, wrong hash, hold or uncertain dispatch leaves the records
-untouched. These checks assume the existing trusted local storage boundary;
+union, more than one owner, wrong hash, hold or uncertain dispatch leaves the
+records untouched. These checks assume the existing trusted local storage boundary;
 ordinary hashes neither authenticate an owner nor withstand arbitrary coordinated
 storage forgery. No live provider is consulted to construct historical authority.
 
 The durable binding uses the existing terminal event vocabulary and a fixed
-`unrecorded_lock_tokens_bound` diagnostic. Existing restart-safe event auditing
+`unrecorded_lock_tokens_bound` diagnostic, or `unrecorded_locks_of_another_claim`
+when another owner than the recorded one held the rows. Existing restart-safe event auditing
 and orphan reconciliation supply the audit trail outside transaction callbacks.
-Known-active tokenless claims with retained locks are deferred, not cancelled.
-Cancellation rechecks the observed claim generation and, for retained tokenless
-locks, expiry inside its execution transaction. A raced replacement claim is
-not cancelled. Children that never acquired locks retain existing cancellation
-behavior when the observed claim is unchanged.
+A child with a live claim is deferred, not cancelled, when its record does not
+name its retained locks, or when its task already sent a step. Cancellation
+rechecks the observed claim generation and, unless the claim was seen live,
+expiry inside its execution transaction. A raced replacement claim is not
+cancelled. Children of a task that never sent anything retain the existing
+cancellation behavior when their locks are recorded or they never acquired any.
+Locks that the record names are released by exact match, as before.
+
+A child that ended at the event bound (`pre_intent_event_bound`) can also leave
+rows that its record does not name. They take this same way and have no rule of
+their own. While the lease of such a row is live, the rows wait and are not a
+fault. After that, a complete set of one owner is released with its event. An
+incomplete or mixed set, or one whose proof fails, stays and is reported. The
+release event does not replace the reason that the child shows: that stays the
+reason of its end.
 
 `get_execution_task` child projections and reconciliation items add bounded
-`lock_recovery` diagnostics: retained/active/expired counts, token persistence,
+`lock_recovery` diagnostics: retained/active/expired counts, token persistence
+(`missing` whenever the record names none of the retained locks),
 claim-expiry deferral, last reconciliation time, fixed failure category, retry
 eligibility and manual-intervention requirement. Health adds `recovery_backlog`
 with the existing 100-item scan cap, sixteen child details, precision and omission

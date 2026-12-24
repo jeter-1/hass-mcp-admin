@@ -91,12 +91,13 @@ class WalkSelfSaveTests(unittest.IsolatedAsyncioTestCase):
         return lapsed
 
     def lapse_all(self) -> list[str]:
-        """Past every unapplied plan's 120-minute lifetime."""
+        """Past every open plan's 120-minute lifetime."""
 
         self.house.clock[0] += timedelta(hours=3)
         lapsed = self.lapsed()
-        # 8 pending, 4 approved-unapplied, 2 pending large deletes.
-        self.assertEqual(len(lapsed), 14)
+        # 8 pending, 4 approved-unapplied, 2 pending large deletes, and the 2
+        # interrupted applies, whose plans now stay open (HAMCP-797).
+        self.assertEqual(len(lapsed), 16)
         return lapsed
 
     async def walk(self, status: str = "", limit: int = 20) -> list[dict]:
