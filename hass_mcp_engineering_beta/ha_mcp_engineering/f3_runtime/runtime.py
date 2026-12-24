@@ -6018,7 +6018,7 @@ class F3RuntimeIntegration:
     def _refuse_sent_reapply_in_window(self, task: Any) -> None:
         """Refuse a re-apply whose next step has to wait for Core."""
 
-        if task.state in TERMINAL_TASK_STATES or self._pre_intent_task(task):
+        if task.state in TERMINAL_TASK_STATES:
             return
         for declaration in self.children.declarations_for_task(task.task_id):
             record = self.children.get(declaration["child_id"])
