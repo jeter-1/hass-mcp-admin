@@ -5760,6 +5760,10 @@ class F3RuntimeIntegration:
                 complete_requests=complete_requests,
                 record=record,
             )
+        # HAMCP-732: a recheck, a second apply or a checkpointed child can be
+        # read before any sweep's discovery kept the outage. After the binding
+        # check above, so a refused readback stores nothing.
+        self._record_core_outage(declaration, record)
         evidence_seconds = int(
             getattr(prepared, "evidence_deadline_seconds", 120)
         )
@@ -6867,7 +6871,10 @@ class F3RuntimeIntegration:
         if not window:
             if not waiting:
                 return
-            window = {"reason_code": "core_authority_recovering"}
+            window = {
+                "reason": "core_authority_recovering",
+                "reason_code": "core_authority_recovering",
+            }
         self._publish_task_intents(task.task_id, skip_locked=False)
         facts = self.dispatch_facts_for_task(self.service._load_task(task.task_id))
         raise GovernanceError(

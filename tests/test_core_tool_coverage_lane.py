@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, call as mock_call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -742,6 +742,27 @@ class FakeSupervised:
                 await asyncio.Event().wait()
         finally:
             self.running = False
+
+
+class RecoveryPass(unittest.IsolatedAsyncioTestCase):
+    """The real pass; the other cases here replace it."""
+
+    async def test_it_runs_all_three_steps_of_a_production_sweep_in_order(self):
+        for trigger in ("startup", "periodic"):
+            with self.subTest(trigger):
+                service = Mock()
+                service.f3_runtime.recover_once = AsyncMock()
+                service.reconcile_execution_tasks = AsyncMock()
+                service.reconcile_operational_plans = AsyncMock()
+                await lane.recovery_pass(service, trigger)
+                self.assertEqual(
+                    [
+                        mock_call.f3_runtime.recover_once(trigger),
+                        mock_call.reconcile_execution_tasks(trigger=trigger),
+                        mock_call.reconcile_operational_plans(trigger=trigger),
+                    ],
+                    service.mock_calls,
+                )
 
 
 class RestartApply(unittest.TestCase):

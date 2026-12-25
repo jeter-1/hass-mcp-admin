@@ -660,7 +660,9 @@ class NotAdmittedTests(_SentRestartFixture):
     def assert_refused(self, error):
         self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, error.code)
         self.assertIs(error.retryable, True)
-        self.assertEqual("core_authority_recovering", error.details["reason_code"])
+        # The same two keys as a refusal inside a restart window.
+        for key in ("reason", "reason_code"):
+            self.assertEqual("core_authority_recovering", error.details.get(key), key)
         self.assertIs(error.details["execution_state_persisted"], True)
         self.assertIs(error.details["provider_dispatch_occurred"], True)
 
@@ -932,6 +934,95 @@ class RetiredOutageTests(_OutageCases, _RealGatewayFixture):
         self.assertFalse(self.evidence(declaration)["outage_observed"])
         self.assertEqual("observing", self.state(result))
         self.assertEqual([], self.rest.logbook_reads)
+
+    async def restart_without_a_sweep(self):
+        """Core is back and shows its start entry; no sweep ran since the send."""
+        plan, result, declaration = await self.apply_restart()
+        await self.restore_core()
+        self.entries = [self.started(20)]
+        self.clock.advance(seconds=130)
+        self.assertFalse(self.evidence(declaration)["outage_observed"])
+        self.assertEqual(0, self.config_reads)
+        return plan, result, declaration
+
+    async def assert_first_read_counts(self, result, declaration):
+        """The first read already knew the outage, so it read the logbook."""
+        self.assertEqual(1, self.child(declaration).observation_attempts)
+        self.assertEqual(1, len(self.rest.logbook_reads))
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        await self.assert_verifies(result, declaration)
+
+    async def test_an_administrators_recheck_before_any_sweep_knows_the_outage(self):
+        _plan, result, declaration = await self.restart_without_a_sweep()
+        state = self.runtime.children.runtime(declaration["child_id"])
+        await self.runtime.reconcile_child(
+            child_id=declaration["child_id"],
+            action="rerun_observation",
+            record_generation=state["record_generation"],
+            prepared_hash=declaration["prepared_operation_hash"],
+            hold_generation_binding="",
+            authorized_principal=ADMIN,
+        )
+        await self.assert_first_read_counts(result, declaration)
+
+    async def test_a_second_apply_before_any_sweep_knows_the_outage(self):
+        plan, result, declaration = await self.restart_without_a_sweep()
+        await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        await self.assert_first_read_counts(result, declaration)
+
+    async def test_a_checkpointed_child_knows_the_outage_without_discovery(self):
+        """An interrupted sweep left it listed; the next reads it before discovery."""
+        _plan, result, declaration = await self.restart_without_a_sweep()
+        children = self.runtime.children
+        children.replace_active_recovery_checkpoint(
+            expected=children.active_recovery_checkpoint(),
+            next_checkpoint=children.active_recovery_checkpoint_for_candidates(
+                (declaration,)
+            ),
+        )
+        await self.sweep()
+        await self.assert_first_read_counts(result, declaration)
+
+    async def test_a_refused_readback_stores_no_outage(self):
+        plan, _result, declaration = await self.restart_without_a_sweep()
+        plan = self.service._load(plan["plan_id"])
+        task = self.service.task_repository.get_for_plan(plan.plan_id)
+        child_id, children = declaration["child_id"], self.runtime.children
+        (operation,), requests = await self.runtime._load_prepared(
+            plan, task, readback_child_id=child_id
+        )
+        before, record = children.runtime(child_id), self.child(declaration)
+        for name, claimed, locks, stored in (
+            ("other locks", declaration, (), record),
+            ("another request", {**declaration, "request_id": "another-request"},
+             requests, record),
+            ("sent twice", declaration, requests, replace(record, dispatch_count=2)),
+            ("not sent", declaration, requests, replace(record, dispatch_intent=None)),
+        ):
+            with self.subTest(name), patch.object(children, "get", return_value=stored):
+                with self.assertRaises(GovernanceError) as refused:
+                    await self.runtime._execute_child(
+                        plan, task, claimed, operation, locks, readback_only=True
+                    )
+                self.assertEqual(ErrorCode.POLICY_SNAPSHOT_MISMATCH, refused.exception.code)
+                self.assertEqual(before, children.runtime(child_id))
+        self.assertEqual(0, self.config_reads)
+        # Control: the same call with the stored binding keeps it.
+        await self.runtime._execute_child(
+            plan, task, declaration, operation, requests, readback_only=True
+        )
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+
+    async def test_the_first_send_stores_no_outage(self):
+        try:
+            _plan, result, declaration = await self.apply_restart()
+        except Exception as error:  # noqa: BLE001 - there is no record yet
+            self.fail(f"the first apply stopped: {type(error).__name__}: {error}")
+        ((lost_at, cause),) = self.authority.core.admitted_retirements()
+        self.assertEqual("server_closed", cause)
+        self.assertLess(self.sent_at[-1], lost_at)
+        self.assertFalse(self.evidence(declaration)["outage_observed"])
+        self.assertEqual("observing", self.state(result))
 
 
 if __name__ == "__main__":

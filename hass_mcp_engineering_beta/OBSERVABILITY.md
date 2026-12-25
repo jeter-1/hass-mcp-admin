@@ -1814,8 +1814,9 @@ logbook has a "started" entry from after the send. The outage is seen by the
 probe after the send, or in Core's own connection record: a connection lost
 (`transport_error`, `server_closed` or `heartbeat_timeout`) after the recorded
 send and by the deadline. A refused login (`auth_failed`) or another cause is no
-outage. That record is in memory only: if this add-on restarts before the next
-recovery pass has kept it, a restart that worked can still end in manual review.
+outage. That record is in memory only. The next recovery pass keeps the outage,
+and so does a recheck or a second apply that reads before it. If this add-on
+restarts before that, a restart that worked can still end in manual review.
 A restart that is not confirmed by the deadline goes to manual review and holds
 its lock, as before, only later.
 
