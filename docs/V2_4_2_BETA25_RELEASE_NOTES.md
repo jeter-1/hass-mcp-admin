@@ -87,6 +87,16 @@ Not in 2.20, each with its own row:
   2.21 (D141b).
 - HAMCP-793 (startup sweep time budget) was measured only and moved to 2.22.
 - HAMCP-711 is planned for 2.23 (D134b).
+- The config-flow schema reads (HAMCP-662) and the durable trace-watch
+  design (HAMCP-808), which the 2.4.2-beta.24 notes moved to 2.20, are not in
+  this build and stay open.
+- HAMCP-436: add-on restart and descriptor drift are not covered; they wait
+  for the native add-on build and the removal of ha-mcp.
+- HAMCP-793: the startup recovery sweep's time budget does not scale with the
+  store. Recovery units only had to be no worse than beta.24 on one 450-plan
+  test store.
+- HAMCP-863: there is no test that drifted plans which are not finished
+  settle or are disclosed. All 21 known drifted plans are finished.
 
 ## What changed
 
