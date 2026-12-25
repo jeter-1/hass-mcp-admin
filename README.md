@@ -31,7 +31,8 @@ request #793 merged it to `main` as 713e6c03, and it was published on
 2026-12-21 with tag `v2.4.2-beta.24`; read its
 [release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and
 [acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.25 returns to this release; read its Rollback section first.
+2.4.2-beta.25 returns to this release; first read the
+[2.4.2-beta.25 Rollback section](docs/V2_4_2_BETA25_RELEASE_NOTES.md#rollback).
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

@@ -375,9 +375,9 @@ the final release head, 5bccd71d. On that head:
   checks is recorded with his merge (D165b);
 - Evidence tier: passed, all 20 steps, 22,794 tests run and 27 skipped
   (2026-12-25, 07:46 to 09:27 CST). It ran without `-ReuseCiRun`, because R1
-  and R4 changed `ci/unit-test-shards.json`. It includes the loop-block
-  probe: saving a new task on apply blocked for 784.1 ms. Starting the
-  service on the 450-plan test store blocks the loop for 21,743 ms (2.19
+  and R4 changed `ci/unit-test-shards.json` and R2 changed
+  `.github/workflows/ci.yml`. It includes the loop-block probe: saving a new
+  task on apply blocked for 784.1 ms. Starting the service on the 450-plan test store blocks the loop for 21,743 ms (2.19
   build: 23,444 ms); that path has no time bound (HAMCP-793). Another job was
   active on the host for about 3.5 of the probe's 17 minutes;
 - release pull request CI 51790374590: 22 of 22 jobs; Core evidence
