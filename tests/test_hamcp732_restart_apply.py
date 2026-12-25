@@ -38,6 +38,7 @@ from tests.support.core_signed_reference_required import signed_reference_requir
 from tests import test_hamcp644_restart_start_evidence as start_evidence
 from tests import test_hamcp798_core_authority_retired_audit as retired_audit
 from tests import test_ha_core_2026_9_integration as core_tests
+from tests import test_hamcp797_window_recovery as window_recovery
 from tests.test_hamcp276_dispatch_authority import signed_core
 from tests.test_hamcp797_window_recovery import ADMIN
 
@@ -159,7 +160,9 @@ class AdmittedRetirementRecordTests(unittest.IsolatedAsyncioTestCase):
         await reconcile_through_gate(self.core, "failure_retry")
         self.assertIsNotNone(self.core.acquire(retired_audit.CAPABILITY))
         await self.lose("auth_failed")
-        kept, last = self.core.admitted_retirements()
+        records = self.core.admitted_retirements()
+        self.assertEqual(2, len(records))
+        kept, last = records
         self.assertEqual(first, kept)
         self.assertEqual("auth_failed", last[1])
         self.assertLess(kept[0], last[0])
@@ -218,10 +221,10 @@ class RestartApplyTests(_RestartFixture):
             if self.child(declaration).terminal:
                 break
             await self.sweep(seconds=60)
-        self.assertEqual("succeeded_verified", self.child(declaration).normalized_outcome)
-        self.assertEqual("succeeded_verified", self.state(result))
         self.assertEqual(1, self.lifecycle.dispatch_count)
         self.assertEqual(1, self.child(declaration).dispatch_count)
+        self.assertEqual("succeeded_verified", self.child(declaration).normalized_outcome)
+        self.assertEqual("succeeded_verified", self.state(result))
         self.assertEqual((), self.runtime.locks.records())
 
     async def test_reapplying_while_core_is_away_never_sends_again(self):
@@ -503,9 +506,7 @@ class RetirementEvidenceTests(_SentRestartFixture):
     async def test_it_is_written_only_once(self):
         self.assertTrue(await self.observed(timedelta(seconds=1)))
         (declaration,) = self.runtime.children.all_declarations()
-        with patch.object(
-            self.runtime, "_record_operation_evidence", side_effect=AssertionError
-        ) as write:
+        with patch.object(self.runtime, "_record_operation_evidence") as write:
             await self.sweep()
         write.assert_not_called()
         self.assertTrue(self.evidence(declaration)["outage_observed"])
@@ -520,7 +521,10 @@ class RetirementEvidenceTests(_SentRestartFixture):
                 child_id = declaration["child_id"]
                 self.runtime._provider_call_started_at[child_id] = stored
                 self.record((self.sent_at[-1] + timedelta(seconds=1), "server_closed"))
-                await self.sweep()
+                try:
+                    await self.sweep()
+                except ValueError as error:
+                    self.fail(f"the sweep stopped: {error}")
                 self.assertFalse(self.evidence(declaration)["outage_observed"])
                 self.assertEqual("observing", self.state(result))
 
@@ -678,16 +682,17 @@ class NotAdmittedTests(_SentRestartFixture):
         waiting = self.cost(declaration)
         for action in ("rerun_observation", "rerun_verification"):
             state = self.runtime.children.runtime(declaration["child_id"])
-            with self.subTest(action), self.assertRaises(GovernanceError) as refused:
-                await self.runtime.reconcile_child(
-                    child_id=declaration["child_id"],
-                    action=action,
-                    record_generation=state["record_generation"],
-                    prepared_hash=declaration["prepared_operation_hash"],
-                    hold_generation_binding="",
-                    authorized_principal=ADMIN,
-                )
-            self.assert_refused(refused.exception)
+            with self.subTest(action):
+                with self.assertRaises(GovernanceError) as refused:
+                    await self.runtime.reconcile_child(
+                        child_id=declaration["child_id"],
+                        action=action,
+                        record_generation=state["record_generation"],
+                        prepared_hash=declaration["prepared_operation_hash"],
+                        hold_generation_binding="",
+                        authorized_principal=ADMIN,
+                    )
+                self.assert_refused(refused.exception)
         self.assertEqual(waiting, self.cost(declaration))
         self.assertEqual(0, self.lifecycle.verification_count)
 
@@ -718,6 +723,49 @@ class NotAdmittedTests(_SentRestartFixture):
             self.assertFalse(away(declaration))
         with patch.object(self.runtime, "core_runtime", None):
             self.assertFalse(away(declaration))
+
+
+@signed_reference_required
+class NothingWaitsTests(window_recovery._WindowFixture):
+    """Another operation, with Core admitted and no restart window open."""
+
+    async def test_a_reapply_goes_on_with_a_step_that_was_never_sent(self):
+        await self.use_signed_core()
+        entities = (window_recovery.window.PORCH, window_recovery.window.HALL)
+        for entity_id in entities:
+            self.add_entity(entity_id)
+        created = await self.service.create_entity_availability_exposure_plan(
+            {"operation": "disable", "entity_ids": list(entities)}
+        )
+        await self.approve(created)
+        children = self.runtime.children
+        commit, commits = children.commit_dispatch_intent, []
+
+        def stop_at_the_second(*args, **kwargs):
+            commits.append(args)
+            if len(commits) == 2:
+                raise asyncio.CancelledError("synthetic stop before the intent")
+            return commit(*args, **kwargs)
+
+        with patch.object(children, "commit_dispatch_intent", stop_at_the_second):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.apply(created)
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        first, second = children.declarations_for_task(task.task_id)
+        self.assertEqual(1, self.record(first).dispatch_count)
+        self.assertIsNone(self.record(second).dispatch_intent)
+        self.clock[0] += timedelta(minutes=5)
+        try:
+            await self.apply(created)
+        except GovernanceError as error:
+            self.fail(f"the reapply was refused: {error.details}")
+        self.assertEqual(
+            [("succeeded_verified", 1)] * 2,
+            [
+                (record.normalized_outcome, record.dispatch_count)
+                for record in (self.record(first), self.record(second))
+            ],
+        )
 
 
 class _RealGatewayFixture(_SentRestartFixture):
