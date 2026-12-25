@@ -16,21 +16,22 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.25**, the 2.20.0 build. Its code
-items landed in the `release/2.20.0` integration branch (Core 2026.12.3,
-oversized replies, recovery around Core restarts, audit records, plan and
-approval state, and fixes found by review). Read the
+The current release is **2.4.2-beta.25**, the 2.20.0 build: Core 2026.12.3 in
+CI, oversized replies, recovery around Core restarts, audit records, plan and
+approval state, and fixes found by review. Release pull request #821 merged
+it to `main` as 5cbc80f9, and it was published on 2026-12-25 with tag
+`v2.4.2-beta.25`. PENDING-ACCEPTANCE. Its source catalog is 118 tools (115
+registered by Engineering and 3 delegated reads), the same as
+2.4.2-beta.24. Read the
 [2.4.2-beta.25 release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and the
 [2.4.2-beta.25 acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md).
-The previous release is 2.4.2-beta.24, the 2.19.0 build.
-Release pull request #793 merged it to `main` as 713e6c03, and it was
-published on 2026-12-21 with tag `v2.4.2-beta.24`. Josh accepted it as
-installed with notes (D125b). Its source catalog is 118 tools (115
-registered by Engineering and 3 delegated reads). Read its
+
+The previous release is 2.4.2-beta.24, the 2.19.0 build. Release pull
+request #793 merged it to `main` as 713e6c03, and it was published on
+2026-12-21 with tag `v2.4.2-beta.24`; read its
 [release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). The description of
-the 2.4.2-beta.25 release pull request states this version's catalog and
-rollback.
+[acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). Rolling back from
+2.4.2-beta.25 returns to this release; read its Rollback section first.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

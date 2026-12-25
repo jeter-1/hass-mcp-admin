@@ -1,11 +1,12 @@
 # Engineering 2.4.2-beta.25 release notes
 
+**Status: released 2026-12-25; installed acceptance pending.**
 Engineering 2.4.2-beta.25 is the 2.20.0 build. It builds on 2.4.2-beta.24
-(the 2.19.0 build, HAMCP-816, #793). Its items have landed in the
-`release/2.20.0` integration branch. The release pull request's description
-states the Evidence result, release CI, tool catalog, rollback target and
-publication; a documentation pull request after the release records the
-outcome. These notes claim no publication or deployment.
+(the 2.19.0 build, HAMCP-816, #793). Its items landed in the
+`release/2.20.0` integration branch. Release pull request #821 merged it to
+`main` as 5cbc80f9 on 2026-12-25. It is published as tag `v2.4.2-beta.25` (a
+prerelease) and image
+`sha256:db4a2b9ed1e64fe44ba81e477fd189c8ec083e306d01f8b9aae228958b10ae3f`.
 
 The owner approved the 2.20.0 plan (D135b). It covers a reviewed binding for
 Core 2026.12.3, oversized structured replies, recovery around Core restarts,
@@ -19,10 +20,13 @@ Per-release records: [release index](RELEASES.md).
 
 ## Current state
 
-The version is materialized on `release/2.20.0`, created from `main` at
+The version was materialized on `release/2.20.0`, created from `main` at
 b33a4a98 (HAMCP-866). The code items listed under Items landed there; the
 last is #819 (e64ca171). The one design item (HAMCP-871) is finished and
-changes nothing in this build.
+changes nothing in this build. Release pull request #821 merged the branch
+(head 5bccd71d, the merge of #820) to `main` as
+5cbc80f9f23b69f0ef5c030bad16e6878cf4088c, with the same tree. The tag
+`v2.4.2-beta.25` points at that commit.
 
 ## Before you upgrade
 
@@ -74,7 +78,7 @@ not an independent review.
 | R2 | HAMCP-797, HAMCP-846, HAMCP-848: recovery while Core restarts | #817 (d2e251d0) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. It merged at 05:25 CST on 2026-12-24, before manual CI run 51576122867 ended; that run passed at 06:03 CST on the PR head |
 | R3 | HAMCP-797, HAMCP-789: ended tasks, held locks, downgrade inventory | #818 (a190a5e9) | Codex round 3, READY_PENDING_EVIDENCE; manual CI and a mutation check supplied the evidence (D154b) |
 | R4 | HAMCP-732, HAMCP-757, HAMCP-436 (restart clause only): governed Core restart | #819 (e64ca171) | agy round 2, READY_PENDING_EVIDENCE; manual CI met the open checks. The restart on Core 2026.11.3 passed only on the merge commit, accepted by the owner (D156b) |
-| N1 | HAMCP-868: these documents | #820 | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. A later text-only commit is not covered by that verdict |
+| N1 | HAMCP-868: these documents | #820 (5bccd71d) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. A later text-only commit is not covered by that verdict |
 
 Not in 2.20, each with its own row:
 
@@ -345,26 +349,57 @@ Other:
 
 ## Evidence
 
-The Evidence tier runs once, on the final release head; the release pull
-request's description states that head, its CI run and the Evidence result.
-Unit pull requests ran the Fast checks and CI. R1 and R4 changed
-`ci/unit-test-shards.json` and R2 changed `.github/workflows/ci.yml`, so Evidence cannot reuse the CI unit shards and
-runs without `-ReuseCiRun`.
+Unit pull requests ran the Fast checks and CI. The release Evidence ran on
+the final release head, 5bccd71d. On that head:
+
+- integration review: agy, round 1, READY_PENDING_EVIDENCE, no Critical, High
+  or Medium finding and three Low ones. Two were corrected in the
+  description of #821; the third is HAMCP-892. Josh's answer to the open
+  checks is recorded with his merge (D165b);
+- Evidence tier: passed, all 20 steps, 22,794 tests run and 27 skipped
+  (2026-12-25, 07:46 to 09:27 CST). It ran without `-ReuseCiRun`, because R1
+  and R4 changed `ci/unit-test-shards.json`. It includes the loop-block
+  probe: saving a new task on apply blocked for 784.1 ms. Starting the
+  service on the 450-plan test store blocks the loop for 21,743 ms (2.19
+  build: 23,444 ms); that path has no time bound (HAMCP-793). Another job was
+  active on the host for about 3.5 of the probe's 17 minutes;
+- release pull request CI 51790374590: 22 of 22 jobs; Core evidence
+  51790374524: 19 jobs passed and 3 main-only jobs skipped; Policy locks
+  51790374509 and 51811634800 succeeded;
+- full-tier `ci.yml` run 51791545330, started by Josh: 23 of 23 jobs,
+  including real Core 2026.12.1, 2026.12.2 and 2026.12.3, each with one
+  governed restart that ended verified with no locks left;
+- startup comparison against beta.24: ready after both measured starts on
+  each version, no startup-budget hit in them, mean open time +0.6% (evidence
+  only). Another job was active during the beta.24 half;
+- readiness sweep: 3 of 3.
+
+Publication: publisher run 51821986903, attempt 1, succeeded. It published
+annotated tag `v2.4.2-beta.25` (tag object b2d8e027) on 5cbc80f9, the GitHub
+Release as a prerelease on 2026-12-25 at 12:01:56 CST, and the images
+`ghcr.io/jeter-1/hass-mcp-engineering-beta:2.4.2-beta.25` and
+`:sha-5cbc80f9f23b69f0ef5c030bad16e6878cf4088c` with the digest above.
+Watchdog run 51826037463 succeeded (acceptance, section 3).
+
+Installed acceptance: PENDING-ACCEPTANCE.
 
 ## Tool catalog
 
-The release pull request's description states the CI-observed catalog.
+The source catalog is 118 tools (115 registered by Engineering and 3
+delegated reads), the same counts as beta.24. The definitions of the 115
+Engineering tools (inputs, outputs, descriptions) are identical in the two
+versions. The tests that pin the catalog passed in the full-tier CI run.
 
 ## Deploy
 
-The release pull request's description states publication. A documentation
-pull request after the release records the outcome. A deployment is the owner's
-separate decision.
+PENDING-ACCEPTANCE.
 
 ## Rollback
 
-The release pull request's description names the rollback target. What the
-landed items already require:
+The rollback target is 2.4.2-beta.24 (tag `v2.4.2-beta.24` on 713e6c03,
+image digest
+`sha256:5d0772e6a367b8ce96e082e7b351327ceca7afd3f2de38a2bedc6a288b37f1ab`).
+What a rollback requires:
 
 - Before a downgrade to 2.4.2-beta.24, call `get_server_health` with
   `detail="compact"` and stop the add-on while
