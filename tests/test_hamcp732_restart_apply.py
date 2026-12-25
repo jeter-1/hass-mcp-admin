@@ -14,12 +14,18 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from ha_mcp_engineering.errors import HomeAssistantUnavailableError
+from ha_mcp_engineering.errors import (
+    ErrorCode,
+    GovernanceError,
+    HomeAssistantUnavailableError,
+)
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.governance import operational_lifecycle
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.runtime import (
@@ -33,6 +39,7 @@ from tests import test_hamcp644_restart_start_evidence as start_evidence
 from tests import test_hamcp798_core_authority_retired_audit as retired_audit
 from tests import test_ha_core_2026_9_integration as core_tests
 from tests.test_hamcp276_dispatch_authority import signed_core
+from tests.test_hamcp797_window_recovery import ADMIN
 
 EVIDENCE_SECONDS = 1800
 
@@ -463,22 +470,229 @@ class RetirementEvidenceTests(_SentRestartFixture):
         self.assertEqual(1, self.lifecycle.dispatch_count)
         self.assertEqual(0, self.lifecycle.verification_count)
 
-    async def test_no_other_operation_waits_for_core(self):
-        send = self.lifecycle.dispatch_reload
+    async def test_an_earlier_look_at_a_pending_restart_does_not_hide_it(self):
+        """The evidence is kept also while the next read is not due yet."""
 
-        async def reload(target, *, before_dispatch):
-            result = await send(target, before_dispatch=before_dispatch)
-            self.lose_core()
+        with patch.object(self, "lose_core", lambda *_args: None):
+            self.lifecycle.verification_status = "pending"
+            _plan, _result, declaration = await self.apply_restart()
+            await self.sweep(seconds=130)
+        due = self.runtime.children.runtime(declaration["child_id"])["next_eligible_at"]
+        self.assertGreater(datetime.fromisoformat(due), self.clock.value)
+        self.assertFalse(self.evidence(declaration)["outage_observed"])
+        reads = self.lifecycle.verification_count
+        self.record((self.sent_at[-1] + timedelta(milliseconds=1), "server_closed"))
+        await self.sweep(seconds=0)
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+        self.assertEqual(reads, self.lifecycle.verification_count)
+
+    async def test_an_outage_counts_also_beside_other_retirements(self):
+        """Every kept retirement is looked at, not only the first or the last."""
+
+        self.record()
+        _plan, _result, declaration = await self.apply_restart()
+        sent_at = self.sent_at[-1]
+        self.record(
+            (sent_at - timedelta(seconds=9), "server_closed"),
+            (sent_at + timedelta(seconds=1), "server_closed"),
+            (sent_at + timedelta(seconds=2), "auth_failed"),
+        )
+        await self.sweep()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+
+    async def test_it_is_written_only_once(self):
+        self.assertTrue(await self.observed(timedelta(seconds=1)))
+        (declaration,) = self.runtime.children.all_declarations()
+        with patch.object(
+            self.runtime, "_record_operation_evidence", side_effect=AssertionError
+        ) as write:
+            await self.sweep()
+        write.assert_not_called()
+        self.assertTrue(self.evidence(declaration)["outage_observed"])
+
+    async def test_an_unreadable_send_time_gives_no_evidence_and_stops_nothing(self):
+        for stored in ("not a time", "2026-12-01T10:00:00"):
+            with self.subTest(stored):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                self.record()
+                _plan, result, declaration = await self.apply_restart()
+                child_id = declaration["child_id"]
+                self.runtime._provider_call_started_at[child_id] = stored
+                self.record((self.sent_at[-1] + timedelta(seconds=1), "server_closed"))
+                await self.sweep()
+                self.assertFalse(self.evidence(declaration)["outage_observed"])
+                self.assertEqual("observing", self.state(result))
+
+    async def test_only_a_sent_unsettled_core_restart_gets_it(self):
+        self.record()
+        _plan, _result, declaration = await self.apply_restart()
+        child = self.child(declaration)
+        self.record((self.sent_at[-1] + timedelta(seconds=1), "server_closed"))
+        with patch.object(self.runtime, "_record_operation_evidence") as write:
+            for other, record in (
+                ({**declaration, "capability_id": "restart_addon"}, child),
+                (declaration, None),
+                (declaration, replace(child, dispatch_intent=None)),
+                (declaration, replace(child, terminal=True)),
+            ):
+                self.runtime._record_core_outage(other, record)
+            write.assert_not_called()
+            self.runtime._record_core_outage(declaration, child)
+            write.assert_called_once_with(outage_observed=True)
+
+
+@signed_reference_required
+class NotAdmittedTests(_SentRestartFixture):
+    """Core authority is away and no restart window is open.
+
+    That is Core answering again while it is still starting: it is connected,
+    but what it reports is not complete enough to be admitted.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.hidden = patch.object(
+            self.authority.core, "_authority_provider", return_value=()
+        )
+        for name in ("dispatch_home_assistant_restart", "dispatch_reload"):
+            self.not_admitted_after(name)
+
+    def not_admitted_after(self, name):
+        send = getattr(self.lifecycle, name)
+
+        async def sent(*args, **kwargs):
+            result = await send(*args, **kwargs)
+            await self.not_admitted()
             return result
 
-        self.lifecycle.dispatch_reload = reload
+        setattr(self.lifecycle, name, sent)
+
+    async def not_admitted(self):
+        self.hidden.start()
+        self.addCleanup(self.hidden.stop)
+        await self.authority.core.reconcile_once("periodic")
+        self.assert_not_admitted()
+
+    def assert_not_admitted(self):
+        core = self.authority.core
+        self.assertEqual({}, runtime_module._open_core_recovery_window(core))
+        self.assertFalse(
+            core.route_status(runtime_module._CORE_RESTART_REQUIREMENTS)["available"]
+        )
+
+    def cost(self, declaration):
+        child = self.child(declaration)
+        return (child.claim_generation, len(child.events),
+                child.observation_attempts, child.verification_attempts)
+
+    async def test_it_waits_without_a_claim_up_to_the_deadline(self):
+        _plan, result, declaration = await self.apply_restart()
+        self.assertEqual("observing", self.state(result))
+        waiting, waited = self.cost(declaration), 30
+        while waited < EVIDENCE_SECONDS:
+            await self.sweep()
+            self.assertEqual(waiting, self.cost(declaration), waited)
+            waited += 30
+        self.assert_not_admitted()
+        for _ in range(12):
+            await self.sweep(seconds=60)
+        self.assertEqual("manual_review_required", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual(0, self.lifecycle.verification_count)
+        # A real hold, as before: nothing shows that the restart is over.
+        self.assertTrue(all(row.conflict_hold for row in self.runtime.locks.records()))
+        self.assertEqual(1, len(self.runtime.locks.records()))
+
+    async def test_it_verifies_once_core_is_admitted(self):
+        _plan, result, declaration = await self.apply_restart()
+        for _ in range(6):
+            await self.sweep(seconds=60)
+        self.hidden.stop()
+        await self.restore_core()
+        for _ in range(12):
+            if self.child(declaration).terminal:
+                break
+            await self.sweep(seconds=60)
+        self.assertEqual("succeeded_verified", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+        self.assertEqual((), self.runtime.locks.records())
+
+    async def test_no_other_operation_waits(self):
         plan = await self._grant(
             await self.service.create_reload_plan(reload_target="automation")
         )
         result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assert_not_admitted()
         self.assertEqual("manual_review_required", result["task_state"])
         self.assertEqual(1, self.lifecycle.dispatch_count)
         self.assertEqual(0, self.lifecycle.verification_count)
+
+    def assert_refused(self, error):
+        self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, error.code)
+        self.assertIs(error.retryable, True)
+        self.assertEqual("core_authority_recovering", error.details["reason_code"])
+        self.assertIs(error.details["execution_state_persisted"], True)
+        self.assertIs(error.details["provider_dispatch_occurred"], True)
+
+    async def test_a_reapply_is_refused_as_waiting(self):
+        plan, result, declaration = await self.apply_restart()
+        waiting = self.cost(declaration)
+        for _ in range(2):
+            self.clock.advance(minutes=5)
+            with self.assertRaises(GovernanceError) as refused:
+                await self.service.apply(plan["plan_id"], plan["plan_hash"])
+            self.assert_refused(refused.exception)
+        self.assertEqual(waiting, self.cost(declaration))
+        self.assertEqual("observing", self.state(result))
+        self.assertEqual(1, self.lifecycle.dispatch_count)
+
+    async def test_an_administrators_recheck_is_refused_as_waiting(self):
+        _plan, _result, declaration = await self.apply_restart()
+        self.clock.advance(minutes=5)
+        waiting = self.cost(declaration)
+        for action in ("rerun_observation", "rerun_verification"):
+            state = self.runtime.children.runtime(declaration["child_id"])
+            with self.subTest(action), self.assertRaises(GovernanceError) as refused:
+                await self.runtime.reconcile_child(
+                    child_id=declaration["child_id"],
+                    action=action,
+                    record_generation=state["record_generation"],
+                    prepared_hash=declaration["prepared_operation_hash"],
+                    hold_generation_binding="",
+                    authorized_principal=ADMIN,
+                )
+            self.assert_refused(refused.exception)
+        self.assertEqual(waiting, self.cost(declaration))
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+    async def test_authority_lost_after_the_check_gives_the_claim_back(self):
+        """The check still saw Core; the read itself then finds it away."""
+
+        _plan, result, declaration = await self.apply_restart()
+        before = self.child(declaration)
+        with patch.object(self.runtime, "_core_is_away", return_value=False):
+            await self.sweep(seconds=150)
+        child = self.child(declaration)
+        self.assertEqual("observing", self.state(result))
+        self.assertGreater(child.claim_generation, before.claim_generation)
+        self.assertIn("execution_claim_yielded",
+                      [event["event_type"] for event in child.events])
+        self.assertEqual(before.observation_attempts, child.observation_attempts)
+        self.assertEqual(0, self.lifecycle.verification_count)
+
+    async def test_doubt_about_core_adds_no_wait(self):
+        _plan, _result, declaration = await self.apply_restart()
+        away = self.runtime._core_is_away
+        self.assertTrue(away(declaration))
+        self.assertFalse(away({**declaration, "capability_id": "reload_automations"}))
+        core = self.authority.core
+        with patch.object(core, "route_status", side_effect=RuntimeError("unreadable")):
+            self.assertFalse(away(declaration))
+        with patch.object(core, "route_status", return_value={"available": None}):
+            self.assertFalse(away(declaration))
+        with patch.object(self.runtime, "core_runtime", None):
+            self.assertFalse(away(declaration))
 
 
 class _RealGatewayFixture(_SentRestartFixture):

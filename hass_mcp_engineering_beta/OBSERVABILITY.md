@@ -1799,6 +1799,26 @@ change shows as unfinished in health; it does not count in
 `recovery_transitions` or `recovery_failures`. One sweep looks at up to 64
 waiting changes per phase and goes on from there in the next one.
 
+**A governed Core restart waits for Core (HAMCP-732).** A Core restart takes
+its own Core authority away. After it was sent, that is "still waiting" up to
+its evidence deadline, 30 minutes after the send, and no longer a reason for
+manual review. `apply_change_plan` answers `observing`; recovery then waits
+without a claim, an event or a read. For this one operation that also holds
+while no restart window is open, for example while Core answers again but is not
+admitted yet. Every other operation goes to manual review then, as before.
+Applying the plan again is refused with the retryable
+`core_authority_recovering`. The restart is never sent a second time.
+Once Core is back, the task ends as `succeeded_verified` only when an outage was
+seen, Core has the same identity and a valid configuration, and Core's own
+logbook has a "started" entry from after the send. The outage is seen by the
+probe after the send, or in Core's own connection record: a connection lost
+(`transport_error`, `server_closed` or `heartbeat_timeout`) after the recorded
+send and by the deadline. A refused login (`auth_failed`) or another cause is no
+outage. That record is in memory only: if this add-on restarts before the next
+recovery pass has kept it, a restart that worked can still end in manual review.
+A restart that is not confirmed by the deadline goes to manual review and holds
+its lock, as before, only later.
+
 **Work that outlives its task (HAMCP-789, HAMCP-797).** A task can end while a
 child of it still owes something: audit entries, or a lock to hold or release.
 Recovery now finishes both, also after restarts, and each with its own retry
@@ -1807,10 +1827,10 @@ a waiting lock does not delay the audit entries. It keeps one small file per
 such child in `terminal-obligations`. A lost or damaged file is made again from
 the stored records, and the file goes when nothing is owed. One sweep reads at
 most 16 of these files and acts on at most four, together with the changes that
-end in the same sweep; an action that fails counts too. The limit of four covers
-these files only. The same sweep also releases expired locks of finished
-changes, as before: that is a separate step with its own exact check of the lock
-and its own time limit, so more than four locks can go in one sweep.
+end in the same sweep; an action that fails counts too. The four-action limit
+covers obligation files only. Expired locks are checked separately and may also
+be released in the same sweep, while time remains within the sweep's five-second
+budget.
 **`terminal_obligations_pending`** (governance health `f3`, also in the compact
 answer) counts these children, and children that still hold a lock after their
 task record was removed.

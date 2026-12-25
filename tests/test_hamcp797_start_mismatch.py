@@ -474,11 +474,14 @@ class ChangedReleaseTests(_Facts, downgrade._Inventory, releases._Releases):
             self.runtime.locks.state_path.write_bytes(good)
 
     async def test_the_row_changes_during_the_administrators_read(self):
-        declaration = await self.held()
-        self.readback_verifies()
-        read, changed = self.runtime._read_only_reconciliation, []
-        good = self.runtime.locks.state_path.read_bytes()
+        """Every case starts from its own hold, so none depends on another."""
+
         for field in CHANGED:
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+            declaration = await self.held()
+            self.readback_verifies()
+            read, changed = self.runtime._read_only_reconciliation, []
 
             async def then_changed(**kwargs):
                 summary = await read(**kwargs)
@@ -487,20 +490,30 @@ class ChangedReleaseTests(_Facts, downgrade._Inventory, releases._Releases):
                 return summary
 
             with self.subTest(field):
+                refused = None
                 with patch.object(
                     self.runtime, "_read_only_reconciliation", then_changed
-                ), self.assertRaises(GovernanceError) as refused:
-                    await self.release(self.runtime, declaration)
+                ):
+                    try:
+                        await self.release(self.runtime, declaration)
+                    except Exception as error:  # noqa: BLE001 - its type is checked
+                        refused = error
+                self.assertEqual(1, len(changed))
+                self.assertIsInstance(refused, GovernanceError)
                 self.assertEqual(
-                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR, refused.exception.code
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR, refused.code
                 )
                 rows, state = self.stored(declaration)
                 self.assertEqual(changed[-1], rows)
                 self.assertIsNone(state["hold_release_authority"])
                 self.assertEqual(1, len(state["selective_hold_tokens"]))
                 self.assertEqual([], self.reasons())
-            self.runtime.locks.state_path.write_bytes(good)
-        # Control: the same request with the unchanged row is granted.
+
+    async def test_the_administrators_read_of_an_unchanged_row_releases_it(self):
+        """The control of the case above: the same request, nothing changed."""
+
+        declaration = await self.held()
+        self.readback_verifies()
         await self.release(self.runtime, declaration)
         self.assert_finished(declaration, releases.ADMIN)
 
