@@ -20,9 +20,9 @@ The current release is **2.4.2-beta.25**, the 2.20.0 build: Core 2026.12.3 in
 CI, oversized replies, recovery around Core restarts, audit records, plan and
 approval state, and fixes found by review. Release pull request #821 merged
 it to `main` as 5cbc80f9, and it was published on 2026-12-25 with tag
-`v2.4.2-beta.25`. PENDING-ACCEPTANCE. Its source catalog is 118 tools (115
-registered by Engineering and 3 delegated reads), the same as
-2.4.2-beta.24. Read the
+`v2.4.2-beta.25`. Josh accepted it as installed with notes (D166b). Its
+source catalog is 118 tools (115 registered by Engineering and 3 delegated
+reads), the same as 2.4.2-beta.24. Read the
 [2.4.2-beta.25 release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and the
 [2.4.2-beta.25 acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md).
 

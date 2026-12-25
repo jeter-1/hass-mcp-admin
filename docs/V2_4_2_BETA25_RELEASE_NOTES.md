@@ -1,12 +1,15 @@
 # Engineering 2.4.2-beta.25 release notes
 
-**Status: released 2026-12-25; installed acceptance pending.**
+**Status: released and accepted with notes (D166b, 2026-12-25).**
 Engineering 2.4.2-beta.25 is the 2.20.0 build. It builds on 2.4.2-beta.24
 (the 2.19.0 build, HAMCP-816, #793). Its items landed in the
 `release/2.20.0` integration branch. Release pull request #821 merged it to
 `main` as 5cbc80f9 on 2026-12-25. It is published as tag `v2.4.2-beta.25` (a
 prerelease) and image
 `sha256:db4a2b9ed1e64fe44ba81e477fd189c8ec083e306d01f8b9aae228958b10ae3f`.
+The Home Assistant admin session observed it installed on Core 2026.12.2, and
+Josh accepted it with notes (D166b); what was found after release is listed
+under Known limitations.
 
 The owner approved the 2.20.0 plan (D135b). It covers a reviewed binding for
 Core 2026.12.3, oversized structured replies, recovery around Core restarts,
@@ -347,6 +350,20 @@ Other:
   redaction markers lengthen a page a lot, skip rows behind `next_cursor`, as
   in beta.24 (HAMCP-876).
 
+Found after release (installed acceptance, D166b):
+
+- Full `get_server_health` can leave out
+  `/data/governance/operational_administration` for size. It names the
+  section but gives no way to read it (HAMCP-893, Low).
+- `dashboard_integrity_analysis` refuses with `capacity_busy` while another
+  dashboard analysis is running, or while two snapshots are still live. A
+  snapshot lives for five minutes. The limits are by design, but the error
+  does not say which one was met or when to retry (HAMCP-894, Low). Wait up
+  to five minutes and try again.
+- Standard Home Assistant cards are among the dashboard parts counted as
+  unsupported, and the tools do not return the type of such a part. F005 stays
+  open (HAMCP-895, proposed for 2.22).
+
 ## Evidence
 
 Unit pull requests ran the Fast checks and CI. The release Evidence ran on
@@ -381,7 +398,11 @@ Release as a prerelease on 2026-12-25 at 12:01:56 CST, and the images
 `:sha-5cbc80f9f23b69f0ef5c030bad16e6878cf4088c` with the digest above.
 Watchdog run 51826037463 succeeded (acceptance, section 3).
 
-Installed acceptance: PENDING-ACCEPTANCE.
+Installed acceptance: the Home Assistant admin session observed it installed
+on Core 2026.12.2, and Josh accepted it with notes (D166b, 2026-12-25). Heavy
+reads sent at the same time from two chats all answered, so HAMCP-580,
+HAMCP-748 and HAMCP-749 are closed. F005 stays open. The governed Core restart
+of HAMCP-436 was not run (acceptance, section 4).
 
 ## Tool catalog
 
@@ -392,7 +413,9 @@ versions. The tests that pin the catalog passed in the full-tier CI run.
 
 ## Deploy
 
-PENDING-ACCEPTANCE.
+The Home Assistant admin session observed build 5cbc80f9 (2.4.2-beta.25)
+installed on Core 2026.12.2 (acceptance, section 4). These notes do not record
+the install time or method.
 
 ## Rollback
 
