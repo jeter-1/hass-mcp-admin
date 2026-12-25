@@ -20,8 +20,8 @@ names it. "2.20.0" names the build, not the version string.
 **Why the version is materialized now.** `main` carries 2.4.2-beta.24
 (#793), and CI validates every pull request against `origin/main`, whatever
 its base (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`):
-a pull request that changes Engineering runtime files must carry a version
-newer than `main`. So 2.4.2-beta.25 is materialized once on
+a pull request that changes any file under `hass_mcp_engineering_beta/`
+other than its `AGENTS.md` must carry a version newer than `main`. So 2.4.2-beta.25 is materialized once on
 `release/2.20.0`, created from `main` at b33a4a98, and item pull requests
 carry no version change of their own. The version is materialized in all
 three version authorities (`config.yaml`, `version.py` and
@@ -45,18 +45,22 @@ needs, after its file list has been checked (D129b).
 
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
-| D0 | HAMCP-866, HAMCP-864 | Version declaration 2.4.2-beta.25; beta.24 changelog correction | in review |
-| K1 | HAMCP-867 | Core 2026.12.3 reviewed binding and support-window slot | planned; not landed |
-| T4 | HAMCP-869 | Oversized structured replies | planned; not landed |
-| R1 to R4 | HAMCP-789, HAMCP-797, HAMCP-846, HAMCP-848, HAMCP-732, HAMCP-757, HAMCP-436 (restart clause) | Recovery of governed tasks | planned; not landed |
-| S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | planned; not landed |
-| S2 | HAMCP-540, HAMCP-861 | Audit records | planned; not landed |
-| T1 | HAMCP-854, HAMCP-862, HAMCP-852 | Packages coverage and counts | planned; not landed |
-| T2 | HAMCP-745, HAMCP-856, HAMCP-740, HAMCP-574, HAMCP-870 | Handoff and approval state | planned; not landed |
-| T3 | HAMCP-849 | Device class readers | planned; not landed |
-| M1 | HAMCP-831, HAMCP-832, HAMCP-837, HAMCP-850 | Small runtime follow-ups | planned; not landed |
-| M2a to M2c | HAMCP-784, HAMCP-827, HAMCP-785, HAMCP-835 | Test-only | planned; not landed |
-| N1 | HAMCP-868 | Release documentation | planned; not landed |
+| D0 | HAMCP-866, HAMCP-864 | Version declaration 2.4.2-beta.25; beta.24 changelog correction | landed, #799 |
+| K1 | HAMCP-867 | Core 2026.12.3 reviewed binding and support-window slot | landed, #800 |
+| T4 | HAMCP-869 | Oversized structured replies | landed, #807 |
+| R1 to R4 | HAMCP-789, HAMCP-797, HAMCP-846, HAMCP-848, HAMCP-732, HAMCP-757, HAMCP-436 (restart clause) | Recovery of governed tasks | landed, #814, #817, #818, #819 |
+| S2 | HAMCP-540, HAMCP-861 | Audit records | landed, #808 |
+| T1 | HAMCP-854, HAMCP-862, HAMCP-852 | Packages coverage and counts | landed, #811 |
+| T2 | HAMCP-745, HAMCP-856, HAMCP-740, HAMCP-574, HAMCP-870 | Handoff and approval state | landed, #810 |
+| T3 | HAMCP-849 | Device class readers | landed, #812 |
+| M1 | HAMCP-831, HAMCP-832, HAMCP-837, HAMCP-850 | Small runtime follow-ups | landed, #809 |
+| M2a to M2c | HAMCP-784, HAMCP-827, HAMCP-785, HAMCP-835 | Test-only | landed, #802, #803, #804 |
+| (D140b) | HAMCP-875 | A start that removes old task records | landed, #805 |
+| A2 | HAMCP-871 | Design only for enabling native add-on management | open; no runtime change |
+| N1 | HAMCP-868 | Release documentation | this pull request |
+
+The shared sanitizer unit S1 (HAMCP-779, HAMCP-761, HAMCP-859) moved to 2.21
+(D141b) and is not part of this release.
 
 ## 1. Source and offline acceptance
 
@@ -81,9 +85,21 @@ head-bound workflow. **Pending.**
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** The final release pull request names each read.
+release. **Pending.** Every read below is read-only, apart from the Core
+restart of HAMCP-436, which is a change and needs its own approval.
+
+| Row | What is checked |
+| --- | --- |
+| HAMCP-580, HAMCP-748, HAMCP-749 | The same pair of heavy analysis reads, sent from two chats at once, both answer. For HAMCP-749, scripts in included files and in a packages directory are covered, and any unread file is named. |
+| HAMCP-863 | The plans with a drifted policy decision that are not yet broken down are identified and counted again after 2026-12-29. A nonterminal one goes to the owner and the next triage. |
+| F005 | HA Admin sorts the unsupported dashboard parts (308 at planning) by type, read-only (D133b). F005 closes only if every remaining gap is named, counted and either by design or outside this project's control. A standard Home Assistant card that is not read is this project's gap and gets its own row for 2.22. |
+| HAMCP-436 | The restart clause closes only on a governed Core restart of the installed system, which the owner must approve separately. Without it the row stays open. |
+| Lock upgrade | Locks that 2.4.2-beta.24 stored for unconfirmed backups, reloads, add-on restarts or Core restarts are gone once 24 hours have passed since the send. The tasks stay in manual review. The owner will see old locks disappear; that is expected. |
+
+No result is recorded yet.
 
 ## Rollback
 
 **Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+whether rolling back is safe. The release notes already state the check
+required before a downgrade (`downgrade_inventory` must say `drained`).
