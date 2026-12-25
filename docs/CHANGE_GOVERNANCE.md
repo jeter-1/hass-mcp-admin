@@ -311,9 +311,10 @@ stays false. `last_apply_refusal` names the last apply
 refused since the latest grant, such as `stale_target_state`. A stored
 `fully_approved` value is never rewritten; the field is computed on each read.
 
-Plan detail, inventory and handoff evidence also report
+Plan detail and inventory also report
 `dispatch_may_have_occurred`, computed on each read from stored send evidence
-(HAMCP-870). `true` means a change may have been sent to Home Assistant.
+(HAMCP-870); a handoff item says the same in a sentence and does not carry the
+field. `true` means a change may have been sent to Home Assistant.
 `false` means the stored evidence proves none was. `null` means the evidence is
 missing or unrecognized. Expiry does not change it.
 
