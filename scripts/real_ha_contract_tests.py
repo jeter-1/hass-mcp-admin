@@ -4023,8 +4023,8 @@ async def _run_core_2026_9_child_contract(
         if _core_test_authority(EXPECTED_HA_VERSION):
             # HAMCP-697 D1: the reads B12 retires and the five write plans, run as
             # registered tools under the gateway's lease rules. Restart is plan and
-            # approve only: its governed apply ends manual_review_required while a
-            # Core runtime is present (HAMCP-732), so the lane does not apply it.
+            # approve only here: later phases still need this Core, so its governed
+            # apply is the harness's last phase (_run_governed_core_restart_contract).
             # The reads line (the condition admission proof) prints before any
             # write, and a failed lane check prints its own label (run_coverage).
             from core_tool_coverage_lane import run_coverage
@@ -4367,6 +4367,32 @@ async def _cleanup_configuration_resources(
         assert await gateway.read(resource_type, resource_id) is None
 
 
+async def _run_governed_core_restart_contract(token: str) -> None:
+    """HAMCP-732: one governed Core restart, applied and verified.
+
+    It takes the disposable Core away, so it runs after every other phase and
+    after the fixture cleanup, on its own Core runtime.
+    """
+
+    from core_registry_contract_lane import configure_with_test_authority
+    from core_tool_coverage_lane import run_restart_apply
+
+    configured = settings(token)
+    core_runtime = CoreRuntime()
+    with tempfile.TemporaryDirectory(prefix="core-restart-authority-") as directory:
+        try:
+            await configure_with_test_authority(
+                core_runtime, configured, cache_path=Path(directory) / "core.json",
+                expected_image=os.environ.get("HA_CONTRACT_IMAGE", ""),
+                core_version=EXPECTED_HA_VERSION)
+            await run_restart_apply(configured, core_runtime)
+        finally:
+            monitor = core_runtime._connection_monitor_task
+            core_runtime.request_reconciliation(connection_changed=True)
+            if monitor is not None:
+                await asyncio.gather(monitor, return_exceptions=True)
+
+
 async def run_contracts() -> None:
     phase = "bootstrap"
     gateway = None
@@ -4523,6 +4549,13 @@ async def run_contracts() -> None:
                 if failure is None:
                     phase = "configuration_fixture_cleanup"
                     failure = cleanup_error
+    if failure is None and _core_test_authority(EXPECTED_HA_VERSION):
+        # Last: nothing may use the disposable Core after its restart.
+        phase = "governed_core_restart"
+        try:
+            await _run_governed_core_restart_contract(token)
+        except Exception as exc:
+            failure = exc
     if failure is not None:
         _attach_cleanup_evidence(
             failure,

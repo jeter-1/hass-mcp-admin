@@ -18,7 +18,7 @@ import re
 import threading
 import time
 import uuid
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 from ..errors import ErrorCode, GovernanceError
@@ -106,6 +106,7 @@ from ..f3.operational_models import (
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
     OperationalPreparationRequest,
+    RESTART_HOME_ASSISTANT,
     SUPERVISOR_ADDON_PROVIDER,
     SUPERVISOR_ADDON_PROVIDER_SLUG,
     reload_lock_key,
@@ -265,9 +266,10 @@ PRODUCTION_LOCK_TIMING = LockTiming(120, 20, 0, 0.05)
 RECOVERY_CADENCE_SECONDS = 30
 # HAMCP-789/797: one sweep reads at most this many obligation files, acts on
 # at most this many that are due, and waits this long after a failed duty. The
-# drain and the children that end in the same sweep share both limits. They
-# cover the obligation files only: the later pass over expired locks is an
-# older, separate path with its own exact-authority check and time limit.
+# drain and the children that end in the same sweep share both limits.
+# The four-action limit covers obligation files only. Expired locks are checked
+# separately and may also be released in the same sweep, while time remains
+# within the sweep's five-second budget.
 TERMINAL_OBLIGATION_READS = 16
 TERMINAL_OBLIGATION_ACTIONS = 4
 TERMINAL_OBLIGATION_RETRY_SECONDS = 30
@@ -323,6 +325,17 @@ _TIMED_HOLD_CAPABILITIES = frozenset(
     }
 )
 _TIMED_HOLD_PERIOD = timedelta(hours=24)
+# HAMCP-732: the one operation that takes its own Core authority away, and the
+# closes of the Core connection that a restart causes.
+_CORE_RESTART_CAPABILITY = "restart_home_assistant_core"
+_CORE_RESTART_REQUIREMENTS = f3_requirements(
+    SimpleNamespace(
+        capability_id=_CORE_RESTART_CAPABILITY, operation=RESTART_HOME_ASSISTANT
+    )
+)
+_CORE_RESTART_CLOSE_CAUSES = frozenset(
+    {"transport_error", "server_closed", "heartbeat_timeout"}
+)
 _TIMED_HOLD_RELEASE_REASON = "unconfirmed_24h_release"
 _VERIFIED_HOLD_RELEASE_REASON = "verified_resolution"
 # HAMCP-797 (rule 4): what must be zero before an older version is installed.
@@ -1567,10 +1580,14 @@ class _CoreVerificationAdapter:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._adapter, name)
 
-    def _held_observation(self) -> ObservationResult:
-        if _open_core_recovery_window(self._core_runtime):
+    def _held_observation(self, prepared: Any) -> ObservationResult:
+        if (
+            _open_core_recovery_window(self._core_runtime)
+            or getattr(prepared, "capability_id", None) == _CORE_RESTART_CAPABILITY
+        ):
             # HAMCP-797: authority is only being re-verified; the executor
-            # waits for it instead of settling without a read.
+            # waits for it instead of settling without a read. HAMCP-732: a
+            # Core restart takes its own authority away, however that shows.
             outcome = NormalizedOperationOutcome.OBSERVING
             code = CORE_AUTHORITY_RECOVERING
         else:
@@ -1598,11 +1615,11 @@ class _CoreVerificationAdapter:
         await self._core_runtime.reconcile_once("mutation_verification")
         authority = self._core_runtime.acquire_f3(prepared)
         if authority is None:
-            return self._held_observation()
+            return self._held_observation(prepared)
         commits = self._core_runtime.consume(authority)
         if commits is None:
             self._core_runtime.release(authority)
-            return self._held_observation()
+            return self._held_observation(prepared)
         telemetry = current_telemetry()
         request_token = None
         if telemetry is None:
@@ -1620,7 +1637,7 @@ class _CoreVerificationAdapter:
         telemetry.core_dispatch_authorizer = authorize_core_dispatch
         try:
             if not telemetry.authorize_core_dispatch():
-                return self._held_observation()
+                return self._held_observation(prepared)
             return await callback()
         finally:
             telemetry.core_dispatch_authorizer = lambda: False
@@ -3391,6 +3408,55 @@ class F3RuntimeIntegration:
             self._provider_call_started_at.setdefault(
                 child_id, self.service._timestamp()
             )
+
+    def _record_core_outage(self, declaration: dict[str, Any], record: Any) -> None:
+        """HAMCP-732: keep the outage Core's own record shows, written once.
+
+        For a sent, unsettled Core restart only: admitted authority was
+        withdrawn because the connection was lost, strictly after the recorded
+        send and by the evidence deadline. Nothing is read or claimed. It is
+        never proof of success, and no recorded send time means no evidence.
+        """
+
+        if (
+            declaration["capability_id"] != _CORE_RESTART_CAPABILITY
+            or record is None
+            or record.terminal
+            or record.dispatch_intent is None
+        ):
+            return
+        retirements = getattr(self.core_runtime, "admitted_retirements", None)
+        if not callable(retirements):
+            return
+        child_id = declaration["child_id"]
+        try:
+            sent_at = parse_timestamp(
+                self.evidence_reader._provider_send_at(
+                    SimpleNamespace(
+                        child_execution_id=child_id,
+                        public_task_id=declaration["public_task_id"],
+                    )
+                ),
+                field_name="provider_send_at",
+            )
+        except ValueError:
+            return
+        deadline = parse_timestamp(
+            record.dispatch_intent["evidence_deadline"],
+            field_name="evidence_deadline",
+        )
+        if not any(
+            cause in _CORE_RESTART_CLOSE_CAUSES and sent_at < at <= deadline
+            for at, cause in retirements()
+        ):
+            return
+        if self.children.runtime(child_id)["operation_evidence"]["outage_observed"]:
+            return
+        token = _ACTIVE_F3_CHILD.set(child_id)
+        try:
+            self._record_operation_evidence(outage_observed=True)
+        finally:
+            _ACTIVE_F3_CHILD.reset(token)
 
     def _reconstruct_selective_holds(self) -> None:
         records = self.locks.records()
@@ -5694,6 +5760,10 @@ class F3RuntimeIntegration:
                 complete_requests=complete_requests,
                 record=record,
             )
+        # HAMCP-732: a recheck, a second apply or a checkpointed child can be
+        # read before any sweep's discovery kept the outage. After the binding
+        # check above, so a refused readback stores nothing.
+        self._record_core_outage(declaration, record)
         evidence_seconds = int(
             getattr(prepared, "evidence_deadline_seconds", 120)
         )
@@ -6688,21 +6758,43 @@ class F3RuntimeIntegration:
                 retryable=True,
             )
 
+    def _core_is_away(self, declaration: dict[str, Any]) -> bool:
+        """Whether a sent child's readback has no Core authority to wait for.
+
+        For every operation that is an open Core restart window. HAMCP-732: a
+        governed Core restart takes its own authority away, so for that one
+        operation it is any unavailable authority. Doubt adds no wait.
+        """
+
+        if _open_core_recovery_window(self.core_runtime):
+            return True
+        if declaration["capability_id"] != _CORE_RESTART_CAPABILITY:
+            return False
+        try:
+            return (
+                self.core_runtime.route_status(_CORE_RESTART_REQUIREMENTS)[
+                    "available"
+                ]
+                is False
+            )
+        except Exception:  # noqa: BLE001 - also without a Core runtime
+            return False
+
     def _waits_for_core(
         self, declaration: dict[str, Any], record: Any, *, now: datetime
     ) -> bool:
         """HAMCP-797: whether a sent child's readback waits for Core.
 
-        Inside an open Core restart window that read has no authority. A
-        family that still gets one final read after its evidence deadline
-        waits until the window closes; any other waits up to that deadline.
+        While Core is away that read has no authority. A family that still
+        gets one final read after its evidence deadline waits until the
+        window closes; any other waits up to that deadline.
         """
 
         return bool(
             record is not None
             and not record.terminal
             and record.dispatch_intent is not None
-            and _open_core_recovery_window(self.core_runtime)
+            and self._core_is_away(declaration)
             and (
                 now
                 < parse_timestamp(
@@ -6766,15 +6858,23 @@ class F3RuntimeIntegration:
             await asyncio.sleep(0)
         return True
 
-    def _refuse_sent_task_in_window(self, task: Any) -> None:
+    def _refuse_sent_task_in_window(
+        self, task: Any, *, waiting: bool = False
+    ) -> None:
         """HAMCP-797: the retryable window refusal for a task already sent.
 
         What was sent becomes public first, so the refusal hides nothing.
+        ``waiting``: its child waits for Core, with or without a window.
         """
 
         window = _open_core_recovery_window(self.core_runtime)
         if not window:
-            return
+            if not waiting:
+                return
+            window = {
+                "reason": "core_authority_recovering",
+                "reason_code": "core_authority_recovering",
+            }
         self._publish_task_intents(task.task_id, skip_locked=False)
         facts = self.dispatch_facts_for_task(self.service._load_task(task.task_id))
         raise GovernanceError(
@@ -6798,14 +6898,12 @@ class F3RuntimeIntegration:
                 if record.normalized_outcome != "succeeded_verified":
                     return
                 continue
-            if (
-                record is None
-                or record.dispatch_intent is None
-                or self._waits_for_core(
-                    declaration, record, now=self.service.now()
-                )
-            ):
+            if record is None or record.dispatch_intent is None:
                 self._refuse_sent_task_in_window(task)
+            elif self._waits_for_core(
+                declaration, record, now=self.service.now()
+            ):
+                self._refuse_sent_task_in_window(task, waiting=True)
             return
 
     def _from_waiter_resume(self, phase: str, candidates: Any) -> tuple[Any, ...]:
@@ -10199,7 +10297,7 @@ class F3RuntimeIntegration:
                 if self._waits_for_core(
                     declaration, record, now=self.service.now()
                 ):
-                    self._refuse_sent_task_in_window(task)
+                    self._refuse_sent_task_in_window(task, waiting=True)
                 prepared, requests = await self._load_prepared(
                     plan,
                     task,
@@ -11027,6 +11125,9 @@ class F3RuntimeIntegration:
             if candidate is None:
                 continue
             declaration, record = candidate
+            # HAMCP-732: before the backoff, lease and Core waits, so a later
+            # change of Core's record cannot erase it.
+            self._record_core_outage(declaration, record)
             runtime = self.children.runtime(declaration["child_id"])
             if (
                 runtime["next_eligible_at"] is not None
