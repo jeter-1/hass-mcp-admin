@@ -43,6 +43,7 @@ EXECUTOR_COUNTERS = frozenset(
         "duplicate_execution_preventions",
         "blind_redispatch_preventions",
         "cancellations",
+        "lock_store_unreadable",
     }
 )
 

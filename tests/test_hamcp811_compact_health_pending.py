@@ -76,6 +76,9 @@ F3_KEYS = (
     "status", "execution_ready", "readiness", "nonterminal_execution_count",
     "manual_review_count", "manual_review_count_basis", "corrupt_record_count",
     "dispatch_outcome_count_basis",
+    # HAMCP-797: read before a downgrade.
+    "downgrade_inventory", "terminal_obligations_pending",
+    "undetermined_lock_count",
 )
 CORE_AUTHORITY_KEYS = (
     "disposition", "configured", "initialized", "identity_agreement",

@@ -1,0 +1,88 @@
+{
+  "boundary": "Hash-bearing bytes are copied verbatim from the exact v2.4.2-beta.24 writers and must not be edited. shipped_next_claim is the exception the shipped store raised for one more claim; that claim ran after the copy and is not part of it.",
+  "compatibility_model": "hamcp789-beta24-full-execution-record-v1",
+  "generated_at": "2026-12-22T17:42:28Z",
+  "generator": "scripts/generate_hamcp789_beta24_full_record_fixture.py",
+  "generator_command": "python scripts/generate_hamcp789_beta24_full_record_fixture.py --source-root <exact-v2.4.2-beta.24-clone> --output-dir tests/fixtures --generated-at 2026-12-22T17:42:28Z",
+  "generator_sha256": "cc01db6c3a894484f6c99b07269886abc422a7a60177bba28fb38f3e5c327386",
+  "records": {
+    "post_intent_full": {
+      "child_id": "63fdbbfd520b76dcbd623199abb4c1652d892a8fa7de12f539a50bf3d7abd4d7",
+      "claim_generation": 63,
+      "dispatch_count": 1,
+      "dispatch_intent": true,
+      "event_types": [
+        "dispatch_intent_committed",
+        "execution_claim_yielded",
+        "execution_started",
+        "locks_acquired",
+        "preflight_completed",
+        "recovery_claimed"
+      ],
+      "events": 128,
+      "files": {
+        "audit.jsonl": "002b4575444bd0c864ec81a6dbb85ec644f530560bfbf67cfdb5886953fe08b2",
+        "plans/ae58487da410412a883304a198aa066a.json": "a8282dfd3242ea837b366deaadfc3467196936ba368b5d2bf961c61509da7626",
+        "plans/execution-tasks-v1/ae58487da410412a883304a198aa066a.b42a047c661f4683ad94af001e5e5763.json": "bfed91fc7058bd4eeaf46edd7d127771c18830b3d5cbb30d8fa13a208602d720",
+        "plans/f3-child-execution-v1/5236bd5d83592b5127748ce745b467837edeabfe973a5699de4dafd770882535.child.json": "9873f57902702f05ec1e27e906f52bce47ecc4b621d1039dc931d5abb8d5de25",
+        "plans/f3-child-execution-v1/b42a047c661f4683ad94af001e5e5763.manifest.json": "71d78d5ccbdaed4fa49e0fe361ed0273d46fb14931bbe46200d9b3a2977217f8",
+        "plans/f3-operation-locks-v1/state.json": "4ce5f3b733cdf833c9259f152cf8ba779d9da78e85c0718246b75ec3bed4cbbe"
+      },
+      "last_write_at": "2026-07-23T14:09:10+00:00",
+      "locks_held": 4,
+      "plan_id": "ae58487da410412a883304a198aa066a",
+      "shipped_next_claim": "ValueError",
+      "state": "dispatching",
+      "task_id": "b42a047c661f4683ad94af001e5e5763",
+      "task_state": "dispatching",
+      "terminal": false
+    },
+    "pre_intent_full": {
+      "child_id": "efebf8bc7b0d30f2431c6ab7ffa6d19ee9d30f728da519409e2578f6cda9ad32",
+      "claim_generation": 32,
+      "dispatch_count": 0,
+      "dispatch_intent": false,
+      "event_types": [
+        "execution_reclaimed",
+        "execution_started",
+        "locks_acquired",
+        "pre_intent_retry_required",
+        "preflight_completed"
+      ],
+      "events": 128,
+      "files": {
+        "audit.jsonl": "907463f41cfbeaeb30d3e6d6e746d7afaa0ea36ec7f29fde071154af6dbf3623",
+        "plans/execution-tasks-v1/f1cb02cc9a7d4c73959645312b013927.7854b1079d14411296ddcf6057351a74.json": "551e4767746c6750de174cc292f62913a7dd3e3ba11d1c677931e68b8b78f271",
+        "plans/f1cb02cc9a7d4c73959645312b013927.json": "80acaaafe245263ee82999c8d479d2a9a6de4ffe324256a270ace8e3870c1f25",
+        "plans/f3-child-execution-v1/1e11bb1183a8f77bf1a9f32067c8e3b2c7ca1b81c13a352c529fec26e08e05bd.child.json": "4f3667038fe2a18c621ab45a654df88554536808b58e2ce78e92bbc670513d90",
+        "plans/f3-child-execution-v1/7854b1079d14411296ddcf6057351a74.manifest.json": "57ee2b46b2fdfb4f1510ebc8d7d1a35074c27e43c9122f534c984fe50bf202d1",
+        "plans/f3-operation-locks-v1/state.json": "f7d6c4830690d7ff3d750c741cdb8522be99a518c3e2d262755dca0a616354f8"
+      },
+      "last_write_at": "2026-07-23T13:06:40+00:00",
+      "locks_held": 0,
+      "plan_id": "f1cb02cc9a7d4c73959645312b013927",
+      "shipped_next_claim": "ValueError",
+      "state": "preflight",
+      "task_id": "7854b1079d14411296ddcf6057351a74",
+      "task_state": "preflight",
+      "terminal": false
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "commit": "713e6c03259868ab58eb477728c16462e6c64984",
+    "source_sha256": {
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/executor.py": "23e0d059ce1db4a1ff750d3628ed58fa433a47c897880c8cde673e13b0d6c62c",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/locks.py": "5f484d7bd2611fb766011d88e040b208371e672a9dccca6614e20558139b5f6f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/models.py": "9b5e886e8de815cc1d86c273caaf80b24168f7c461c703561084be966c620b3f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/persistence.py": "9f70bd31029df63ac8c3df64e14da1569b4445aaf81f06d4c3d4c3779334035d",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/repository.py": "b24b80f59445b0f180b8f4679b86f9b929b8180044dc2b09a893db962ea1244f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/runtime.py": "eba169f8cd5d6caa41efdd2e19825767bd4b1ff2f98e23ecc435e229cff35253",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py": "482c1c9ef85a3bd785d639a9fe08cb3b459487d2fa266ac2c1f83bd091f811a4",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/storage.py": "a1b820daa9ebd49841ad22cd4ad4c591f18c43747a7563d891a477842edcb0b8",
+      "tests/test_f3_orphan_child_recovery.py": "feaec41cc2c015fe0d25543bab7bad058e9c238b369c6b8cf1edf0701f311d1c"
+    },
+    "tag": "v2.4.2-beta.24",
+    "writer": "tests.test_f3_orphan_child_recovery.OrphanChildRecoveryTests on the exact source revision (plan creation, approval, apply, then the shipped child and lock stores)"
+  }
+}

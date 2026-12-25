@@ -95,6 +95,9 @@ EXPECTED_CONSUMERS = {
         # send.  It reads no projected phase or fact.
         "_OperationalEvidenceReader._provider_send_at",
         "F3RuntimeIntegration._plan_fresh_rollback",
+        # HAMCP-797: words the retryable refusal of an open Core restart
+        # window; the refusal itself was decided before this read.
+        "F3RuntimeIntegration._refuse_sent_task_in_window",
     },
     "governance/service.py": {
         "ChangeGovernanceService._build_health_summary",

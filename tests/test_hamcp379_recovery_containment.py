@@ -2698,7 +2698,11 @@ class ContainmentScope(unittest.TestCase):
                         literal.append((where, keyword.value.value))
                     else:
                         forwarded.append((where, ast.unparse(keyword.value)))
-        self.assertEqual(literal, [("fan/service.py", True)])
+        # HAMCP-789: the F3 runtime too; its store has its own event bound.
+        self.assertEqual(
+            literal,
+            [("f3_runtime/runtime.py", True), ("fan/service.py", True)],
+        )
         self.assertEqual(set(forwarded), {("f3/executor.py", "self.recovery_containment")})
         from ha_mcp_engineering.fan.service import FanService
         from ha_mcp_engineering.power.service import PowerService

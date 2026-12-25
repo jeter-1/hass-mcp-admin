@@ -1,0 +1,129 @@
+{
+  "boundary": "Hash-bearing bytes are copied verbatim from the exact v2.4.2-beta.24 writers and must not be edited.",
+  "compatibility_model": "hamcp797-beta24-finished-child-locks-v1",
+  "generated_at": "2026-12-22T20:41:49Z",
+  "generator": "scripts/generate_hamcp797_beta24_hold_fixture.py",
+  "generator_command": "python scripts/generate_hamcp797_beta24_hold_fixture.py --source-root <exact-v2.4.2-beta.24-clone> --output-dir tests/fixtures --generated-at 2026-12-22T20:41:49Z",
+  "generator_sha256": "e8b2910395d09b087d33ef7db85f392882cfb9d79c943ca59289a764da8edd33",
+  "records": {
+    "reload_hold": {
+      "capability_id": "reload_home_assistant_configuration_domain",
+      "child_id": "29d6354269b688b1780aedba0176c160cb6243fc4d9719afc104b3c2a0467b85",
+      "committed_at": "2026-07-27T12:00:00+00:00",
+      "dispatch_count": 1,
+      "files": {
+        "audit.jsonl": "dc57dadcea1dbe05d5cc1498ae6ac5c86f3cd7da7f2b33cf3ca34a3d6e4d8abf",
+        "plans/execution-tasks-v1/4a29c230799b43f1a666b5aaff8decf6.42180d582db94806992c507627b5efd8.json": "829716f2c97b1ffb62162f31769e3a008c813cfca1d039c0e94cc9d278530a91",
+        "plans/f3-child-execution-v1/.active-recovery-cursor.json": "43318b209fe8a51dfdde0bd9a77a755ccc81a5b619782915e29d56e525434b3c",
+        "plans/f3-child-execution-v1/.recovery-declaration-cursor.json": "e1fcfd26fbc7f4a1ba284cf9c8240820739cd99cd0850be48e662cd3b1269c2f",
+        "plans/f3-child-execution-v1/42180d582db94806992c507627b5efd8.manifest.json": "daebcdbc92407ccd29ad9bec0440dc5839d0fb304c7ca85b5b21f09d846942a9",
+        "plans/f3-child-execution-v1/cf07796cad9ad9c3d8479a529bde4929471dc784b255ca09128cc641647b7dee.child.json": "5183a5e5e83edbbcea7c1591e22a859adee5dc00e49733395523063a31cf9f2d",
+        "plans/f3-operation-locks-v1/state.json": "2d1b118ef7e5d6d747a76e1a84886b7b61cbd88e4b316d53343519ae9e6fab30",
+        "plans/operational-administration-v3/4a29c230799b43f1a666b5aaff8decf6.json": "5f5fe0bec64d6f33f553f60a30f8cae94d0b5a508a304f7e6fd71cfc49a10985"
+      },
+      "hold_tokens": 1,
+      "last_write_at": "2026-07-27T12:33:10+00:00",
+      "locks": [
+        {
+          "conflict_hold": true,
+          "generation": 6,
+          "key": "reload:automation"
+        }
+      ],
+      "normalized_outcome": "manual_review_required",
+      "parent_state": "manual_review_required",
+      "plan_id": "4a29c230799b43f1a666b5aaff8decf6",
+      "task_id": "42180d582db94806992c507627b5efd8"
+    },
+    "reload_unpromoted": {
+      "capability_id": "reload_home_assistant_configuration_domain",
+      "child_id": "09290694df5f5badb954d880d95c7963f900e2cd17da2b6c66e66a0b1d46660b",
+      "committed_at": "2026-07-27T12:00:00+00:00",
+      "dispatch_count": 1,
+      "files": {
+        "audit.jsonl": "2ab48f0a2429ca64ffcdf286321843f9e05c8aefdb4a11828fe301bb1069eb4f",
+        "plans/execution-tasks-v1/7b93b2b86e3e47d6ad259695e3a11a29.693ed0abcb05478999dbdba081c89bd5.json": "62c16dc7f2437f6ec133e063d8bb35dccf771352987a17dad0f7f904790d69fc",
+        "plans/f3-child-execution-v1/.active-recovery-cursor.json": "7a91309be3afb96fc6abb77d014b8fc1455098a45630b257e5893c15d38952b1",
+        "plans/f3-child-execution-v1/.recovery-declaration-cursor.json": "51f8efa7061ed7a6d543c4d9fa34c0e600820e0c62d4fbfc52bd2ecc2ad0c975",
+        "plans/f3-child-execution-v1/693ed0abcb05478999dbdba081c89bd5.manifest.json": "a835b87100c20f401b356786bcff28893ef46bef431f3444b68d0bda1f8ed61f",
+        "plans/f3-child-execution-v1/bad78be49be190fbdcb7728db5330a25e9d4e6150fa46640f881df44fdb00b26.child.json": "3d813919de0f5e30d6a9b79e59d588c8ef37cccee03fda653a736a345696a7e1",
+        "plans/f3-operation-locks-v1/state.json": "4e46fee9fe16c6204c3ddc4a932279ae73a5ab6b491447da6d451c71d1d93d5e",
+        "plans/operational-administration-v3/7b93b2b86e3e47d6ad259695e3a11a29.json": "e5be3671bc6e40d227c14e893cee773f9f56766ada41858c0d9e3cdf92945365"
+      },
+      "hold_tokens": 0,
+      "last_write_at": "2026-07-27T12:33:10+00:00",
+      "locks": [
+        {
+          "conflict_hold": false,
+          "generation": 4,
+          "key": "addon:home-assistant-core"
+        },
+        {
+          "conflict_hold": false,
+          "generation": 5,
+          "key": "home_assistant:core"
+        },
+        {
+          "conflict_hold": false,
+          "generation": 6,
+          "key": "reload:automation"
+        }
+      ],
+      "normalized_outcome": "manual_review_required",
+      "parent_state": "manual_review_required",
+      "plan_id": "7b93b2b86e3e47d6ad259695e3a11a29",
+      "task_id": "693ed0abcb05478999dbdba081c89bd5"
+    },
+    "undo_hold": {
+      "capability_id": "update_automation_configuration",
+      "child_id": "bbb47e7137075548745c24ef57db6e6d5093fd241d0c6b9084b8f316b3239528",
+      "committed_at": "2026-12-22T20:41:54.917739+00:00",
+      "dispatch_count": 1,
+      "files": {
+        "audit.jsonl": "68b78e51a6c15b4a32dea93417eabda8d42a6369ddb7a7eb6f014cf0a674e159",
+        "plans/032a560c05384efa8692460d20af6f9a.json": "ff7076b663ba644303bc06b784e254bda38702e1be613effd5f4cbb46d687531",
+        "plans/19e5d8ce01a24204b737323d2add133b.json": "f827a9e012f27127a4a1a624c330417cae4cc6783829ffc53c4de01cd8a25410",
+        "plans/execution-tasks-v1/032a560c05384efa8692460d20af6f9a.16d8ba7bd9244a5587a9b246f134f819.json": "acaa0431327809287875f411afbcaabfb20619de61874794894d9eca2e4b2120",
+        "plans/execution-tasks-v1/19e5d8ce01a24204b737323d2add133b.96dd19ff72f544fab128afaf7c70e2f9.json": "1b71a5c9344d34543fc283af1bc05a1fe9e2dbb364c50072c53a3450823c07a5",
+        "plans/f3-child-execution-v1/.active-recovery-cursor.json": "c60fb04a2a78bd960b5ac2398251abc2e44714e79b66729c10f641708fafda6f",
+        "plans/f3-child-execution-v1/.recovery-declaration-cursor.json": "31c46ff507be46cff5cb82ed6672d3739757eb4967cc90da9734047e286e9091",
+        "plans/f3-child-execution-v1/16d8ba7bd9244a5587a9b246f134f819.manifest.json": "9febd40e5a1f2fb725c8e63256512cd19ac1e8b9e6d1c0e74c3c86ffd3c01de0",
+        "plans/f3-child-execution-v1/96dd19ff72f544fab128afaf7c70e2f9.manifest.json": "60d045989623f2d76fd70345b791c6572373431a52b14cb54bcc09a82d1c4762",
+        "plans/f3-child-execution-v1/bf8ff8369affde5623f09d3a8835f02a6a7c52ff2130641d096a60337fc45967.child.json": "34d3520b13860b85ceaa6f79fc673c4fb4f52a8c00b631a08941b5257bdfe6bc",
+        "plans/f3-child-execution-v1/e2e19a9f7f6cf28599f93a3a452d3da4c23a770b7678295400c509de36904be9.child.json": "7bf5d8052ff8b6ca3dcc77d11e38d79f7e3fe0d784143023841f4fe5247aa4bd",
+        "plans/f3-operation-locks-v1/state.json": "bef3b0e3ffd072cd5db216be5cbb8d7eca769fe4ad4920162cc20adb5c06c315"
+      },
+      "hold_tokens": 1,
+      "last_write_at": "2026-12-22T21:15:04.917739+00:00",
+      "locks": [
+        {
+          "conflict_hold": true,
+          "generation": 9,
+          "key": "automation:apply_hvac_comfort"
+        }
+      ],
+      "normalized_outcome": "manual_review_required",
+      "parent_state": "manual_review_required",
+      "plan_id": "19e5d8ce01a24204b737323d2add133b",
+      "task_id": "96dd19ff72f544fab128afaf7c70e2f9"
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "commit": "713e6c03259868ab58eb477728c16462e6c64984",
+    "source_sha256": {
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/executor.py": "23e0d059ce1db4a1ff750d3628ed58fa433a47c897880c8cde673e13b0d6c62c",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/locks.py": "5f484d7bd2611fb766011d88e040b208371e672a9dccca6614e20558139b5f6f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/models.py": "9b5e886e8de815cc1d86c273caaf80b24168f7c461c703561084be966c620b3f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/persistence.py": "9f70bd31029df63ac8c3df64e14da1569b4445aaf81f06d4c3d4c3779334035d",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/repository.py": "b24b80f59445b0f180b8f4679b86f9b929b8180044dc2b09a893db962ea1244f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/runtime.py": "eba169f8cd5d6caa41efdd2e19825767bd4b1ff2f98e23ecc435e229cff35253",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py": "482c1c9ef85a3bd785d639a9fe08cb3b459487d2fa266ac2c1f83bd091f811a4",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/storage.py": "a1b820daa9ebd49841ad22cd4ad4c591f18c43747a7563d891a477842edcb0b8",
+      "tests/test_f3_runtime_integration.py": "62efaef2f0b222f29cc3e3e9bbf997539bb6a5360a0a98075c9cc6fd0aca80bf",
+      "tests/test_hamcp271_stranded_children.py": "8bf2eb437b6dc5d789e978e13e19620db1fdaa1e23fa78641245ff419d137a07"
+    },
+    "tag": "v2.4.2-beta.24",
+    "writer": "the shipped F3 test fixtures on the exact source revision (plan creation, approval, apply, then recovery passes)"
+  }
+}

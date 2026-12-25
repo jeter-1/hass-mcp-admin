@@ -599,6 +599,41 @@ class F3IngressReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(self.runtime.calls, [])
 
+    async def test_a_refusal_while_core_restarts_is_shown_and_repeatable(self):
+        """HAMCP-797: the wait is a refusal here; a fresh page may try again."""
+
+        reconcile = self.runtime.reconcile_child
+
+        async def core_restarts(**_kwargs):
+            raise GovernanceError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                details={"reason_code": "core_authority_recovering"},
+                retryable=True,
+            )
+
+        self.runtime.reconcile_child = core_restarts
+        review = await self.client.get("/f3/child-f3-ingress")
+        form = self._form(review.text, "rerun_observation")
+        refused = await self.client.post(
+            "/f3/child-f3-ingress/reconcile", data=form
+        )
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("Reconciliation refused", refused.text)
+        self.runtime.reconcile_child = reconcile
+        # The form was used once; it does not work a second time.
+        replay = await self.client.post(
+            "/f3/child-f3-ingress/reconcile", data=form
+        )
+        self.assertEqual(replay.status_code, 400)
+        self.assertEqual(self.runtime.calls, [])
+        review = await self.client.get("/f3/child-f3-ingress")
+        accepted = await self.client.post(
+            "/f3/child-f3-ingress/reconcile",
+            data=self._form(review.text, "rerun_observation"),
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(len(self.runtime.calls), 1)
+
     async def test_non_ingress_or_unattributed_session_cannot_read_f3(self):
         response = await self.client.get(
             "/f3", headers={"X-Remote-User-Id": ""}
@@ -1381,6 +1416,14 @@ class F3OperationalActivationTests(_OperationalActivationBase):
         self.service.f3_runtime = reconstructed
 
         self.assertEqual(reconstructed.locks.records(), ())
+        # HAMCP-797 (R220-07): the start needs no audit log. The next sweep
+        # delivers the release event and only then clears the authority.
+        self.assertIsNotNone(
+            reconstructed.children.runtime(declaration["child_id"])[
+                "hold_release_authority"
+            ]
+        )
+        await reconstructed.recover_once("startup")
         finalized = reconstructed.children.runtime(declaration["child_id"])
         self.assertIsNone(finalized["hold_release_authority"])
         self.assertEqual(finalized["selective_hold_tokens"], [])
