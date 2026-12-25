@@ -1,10 +1,11 @@
 # Engineering 2.4.2-beta.25 acceptance
 
-**Status: in progress.** This contract covers the 2.20.0 build, released as
-2.4.2-beta.25. It follows 2.4.2-beta.24 (the 2.19.0 build, HAMCP-816,
-#793). Its content lands through item pull requests into the
-`release/2.20.0` integration branch. The final release pull request
-completes every section marked **pending** before it is offered for review.
+This contract covers the 2.20.0 build, released as 2.4.2-beta.25. It follows
+2.4.2-beta.24 (the 2.19.0 build, HAMCP-816, #793). Its content landed through
+item pull requests into the `release/2.20.0` integration branch. The release
+pull request's description states the Evidence result, release CI, tool
+catalog, rollback target and publication; a documentation pull request after
+the release records the outcome.
 
 See also the release notes:
 [`V2_4_2_BETA25_RELEASE_NOTES.md`](V2_4_2_BETA25_RELEASE_NOTES.md).
@@ -57,14 +58,14 @@ needs, after its file list has been checked (D129b).
 | M2a to M2c | HAMCP-784, HAMCP-827, HAMCP-785, HAMCP-835 | Test-only | landed, #802, #803, #804 |
 | (D140b) | HAMCP-875 | A start that removes old task records | landed, #805 |
 | A2 | HAMCP-871 | Design only for enabling native add-on management | finished; not an approved contract; no runtime change |
-| N1 | HAMCP-868 | Release documentation | this pull request |
+| N1 | HAMCP-868 | Release documentation | landed, #820 |
 
 The shared sanitizer unit S1 (HAMCP-779, HAMCP-761, HAMCP-859) moved to 2.21
 (D141b) and is not part of this release.
 
 ## 1. Source and offline acceptance
 
-**Pending.** The final release pull request binds each landed item's
+The release pull request's description binds each landed item's
 owner decision and scope, its pull request, reviewed head and review record,
 its offline evidence (success and refusal paths and negative reachability),
 and its security section. It also binds `2.4.2-beta.25` materialized with
@@ -75,12 +76,13 @@ head.
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. The release pull request's description states the run.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. A documentation pull request after the release records
+the outcome.
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
@@ -90,7 +92,7 @@ restart of HAMCP-436, which is a change and needs its own approval.
 
 | Row | What is checked |
 | --- | --- |
-| HAMCP-580, HAMCP-748, HAMCP-749 | A `configuration_integrity_analysis` with `counts_only=true` and a `change_impact_analysis`, sent at the same time from two chats, both answer; both durations, any timeout, any admin-role failure and any Core authority retirement are recorded. For HAMCP-580, UI template helpers are covered from their stored options, with no options flow opened, and a helper that could not be read is named. For HAMCP-748, the counts-only answer and one `group_by` walk are complete within their bounds and say what they omit. For HAMCP-749, scripts in `scripts.yaml`, in included files and in a packages directory are covered, and any unread file is named. |
+| HAMCP-580, HAMCP-748, HAMCP-749 | A `configuration_integrity_analysis` with `counts_only=true` and a `change_impact_analysis`, sent at the same time from two chats, both answer; both durations, any timeout, any admin-role failure, "Dashboards read: X of Y" and any Core authority retirement are recorded. For HAMCP-580, UI template helpers are covered from their stored options, with no options flow opened, and a helper that could not be read is counted under its closed gap key, and the row stays partial. For HAMCP-748, the counts-only answer and one `group_by` walk are complete within their bounds and say what they omit. For HAMCP-749, scripts in `scripts.yaml`, in included files and in a packages directory are covered, and any unread file is counted under its closed gap key, and the row stays partial. |
 | HAMCP-863 | The plans with a drifted policy decision that are not yet broken down are identified and counted again after 2026-12-29. A nonterminal one goes to the owner and the next triage. |
 | F005 | HA Admin sorts the unsupported dashboard parts (308 at planning) by type, read-only (D133b). F005 closes only if every remaining gap is named, counted and either by design or outside this project's control. A standard Home Assistant card that is not read is this project's gap and gets its own row for 2.22. |
 | HAMCP-436 | The restart clause and clause (f) close only on a governed Core restart of the installed system, which the owner must approve separately. Without it they stay open. |
@@ -100,6 +102,6 @@ No result is recorded yet.
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
+The release pull request's description states the rollback target and
 whether rolling back is safe. The release notes already state the check
 required before a downgrade (`downgrade_inventory` must say `drained`).

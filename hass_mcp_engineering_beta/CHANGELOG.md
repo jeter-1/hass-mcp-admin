@@ -2,9 +2,9 @@
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
-Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). In progress: its
-code items have landed in `release/2.20.0`; the final release pull request
-completes this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). Its
+code items landed in `release/2.20.0`; the release pull request's
+description states its Evidence, release CI, catalog and rollback.
 Known limitations, and what changes on upgrade, are in the
 `V2_4_2_BETA25` release notes.
 
@@ -12,7 +12,7 @@ Known limitations, and what changes on upgrade, are in the
   b33a4a98, so item pull requests carry no version change. The release
   transition is from 2.4.2-beta.24 to 2.4.2-beta.25 (HAMCP-866; owner
   decisions D132b and D135b).
-- New in-progress `V2_4_2_BETA25` release notes and acceptance contract.
+- New `V2_4_2_BETA25` release notes and acceptance contract.
 - The 2.4.2-beta.24 entry below now states its released state (HAMCP-864).
 - Oversized replies: a reply over the size limit keeps what fits of its
   `data`, names what it left out in `response_completeness`, and keeps the

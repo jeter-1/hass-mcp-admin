@@ -1,10 +1,11 @@
 # Engineering 2.4.2-beta.25 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.25 is the 2.20.0 build. It
-builds on 2.4.2-beta.24 (the 2.19.0 build, HAMCP-816, #793). Its items have
-landed in the `release/2.20.0` integration branch. The sections marked
-**pending** are completed by the final release pull request. Nothing is
-published or deployed.
+Engineering 2.4.2-beta.25 is the 2.20.0 build. It builds on 2.4.2-beta.24
+(the 2.19.0 build, HAMCP-816, #793). Its items have landed in the
+`release/2.20.0` integration branch. The release pull request's description
+states the Evidence result, release CI, tool catalog, rollback target and
+publication; a documentation pull request after the release records the
+outcome. These notes claim no publication or deployment.
 
 The owner approved the 2.20.0 plan (D135b). It covers a reviewed binding for
 Core 2026.12.3, oversized structured replies, recovery around Core restarts,
@@ -70,10 +71,10 @@ not an independent review.
 | T1 | HAMCP-854, HAMCP-862, HAMCP-852: packages coverage and counts | #811 (train #816) | agy round 2, READY_WITH_FOLLOW_UP; a later test commit checked by the architect only |
 | T3 | HAMCP-849: device class readers | #812 (train #815) | agy round 1, READY_WITH_FOLLOW_UP |
 | R1 | HAMCP-789, HAMCP-797: full records and stored intents | #814 (de117677) | agy and Codex rounds, CHANGES_REQUIRED; the last correction was checked by the architect, manual CI and Codex's R3 review (D151b) |
-| R2 | HAMCP-797, HAMCP-846, HAMCP-848: recovery while Core restarts | #817 (d2e251d0) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI |
+| R2 | HAMCP-797, HAMCP-846, HAMCP-848: recovery while Core restarts | #817 (d2e251d0) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. It merged at 05:25 CST on 2026-12-24, before manual CI run 51576122867 ended; that run passed at 06:03 CST on the PR head |
 | R3 | HAMCP-797, HAMCP-789: ended tasks, held locks, downgrade inventory | #818 (a190a5e9) | Codex round 3, READY_PENDING_EVIDENCE; manual CI and a mutation check supplied the evidence (D154b) |
 | R4 | HAMCP-732, HAMCP-757, HAMCP-436 (restart clause only): governed Core restart | #819 (e64ca171) | agy round 2, READY_PENDING_EVIDENCE; manual CI met the open checks. The restart on Core 2026.11.3 passed only on the merge commit, accepted by the owner (D156b) |
-| N1 | HAMCP-868: these documents | this pull request | pending |
+| N1 | HAMCP-868: these documents | #820 | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. A later text-only commit is not covered by that verdict |
 
 Not in 2.20, each with its own row:
 
@@ -258,7 +259,8 @@ Recovery and locks:
 - A finished add-on restart that still has its lock after its plan is gone,
   and is not waiting for the 24-hour release, is held for good. It blocks
   governed restarts of that one add-on, is counted in `permanent_holds`, and
-  nobody can release it until HAMCP-878.
+  nobody can release it until HAMCP-878. If
+  that add-on is ha-mcp itself, it blocks all governed add-on restarts.
 - One corrupt task record stops every start (HAMCP-879), as can an unreadable
   plan record that still has a lock. The way back is restoring an add-on
   backup. Never delete a record.
@@ -292,10 +294,10 @@ Recovery and locks:
   fewer on a slower one), an open change that discovery does not reach within
   5 seconds waits until fewer changes wait or the window closes. This is a
   time limit, not a count. Nothing is lost and nothing is sent. Reading plans
-  takes most of that time (HAMCP-890, 2.21).
+  takes most of that time (HAMCP-890).
 - The list of changes seen waiting is kept in memory and is now emptied only
   when the recovery cursor moves on or the add-on restarts. While the cursor
-  stays in place it can grow slowly (HAMCP-890, 2.21).
+  stays in place it can grow slowly (HAMCP-890).
 - Core's record of lost connections is in memory only. If this add-on itself
   restarts before the outage is stored, a Core restart that worked can end in
   manual review. A restart that is never confirmed reaches manual review up
@@ -320,6 +322,9 @@ Other:
   `unique_id`.
 - A root-level domain whose value is `!secret` is not marked as unread, so an
   entity it defines can be reported as not found (HAMCP-872, 2.21).
+- Leave `ha_mcp_release_registry_enabled` off (the default). With it on, later
+  calls in a session use the first request's record, and in a local test a
+  call was still sent after Core authority was withdrawn (HAMCP-877).
 - The health counters `dispatch_attempts`, `dispatch_successes` and
   `post_dispatch_failures` stay 0 for F3 operations (HAMCP-873).
 - At very small reply limits (about 2,768 characters and below) a YAML read's
@@ -340,26 +345,26 @@ Other:
 
 ## Evidence
 
-**Pending.** The Evidence tier runs once, on the final release head; the
-release pull request states that head, its CI run and the Evidence result.
+The Evidence tier runs once, on the final release head; the release pull
+request's description states that head, its CI run and the Evidence result.
 Unit pull requests ran the Fast checks and CI. R1 and R4 changed
 `ci/unit-test-shards.json` and R2 changed `.github/workflows/ci.yml`, so Evidence cannot reuse the CI unit shards and
 runs without `-ReuseCiRun`.
 
 ## Tool catalog
 
-**Pending.** The final release pull request states the CI-observed catalog.
+The release pull request's description states the CI-observed catalog.
 
 ## Deploy
 
-**Pending.** The image digest, publication and deployment are stated by the
-release pull request and the acceptance contract. A deployment is the owner's
+The release pull request's description states publication. A documentation
+pull request after the release records the outcome. A deployment is the owner's
 separate decision.
 
 ## Rollback
 
-**Pending** as a release statement: the final release pull request names the
-rollback target. What the landed items already require:
+The release pull request's description names the rollback target. What the
+landed items already require:
 
 - Before a downgrade to 2.4.2-beta.24, call `get_server_health` with
   `detail="compact"` and stop the add-on while
