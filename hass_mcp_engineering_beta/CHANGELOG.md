@@ -1,18 +1,67 @@
 # Changelog
 
+## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
+
+Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). Its
+code items landed in `release/2.20.0`; the release pull request's
+description states its Evidence, release CI, catalog and rollback.
+Known limitations, and what changes on upgrade, are in the
+`V2_4_2_BETA25` release notes.
+
+- Version materialized on `release/2.20.0`, created from `main` at
+  b33a4a98, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.24 to 2.4.2-beta.25 (HAMCP-866; owner
+  decisions D132b and D135b).
+- New `V2_4_2_BETA25` release notes and acceptance contract.
+- The 2.4.2-beta.24 entry below now states its released state (HAMCP-864).
+- Oversized replies: a reply over the size limit keeps what fits of its
+  `data`, names what it left out in `response_completeness`, and keeps the
+  truncation marker through later bounds; full `get_server_health` leaves out
+  its compact facts last. The smallest receipts carry earlier omissions only
+  when they fit (HAMCP-869).
+- Core 2026.12.3 is bound in CI as the support-window candidate, not
+  owner-signed; a scheduled evidence run that skips everything for an unbound
+  release now warns (HAMCP-867).
+- Recovery: after a restart, approved multi-step work is finished, each step
+  checked and sent once; full recovery records settle; a change that may have
+  been sent is no longer reported as not sent (HAMCP-789, HAMCP-797).
+- Recovery while Core restarts waits and reads a sent change once
+  (HAMCP-846, HAMCP-848).
+- Locks of a backup, reload, add-on restart or Core restart that was sent and
+  never confirmed are released 24 hours after the send, those stored by
+  beta.24 included; a downgrade inventory in health says when a downgrade is
+  safe (HAMCP-797, HAMCP-789).
+- A governed Core restart verifies as `succeeded_verified` (HAMCP-732,
+  HAMCP-757; HAMCP-436 stays open).
+- Audit records hold argument names and bounded identifiers by default
+  (HAMCP-540, HAMCP-861).
+- Plans report `dispatch_may_have_occurred`; handoff and approval state say
+  what happened (HAMCP-745, 856, 740, 574, 870).
+- Package reads say what they did not read, and script location counts are
+  distinct paths (HAMCP-854, 862, 852).
+- A padded device class is read as its trimmed value (HAMCP-849).
+- Runtime follow-ups (HAMCP-831, 832, 837, 850); a start that removes old
+  task records no longer fails once (HAMCP-875).
+- Test only: no elapsed wall-clock bounds in the converted areas, and the
+  Evidence probe covers YAML dependency collection (HAMCP-784, 827, 785,
+  835).
+
 ## 2.4.2-beta.24 - 2.19.0 build: load starvation, integrity coverage, radio proof on real Core, review-found fixes; native add-on management built, not enabled (HAMCP-816)
 
-Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). In progress: its
-items land in `release/2.19.0`; the final release pull request completes
-this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.23 (2.18.0 build, HAMCP-758, #764). Items landed in
+`release/2.19.0`. The release pull request #793 merged to `main` as
+713e6c03 and bound the final head's integration review, Evidence tier and
+release CI. Published as GitHub pre-release `v2.4.2-beta.24` (tag object
+c386e31c) on 2026-12-21 (06:48 CST). Accepted as installed with notes
+(D125b). Its source catalog is unchanged from 2.4.2-beta.23: 118 tools (115
+registered by Engineering and 3 delegated reads).
 
 - Version materialized on `release/2.19.0`, created from `main` at
   14469502, so item pull requests carry no version change. The release
   transition is from 2.4.2-beta.23 to 2.4.2-beta.24 (HAMCP-816; owner
   decisions D91b and D96b).
-- New in-progress `V2_4_2_BETA24` release notes and acceptance contract
-  (HAMCP-817 states what has landed, by pull request, and the known
-  limitations).
+- `V2_4_2_BETA24` release notes and acceptance contract (HAMCP-817 states
+  what landed, by pull request, and the known limitations).
 - Load starvation: bulk work on its own four-thread pool, and a background
   dependency refresh that read no dashboards is withheld (HAMCP-801, 804,
   #778); integrity and dependency scans yield in bounded slices, and an
@@ -72,8 +121,9 @@ this entry with its Evidence, release CI, catalog and rollback.
   HAMCP-761, T1 (HAMCP-784, 785, 827; D121b), and A2 enablement
   (HAMCP-860; D124b).
 - Rollback: the target is 2.4.2-beta.23. With A2 not enabled, the add-on
-  operations put no condition on it (D124b); the final release pull
-  request states the other stored formats.
+  operations put no condition on it (D124b). The release pull request #793
+  does not state whether rolling back is safe for the other stored formats
+  (see the 2.4.2-beta.24 release notes, Rollback).
 
 ## 2.4.2-beta.23 - 2.18.0 build: radio and Thread health, integrity read, runtime evidence, load stalls, security fixes (HAMCP-758)
 

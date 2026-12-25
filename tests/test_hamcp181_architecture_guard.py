@@ -95,10 +95,19 @@ EXPECTED_CONSUMERS = {
         # send.  It reads no projected phase or fact.
         "_OperationalEvidenceReader._provider_send_at",
         "F3RuntimeIntegration._plan_fresh_rollback",
+        # HAMCP-797: words the retryable refusal of an open Core restart
+        # window; the refusal itself was decided before this read.
+        "F3RuntimeIntegration._refuse_sent_task_in_window",
     },
     "governance/service.py": {
         "ChangeGovernanceService._build_health_summary",
         "ChangeGovernanceService._dispatch_facts",
+        # HAMCP-870: read-only display field, never an admission: may this
+        # plan have sent a change? Reads the send phase only.
+        # HAMCP-745: the same display read, over the one task record the
+        # handoff row already loaded.
+        "ChangeGovernanceService._handoff_plan_evidence.f3_facts",
+        "ChangeGovernanceService._dispatch_may_have_occurred",
         "ChangeGovernanceService._f3_plan_dispatch_facts",
         "ChangeGovernanceService._project_f3_operational_block",
         # HAMCP-738 D1a: _public passes its dispatch facts unchanged to

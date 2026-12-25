@@ -388,16 +388,37 @@ class YamlLookupTests(SceneBase):
                 return await original(*args)
             finally:
                 records.extend(args[3].sources)
+        # HAMCP-784c: no elapsed bound. The scene read's phase clock is
+        # stopped, so its wait is armed with the whole phase, exactly; and the
+        # refusal arrives while the stalled reader is still blocked (it is
+        # released only afterwards), so the read did not wait for it.
+        waits = []
+
+        class Recorded:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            async def wait(self, tasks, *, timeout=None, **options):
+                waits.append(timeout)
+                return await asyncio.wait(tasks, timeout=timeout, **options)
+
+        class Stopped:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return 100.0
         try:
-            with patch.object(contracts, "YAML_PHASE_SECONDS", 0.3), patch.object(service, "_yaml_scene", spy):
-                began = time.monotonic()
+            with patch.object(contracts, "YAML_PHASE_SECONDS", 0.3), patch.object(service, "_yaml_scene", spy), \
+                    patch.object(service, "asyncio", Recorded()), patch.object(service, "time", Stopped()):
                 with self.assertRaises(GovernanceError) as error:
                     await self.run_read()
-                elapsed = time.monotonic() - began
+                replied_while_blocked = not finished.is_set()
         finally:
             release.set()
             self.raw_yaml = raw
-        self.assertLess(elapsed, 2.5)
+        self.assertTrue(replied_while_blocked)
+        self.assertEqual(waits, [0.3])
         self.assertRefused(refusal, error)
         [files] = [record for record in records if record["source"] == "configuration_files"]
         self.assertEqual((files["status"], files["reason"]), (core.UNAVAILABLE, "yaml_phase_deadline"))

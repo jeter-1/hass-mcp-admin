@@ -16,24 +16,21 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.24**, the 2.19.0 build: load
-starvation under heavy reads, integrity coverage for scripts, dashboards
-and scenes, every Core read under a lease, radio proof on real Core, and
-fixes found by review; native add-on management is built but not enabled
-in 2.19 (D124b). Release pull request #793 merged it to `main` as
-713e6c03, and it was published on 2026-12-21 with tag `v2.4.2-beta.24`.
-Josh accepted it as installed with notes (D125b). Its source catalog is
-118 tools (115 registered by Engineering and 3 delegated reads), the same
-as 2.4.2-beta.23. Read the
-[2.4.2-beta.24 release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and the
-[2.4.2-beta.24 acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md).
-
-The previous release is 2.4.2-beta.23, the 2.18.0 build. Release pull
-request #764 merged it to `main` as 45958a39, and it was published on
-2026-12-15 with tag `v2.4.2-beta.23`; read its
-[release notes](docs/V2_4_2_BETA23_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA23_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.24 returns to this release.
+The current source version is **2.4.2-beta.25**, the 2.20.0 build. Its code
+items landed in the `release/2.20.0` integration branch (Core 2026.12.3,
+oversized replies, recovery around Core restarts, audit records, plan and
+approval state, and fixes found by review). Read the
+[2.4.2-beta.25 release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and the
+[2.4.2-beta.25 acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md).
+The previous release is 2.4.2-beta.24, the 2.19.0 build.
+Release pull request #793 merged it to `main` as 713e6c03, and it was
+published on 2026-12-21 with tag `v2.4.2-beta.24`. Josh accepted it as
+installed with notes (D125b). Its source catalog is 118 tools (115
+registered by Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). The description of
+the 2.4.2-beta.25 release pull request states this version's catalog and
+rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

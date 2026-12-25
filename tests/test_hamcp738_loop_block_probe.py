@@ -29,6 +29,19 @@ their count bound always holds and the hard bound is their gate. HAMCP-818
 adds ``incident_inventories`` and ``handoff_state_inventory`` on the same
 model, with the same bounds.
 
+Each screen in ``SCREEN_PATHS`` (the sanitizer on long opener runs, HAMCP-784c)
+is measured too, apart from the house, and fails the gate the same way when it
+blocks the loop for more than the hard bound or is not measured. It has no
+counts. The unit suite pins the marker detector's mechanism instead of timing
+it (``tests.test_hamcp191_shared_sanitizer``); this keeps the timing of the
+whole screen, every sanitizer pattern included, out of the unit suite.
+
+HAMCP-785 adds ``yaml_collection`` and ``yaml_collection_file_bound``: the
+dependency YAML collection on synthetic packages, with the same bounds.
+
+The startup block includes the house's readiness passes; the report records how
+many it took and how long the first one ran (HAMCP-835).
+
 The block and counts of paths still pinned there are reported only; a D PR
 takes on both bounds for a path when it moves the path into ``BOUNDS``. A
 pinned path in ``WATCHED_PINS`` also reports whether its full-house counts
@@ -48,6 +61,7 @@ size check counts the template's record files on disk.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -56,7 +70,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 import unittest
 from unittest import mock
 
@@ -86,13 +100,24 @@ from tests.test_hamcp738_load_counts import (  # noqa: E402
     bound_violations,
     startup_deltas,
 )
+from ha_mcp_engineering import sanitization  # noqa: E402
 
 
 ENABLED = os.environ.get("HAMCP738_LOOP_BLOCK_PROBE") == "1"
 SAMPLE_SECONDS = 0.010
 HARD_BOUND_MS = 1_000
 TARGET_MS = 250
+# HAMCP-785: the HAMCP-749 package volumes. 250 is read completely; 999 package
+# files plus configuration.yaml is the reader's file bound.
+YAML_PACKAGES = {"yaml_collection": 250, "yaml_collection_file_bound": 999}
 REPORT = ROOT / ".artifacts" / "hamcp738-loop-block.json"
+# HAMCP-784c: the long opener runs the HAMCP-191 linear-detector test used to
+# time in the unit suite. Always hard bounded.
+SCREEN_PATHS = {
+    "sanitize opener run [ x65536": "[" * 65_536 + "x",
+    "sanitize opener run ([{< x16384": "([{<" * 16_384 + "redact",
+    "sanitize opener run [_ x32768": "[_" * 32_768,
+}
 JOB_STEP = next(name for name, step in READ_SEQUENCE if step is _projection_rebuild_job)
 
 
@@ -139,7 +164,8 @@ def template_composition(template: HouseTemplate) -> tuple[int, int]:
 
 
 async def measure_paths(
-    template: HouseTemplate, destination: Path
+    template: HouseTemplate, destination: Path,
+    startup_passes: dict[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, dict[str, int]]]:
     """Every path ``MEASURED`` in the count module, on a copy of ``template``.
 
@@ -159,6 +185,9 @@ async def measure_paths(
         house = await template.open_copy(destination)
 
     startup_block = await max_block_ms(startup)
+    if startup_passes is not None:
+        startup_passes["passes"] = house.startup_passes
+        startup_passes["first_pass_ms"] = house.startup_first_pass_ms
     for name, delta in startup_deltas(house).items():
         blocks[name] = startup_block
         counts[name] = delta
@@ -186,6 +215,7 @@ async def measure_paths(
             blocks[job] = blocks[name]
             counts[job] = delta(marks[1], marks[2])
 
+    cleanups: list[Callable[[], None]] = []
     try:
         names = [name for name, _ in READ_SEQUENCE]
         for index, (name, step) in enumerate(READ_SEQUENCE):
@@ -215,13 +245,15 @@ async def measure_paths(
         for index in range(2):
             house.tick(30)
             await measure(f"30 s pass {index + 1}", lambda: house.recovery_pass("periodic"))
-        integrity = dependency_paths()
+        integrity = {**dependency_paths(), **yaml_paths(cleanups)}
         for name in DEPENDENCY_PATHS:
             await measure(name, integrity[name])
     finally:
         await house.service.aclose_projection_rebuild()
         await client.aclose()
         house.close()
+        for cleanup in cleanups:
+            cleanup()
     return blocks, counts
 
 
@@ -299,13 +331,70 @@ def dependency_paths() -> dict[str, Any]:
     }
 
 
+async def measure_screens() -> dict[str, float]:
+    """The longest loop block in ms of each screen in ``SCREEN_PATHS``."""
+
+    blocks: dict[str, float] = {}
+    for name, text in SCREEN_PATHS.items():
+        async def screen(text: str = text) -> None:
+            sanitization.marker_like_text(text)
+            sanitization.sanitize_untrusted_data({"template": text}, max_string=None)
+
+        blocks[name] = await max_block_ms(screen)
+    return blocks
+
+
+def yaml_paths(cleanups: list[Callable[[], None]]) -> dict[str, Any]:
+    """HAMCP-785: ``collect_yaml_sources`` on synthetic packages.
+
+    The reads and extraction run off the event loop; what is left on it is
+    the two ``gateway_envelope`` calls, the findings sort and the row
+    assembly. The mounts are written here, outside the measured blocks, and
+    each is removed by the cleanup appended to ``cleanups``.
+    """
+
+    from tests.test_hamcp749_yaml_includes_labeled_keys import Mount, packages
+
+    from ha_mcp_engineering.dependency import yaml_sources
+    from ha_mcp_engineering.search import config_files
+
+    def path(name: str, count: int):
+        mount = Mount(packages(count))
+        cleanups.append(mount.close)
+        native = config_files.native_yaml_config_reader(
+            purpose="dependency_index", bases=mount.bases
+        )
+
+        async def collect() -> None:
+            sources = await yaml_sources.collect_yaml_sources(
+                native, [], registry_complete=True, secret=""
+            )
+            # A collection that failed closed is fast and measures nothing.
+            read = tuple(sources.profile.get(key)
+                         for key in ("template_sources", "script_sources"))
+            rows = (sources.template_coverage, sources.script_coverage)
+            if (read != (count, count) or not sources.findings
+                    or any(row.completeness == "unavailable" for row in rows)):
+                raise AssertionError(f"{name} did not read {count} packages: {read}")
+            if name == "yaml_collection" and (
+                len(sources.findings) != 2 * count
+                or any(row.completeness != "complete" for row in rows)
+            ):
+                raise AssertionError(f"{name} was not read completely")
+
+        return collect
+
+    return {name: path(name, count) for name, count in YAML_PACKAGES.items()}
+
+
 def probe_failures(paths: dict[str, Any]) -> list[str]:
     """Why a probe result fails the gate; empty when it passes.
 
     ``paths`` maps a path name to its report row (``max_block_ms`` and
     ``counts``). Only a path in ``BOUNDS`` can fail, whatever the row claims:
     it fails when it blocked the loop for more than ``HARD_BOUND_MS``, when its
-    counts break ``bound_violations``, or when it was not measured at all.
+    counts break ``bound_violations``, or when it was not measured at all. A
+    screen in ``SCREEN_PATHS`` fails on the hard bound or when not measured.
     """
 
     failures: list[str] = []
@@ -320,6 +409,16 @@ def probe_failures(paths: dict[str, Any]) -> list[str]:
                 f"{name}: blocked the loop {block} ms, hard bound {HARD_BOUND_MS} ms"
             )
         failures.extend(bound_violations(name, row["counts"]))
+    for name in SCREEN_PATHS:
+        row = paths.get(name)
+        if row is None:
+            failures.append(f"{name}: bounded screen was not measured")
+            continue
+        block = row["max_block_ms"]
+        if block > HARD_BOUND_MS:
+            failures.append(
+                f"{name}: blocked the loop {block} ms, hard bound {HARD_BOUND_MS} ms"
+            )
     return failures
 
 
@@ -333,7 +432,9 @@ def verify_report(path: Path) -> list[str]:
         return [f"the report cannot be checked: {type(error).__name__}: {error}"]
 
 
-def write_report(rows: dict[str, dict[str, Any]]) -> None:
+def write_report(
+    rows: dict[str, dict[str, Any]], startup_passes: dict[str, float]
+) -> None:
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(
         json.dumps(
@@ -351,6 +452,7 @@ def write_report(rows: dict[str, dict[str, Any]]) -> None:
                 "sample_ms": SAMPLE_SECONDS * 1000,
                 "plans": HOUSE.plans,
                 "tasks": HOUSE.applies,
+                "startup_passes": startup_passes,
                 "paths": rows,
             },
             indent=1,
@@ -381,8 +483,9 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
             template_composition(self.template), (HOUSE.plans, HOUSE.applies)
         )
         with tempfile.TemporaryDirectory(prefix="hamcp738-probe-") as scratch:
+            startup_passes: dict[str, float] = {}
             blocks, counts = await measure_paths(
-                self.template, Path(scratch) / "house"
+                self.template, Path(scratch) / "house", startup_passes
             )
         self.assertEqual(set(blocks), set(MEASURED))
         rows = {
@@ -397,11 +500,22 @@ class LoopBlockProbe(unittest.IsolatedAsyncioTestCase):
         }
         for name in WATCHED_PINS:
             rows[name]["differs_from_ci_pin"] = counts[name] != PINS[name]
-        write_report(rows)
+        for name, block in (await measure_screens()).items():
+            rows[name] = {
+                "max_block_ms": block,
+                "over_target": block > TARGET_MS,
+                "over_hard_bound": block > HARD_BOUND_MS,
+                "count_bounded": False,
+                "counts": {},
+            }
+        write_report(rows, startup_passes)
+        print(f"HAMCP-835 startup readiness {startup_passes}")
         for name, row in rows.items():
+            kind = ("bounded" if row["count_bounded"]
+                    else "screen " if name in SCREEN_PATHS else "pinned ")
             print(
                 f"HAMCP-738 loop block {row['max_block_ms']:9.1f} ms "
-                f"{'bounded' if row['count_bounded'] else 'pinned '} {name} "
+                f"{kind} {name} "
                 f"{row['counts']}"
                 + (" DIFFERS FROM THE CI PIN: to the architect"
                    if row.get("differs_from_ci_pin") else "")
@@ -435,9 +549,29 @@ class ProbeFailDecisionTests(unittest.TestCase):
     """``probe_failures`` on synthetic rows: runs in the unit suite."""
 
     NAME = "list_change_plans cold"
+    SCREEN = "sanitize opener run [ x65536"
+
+    def setUp(self) -> None:
+        # The house-path cases below; the screen cases set their own.
+        self.enterContext(mock.patch.dict(SCREEN_PATHS, {}, clear=True))
 
     def row(self, block: float = 1.0, **counts: int) -> dict[str, Any]:
         return {"max_block_ms": block, "counts": counts}
+
+    def test_a_screen_over_the_hard_bound_fails_and_at_it_passes(self) -> None:
+        with mock.patch.dict(BOUNDS, {}, clear=True), \
+                mock.patch.dict(SCREEN_PATHS, {self.SCREEN: "["}, clear=True):
+            failures = probe_failures({self.SCREEN: self.row(HARD_BOUND_MS + 0.1)})
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn("hard bound", failures[0])
+            self.assertEqual(probe_failures({self.SCREEN: self.row(HARD_BOUND_MS)}), [])
+
+    def test_a_screen_not_measured_fails(self) -> None:
+        with mock.patch.dict(BOUNDS, {}, clear=True), \
+                mock.patch.dict(SCREEN_PATHS, {self.SCREEN: "["}, clear=True):
+            self.assertEqual(
+                probe_failures({}), [f"{self.SCREEN}: bounded screen was not measured"]
+            )
 
     def test_a_bounded_path_over_the_hard_bound_fails(self) -> None:
         with mock.patch.dict(BOUNDS, {self.NAME: 0}, clear=True):
@@ -493,6 +627,104 @@ class ProbeFailDecisionTests(unittest.TestCase):
             self.assertTrue(probe_failures({self.NAME: row}))
 
 
+class ScreenPathsTests(unittest.TestCase):
+    """The screens are the opener runs HAMCP-191 timed (HAMCP-784c)."""
+
+    def test_the_screens_are_the_hamcp191_opener_runs(self) -> None:
+        self.assertEqual(
+            sorted(SCREEN_PATHS.values()),
+            sorted(("[" * 65_536 + "x", "([{<" * 16_384 + "redact", "[_" * 32_768)),
+        )
+
+
+class YamlPathTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-785: the YAML paths are listed, and refuse a read that measures less."""
+
+    def paths(self) -> dict[str, Any]:
+        cleanups: list[Callable[[], None]] = []
+        with mock.patch.dict(YAML_PACKAGES, {name: 2 for name in YAML_PACKAGES}):
+            paths = yaml_paths(cleanups)
+        for cleanup in cleanups:
+            self.addCleanup(cleanup)
+        self.assertEqual(len(cleanups), len(paths))
+        return paths
+
+    async def test_both_volumes_are_bounded_probe_paths(self) -> None:
+        self.assertEqual(
+            YAML_PACKAGES,
+            {"yaml_collection": 250, "yaml_collection_file_bound": 999},
+        )
+        paths = self.paths()
+        self.assertEqual(
+            set(paths), {"yaml_collection", "yaml_collection_file_bound"}
+        )
+        self.assertLessEqual(set(paths), set(DEPENDENCY_PATHS))
+        self.assertLessEqual(set(paths), set(BOUNDS))
+        for collect in paths.values():
+            await collect()
+
+    async def test_a_read_that_failed_closed_is_refused(self) -> None:
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        paths = self.paths()
+        real = yaml_sources.gateway_envelope
+        # Either read failing alone, and both.
+        for failed in (("template",), ("script",), ("template", "script")):
+            def envelope(result, path, failed=failed):
+                if path in failed:
+                    return None, "yaml_read_failed"
+                return real(result, path)
+
+            with mock.patch.object(yaml_sources, "gateway_envelope", envelope):
+                for name, collect in paths.items():
+                    with self.subTest(name, failed=failed), \
+                            self.assertRaises(AssertionError):
+                        await collect()
+
+    async def test_each_refusal_holds_on_its_own(self) -> None:
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        paths = self.paths()
+        real = yaml_sources.collect_yaml_sources
+
+        def short(sources, key):
+            return dataclasses.replace(
+                sources, profile={**sources.profile, key: 1}
+            )
+
+        def unavailable(sources, field):
+            return dataclasses.replace(sources, **{field: dataclasses.replace(
+                getattr(sources, field), completeness="unavailable"
+            )})
+
+        changes = {
+            "short template count": lambda s: short(s, "template_sources"),
+            "short script count": lambda s: short(s, "script_sources"),
+            "no findings": lambda s: dataclasses.replace(s, findings=()),
+            "template unavailable":
+                lambda s: unavailable(s, "template_coverage"),
+            "script unavailable": lambda s: unavailable(s, "script_coverage"),
+        }
+        for label, change in changes.items():
+            async def altered(*args, change=change, **kwargs):
+                return change(await real(*args, **kwargs))
+
+            with mock.patch.object(
+                yaml_sources, "collect_yaml_sources", altered
+            ):
+                # The file bound has no other check that could refuse these.
+                with self.subTest(label), self.assertRaises(AssertionError):
+                    await paths["yaml_collection_file_bound"]()
+
+    async def test_the_250_volume_refuses_a_partial_read(self) -> None:
+        from ha_mcp_engineering.dependency import yaml_sources
+
+        collect = self.paths()["yaml_collection"]
+        with mock.patch.object(yaml_sources, "MAX_YAML_FINDINGS", 1):
+            with self.assertRaises(AssertionError):
+                await collect()
+
+
 class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
     """The probe fails through ``probe_failures``, and only through it.
 
@@ -502,19 +734,24 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     NAME = "list_change_plans cold"
 
-    async def run_probe(self, block: float) -> Path:
+    async def run_probe(self, block: float, screen: float = 1.0) -> Path:
         module = sys.modules[__name__]
         blocks = {name: 1.0 for name in MEASURED}
         blocks[self.NAME] = block
         counts = {name: {} for name in MEASURED}
 
-        async def synthetic(template, destination):
+        async def synthetic(template, destination, startup_passes):
+            startup_passes.update({"passes": 2, "first_pass_ms": 7.5})
             return blocks, counts
+
+        async def screens():
+            return {name: screen for name in SCREEN_PATHS}
 
         scratch = tempfile.TemporaryDirectory(prefix="hamcp738-probe-unit-")
         self.addCleanup(scratch.cleanup)
         report = Path(scratch.name) / "report.json"
         with mock.patch.object(module, "measure_paths", synthetic), \
+                mock.patch.object(module, "measure_screens", screens), \
                 mock.patch.object(module, "template_composition",
                                   lambda template: (HOUSE.plans, HOUSE.applies)), \
                 mock.patch.object(module, "REPORT", report), \
@@ -528,16 +765,29 @@ class ProbeUsesTheDecisionTests(unittest.IsolatedAsyncioTestCase):
             await self.run_probe(HARD_BOUND_MS + 1)
         self.assertIn("hard bound", str(raised.exception))
 
+    async def test_a_screen_over_the_hard_bound_fails_the_probe(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            await self.run_probe(1.0, screen=HARD_BOUND_MS + 1)
+        self.assertIn("sanitize opener run", str(raised.exception))
+
     async def test_a_probe_within_the_bounds_passes_and_reports(self) -> None:
-        report = await self.run_probe(HARD_BOUND_MS)
-        self.assertEqual(set(json.loads(report.read_text(encoding="utf-8"))["paths"]),
-                         set(MEASURED))
+        report = await self.run_probe(HARD_BOUND_MS, screen=HARD_BOUND_MS)
+        written = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(set(written["paths"]), set(MEASURED) | set(SCREEN_PATHS))
+        self.assertEqual(written["startup_passes"], {"passes": 2, "first_pass_ms": 7.5})
+
+
+SCREEN_NAMES = tuple(SCREEN_PATHS)
 
 
 class VerifyReportTests(unittest.TestCase):
     """The Evidence verify step's entry point runs ``probe_failures``."""
 
     NAME = "list_change_plans cold"
+
+    def setUp(self) -> None:
+        # The in-process cases hold the screens out; the subprocess reads them.
+        self.enterContext(mock.patch.dict(SCREEN_PATHS, {}, clear=True))
 
     def write(self, payload: Any) -> Path:
         scratch = tempfile.TemporaryDirectory(prefix="hamcp738-verify-")
@@ -561,8 +811,10 @@ class VerifyReportTests(unittest.TestCase):
         self.assertTrue(verify_report(Path(tempfile.gettempdir()) / "hamcp738-no-such-report.json"))
 
     def test_the_module_entry_point_exits_on_the_decision(self) -> None:
-        # The subprocess reads the real BOUNDS, so the passing report measures each.
-        rows = {name: {"max_block_ms": 1.0, "counts": {}} for name in (self.NAME, *BOUNDS)}
+        # The subprocess reads the real BOUNDS and SCREEN_PATHS, so the passing
+        # report measures each.
+        rows = {name: {"max_block_ms": 1.0, "counts": {}}
+                for name in (self.NAME, *BOUNDS, *SCREEN_NAMES)}
         passing = self.write({"paths": rows})
         failing = self.write({})
         for path, code in ((passing, 0), (failing, 1)):

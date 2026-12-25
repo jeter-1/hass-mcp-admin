@@ -534,15 +534,19 @@ class TokenlessRuntimeTests(ConfigurationPlanTestCase):
                 calls = list(self.gateway.calls)
                 release = runtime._release_orphaned_child_locks
                 update = runtime.children.update_runtime
+                advance = runtime.children.advance_audit_cursor
                 batch = self.service.audit.write_batch
                 if boundary == 'audit_partial':
                     runtime.children.update_runtime(child_id, changes={'audited_event_count': 0})
                 def release_then_stop(*args):
                     release(*args)
                     raise SystemExit('synthetic crash after release')
+                def interrupted_cursor(*args, **kwargs):
+                    if boundary == 'audit_cursor':
+                        raise SystemExit('synthetic crash after audit')
+                    return advance(*args, **kwargs)
                 def interrupted_update(key, *, changes):
-                    if (boundary == 'audit_cursor' and 'audited_event_count' in changes) or (
-                        boundary == 'final_marker' and changes.get('reconciliation_result') == ORPHAN_RECONCILIATION_RESULT):
+                    if (boundary == 'final_marker' and changes.get('reconciliation_result') == ORPHAN_RECONCILIATION_RESULT):
                         raise SystemExit('synthetic crash after audit')
                     return update(key, changes=changes)
                 def bounded_batch(entries):
@@ -555,7 +559,8 @@ class TokenlessRuntimeTests(ConfigurationPlanTestCase):
                     with patch.object(self.service.audit, 'write_batch', side_effect=bounded_batch):
                         runtime._reconcile_orphaned_child(declaration, now=self.instant)
                 else:
-                    with patch.object(runtime.children, 'update_runtime', side_effect=interrupted_update):
+                    with patch.object(runtime.children, 'update_runtime', side_effect=interrupted_update), \
+                            patch.object(runtime.children, 'advance_audit_cursor', side_effect=interrupted_cursor):
                         with self.assertRaises(SystemExit):
                             runtime._reconcile_orphaned_child(declaration, now=self.instant)
                 self.assertEqual((), runtime.locks.records())

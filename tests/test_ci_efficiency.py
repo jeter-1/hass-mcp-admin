@@ -271,7 +271,7 @@ class CIEfficiencyTests(unittest.TestCase):
                 self.assertIsInstance(job.get("timeout-minutes"), int)
                 self.assertGreater(job["timeout-minutes"], 0)
         for name, expected in {"validate": 5, "real-ha-contract-tests": 50,
-                               "unit_test_shards": 30, "validate_source": 15}.items():
+                               "unit_test_shards": 45, "validate_source": 15}.items():
             self.assertEqual(self.jobs[name]["timeout-minutes"], expected)
 
     def test_validation_does_not_add_permissions_or_write_actions(self):

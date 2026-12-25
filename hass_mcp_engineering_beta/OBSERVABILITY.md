@@ -1698,8 +1698,9 @@ a readable live lease, and the task stays in recovery holding all its lock
 rows. That code is the executor's internal result: the task's receipt does
 not carry it and shows only that the task is still in recovery. Waiting at
 the bound appends no events. A long wait shows only as
-repeated waiting; there is no separate signal for an unreadable lock store
-at the bound. Below the bound an unreadable lock store is still counted in
+repeated waiting; in 2.19.0 there is no separate signal for an unreadable
+lock store at the bound (2.20.0 adds `lock_store_unreadable_count`, below).
+Below the bound an unreadable lock store is still counted in
 `recovery_failures`, as before.
 
 The 30-second sweep and `reconcile` no longer promote a terminal
@@ -1715,3 +1716,180 @@ handle still promotes its rows at once. If that pass's own promotion fails,
 its rows keep its lease after it ends, so the sweep holds them (the shared
 `home_assistant:core` row included) up to one lease (30 seconds) longer before
 it promotes them; before 2.19.0 the next sweep promoted them at once.
+
+## 2.20.0 full recovery records, unpublished sends and unfinished holds (HAMCP-789, HAMCP-797)
+
+These rules are for governed changes that run through the shared executor
+(configuration, dashboards, backup, reload, add-on restart and Core restart).
+The four typed write families are unchanged.
+
+**A recovery record holds at most 128 events.** Before 2.20.0 a full record
+could not be written again, so its change was never settled.
+
+- Interrupted before anything was sent: from 112 events on, the next recovery
+  pass stops the operation as `failed_pre_dispatch` with the code
+  `pre_intent_event_bound`. Nothing was sent and its locks are released. A
+  one-step plan is then `failed`: create and approve a NEW plan, because the
+  old one cannot be applied again. If an earlier step of the same plan had
+  already completed, the task ends in manual review instead.
+- Possibly sent: recovery reads a bounded number of times. The eighth counted
+  failed attempt goes to manual review without another read.
+- To make room, recovery removes only its own bookkeeping events, and only
+  events the audit log already has. The send, its result, every read and the
+  final result are never removed.
+
+**`audit_blocked_count`** (governance health, `f3`) counts records that are full
+and wait because the audit log refuses writes. Such a record keeps its lock,
+sends nothing and gets no new event (`execution_record_audit_pending`). A record
+whose task is already finished is counted too while it waits for its cleanup. A
+cancel or an administrator action answers `change_in_progress` and can be tried
+again. It settles by itself once the audit log accepts writes. After a crash an
+audit entry can appear twice; it is never lost.
+
+**A recorded send is published first.** If the process stopped after recording
+that a change may have been sent, each recovery pass writes that to the task
+and plan before anything else decides about them. A change that may have been
+sent is no longer reported as `failed_pre_dispatch`. While the recovery file of
+an unfinished change is missing or unreadable, no new governed change is
+accepted. The way back is to restore an add-on backup; never delete a record.
+
+**An unfinished hold is completed.** If the process stopped between "manual
+review" and the hold on the target, recovery now makes the hold, once no live
+lease is left. An administrator can then recheck and release it as before.
+**`undetermined_lock_count`** counts finished changes whose lock rows do not
+match their record, also when the release was already decided, and changes that
+hold a lock but have no stored definition (once per change). Recovery changes
+nothing for them, an administrator's release refuses them, and their target
+stays blocked. A decided release whose lock differs is not reported as done.
+A start goes on with such a decided release only if all its holds are still
+there under one owner, or if none is left. If some are gone, or the holds name
+more than one owner, the start is refused, as before, and nothing is changed.
+The way back is to restore an add-on backup; never delete a record.
+
+**An unreadable lock store has its own signal (HAMCP-848).** At the recovery
+bound a pass that cannot read the lock store waits, as in 2.19.0. For changes
+that run through the shared executor its internal result code is now
+`recovery_lock_store_unreadable` instead of `recovery_waiting_for_lock_lease`.
+The four typed write families keep the old code. **`lock_store_unreadable_count`**
+(governance health `f3`, and each typed family's own health) counts these
+passes since the add-on started. A count that grows means the lock store must be
+repaired; a live lease does not raise it.
+
+**A read that finds Core restarting is not a failed attempt (HAMCP-797).** If
+Core starts to restart just as recovery is about to read a change back, the
+pass gives its claim back. The recovery record then shows
+`execution_claim_yielded` with the code `core_window_claim_returned` after that
+`recovery_claimed`; such a pair is not counted among the eight recovery
+attempts, and the two are removed only together. The executor's internal result
+for the pass carries `recovery_waiting_for_core`.
+
+**Recovery waits while Core restarts (HAMCP-797).** While the Core restart
+window is open (`recovery` of `home_assistant_core_authority`), recovery does
+not touch a change whose next step needs Core: no claim, no event, no read.
+A change that was already sent is read back once after the window. Families
+that get a final read wait until the window closes, even past their evidence
+deadline; the others wait up to that deadline. Applying such a plan again, or
+asking for a new observation or verification in the Ingress page, is refused
+with the retryable `core_authority_recovering`, after the stored attempt was
+made public. Its details then say `execution_state_persisted: true`. Reload the
+Ingress page before you try again, because each request uses up the page's
+token. The same applies when an administrator's release is refused because
+recovery changed the record meanwhile; nothing was released then. A waiting
+change shows as unfinished in health; it does not count in
+`recovery_transitions` or `recovery_failures`. One sweep looks at up to 64
+waiting changes per phase and goes on from there in the next one.
+
+**A governed Core restart waits for Core (HAMCP-732).** A Core restart takes
+its own Core authority away. After it was sent, that is "still waiting" up to
+its evidence deadline, 30 minutes after the send, and no longer a reason for
+manual review. `apply_change_plan` answers `observing`; recovery then waits
+without a claim, an event or a read. For this one operation that also holds
+while no restart window is open, for example while Core answers again but is not
+admitted yet. Every other operation goes to manual review then, as before.
+Applying the plan again is refused with the retryable
+`core_authority_recovering`. The restart is never sent a second time.
+Once Core is back, the task ends as `succeeded_verified` only when an outage was
+seen, Core has the same identity and a valid configuration, and Core's own
+logbook has a "started" entry from after the send. The outage is seen by the
+probe after the send, or in Core's own connection record: a connection lost
+(`transport_error`, `server_closed` or `heartbeat_timeout`) after the recorded
+send and by the deadline. A refused login (`auth_failed`) or another cause is no
+outage. That record is in memory only. The next recovery pass keeps the outage,
+and so does a recheck or a second apply that reads before it. If this add-on
+restarts before that, a restart that worked can still end in manual review.
+A restart that is not confirmed by the deadline goes to manual review and holds
+its lock, as before, only later.
+
+**Work that outlives its task (HAMCP-789, HAMCP-797).** A task can end while a
+child of it still owes something: audit entries, or a lock to hold or release.
+Recovery now finishes both, also after restarts, and each with its own retry
+time (30 seconds up to 1 hour): a refusing audit log does not delay a lock, and
+a waiting lock does not delay the audit entries. It keeps one small file per
+such child in `terminal-obligations`. A lost or damaged file is made again from
+the stored records, and the file goes when nothing is owed. One sweep reads at
+most 16 of these files and acts on at most four, together with the changes that
+end in the same sweep; an action that fails counts too. The four-action limit
+covers obligation files only. Expired locks are checked separately and may also
+be released in the same sweep, while time remains within the sweep's five-second
+budget.
+**`terminal_obligations_pending`** (governance health `f3`, also in the compact
+answer) counts these children, and children that still hold a lock after their
+task record was removed.
+
+**A sent change whose task already ended is not read again.** Once its evidence
+deadline has passed it goes to manual review with the reason
+`terminal_parent_unverified`; nothing is read and nothing is sent. The families
+that already get one final read keep it. Its target stays held until an
+administrator rechecks and releases it. A lock that belongs to another change
+is never released.
+
+**Five operations give their lock back after 24 hours.** If a backup, a reload,
+an add-on restart, a restart of this add-on or a Core restart was sent and
+never confirmed, its lock is released 24 hours after the send. The change stays
+in manual review; it is not reported as done. The reason in the audit log is
+`unconfirmed_24h_release`. This also releases such locks left by 2.4.2-beta.24.
+An undo, an add-on update, start, stop or options change, and every other hold
+stay until an administrator releases them. Every release of a hold is written
+to the audit log as `f3_conflict_hold_release_recorded`, also if the log
+refused at first. One release can appear in both the old and the new form, and
+twice after a crash; it is never missing.
+
+**When the plan or the task record is gone.** Finished plans are removed after
+90 days. A sent child without its plan or task goes to manual review like any
+other. A change of an `input_boolean` state or of a dashboard can never be an
+undo, so its own lock is released; the five operations above follow their
+24 hours; everything else stays held, because it may be an undo. A multi-step
+undo holds every key, `home_assistant:core` included, so all other governed
+changes are then refused with `lock_conflict`: look for that held undo first.
+**Nobody can clear a hold whose plan is gone (HAMCP-878).** Clear a
+manual-review hold before its plan is 90 days old. A child that was never sent
+ends as `cancelled_pre_dispatch` and gives its own locks back. If it cannot be
+proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
+and it can block unrelated changes; it does not stop a start. One corrupt task
+record still stops every start (HAMCP-879): restore an add-on backup, never
+delete a record.
+
+**Before a downgrade to 2.4.2-beta.24.** An older version does not know these
+files and loses what they stand for, so wait until recovery has finished:
+
+1. Approve and apply nothing new.
+2. Call `get_server_health` with `detail="compact"` and read
+   `governance.f3.downgrade_inventory`.
+3. Stop the add-on while its `status` is `drained`. `pending` lists what is
+   still open, per kind.
+
+| `pending` kind | What is still open | What ends it |
+|---|---|---|
+| `child_not_finished`, `parent_not_finished` | a change that is not finished | recovery |
+| `audit_tail_undelivered`, `release_audit_owed` | audit entries the log has not taken | recovery, once the log accepts writes |
+| `hold_not_made`, `parent_cleanup_pending`, `unsent_lock_cleanup`, `finished_lock_cleanup` | a lock to hold or to give back | recovery |
+| `timed_hold_waiting` | a lock of one of the five operations | recovery, 24 hours after the send, or an administrator |
+| `lock_undetermined` | a lock that no record explains | nothing yet; it stays |
+| `obligation_file` | a file in `terminal-obligations` that cannot be read or that no open work explains | recovery removes or repairs it; one that belongs to no change stays |
+
+A later change makes the answer stale (`checked_at` says when it was read). No
+answer, an error, an answer without the inventory and `not_checked` all mean
+"not drained": wait and ask again. `permanent_holds` counts complete holds that
+recovery never ends, also that of a verified change whose plan is gone (perhaps
+an undo). They do not block the downgrade, because beta.24 keeps them. An
+undetermined lock does block it. No other older version was tested.

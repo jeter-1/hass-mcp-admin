@@ -124,12 +124,12 @@ class CommittedWindowTests(SupportWindowFixture):
                 self.assertNotIn("addon_runtime", self.window["ha_mcp"][slot])
         self.assertNotIn("admission", self.window)
 
-    def test_committed_window_is_the_rotated_2026_12_2_and_9_2_0_pair(self):
+    def test_committed_window_is_2026_12_2_with_2026_12_3_candidate_and_9_2_0(self):
         # HAMCP-698 (release 2.17.0): Core 2026.12.2, the production Core, is current, with its reviewed
         # binding and no owner signature; 2026.12.1 (HAMCP-663's current) is the rollback
-        # and nothing is a candidate. Both ha-mcp spare slots are empty (HAMCP-406).
+        # and 2026.12.3 is the candidate (HAMCP-867). Both ha-mcp spare slots are empty (HAMCP-406).
         self.assertEqual(self.window["core"]["current"]["version"], "2026.12.2")
-        self.assertIsNone(self.window["core"]["candidate"])
+        self.assertEqual(self.window["core"]["candidate"]["version"], "2026.12.3")
         self.assertEqual(self.window["ha_mcp"]["current"]["version"], "9.2.0")
         self.assertEqual(self.window["core"]["rollback"]["version"], "2026.12.1")
         for component, slot in (("ha_mcp", "candidate"), ("ha_mcp", "rollback")):

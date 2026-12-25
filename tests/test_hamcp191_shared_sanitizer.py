@@ -40,7 +40,6 @@ from pathlib import Path
 import random
 import re
 import sys
-import time
 from typing import Any, Callable
 import unicodedata
 import unittest
@@ -55,6 +54,7 @@ from ha_mcp_engineering.incident import normalization as N  # noqa: E402
 from ha_mcp_engineering.logging_config import redact_data  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json, dump_json_with_truncation  # noqa: E402
 from ha_mcp_engineering.request_context import RequestTelemetry  # noqa: E402
+from tests.support.work_count import package_steps  # noqa: E402
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 COLLISION = S.MARKER_COLLISION
@@ -1276,11 +1276,37 @@ class LinearDetectorTests(unittest.TestCase):
             self.assertEqual(S._marker_fold(text), _reference_fold(text))
 
     def test_long_opener_runs_are_linear(self):
-        for text in ("[" * 65_536 + "x", "([{<" * 16_384 + "redact", "[_" * 32_768):
-            started = time.perf_counter()
+        # HAMCP-784c: no elapsed bound. The work is in the regex engine, which
+        # exposes no step count, so the mechanism is pinned instead: only the
+        # start of each maximal non-word run is tried (the lookbehind), the run
+        # is taken whole (possessive) and the keyword is a lookahead. The
+        # plain [\[(<{][\W_]*(?:redacted|truncated) backtracks quadratically.
+        # The Python work around it does not grow with the run.
+        items = list(re._parser.parse(S._MARKER_RUN.pattern))
+        self.assertEqual([str(op) for op, _value in items],
+                         ["ASSERT_NOT", "POSSESSIVE_REPEAT", "ASSERT"])
+        behind, behind_body = items[0][1]
+        fewest, most, run_body = items[1][1]
+        ahead, ahead_body = items[2][1]
+        self.assertEqual((behind, fewest, most, ahead), (-1, 1, re._parser.MAXREPEAT, 1))
+        # The lookbehind must refuse exactly the one-character atom the run
+        # takes; any narrower class lets a match start inside a run.
+        self.assertEqual(len(run_body), 1)
+        self.assertEqual(list(behind_body), list(run_body))
+        # The keywords are plain literals: nothing repeats inside the lookahead.
+        (branch, (_group, words)), = list(ahead_body)
+        self.assertEqual(str(branch), "BRANCH")
+        self.assertEqual({str(op) for word in words for op, _value in word}, {"LITERAL"})
+
+        def screened(text):
             S.marker_like_text(text)
             S.sanitize_untrusted_data({"template": text}, max_string=None)
-            self.assertLess(time.perf_counter() - started, 2.0)
+
+        for unit, count in (("[", 65_536), ("([{<", 16_384), ("[_", 32_768)):
+            text = unit * count + ("x" if unit == "[" else "redact" if unit == "([{<" else "")
+            with self.subTest(unit=unit):
+                short = unit * (count // 64) + text[len(unit) * count:]
+                self.assertEqual(package_steps(screened, text)[1], package_steps(screened, short)[1])
         self.assertTrue(S.marker_like_text("[" * 65_536 + "redacted"))
 
 

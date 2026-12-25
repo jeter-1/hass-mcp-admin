@@ -301,6 +301,12 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
                 self.runtime.children.get(first["child_id"]).to_dict(), sibling_before
             )
             self.assertEqual(self.runtime._readiness_faults, {})
+        # HAMCP-797: a re-apply is refused for the same step, without a trace.
+        with self.assertRaises(GovernanceError) as refused:
+            await self.apply(created)
+        self.assertEqual(refused.exception.details["reason_code"], RECOVERING)
+        self.assertIs(refused.exception.retryable, True)
+        self.assertIsNone(self.runtime.children.get(second["child_id"]))
         self.assertEqual(self.ha_calls(), calls)
         self.assertEqual(len(self.ws.writes()), 1)
         await reconcile_through_gate(authority.core, "failure_retry")
@@ -425,16 +431,14 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
             self.ha_calls() - calls,
         )
 
-    async def test_post_intent_readback_is_not_held_in_the_window(self):
-        # The HAMCP-742 sweep wait covers pre-intent children only: a child
-        # with a durable intent is read back in the same sweep, inside the
-        # window as outside it.  The window's outcome here is the one the
-        # release base gave before HAMCP-742 (manual review, no read), so
-        # post-intent recovery is unchanged by this PR.
+    async def test_post_intent_readback_waits_in_the_window(self):
+        # HAMCP-797 replaced the HAMCP-742 pin here: a child with a durable
+        # intent used to end in manual review inside the window without any
+        # read. It now waits; the read comes when the window has closed.
         readbacks, record, reads = await self.swept_post_intent(window=True)
-        self.assertEqual(readbacks, [True])
-        self.assertTrue(record.terminal)
-        self.assertEqual(record.normalized_outcome, "manual_review_required")
+        self.assertEqual(readbacks, [])
+        self.assertFalse(record.terminal)
+        self.assertEqual(record.observation_attempts, 0)
         self.assertEqual(reads, 0)
 
     async def test_post_intent_readback_outside_a_window(self):
@@ -583,12 +587,11 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         await self.assert_recorded_answer(created, retained.task_id, "failed_pre_dispatch")
         self.assertEqual(self.ws.writes(), [])
 
-    async def test_a_post_intent_reapply_in_the_window_takes_its_recovery_path(self):
-        # A task whose child holds a durable dispatch intent is re-applied
-        # into its recovery path inside the window: the child is executed
-        # again, the executor finds the intent and settles it without any
-        # send (the stop came after the intent, before the write). It is
-        # never refused as recovering.
+    async def test_a_post_intent_reapply_in_the_window_is_a_retryable_refusal(self):
+        # HAMCP-797 replaced the HAMCP-742 pin here: this re-apply used to
+        # settle the task as manual review without a read. It is now refused
+        # as recovering, says that an attempt is recorded, and changes no
+        # execution state.
         authority = await self.use_signed_core()
         created = await self.approved_metadata()
         children = self.runtime.children
@@ -607,28 +610,33 @@ class ApplyDuringRecoveryTests(RealCoreServiceTests):
         self.assertFalse(self.runtime._pre_intent_task(task))
         self.assertNotIn(task.state, TERMINAL_TASK_STATES)
         self.clock[0] += timedelta(minutes=5)
-        self.open_window(authority)
+        recovery = self.open_window(authority)
+        before = children.get(declaration["child_id"]).to_dict()
         executed = []
-        execute = self.runtime._execute_child
 
         async def spy(*args, **kwargs):
             executed.append(args[2]["child_id"])
-            return await execute(*args, **kwargs)
 
         calls = self.ha_calls()
         with patch.object(self.runtime, "_execute_child", spy):
-            result = await self.apply(created)
-        self.assertEqual(executed, [declaration["child_id"]])
+            with self.assertRaises(GovernanceError) as refused:
+                await self.apply(created)
+        self.assertEqual(refused.exception.code, ErrorCode.PROVIDER_UNAVAILABLE)
+        self.assertIs(refused.exception.retryable, True)
+        details = refused.exception.details
+        self.assertEqual(details["reason_code"], RECOVERING)
+        self.assertLessEqual(WINDOW_KEYS, set(details))
+        self.assertEqual(details["recovery_state"], recovery["recovery_state"])
+        self.assertEqual(details["retired_at"], recovery["retired_at"])
+        self.assertIs(details["execution_state_persisted"], True)
+        self.assertIsNot(details["provider_dispatch_occurred"], False)
+        self.assertEqual(executed, [])
         self.assertEqual(self.ha_calls(), calls)
-        self.assertIs(result["task_reused"], True)
-        self.assertIs(result["redispatch_performed"], False)
         self.assertEqual(self.runtime._readiness_faults, {})
-        self.assertEqual(result["task_id"], task.task_id)
-        self.assertEqual(result["task_state"], "manual_review_required")
-        record = children.get(declaration["child_id"])
-        self.assertTrue(record.terminal)
-        self.assertEqual(record.normalized_outcome, "manual_review_required")
-        self.assertEqual(record.dispatch_count, 1)
+        self.assertEqual(children.get(declaration["child_id"]).to_dict(), before)
+        self.assertNotIn(
+            self.service.task_repository.get(task.task_id).state, TERMINAL_TASK_STATES
+        )
         self.assertEqual(self.ws.writes(), [])
 
     async def test_an_unreadable_projection_adds_no_refusal(self):

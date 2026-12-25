@@ -319,6 +319,11 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "nonterminal_execution_count", "manual_review_count",
                 "manual_review_count_basis", "corrupt_record_count",
                 "dispatch_outcome_count_basis",
+                # HAMCP-797: what recovery still owes, and whether an older
+                # version may take over.
+                "downgrade_inventory",
+                "terminal_obligations_pending",
+                "undetermined_lock_count",
             )
         },
         # HAMCP-813: every task record in manual review (F3 parents and
@@ -334,6 +339,18 @@ def _project(value: Any, paths: Any) -> Any:
     return {
         key: _project(item, paths[key]) for key, item in value.items() if key in paths
     }
+
+
+def _kept_paths(paths: dict[str, Any], prefix: tuple) -> Any:
+    for key, item in paths.items():
+        if item is True:
+            yield (*prefix, key)
+        else:
+            yield from _kept_paths(item, (*prefix, key))
+
+
+# HAMCP-869: what an oversized full answer leaves out last.
+KEEP_LAST_HEALTH_PATHS = frozenset(_kept_paths(COMPACT_HEALTH_PATHS, ("data",)))
 
 
 def compact_health(full: dict[str, Any]) -> dict[str, Any]:

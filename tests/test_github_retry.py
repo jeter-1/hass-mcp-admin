@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -567,16 +568,30 @@ class DownloadTests(unittest.TestCase):
 
     def test_resolution_and_connection_share_the_deadline(self):
         release = threading.Event()
+        finished = threading.Event()
         self.addCleanup(release.set)
 
         def hanging(*args, **kwargs):
             release.wait(30)
+            finished.set()
             return []
 
-        started = time.monotonic()
-        with self.assertRaises(TimeoutError):
-            retry.open_tcp(("codeload.github.com", 443), started + 0.2, resolve=hanging)
-        self.assertLess(time.monotonic() - started, 5)
+        # HAMCP-784c: the resolver thread is waited for exactly the time left
+        # and abandoned while it still hangs (no elapsed-time bound).
+        joins = []
+
+        class Recorded(threading.Thread):
+            def join(self, timeout=None):
+                joins.append(timeout)
+                return super().join(timeout)
+
+        with patch.object(retry, "threading", SimpleNamespace(Thread=Recorded)):
+            with self.assertRaises(TimeoutError) as raised:
+                retry.open_tcp(("codeload.github.com", 443), 100.25, clock=lambda: 100.0,
+                               resolve=hanging)
+        self.assertEqual(str(raised.exception), "resolution_deadline")
+        self.assertEqual(joins, [0.25])
+        self.assertFalse(finished.is_set(), "the refusal waited for the resolver")
 
         def failing(*args, **kwargs):
             raise socket.gaierror("synthetic")
@@ -614,12 +629,15 @@ class DownloadTests(unittest.TestCase):
             sock.sendall(b"x")
 
     def test_the_default_connection_carries_one_deadline_to_its_socket(self):
-        connection = retry.DeadlineHTTPSConnection(
-            retry.DOWNLOAD_HOST, timeout=42.0, context=retry.tls_context())
-        self.assertAlmostEqual(connection.deadline - time.monotonic(), 42.0, delta=5)
-        connection = retry.DeadlineHTTPSConnection(retry.DOWNLOAD_HOST, timeout=900.0)
-        # Compare absolute times: (now + cap) - now can round above the cap (HAMCP-219).
-        self.assertLessEqual(connection.deadline, time.monotonic() + retry.MAX_TOTAL_SECONDS)
+        # HAMCP-784c: on a stopped clock the deadline is exact (no tolerance).
+        with patch.object(retry, "time", SimpleNamespace(monotonic=lambda: 1000.0)):
+            connection = retry.DeadlineHTTPSConnection(
+                retry.DOWNLOAD_HOST, timeout=42.0, context=retry.tls_context())
+            capped = retry.DeadlineHTTPSConnection(retry.DOWNLOAD_HOST, timeout=900.0)
+            default = retry.DeadlineHTTPSConnection(retry.DOWNLOAD_HOST)
+        self.assertEqual(connection.deadline, 1042.0)
+        self.assertEqual(capped.deadline, 1000.0 + retry.MAX_TOTAL_SECONDS)
+        self.assertEqual(default.deadline, 1000.0 + retry.MAX_TOTAL_SECONDS)
 
     def test_download_attempt_bound_fails_closed(self):
         opener = FakeOpener(*[http_error(503)] * 10)

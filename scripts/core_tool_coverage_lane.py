@@ -11,10 +11,10 @@ production.
 
 D1 (writes): the five operational and dashboard write plans, each planned,
 approved through the tool, decided by the external-approval stand-in, applied
-through the tool and read back from Core. The Home Assistant restart is
-planned and approved only: its governed apply ends manual_review_required
-while a Core runtime is present (HAMCP-732); ``run_restart_apply`` reproduces
-that and is not wired into any lane.
+through the tool and read back from Core. ``run_writes`` only plans and
+approves the Home Assistant restart. ``run_restart_apply`` applies one
+(HAMCP-732); the harness runs it once, after every other phase, because it
+takes the disposable Core away.
 
 D1 (reads): the reads B12 retires, run as tools (``run_reads``):
 render_template plain, with B10's arguments (variables, strict, timeout,
@@ -63,7 +63,9 @@ TERMINAL_TASK_STATES = frozenset({
     "manual_review_required", "cancelled_pre_dispatch",
 })
 # Backup and restart verify over minutes (HAMCP-644 receipt); reload in seconds.
-APPLY_DEADLINE_SECONDS = {"backup": 600, "restart": 240, "default": 90}
+# A restart also waits for Core to boot and for the recovery gate's backoff and
+# confirmations before anything may be read (HAMCP-732).
+APPLY_DEADLINE_SECONDS = {"backup": 600, "restart": 600, "default": 90}
 # Core's own lifecycle snapshot is compared before and after a restart. The
 # lane's Engineering process does not restart, so its stand-in stays constant.
 LANE_RUNTIME_SNAPSHOT = {
@@ -281,7 +283,10 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
 
 
 async def recovery_pass(service: Any, trigger: str) -> None:
-    """The F3 part of ``application._run_f3_recovery_pass`` (not a tool).
+    """F3 recovery and both older reconcilers, as one production sweep runs them.
+
+    ``application._run_f3_recovery_pass`` runs these three in this order; its
+    typed-control sweeps have no operation in this lane. Not a tool.
 
     Production runs it at startup (strict) and every 30 seconds; the lane
     runs it once at composition and on each poll while a task verifies.
@@ -756,19 +761,41 @@ async def run_coverage(configured: Any, core_runtime: Any, emit: Any = None) -> 
     return coverage
 
 
-async def run_restart_apply(configured: Any, core_runtime: Any) -> dict[str, Any]:
-    """Restart planned, approved and applied; expects succeeded_verified.
+async def run_restart_apply(
+    configured: Any, core_runtime: Any, emit: Any = None
+) -> dict[str, Any]:
+    """Restart planned, approved and applied once; expects succeeded_verified.
 
-    Not wired into any lane: it reproduces HAMCP-732 (the governed restart apply
-    ends manual_review_required while a Core runtime is present). Wire it as the
-    Core evidence workflow's last phase once that row is fixed.
+    HAMCP-732. It takes Core away, so it must be the last phase that uses the
+    disposable Core. The lane runs the runtime's own supervisor, as production
+    does: only that brings Core authority back after the restart. The store is
+    this function's own, so every child and lock in it belongs to this restart.
     """
 
-    with tempfile.TemporaryDirectory(prefix="hamcp697-tool-restart-") as directory:
-        with governance_runtime(configured, core_runtime, Path(directory)) as service:
-            await recovery_pass(service, "startup")
-            outcome = await _governed(
-                core_runtime, service, "create_home_assistant_restart_plan",
-                {"expiration_minutes": 30}, deadline="restart",
-            )
-    return {"registered_tool_restart": "PASS", "results": [outcome]}
+    emit = emit or (lambda line: print(line, flush=True))
+    supervisor = asyncio.create_task(core_runtime.supervise())
+    try:
+        with tempfile.TemporaryDirectory(prefix="hamcp697-tool-restart-") as directory:
+            with governance_runtime(configured, core_runtime, Path(directory)) as service:
+                await recovery_pass(service, "startup")
+                outcome = await _governed(
+                    core_runtime, service, "create_home_assistant_restart_plan",
+                    {"expiration_minutes": 30}, deadline="restart",
+                )
+                dispatches = [
+                    record.dispatch_count for record in service.f3_runtime.children.list()
+                ]
+                _check(dispatches == [1], "restart_dispatched_once", dispatches=dispatches)
+                held = len(service.f3_runtime.locks.records())
+                _check(held == 0, "restart_holds_no_lock", lock_count=held)
+        _check(not supervisor.done(), "core_supervisor_running")
+    except AssertionError as exc:
+        emit(failure_line(exc))
+        raise
+    finally:
+        supervisor.cancel()
+        await asyncio.gather(supervisor, return_exceptions=True)
+    result = {"registered_tool_restart": "PASS",
+              "results": [{**outcome, "dispatch_count": 1, "lock_count": 0}]}
+    emit("Core tool coverage restart: " + json.dumps(result, sort_keys=True))
+    return result

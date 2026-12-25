@@ -751,6 +751,10 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         unchanged. The sanitizer has no list-length bound, so each output
         value equals the whole-list result; each slice of
         ``INVENTORY_SLICE_ROWS`` rows ends with the cooperative hop.
+
+        Keys that redact to the same text withhold the mapping that holds
+        them. Because of the cut, two such unread top-level keys no longer
+        withhold their row; inside a read value the value is withheld.
         """
 
         keep = ("entity_id", *text_keys)
@@ -1125,7 +1129,7 @@ def _script_documents(scripts, global_sources) -> int:
     """HAMCP-806(c): the script documents read, a script read by both once."""
 
     loaded = {key for key, _ in scripts.source_providers} if scripts is not None else set()
-    yaml = {key for key, _, _ in global_sources.script_dynamic} if global_sources is not None else set()
+    yaml = {key for key, *_ in global_sources.script_dynamic} if global_sources is not None else set()
     return len(loaded | yaml)
 
 

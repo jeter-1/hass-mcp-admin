@@ -38,6 +38,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from typing import Any, Awaitable, Callable
 from unittest import mock
@@ -52,6 +53,7 @@ from approval_identity_support import admin_verifier  # noqa: E402
 from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module  # noqa: E402
 from ha_mcp_engineering.governance import storage as storage_module  # noqa: E402
 from tests import load_fixture  # noqa: E402
 from tests.load_fixture import (  # noqa: E402
@@ -59,6 +61,7 @@ from tests.load_fixture import (  # noqa: E402
     Composition,
     House,
     HouseTemplate,
+    STARTUP_PASS_LIMIT,
     release_shared_house_template,
     shared_house_template,
     lifted_time_budgets,
@@ -85,10 +88,16 @@ Step = Callable[["House", Any], Awaitable[Any]]
 # HAMCP-738 D2-F1: ``task_name_checks`` is the task store's names-only
 # staleness check (one directory listing, no record opened) on each index
 # read; pinned here so its cost per path is reported.
+# HAMCP-797: the two interrupted applies stay open (``verification_required``)
+# until recovery settles them. Before, the start closed their plans as failed.
+# So each path reads two more open plans and two fewer terminal ones, and a
+# recovery pass reads a fixed number of records more for each open change.
+# HAMCP-797: each synchronous health answer of the start asks the index once
+# more, for children that hold locks and have no parent task: two checks.
 PINS: dict[str, dict[str, int]] = {
     "startup: service constructed": {
         "plan_records_deserialized": 202,
-        "plan_terminal_records_deserialized": 138,
+        "plan_terminal_records_deserialized": 136,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 2,
         "task_records_deserialized": 210,
@@ -100,40 +109,40 @@ PINS: dict[str, dict[str, int]] = {
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
     "startup: runtime recovery and first pass": {
-        "plan_records_deserialized": 4,
-        "plan_terminal_records_deserialized": 4,
-        "task_records_deserialized": 310,
+        "plan_records_deserialized": 8,
+        "task_records_deserialized": 316,
         "task_terminal_records_deserialized": 288,
-        "task_name_checks": 185,
+        "task_name_checks": 194,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
-        "plan_terminal_records_deserialized": 6,
+        "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
         "task_name_checks": 300,
     },
     "list_change_plans warm": {
         "plan_records_deserialized": 20,
-        "plan_terminal_records_deserialized": 6,
+        "plan_terminal_records_deserialized": 4,
         "task_records_deserialized": 78,
         "task_terminal_records_deserialized": 52,
         "task_name_checks": 300,
     },
     "list_change_plans awaiting_approval": {
-        "plan_records_deserialized": 14,
-        "task_name_checks": 174,
+        "plan_records_deserialized": 16,
+        "task_name_checks": 176,
+        "task_records_deserialized": 2,
     },
     "list_change_plans applied": {
-        "plan_records_deserialized": 34,
+        "plan_records_deserialized": 36,
         "plan_terminal_records_deserialized": 20,
-        "task_records_deserialized": 260,
+        "task_records_deserialized": 262,
         "task_terminal_records_deserialized": 260,
-        "task_name_checks": 274,
+        "task_name_checks": 276,
     },
     "navigation rebuild": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
@@ -142,14 +151,14 @@ PINS: dict[str, dict[str, int]] = {
     # Evidence probe reports its event-loop block).
     "projection rebuild job": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
     },
     "GET /records cold": {"task_name_checks": 1},
     "GET /records warm": {"task_name_checks": 1},
     "navigation rebuild again": {
         "plan_records_deserialized": 90,
-        "plan_terminal_records_deserialized": 76,
+        "plan_terminal_records_deserialized": 74,
         "plan_full_history_scans": 1,
         "plan_index_rebuilds": 1,
     },
@@ -159,7 +168,7 @@ PINS: dict[str, dict[str, int]] = {
     # plan record through the same health collector, so the plan side reads
     # only the records its memo does not cover.
     "get_server_health cold": {
-        "plan_records_deserialized": 14,
+        "plan_records_deserialized": 16,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 140,
         "task_terminal_records_deserialized": 136,
@@ -167,14 +176,14 @@ PINS: dict[str, dict[str, int]] = {
         "task_name_checks": 101,
     },
     "get_server_health warm": {
-        "plan_records_deserialized": 14,
+        "plan_records_deserialized": 16,
         "plan_full_history_scans": 1,
         "task_records_deserialized": 2,
         "task_full_history_scans": 1,
         "task_name_checks": 1,
     },
     "create plan": {
-        "plan_records_deserialized": 15,
+        "plan_records_deserialized": 17,
         "task_name_checks": 9,
     },
     # HAMCP-738 D2: ownership uniqueness answers from a current task index
@@ -189,16 +198,14 @@ PINS: dict[str, dict[str, int]] = {
         "task_name_checks": 31,
     },
     "30 s pass 1": {
-        "plan_records_deserialized": 4,
-        "plan_terminal_records_deserialized": 4,
-        "task_records_deserialized": 14,
-        "task_name_checks": 21,
+        "plan_records_deserialized": 8,
+        "task_records_deserialized": 18,
+        "task_name_checks": 26,
     },
     "30 s pass 2": {
-        "plan_records_deserialized": 2,
-        "plan_terminal_records_deserialized": 2,
-        "task_records_deserialized": 8,
-        "task_name_checks": 15,
+        "plan_records_deserialized": 6,
+        "task_records_deserialized": 12,
+        "task_name_checks": 20,
     },
 }
 
@@ -216,6 +223,9 @@ DEPENDENCY_PATHS = (
     "configuration_integrity_analysis",
     "incident_inventories",
     "handoff_state_inventory",
+    # HAMCP-785: the dependency YAML collection at the HAMCP-749 package volumes.
+    "yaml_collection",
+    "yaml_collection_file_bound",
 )
 
 # Bounded paths: name -> k, the records a call may read beyond PAGE_LIMIT.
@@ -467,13 +477,21 @@ class HouseCompositionTests(_HouseCase):
         tasks = self.house.service.task_repository.list()
         self.assertEqual(len(plans.list()), CI_HOUSE.plans)
         self.assertEqual(len(tasks), CI_HOUSE.applies)
-        # As written: the interrupted applies are left applying on disk.
+        # As written: a cut-off apply already says that it needs verification
+        # (HAMCP-797), because its write may have been sent.
         written = {
             json.loads(path.read_text(encoding="utf-8"))["status"]
             for path in (_TEMPLATE.root / "plans").glob("*.json")
         }
         self.assertLessEqual(
-            {"applied", "failed", "awaiting_approval", "approved", "applying"}, written
+            {
+                "applied",
+                "failed",
+                "awaiting_approval",
+                "approved",
+                "verification_required",
+            },
+            written,
         )
         # As served after the restart: the expired plans read as expired.
         served = {plan.status.value for plan in plans.list()}
@@ -635,6 +653,63 @@ class UncountedLoadMutantTests(_HouseCase):
             self.assertPinned("list_change_plans cold", await self.measure(_list_plans()))
 
 
+class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-835: the fixture takes a bounded number of readiness passes."""
+
+    async def restart(self, truncated: int) -> tuple[Any, list[str]]:
+        """Restart a copied house whose first ``truncated`` passes have no time."""
+
+        if _TEMPLATE is None:
+            self.skipTest("the house template was not built")
+        scratch = tempfile.TemporaryDirectory(prefix="hamcp835-")
+        self.addCleanup(scratch.cleanup)
+        with lifted_time_budgets():
+            house = await _TEMPLATE.open_copy(Path(scratch.name) / "house")
+            self.addCleanup(house.close)
+            real = house.recovery_pass
+            passes: list[str] = []
+
+            # A clock only a pass advances: the first takes 2 s, a later one 5 s.
+            clock = [10.0]
+
+            async def recovery_pass(trigger: str) -> None:
+                passes.append(trigger)
+                clock[0] += 2.0 if len(passes) == 1 else 5.0
+                if len(passes) > truncated:
+                    return await real(trigger)
+                with mock.patch.object(
+                    f3_runtime_module, "RECOVERY_SWEEP_TIME_BUDGET_SECONDS", 0.0
+                ):
+                    await real(trigger)
+
+            house.recovery_pass = recovery_pass
+            with mock.patch.object(load_fixture, "time", SimpleNamespace(
+                perf_counter=lambda: clock[0]
+            )):
+                await house.start_runtime()
+        return house, passes
+
+    async def test_one_pass_is_enough_when_the_first_completes(self) -> None:
+        house, passes = await self.restart(truncated=0)
+        self.assertEqual((passes, house.startup_passes), (["startup"], 1))
+
+    async def test_a_truncated_first_pass_is_retried(self) -> None:
+        house, passes = await self.restart(truncated=1)
+        self.assertEqual((passes, house.startup_passes), (["startup"] * 2, 2))
+        self.assertEqual(house.startup_first_pass_ms, 2000.0)
+        self.assertTrue(house.runtime.readiness_state()["execution_ready"])
+
+    async def test_the_retry_stops_at_the_limit(self) -> None:
+        self.assertEqual(STARTUP_PASS_LIMIT, 3)
+        with self.assertRaisesRegex(AssertionError, "not ready"):
+            await self.restart(truncated=STARTUP_PASS_LIMIT)
+
+    async def test_the_last_allowed_pass_can_complete(self) -> None:
+        house, passes = await self.restart(truncated=STARTUP_PASS_LIMIT - 1)
+        self.assertEqual((passes, house.startup_passes), (["startup"] * 3, 3))
+        self.assertTrue(house.runtime.readiness_state()["execution_ready"])
+
+
 class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
     """The Evidence probe's measurement, run here on ``CI_HOUSE``.
 
@@ -648,6 +723,7 @@ class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
         if _TEMPLATE is None:
             self.skipTest("the house template was not built")
         # Imported here: the probe module imports this one.
+        from tests import test_hamcp738_loop_block_probe as probe
         from tests.test_hamcp738_loop_block_probe import (
             measure_paths,
             template_composition,
@@ -658,8 +734,16 @@ class ProbeMeasuresThePinsTests(unittest.IsolatedAsyncioTestCase):
         )
         with lifted_time_budgets(), tempfile.TemporaryDirectory(
             prefix="hamcp738-probe-ci-"
-        ) as scratch:
-            _blocks, counts = await measure_paths(_TEMPLATE, Path(scratch) / "house")
+        ) as scratch, mock.patch.dict(probe.YAML_PACKAGES, {
+            # The counts here do not depend on the volume; the paths still run.
+            "yaml_collection": 2, "yaml_collection_file_bound": 3,
+        }):
+            startup_passes: dict[str, float] = {}
+            _blocks, counts = await measure_paths(
+                _TEMPLATE, Path(scratch) / "house", startup_passes=startup_passes
+            )
+        self.assertEqual(startup_passes["passes"], 1)
+        self.assertGreater(startup_passes["first_pass_ms"], 0.0)
         self.assertEqual(set(counts), set(MEASURED))
         # The R734-01 property, stated alone: no full-history scan on cold.
         self.assertEqual(counts["list_change_plans cold"], PINS["list_change_plans cold"])

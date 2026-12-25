@@ -173,20 +173,20 @@ stable manifest/fingerprint does not establish unchanged configuration.
 
 ## Responsiveness regression environment
 
-The maximum-inventory responsiveness fixture runs once in a fresh isolated Python
-process, invoked by ordinary unittest discovery. It still uses the current
-inspection implementation, 512 sensors and 128 groups, default enabled garbage
-collection, the 100 ms loop-thread CPU and 300 ms wall heartbeat limits, and all
-existing count, evidence, snapshot-size, provider-call and settlement assertions.
-Raw timing and GC diagnostics remain visible in the parent test log. A failed
-child fails discovery; a 30-second child timeout fails without retry.
+Since HAMCP-784 the maximum-inventory responsiveness test counts event-loop
+turns instead of timing them. It runs in the ordinary test process with 512
+sensors and 128 groups. At every cooperative yield of the inspection, provider
+and projection modules, the lines executed per loop callback must stay within
+the production batch, the two report validation batches must stay within 4
+records and 32 evidence entries, each in its own loop turn, and `time.sleep`
+must not be called on the loop thread. A static census keeps the yield sites and
+the absence of other blocking primitives in the package under test. All count,
+evidence, snapshot-size, provider-call and settlement assertions remain.
 
-Isolation prevents full-suite discovery and unrelated tests from determining the
-heap traversed by this focused fixture's major GC. It does not disable, force or
-subtract GC, relax timing limits, or establish a production-wide 100 ms latency
-ceiling. Large shared application heaps and host scheduling remain runtime
-performance considerations. This is a test-environment correction; inspector
-runtime, tool descriptors and provider/approval authority are unchanged.
+There is no wall-time or CPU-time limit, and no production-wide latency ceiling
+is established. Large shared application heaps and host scheduling remain runtime
+performance considerations. This is a test change; inspector runtime, tool
+descriptors and provider/approval authority are unchanged.
 
 ## Validation and stage
 

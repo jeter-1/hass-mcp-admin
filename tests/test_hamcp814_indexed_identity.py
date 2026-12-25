@@ -171,6 +171,17 @@ class IndexedIdentityTests(LegacyTaskHarness):
             "execution_task_storage_error" in event["diagnostic_codes"]
             for event in child.events
         ))
+        # HAMCP-832: the refusal names the storage error, not "unclassified".
+        refusal = result["pre_dispatch_refusal"]
+        self.assertEqual(
+            (refusal["error_code"], refusal["check"]),
+            ("execution_task_storage_error", "preflight_exception"),
+        )
+        stored = self.tasks.get(result["task_id"])
+        self.assertEqual(
+            (stored.last_error["error_code"], stored.last_error["failure_category"]),
+            ("execution_task_storage_error", "preflight_exception"),
+        )
         self.assertEqual(
             sum(call[0] == "write" for call in self.gateway.calls), 0
         )
