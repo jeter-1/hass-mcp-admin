@@ -529,17 +529,42 @@ class RetirementEvidenceTests(_SentRestartFixture):
         _plan, _result, declaration = await self.apply_restart()
         child = self.child(declaration)
         self.record((self.sent_at[-1] + timedelta(seconds=1), "server_closed"))
+        core = self.authority.core
         with patch.object(self.runtime, "_record_operation_evidence") as write:
-            for other, record in (
-                ({**declaration, "capability_id": "restart_addon"}, child),
-                (declaration, None),
-                (declaration, replace(child, dispatch_intent=None)),
-                (declaration, replace(child, terminal=True)),
+            for name, core_runtime, other, record in (
+                ("another operation", core,
+                 {**declaration, "capability_id": "restart_addon"}, child),
+                ("no child record", core, declaration, None),
+                ("not sent", core, declaration, replace(child, dispatch_intent=None)),
+                ("settled", core, declaration, replace(child, terminal=True)),
+                ("no Core runtime", None, declaration, child),
             ):
-                self.runtime._record_core_outage(other, record)
-            write.assert_not_called()
+                with self.subTest(name), patch.object(
+                    self.runtime, "core_runtime", core_runtime
+                ):
+                    try:
+                        self.runtime._record_core_outage(other, record)
+                    except Exception as error:  # noqa: BLE001 - it stops the sweep
+                        self.fail(f"{type(error).__name__}: {error}")
+                    write.assert_not_called()
             self.runtime._record_core_outage(declaration, child)
             write.assert_called_once_with(outage_observed=True)
+
+    async def test_the_write_names_its_child_only_while_it_runs(self):
+        self.record()
+        _plan, _result, declaration = await self.apply_restart()
+        self.record((self.sent_at[-1] + timedelta(seconds=1), "server_closed"))
+        named = []
+
+        def fails(**_values):
+            named.append(runtime_module._ACTIVE_F3_CHILD.get())
+            raise OSError("synthetic storage failure")
+
+        with patch.object(self.runtime, "_record_operation_evidence", fails):
+            with self.assertRaises(OSError):
+                self.runtime._record_core_outage(declaration, self.child(declaration))
+        self.assertEqual([declaration["child_id"]], named)
+        self.assertIsNone(runtime_module._ACTIVE_F3_CHILD.get())
 
 
 @signed_reference_required
