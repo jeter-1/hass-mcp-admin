@@ -56,7 +56,7 @@ needs, after its file list has been checked (D129b).
 | M1 | HAMCP-831, HAMCP-832, HAMCP-837, HAMCP-850 | Small runtime follow-ups | landed, #809 |
 | M2a to M2c | HAMCP-784, HAMCP-827, HAMCP-785, HAMCP-835 | Test-only | landed, #802, #803, #804 |
 | (D140b) | HAMCP-875 | A start that removes old task records | landed, #805 |
-| A2 | HAMCP-871 | Design only for enabling native add-on management | open; no runtime change |
+| A2 | HAMCP-871 | Design only for enabling native add-on management | finished; not an approved contract; no runtime change |
 | N1 | HAMCP-868 | Release documentation | this pull request |
 
 The shared sanitizer unit S1 (HAMCP-779, HAMCP-761, HAMCP-859) moved to 2.21
@@ -90,10 +90,10 @@ restart of HAMCP-436, which is a change and needs its own approval.
 
 | Row | What is checked |
 | --- | --- |
-| HAMCP-580, HAMCP-748, HAMCP-749 | The same pair of heavy analysis reads, sent from two chats at once, both answer. For HAMCP-749, scripts in included files and in a packages directory are covered, and any unread file is named. |
+| HAMCP-580, HAMCP-748, HAMCP-749 | A `configuration_integrity_analysis` with `counts_only=true` and a `change_impact_analysis`, sent at the same time from two chats, both answer; both durations, any timeout, any admin-role failure and any Core authority retirement are recorded. For HAMCP-580, UI template helpers are covered from their stored options, with no options flow opened, and a helper that could not be read is named. For HAMCP-748, the counts-only answer and one `group_by` walk are complete within their bounds and say what they omit. For HAMCP-749, scripts in `scripts.yaml`, in included files and in a packages directory are covered, and any unread file is named. |
 | HAMCP-863 | The plans with a drifted policy decision that are not yet broken down are identified and counted again after 2026-12-29. A nonterminal one goes to the owner and the next triage. |
 | F005 | HA Admin sorts the unsupported dashboard parts (308 at planning) by type, read-only (D133b). F005 closes only if every remaining gap is named, counted and either by design or outside this project's control. A standard Home Assistant card that is not read is this project's gap and gets its own row for 2.22. |
-| HAMCP-436 | The restart clause closes only on a governed Core restart of the installed system, which the owner must approve separately. Without it the row stays open. |
+| HAMCP-436 | The restart clause and clause (f) close only on a governed Core restart of the installed system, which the owner must approve separately. Without it they stay open. |
 | Lock upgrade | Locks that 2.4.2-beta.24 stored for unconfirmed backups, reloads, add-on restarts or Core restarts are gone once 24 hours have passed since the send. The tasks stay in manual review. The owner will see old locks disappear; that is expected. |
 
 No result is recorded yet.

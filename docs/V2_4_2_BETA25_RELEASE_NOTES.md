@@ -20,7 +20,7 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.20.0`, created from `main` at
 b33a4a98 (HAMCP-866). The code items listed under Items landed there; the
-last is #819 (e64ca171). One design item (HAMCP-871) is still open and
+last is #819 (e64ca171). The one design item (HAMCP-871) is finished and
 changes nothing in this build.
 
 ## Before you upgrade
@@ -60,7 +60,7 @@ not an independent review.
 | D0 | HAMCP-866, HAMCP-864: version declaration, beta.24 changelog correction | #799 (343cad8a) | agy round 1, READY_WITH_FOLLOW_UP |
 | K1 | HAMCP-867: Core 2026.12.3 binding in CI | #800 (train #813) | agy round 2, BLOCKED; no open defect, the runs it asked for exist; closed by an architect ruling |
 | M2c | HAMCP-785, HAMCP-835: test-only | #802 (train #806) | agy round 2, READY_WITH_FOLLOW_UP; later test-only fix checked by the architect |
-| M2a | HAMCP-784: test-only | #803 (train #806) | agy round 2, ready with a follow-up |
+| M2a | HAMCP-784: test-only | #803 (train #806) | agy round 2, READY_WITH_FOLLOW_UP |
 | M2b | HAMCP-784, HAMCP-827: test-only | #804 (train #815) | agy round 2, BLOCKED; its open finding was closed by #803 and an architect ruling |
 | | HAMCP-875: a start that removes old task records (D140b) | #805 (train #815) | agy round 2, READY |
 | T4 | HAMCP-869: oversized structured replies | #807 (train #815) | agy round 2, CHANGES_REQUIRED; one more correction under an architect ruling, checked by the architect only |
@@ -78,25 +78,31 @@ not an independent review.
 Not in 2.20, each with its own row:
 
 - Enabling native add-on management (HAMCP-860, with HAMCP-853, HAMCP-857,
-  HAMCP-858 and HAMCP-823) moved to the next release (D126b). Its design
-  (A2, HAMCP-871) is design only, is still open, and nothing is switched on.
-  The add-on surface is the one 2.4.2-beta.24 shipped.
+  HAMCP-858 and HAMCP-823) moved out of this release. Its design (A2,
+  HAMCP-871) is finished: the architect accepted it, and it was then
+  corrected after a Codex review asked for changes. Only the authors' model
+  family has checked those corrections. It is not an approved contract, and
+  nothing is switched on. The add-on surface is the one 2.4.2-beta.24
+  shipped.
 - The task store items HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 moved
   to the next release.
 - The shared sanitizer unit S1 (HAMCP-779, HAMCP-761, HAMCP-859) moved to
   2.21 (D141b).
-- HAMCP-793 (startup sweep time budget) was measured only and moved to 2.22.
+- HAMCP-793: the startup recovery sweep's time budget does not scale with the
+  store. Recovery units only had to be no worse than beta.24 on one 450-plan
+  test store. It stays open for 2.22.
 - HAMCP-711 is planned for 2.23 (D134b).
 - The config-flow schema reads (HAMCP-662) and the durable trace-watch
   design (HAMCP-808), which the 2.4.2-beta.24 notes moved to 2.20, are not in
   this build and stay open.
 - HAMCP-436: add-on restart and descriptor drift are not covered; they wait
-  for the native add-on build and the removal of ha-mcp.
-- HAMCP-793: the startup recovery sweep's time budget does not scale with the
-  store. Recovery units only had to be no worse than beta.24 on one 450-plan
-  test store.
-- HAMCP-863: there is no test that drifted plans which are not finished
-  settle or are disclosed. All 21 known drifted plans are finished.
+  for the native add-on build and the removal of ha-mcp. Its restart clause
+  and clause (f) close only on a governed Core restart of the installed
+  system.
+- HAMCP-863: there are no tests that drifted plans which are not finished
+  settle or are disclosed, and that new plans are unaffected. When the plan
+  was approved, all 21 known drifted plans were finished and none was newer
+  than 2026-11-19. This is revisited if an unfinished one is found.
 
 ## What changed
 
@@ -141,8 +147,15 @@ After a restart (HAMCP-789, HAMCP-797):
   step still open for another reason ends 10 to 15 minutes after the plan
   expires; that is only a backstop, not the normal case. 2.20.0 does not
   change the policy version.
-- If a change ends with "interrupted too often before it was sent", create
-  and approve a new plan. The old plan cannot be applied again.
+- If a change ends with "interrupted too often before it was sent" (code
+  `pre_intent_event_bound`), create and approve a new plan. The old plan
+  cannot be applied again.
+- Lock rows that a stopped step or a change at that bound left without
+  recording them are released only as a complete set of one owner, once their
+  lease has ended. An incomplete or mixed set, or one whose proof fails, stays
+  and is reported. The record says `unrecorded_lock_tokens_bound`, or
+  `unrecorded_locks_of_another_claim` when another owner than the recorded one
+  held the rows.
 - Fixed: a change whose recovery record was full stayed open for ever.
 - Fixed: a change that may have been sent could be reported as not sent.
 
@@ -168,6 +181,8 @@ Held locks (HAMCP-797, HAMCP-789):
   administrator's release refuses it. A start refuses holds that are partly
   gone or have two owners; the way back is restoring an add-on backup. A
   finished change whose record has no lock tokens cannot be released.
+- A change that ended while the audit log refused its last entries now has
+  them delivered later, also after restarts.
 - New reason `terminal_parent_unverified`, release reason
   `unconfirmed_24h_release` and audit event
   `f3_conflict_hold_release_recorded`.
@@ -197,6 +212,8 @@ Held locks (HAMCP-797, HAMCP-789):
 
 - New field `dispatch_may_have_occurred`; `null` means unknown.
 - `approval_effect.reason` can be `plan_status_<status>`.
+- A handoff keeps the incident analysis's counts of warnings and limitations
+  it left out, and adds what merging two sources cuts.
 - Handoff summaries for plans end with whether a change was sent. Verified
   plans of the F3 and operational kinds appear as completed, and a plan that
   expired after a send is listed as outstanding.
@@ -208,8 +225,14 @@ Held locks (HAMCP-797, HAMCP-789):
   configuration paths.
 - A padded device class is treated as its trimmed value. This closes a case
   where a padded class allowed a number write.
+- A state row that is not an object no longer breaks the dependency snapshot.
+- Documented, not changed by this release: integrity inventory rows are cut to
+  the fields that are read before screening, so two unread keys that read
+  alike do not withhold a row.
 - A child refused for an execution task storage error reports
-  `execution_task_storage_error` with check `preflight_exception`.
+  `execution_task_storage_error` with check `preflight_exception`, instead of
+  `unclassified_pre_dispatch_refusal` and `adapter_preflight`. Existing
+  records read the new way too.
   `options_reads_abandoned` also counts a started options read cancelled from
   outside. The trace poller no longer loops without a pause on a repeating
   fault when its interval is 0 or less.
@@ -232,6 +255,10 @@ Recovery and locks:
   every key, `home_assistant:core` included. Until HAMCP-878 is fixed, a
   never-sent change whose lock stays undetermined can also block unrelated
   changes through a shared key.
+- A finished add-on restart that still has its lock after its plan is gone,
+  and is not waiting for the 24-hour release, is held for good. It blocks
+  governed restarts of that one add-on, is counted in `permanent_holds`, and
+  nobody can release it until HAMCP-878.
 - One corrupt task record stops every start (HAMCP-879), as can an unreadable
   plan record that still has a lock. The way back is restoring an add-on
   backup. Never delete a record.
@@ -266,13 +293,14 @@ Recovery and locks:
   5 seconds waits until fewer changes wait or the window closes. This is a
   time limit, not a count. Nothing is lost and nothing is sent. Reading plans
   takes most of that time (HAMCP-890, 2.21).
+- The list of changes seen waiting is kept in memory and is now emptied only
+  when the recovery cursor moves on or the add-on restarts. While the cursor
+  stays in place it can grow slowly (HAMCP-890, 2.21).
 - Core's record of lost connections is in memory only. If this add-on itself
   restarts before the outage is stored, a Core restart that worked can end in
   manual review. A restart that is never confirmed reaches manual review up
   to 30 minutes later than before.
-- If the audit log takes the earlier entries of a change but refuses the
-  last one and no lock is left, that entry is not delivered later by itself.
-  It stays in the record. After a crash an audit entry can appear twice.
+- After a crash an audit entry can appear twice.
 - With several operations in one change, the whole change counts as sent from
   the first stored intent.
 - A health readiness fault can show for about a second when a second recovery
@@ -296,8 +324,8 @@ Other:
   `post_dispatch_failures` stay 0 for F3 operations (HAMCP-873).
 - At very small reply limits (about 2,768 characters and below) a YAML read's
   `limitations` can be left out before its last value keys.
-- Scene update still refuses a padded device class that other readers now
-  trim.
+- Scene create and scene update do not trim a padded device class as other
+  readers now do. They treat it as unresolved, so the change is protected.
 - A handoff calls a plan in `verification_required` an unrecognized state
   (HAMCP-885).
 - After a restart, restored version 2 plans can show stale receipt fields
@@ -315,7 +343,7 @@ Other:
 **Pending.** The Evidence tier runs once, on the final release head; the
 release pull request states that head, its CI run and the Evidence result.
 Unit pull requests ran the Fast checks and CI. R1 and R4 changed
-`ci/unit-test-shards.json`, so Evidence cannot reuse the CI unit shards and
+`ci/unit-test-shards.json` and R2 changed `.github/workflows/ci.yml`, so Evidence cannot reuse the CI unit shards and
 runs without `-ReuseCiRun`.
 
 ## Tool catalog
