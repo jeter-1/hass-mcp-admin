@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -18,7 +20,9 @@ from ..f3.models import (
     EXECUTION_CLASS_TERMINAL_PRE_DISPATCH,
     ExecutionRecord,
     LockHandle,
+    NORMALIZED_OUTCOME_TO_TASK_STATE,
     append_execution_event,
+    bounded_diagnostics,
     LockToken,
     parse_timestamp,
     validate_identifier,
@@ -29,6 +33,7 @@ from ..f3.persistence import (
     RECORD_AUDIT_PENDING_REASON,
     DurableExecutionRepository,
     ExecutionClaim,
+    ExecutionClaimLost,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
     record_audit_pending,
@@ -61,6 +66,22 @@ ACTIVE_RECOVERY_CHECKPOINT_SCHEMA_VERSION = 1
 ACTIVE_RECOVERY_CHECKPOINT_FILE = ".active-recovery-checkpoint.json"
 ACTIVE_RECOVERY_CHECKPOINT_LIMIT = 16
 RECOVERY_DECLARATION_PAGE_SIZE = 1_024
+# HAMCP-789/797: one small file per finished child that is still owed work
+# after its parent has ended. It is an index with retry times. The child
+# record, the audit cursor and the lock rows are the truth and are read again
+# before anything is done.
+TERMINAL_OBLIGATION_MODEL = "f3-terminal-obligation-v1"
+TERMINAL_OBLIGATION_CURSOR_MODEL = "f3-terminal-obligation-cursor-v1"
+TERMINAL_OBLIGATION_SCHEMA_VERSION = 1
+TERMINAL_OBLIGATION_DIRECTORY = "terminal-obligations"
+TERMINAL_OBLIGATION_CURSOR_FILE = "cursor.json"
+TERMINAL_OBLIGATION_MAX_BYTES = 65_536
+TERMINAL_OBLIGATION_MAX_ATTEMPTS = 1_000_000
+TERMINAL_OBLIGATION_REASONS = frozenset(
+    {"parent_ending", "child_settling", "adopted"}
+)
+TERMINAL_OBLIGATION_DISPOSITIONS = frozenset({"release", "hold", "undetermined"})
+_TERMINAL_OBLIGATION_NAME = re.compile(r"[0-9a-f]{64}\.json")
 
 
 class UnrecordedLockAuthorityError(ExecutionStorageError):
@@ -235,6 +256,12 @@ class ChildExecutionRepository(DurableExecutionRepository):
         )
         self.active_recovery_checkpoint_path = (
             self.root / ACTIVE_RECOVERY_CHECKPOINT_FILE
+        )
+        self.terminal_obligation_directory = (
+            self.root / TERMINAL_OBLIGATION_DIRECTORY
+        )
+        self.terminal_obligation_cursor_path = (
+            self.terminal_obligation_directory / TERMINAL_OBLIGATION_CURSOR_FILE
         )
         self.retention_days = retention_days
         self.metrics = metrics or ExecutorMetrics()
@@ -600,6 +627,62 @@ class ChildExecutionRepository(DurableExecutionRepository):
             ),
         )
 
+    def settle_unread_child(
+        self,
+        child_id: str,
+        *,
+        expected_claim_generation: int,
+        reason_code: str,
+        now: datetime,
+    ) -> ExecutionRecord:
+        """HAMCP-797: manual review for a sent child that nothing reads.
+
+        Its parent has ended, so no pass claims it again. As for abandoned
+        unsent work there is no owner to claim through: only an expired claim
+        of the expected generation qualifies. The new generation fences an
+        owner that is still running. The last recorded readback evidence
+        stays; only the reason is added.
+        """
+
+        def settle() -> ExecutionRecord:
+            with self._exclusive_transaction():
+                record = self._read_unlocked(child_id)
+                if record is None:
+                    raise ExecutionRecordCorrupt("execution record is missing")
+                if record.dispatch_intent is None or record.terminal:
+                    raise ExecutionStorageError("only sent, open work settles here")
+                if (
+                    record.claim_generation != expected_claim_generation
+                    or parse_timestamp(
+                        record.claim_expires_at, field_name="claim_expires_at"
+                    )
+                    > now
+                ):
+                    raise ExecutionClaimLost("execution claim is live or has changed")
+                self._make_room(record, 1)
+                outcome = "manual_review_required"
+                record.claim_generation += 1
+                record.verification_attempts += 1
+                record.normalized_outcome = outcome
+                record.task_state = NORMALIZED_OUTCOME_TO_TASK_STATE[outcome]
+                record.state = "terminal"
+                record.terminal = True
+                record.evidence = self._bounded_evidence(
+                    {**record.evidence, "manual_review_reason_code": reason_code}
+                )
+                append_execution_event(
+                    record,
+                    event_type="verification_recorded",
+                    occurred_at=timestamp(now),
+                    diagnostic_codes=bounded_diagnostics((reason_code,)),
+                )
+                record.validate()
+                self._write_unlocked(record)
+                self.metrics.increment("manual_review_transitions")
+                return record
+
+        return self._with_audit_flush(child_id, settle)
+
     def advance_audit_cursor(
         self,
         child_id: str,
@@ -722,7 +805,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
             self._health_generation += 1
-            directory_fd = os.open(self.root, os.O_RDONLY)
+            directory_fd = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory_fd)
             finally:
@@ -847,6 +930,14 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from exc
             self._finish_initialization(manifest, task_repository)
             return True
+
+    def manifest_task_ids(self) -> frozenset[str]:
+        """The parent task of every manifest, from the file names alone."""
+
+        return frozenset(
+            path.name.removesuffix(".manifest.json")
+            for path in self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+        )
 
     def manifest_for_task(
         self, public_task_id: str, *, locked: bool = False
@@ -1397,7 +1488,187 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     "atomic active recovery checkpoint removal failed"
                 ) from exc
 
-    def update_runtime(self, child_id: str, *, changes: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def terminal_obligation_name(child_id: str) -> str:
+        validate_identifier(child_id, field_name="child_id")
+        return hashlib.sha256(child_id.encode()).hexdigest() + ".json"
+
+    def _terminal_obligation_path(self, name: str) -> Path:
+        if _TERMINAL_OBLIGATION_NAME.fullmatch(name) is None:
+            raise ValueError("terminal obligation name is invalid")
+        return self.terminal_obligation_directory / name
+
+    @staticmethod
+    def _validate_terminal_obligation(value: Any, name: str) -> dict[str, Any]:
+        try:
+            if (
+                set(value) != {
+                    "model", "schema_version", "child_id", "plan_hash",
+                    "prepared_operation_hash", "reason", "disposition",
+                    "locks", "audit", "lock",
+                }
+                or value["model"] != TERMINAL_OBLIGATION_MODEL
+                or value["schema_version"] != TERMINAL_OBLIGATION_SCHEMA_VERSION
+                or ChildExecutionRepository.terminal_obligation_name(
+                    value["child_id"]
+                ) != name
+                or value["reason"] not in TERMINAL_OBLIGATION_REASONS
+                or value["disposition"] not in TERMINAL_OBLIGATION_DISPOSITIONS
+                or not isinstance(value["locks"], list)
+                or len(value["locks"]) > 16
+            ):
+                raise ValueError
+            for field in ("plan_hash", "prepared_operation_hash"):
+                validate_sha256(value[field], field_name=field)
+            for item in value["locks"]:
+                if set(item) != {"key", "generation", "mode"} or not isinstance(
+                    item["key"], str
+                ):
+                    raise ValueError
+                if item["generation"] is not None or item["mode"] is not None:
+                    LockToken(item["key"], item["generation"], item["mode"]).validate()
+            for duty in ("audit", "lock"):
+                entry = value[duty]
+                if (
+                    set(entry) != {"attempts", "next_eligible_at"}
+                    or type(entry["attempts"]) is not int
+                    or not 0 <= entry["attempts"] <= TERMINAL_OBLIGATION_MAX_ATTEMPTS
+                ):
+                    raise ValueError
+                if entry["next_eligible_at"] is not None:
+                    parse_timestamp(
+                        entry["next_eligible_at"], field_name="next_eligible_at"
+                    )
+            if all(
+                value[duty]["next_eligible_at"] is None
+                for duty in ("audit", "lock")
+            ):
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ExecutionRecordCorrupt("terminal obligation is corrupt") from None
+        return value
+
+    def terminal_obligation_names(self) -> tuple[str, ...]:
+        """Every obligation file's name in order. No file is opened."""
+
+        try:
+            with os.scandir(self.terminal_obligation_directory) as entries:
+                return tuple(sorted(
+                    entry.name for entry in entries
+                    if _TERMINAL_OBLIGATION_NAME.fullmatch(entry.name)
+                ))
+        except FileNotFoundError:
+            return ()
+        except OSError as exc:
+            raise ExecutionStorageError("terminal obligation listing failed") from exc
+
+    def terminal_obligation(self, name: str) -> dict[str, Any] | None:
+        """One file. Spoiled content is corrupt; a failed read is storage."""
+
+        try:
+            with open(self._terminal_obligation_path(name), "rb") as handle:
+                raw = handle.read(TERMINAL_OBLIGATION_MAX_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ExecutionStorageError("terminal obligation read failed") from exc
+        try:
+            if len(raw) > TERMINAL_OBLIGATION_MAX_BYTES:
+                raise ValueError
+            value = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError):
+            raise ExecutionRecordCorrupt("terminal obligation is corrupt") from None
+        return self._validate_terminal_obligation(value, name)
+
+    def terminal_obligation_child(self, name: str) -> dict[str, Any] | None:
+        """The stored declaration of the child a file's name stands for."""
+
+        path = self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            envelope = self._envelope_at(
+                self.root / path.name.replace(".json", ".child.json")
+            )
+            return None if envelope is None else dict(envelope["declaration"])
+
+    def write_terminal_obligation(self, value: dict[str, Any]) -> str:
+        name = self.terminal_obligation_name(value["child_id"])
+        self._validate_terminal_obligation(value, name)
+        with self._exclusive_transaction():
+            if not self.terminal_obligation_directory.is_dir():
+                try:
+                    self.terminal_obligation_directory.mkdir()
+                    directory_fd = os.open(self.root, os.O_RDONLY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError as exc:
+                    raise ExecutionStorageError(
+                        "terminal obligation directory failed"
+                    ) from exc
+            self._atomic_write(self._terminal_obligation_path(name), value)
+        return name
+
+    def remove_terminal_obligation(self, name: str) -> None:
+        path = self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            try:
+                path.unlink()
+                self._health_generation += 1
+                directory_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                raise ExecutionStorageError(
+                    "terminal obligation removal failed"
+                ) from exc
+
+    def terminal_obligation_cursor(self) -> str | None:
+        """The last name read. A missing or unreadable cursor starts over."""
+
+        try:
+            value = json.loads(
+                self.terminal_obligation_cursor_path.read_text(encoding="utf-8")
+            )
+            if (
+                set(value) != {"model", "schema_version", "name"}
+                or value["model"] != TERMINAL_OBLIGATION_CURSOR_MODEL
+                or value["schema_version"] != TERMINAL_OBLIGATION_SCHEMA_VERSION
+                or _TERMINAL_OBLIGATION_NAME.fullmatch(value["name"]) is None
+            ):
+                return None
+        except (OSError, RecursionError, TypeError, ValueError):
+            return None
+        return value["name"]
+
+    def advance_terminal_obligation_cursor(self, name: str) -> None:
+        self._terminal_obligation_path(name)
+        with self._exclusive_transaction():
+            self._atomic_write(self.terminal_obligation_cursor_path, {
+                "model": TERMINAL_OBLIGATION_CURSOR_MODEL,
+                "schema_version": TERMINAL_OBLIGATION_SCHEMA_VERSION,
+                "name": name,
+            })
+
+    def update_runtime(
+        self,
+        child_id: str,
+        *,
+        changes: dict[str, Any],
+        expected: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Change bounded runtime facts and raise the record's generation.
+
+        With ``expected``, the facts the caller read, the write happens only
+        if nothing changed since: same generation, same hold tokens and no
+        release decided. The check and the write share one transaction, so the
+        first release authority always wins.
+        """
+
         allowed = {
             "approval_consumption_reference", "next_eligible_at", "backoff_seconds",
             "selective_hold_tokens", "last_reconciliation_at", "reconciliation_result",
@@ -1414,6 +1685,13 @@ class ChildExecutionRepository(DurableExecutionRepository):
             if envelope is None:
                 raise ExecutionRecordCorrupt("child record is missing")
             runtime = dict(envelope["runtime"])
+            if expected is not None and (
+                runtime["record_generation"] != expected["record_generation"]
+                or runtime["selective_hold_tokens"]
+                != expected["selective_hold_tokens"]
+                or runtime["hold_release_authority"] is not None
+            ):
+                raise ExecutionClaimLost("child runtime changed since it was read")
             runtime.update(changes)
             runtime["record_generation"] = int(runtime["record_generation"]) + 1
             envelope["runtime"] = runtime

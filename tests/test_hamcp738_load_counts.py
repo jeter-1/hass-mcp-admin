@@ -92,6 +92,8 @@ Step = Callable[["House", Any], Awaitable[Any]]
 # until recovery settles them. Before, the start closed their plans as failed.
 # So each path reads two more open plans and two fewer terminal ones, and a
 # recovery pass reads a fixed number of records more for each open change.
+# HAMCP-797: each synchronous health answer of the start asks the index once
+# more, for children that hold locks and have no parent task: two checks.
 PINS: dict[str, dict[str, int]] = {
     "startup: service constructed": {
         "plan_records_deserialized": 202,
@@ -110,7 +112,7 @@ PINS: dict[str, dict[str, int]] = {
         "plan_records_deserialized": 8,
         "task_records_deserialized": 316,
         "task_terminal_records_deserialized": 288,
-        "task_name_checks": 192,
+        "task_name_checks": 194,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,

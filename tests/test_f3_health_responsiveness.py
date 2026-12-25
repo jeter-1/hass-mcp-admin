@@ -25,6 +25,18 @@ from ha_mcp_engineering.governance.task_storage import (
 from support import loop_turns
 
 
+def without_inventory(test, actual, expected, status):
+    """Both answers without the HAMCP-797 inventory, after checking it.
+
+    Only the complete asynchronous walk can say what a downgrade would lose;
+    the synchronous answer always says ``not_checked``.
+    """
+    expected, actual = dict(expected), dict(actual)
+    test.assertEqual({"status": "not_checked"}, expected.pop("downgrade_inventory"))
+    test.assertEqual(status, actual.pop("downgrade_inventory")["status"])
+    return actual, expected
+
+
 class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fixture = fixtures.OrphanChildRecoveryTests()
@@ -139,7 +151,7 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         before = parents.records_deserialized
         with patch.object(parents, "get", wraps=parents.get) as get:
             actual = await self.runtime.async_health()
-        self.assertEqual(actual, expected)
+        self.assertEqual(*without_inventory(self, actual, expected, "drained"))
         self.assertEqual(parents.records_deserialized - before, 15)
         self.assertEqual(get.call_count, 0)
         self.assertEqual(actual["legacy_task_count"], 3)
@@ -431,7 +443,7 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         expected = self.runtime.health()
         before_calls = list(self.fixture.gateway.calls)
         actual = await self.runtime.async_health()
-        self.assertEqual(actual, expected)
+        self.assertEqual(*without_inventory(self, actual, expected, 'pending'))
         self.assertGreater(actual['nonterminal_execution_count'], 0)
         self.assertGreater(actual['active_conflict_hold_count'], 0)
         self.assertGreater(actual['recovery_backlog']['returned_count'], 0)
@@ -557,7 +569,7 @@ class InverseCollectionTests(unittest.IsolatedAsyncioTestCase):
                     parents = fixture.service.task_repository
                     with patch.object(parents, 'get', wraps=parents.get) as read:
                         actual = (await fixture.service.async_health_summary())["f3"]
-                    self.assertEqual(actual, expected)
+                    self.assertEqual(*without_inventory(self, actual, expected, 'pending'))
                     self.assertEqual(read.call_count, 0)
                     self.assertEqual(calls, fixture.gateway.calls)
                     self.assertGreater(actual['recovery_backlog']['retained_lock_count'], 0)

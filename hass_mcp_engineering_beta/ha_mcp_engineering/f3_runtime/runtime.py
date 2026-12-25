@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
@@ -55,6 +56,7 @@ from ..f3.contracts import (
     VerificationResult,
 )
 from ..f3.locks import (
+    DurableLockError,
     DurableLockStore,
     LockConflict,
     LockLeaseExpired,
@@ -86,6 +88,7 @@ from ..f3.persistence import (
     PRE_INTENT_SETTLE_BOUND,
     RECORD_AUDIT_PENDING_REASON,
     DuplicateExecutionActive,
+    ExecutionClaimLost,
     ExecutionRecordCorrupt,
     ExecutionStorageError,
     record_audit_pending,
@@ -214,7 +217,11 @@ from ..governance.resources import (
     storage_helper_unrecognized_fields,
 )
 from ..governance.task_models import ExecutionTaskState, TERMINAL_TASK_STATES
-from ..governance.storage import TERMINAL_STATUSES, is_terminal_plan
+from ..governance.storage import (
+    ChangePlanStorageError,
+    TERMINAL_STATUSES,
+    is_terminal_plan,
+)
 from ..governance.task_storage import ExecutionTaskStorageError
 from ..request_context import begin_request, current_telemetry, end_request
 from .registry import (
@@ -240,6 +247,9 @@ from .repository import (
     UnrecordedLockAuthorityError,
     MAX_F3_PUBLIC_TASKS,
     RECOVERY_DECLARATION_PAGE_SIZE,
+    TERMINAL_OBLIGATION_MAX_ATTEMPTS,
+    TERMINAL_OBLIGATION_MODEL,
+    TERMINAL_OBLIGATION_SCHEMA_VERSION,
     UNRECORDED_LOCKS_BOUND_CODE,
     UNRECORDED_LOCKS_OTHER_CLAIM_CODE,
     canonical_hash,
@@ -253,6 +263,15 @@ F3_EXECUTION_AUTHORITY = "f3_child_sequence"
 _INVERSE_LOCK_CAPABILITIES = {"update_automation_configuration", "update_script_configuration"}
 PRODUCTION_LOCK_TIMING = LockTiming(120, 20, 0, 0.05)
 RECOVERY_CADENCE_SECONDS = 30
+# HAMCP-789/797: one sweep reads at most this many obligation files, acts on
+# at most this many that are due, and waits this long after a failed duty. The
+# drain and the children that end in the same sweep share both limits. They
+# cover the obligation files only: the later pass over expired locks is an
+# older, separate path with its own exact-authority check and time limit.
+TERMINAL_OBLIGATION_READS = 16
+TERMINAL_OBLIGATION_ACTIONS = 4
+TERMINAL_OBLIGATION_RETRY_SECONDS = 30
+TERMINAL_OBLIGATION_RETRY_LIMIT_SECONDS = 3_600
 # HAMCP-752: for this long after its dispatch intent, a pending
 # observation-only operational child (a backup or lifecycle readback) is
 # eligible again when the lock lease its last pass holds expires, instead of
@@ -290,10 +309,92 @@ _FIRST_CONTRACT_RESTART_MARK = {
 }
 # HAMCP-797: the reason the executor gives a hold on an unresolved dispatch.
 UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
+# HAMCP-797: why a sent child was settled without a read after its parent ended.
+TERMINAL_PARENT_UNVERIFIED_REASON = "terminal_parent_unverified"
+# HAMCP-797, D137b: the closed set whose unconfirmed lock ends 24 hours after
+# the operation was sent. A new capability is not in it by itself.
+_TIMED_HOLD_CAPABILITIES = frozenset(
+    {
+        "create_full_home_assistant_backup",
+        "reload_home_assistant_configuration_domain",
+        "restart_installed_home_assistant_addon",
+        "restart_engineering_addon_self",
+        "restart_home_assistant_core",
+    }
+)
+_TIMED_HOLD_PERIOD = timedelta(hours=24)
+_TIMED_HOLD_RELEASE_REASON = "unconfirmed_24h_release"
+_VERIFIED_HOLD_RELEASE_REASON = "verified_resolution"
+# HAMCP-797 (rule 4): what must be zero before an older version is installed.
+_DOWNGRADE_DUTIES = (
+    "child_not_finished",
+    "parent_not_finished",
+    "audit_tail_undelivered",
+    "hold_not_made",
+    "timed_hold_waiting",
+    "release_audit_owed",
+    "parent_cleanup_pending",
+    "unsent_lock_cleanup",
+    "finished_lock_cleanup",
+    "lock_undetermined",
+    "obligation_file",
+)
+_HOLD_RELEASE_EVENT = "conflict_hold_release_recorded"
+# HAMCP-797: held until an administrator releases it, like every undo.
+_LASTING_HOLD_CAPABILITIES = frozenset(
+    {
+        "start_installed_home_assistant_addon",
+        "stop_installed_home_assistant_addon",
+        "update_installed_home_assistant_addon",
+        "set_installed_home_assistant_addon_options",
+    }
+)
+# HAMCP-797: no rollback plan is ever built with these operations, so such a
+# child is not an undo even when its plan is gone. Closed: anything new is held.
+_NEVER_AN_UNDO_CAPABILITIES = frozenset(
+    {"set_exact_input_boolean_state", "update_existing_dashboard"}
+)
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
 TERMINAL_POST_INTENT_LOCK_RELEASE = "terminal_post_intent_lock_release"
+
+
+@dataclass(frozen=True)
+class _TerminalDuties:
+    """What a finished child is still owed, from its record and lock rows.
+
+    The two duties are independent: a refused audit write never moves the
+    lock's time, and a waiting lock never holds back the audit.
+    """
+
+    audit: bool
+    lock_step: str | None
+    lock_due: datetime | None
+    disposition: str
+
+    @property
+    def open(self) -> bool:
+        return self.audit or self.lock_step is not None
+
+
+def _obligation_progress() -> dict[str, Any]:
+    """What one sweep has done with the obligation files so far.
+
+    A read, an action and a change are noted before they are tried, so an
+    error on the way can neither exceed a limit nor hide a change.
+    """
+
+    return {"read": set(), "acted": 0, "changed": False, "error": None}
+
+
+def _obligation_limit_reached(progress: dict[str, Any]) -> bool:
+    return (
+        len(progress["read"]) >= TERMINAL_OBLIGATION_READS
+        or progress["acted"] >= TERMINAL_OBLIGATION_ACTIONS
+    )
+
+
 # HAMCP-271: every configuration capability shares this adapter and its one
 # exact readback; it has the same 120 s lease and evidence window.
 CONFIGURATION_ADAPTER_ID = "configuration_operation"
@@ -348,6 +449,10 @@ _RECOVERY_READINESS: ContextVar[tuple[object, int] | None] = ContextVar(
 )
 _ACTIVE_F3_CHILD: ContextVar[str | None] = ContextVar(
     "f3_active_child", default=None
+)
+# HAMCP-797: one item, the runtime facts an administrator's release is bound to.
+_BOUND_CHILD_FACTS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "f3_bound_child_facts", default=None
 )
 # HAMCP-177 R1 (display only): a dashboard refusal proven to precede the
 # setter tools/call keeps its post-intent F3 phase and stored counters; the
@@ -3255,9 +3360,14 @@ class F3RuntimeIntegration:
         existing["evidence_hash"] = stable_hash(
             {name: value for name, value in existing.items() if name != "evidence_hash"}
         )
-        self.children.update_runtime(
-            child_id, changes={"operation_evidence": existing}
+        bound = _BOUND_CHILD_FACTS.get()
+        stored = self.children.update_runtime(
+            child_id,
+            changes={"operation_evidence": existing},
+            expected=None if bound is None else bound[0],
         )
+        if bound is not None:
+            bound[0] = stored
 
     def _audit_provider_boundary(self, event_type: str) -> None:
         if event_type == "provider_invocation_started":
@@ -3415,6 +3525,17 @@ class F3RuntimeIntegration:
             or runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
         ):
             return None
+        return self._hold_step(declaration, record, runtime, lock_records)
+
+    def _hold_step(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+    ) -> str | None:
+        """The part of ``_unfinished_hold`` that compares the lock rows."""
+
         declared = set(declaration["selective_hold_keys"])
         own = [
             item for item in lock_records
@@ -3497,31 +3618,633 @@ class F3RuntimeIntegration:
             },
         )
 
+    def _unsent_lock_step(
+        self, declaration: dict[str, Any], record: Any, lock_records: Any
+    ) -> str | None:
+        """HAMCP-797: own rows of a never-sent child without a plan or task.
+
+        ``release_unsent``: the child has ended and the rows are its own.
+        ``undetermined``: rows without a record, which is no proof that
+        nothing was sent, or rows the record cannot prove; never changed.
+        None while the child is unfinished, without rows, and while its plan
+        and task exist: then the cleanup of an ended task owns the rows.
+        """
+
+        if record is not None and (
+            not record.terminal or record.dispatch_intent is not None
+        ):
+            return None
+        own = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"]
+        ]
+        missing = self._proven_missing(declaration) if own else frozenset()
+        if not missing:
+            return None
+        if record is None or any(item.conflict_hold for item in own):
+            return "undetermined"
+        if all(
+            self._lock_record_matches_execution_authority(
+                declaration, record, item
+            )
+            for item in own
+        ) or (
+            # Tokens never stored: today's rule needs the ended parent task.
+            self._rows_unrecorded(record, own)
+            and declaration["plan_contract_version"] in {1, 2}
+            and "task" not in missing
+        ):
+            return "release_unsent"
+        return "undetermined"
+
+    def _terminal_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+        *,
+        now: datetime,
+    ) -> _TerminalDuties:
+        """HAMCP-789/797: what is still owed for one finished child.
+
+        Always read from the child record, the audit cursor and the lock rows,
+        never from an obligation file. ``lock_records`` is None when the lock
+        store could not be read: then the lock duty stays open, undetermined.
+        A child without a record can owe only an answer about its lock rows.
+        """
+
+        audit = record is not None and self.service.audit is not None and int(
+            runtime["audited_event_count"]
+        ) < len(record.events)
+        if lock_records is None:
+            return _TerminalDuties(audit, "undetermined", now, "undetermined")
+        step = self._unsent_lock_step(declaration, record, lock_records)
+        if step == "release_unsent":
+            # A lease that was renewed is waited for.
+            return _TerminalDuties(
+                audit,
+                step,
+                max(
+                    now,
+                    *(
+                        parse_timestamp(
+                            item.lease_expires_at, field_name="lease_expires_at"
+                        )
+                        for item in lock_records
+                        if item.task_id == declaration["child_id"]
+                    ),
+                ),
+                "release",
+            )
+        if step is not None or record is None:
+            return _TerminalDuties(audit, step, now, "undetermined")
+        authority = runtime["hold_release_authority"]
+        if authority is not None:
+            # A release is decided. The lock goes first, then its audit event.
+            if self._release_rows_differ(
+                declaration, record, authority["tokens"], lock_records
+            ):
+                return _TerminalDuties(audit, "undetermined", now, "undetermined")
+            if self._authorized_rows(authority, lock_records):
+                return _TerminalDuties(audit, "finish_release", now, "release")
+            if self.service.audit is None:
+                return _TerminalDuties(False, "conclude_release", now, "release")
+            return _TerminalDuties(True, None, None, "release")
+        step = self._unfinished_hold(declaration, record, runtime, lock_records)
+        if (
+            step is None
+            and declaration["capability_id"] in _TIMED_HOLD_CAPABILITIES
+            and runtime["selective_hold_tokens"]
+            and self._finished_unresolved(record, runtime)
+            and runtime["reconciliation_result"] != TERMINAL_PARENT_CLEANUP_PENDING
+        ):
+            return _TerminalDuties(
+                audit,
+                "timed_release",
+                self._committed_at(record) + _TIMED_HOLD_PERIOD,
+                "hold",
+            )
+        if step is None:
+            return _TerminalDuties(audit, None, None, "release")
+        return _TerminalDuties(
+            audit, step, now, "undetermined" if step == "undetermined" else "hold"
+        )
+
+    def _write_terminal_obligation(
+        self,
+        declaration: dict[str, Any],
+        runtime: dict[str, Any],
+        duties: _TerminalDuties,
+        *,
+        reason: str,
+        now: datetime,
+        entries: dict[str, dict[str, Any]] | None = None,
+    ) -> str:
+        """Store one file. ``entries`` are the retry times of failed duties."""
+
+        due = {
+            "audit": now if duties.audit else None,
+            "lock": duties.lock_due if duties.lock_step is not None else None,
+        }
+        written = {}
+        for duty, moment in due.items():
+            entry = (entries or {}).get(duty)
+            if moment is None:
+                entry = {"attempts": 0, "next_eligible_at": None}
+            elif entry is None or entry["next_eligible_at"] is None:
+                entry = {"attempts": 0, "next_eligible_at": moment.isoformat()}
+            written[duty] = entry
+        tokens = {item["key"]: item for item in runtime["selective_hold_tokens"]}
+        return self.children.write_terminal_obligation({
+            "model": TERMINAL_OBLIGATION_MODEL,
+            "schema_version": TERMINAL_OBLIGATION_SCHEMA_VERSION,
+            "child_id": declaration["child_id"],
+            "plan_hash": declaration["plan_hash"],
+            "prepared_operation_hash": declaration["prepared_operation_hash"],
+            "reason": reason,
+            "disposition": duties.disposition,
+            "locks": [
+                dict(tokens.get(key) or {"key": key, "generation": None, "mode": None})
+                for key in declaration["selective_hold_keys"][:16]
+            ],
+            **written,
+        })
+
+    def _remember_undelivered_tails(
+        self, declarations: Any, records: Any
+    ) -> None:
+        """Before a parent ends: a file for each child with events still owed.
+
+        Afterwards no pass reads this parent for them. Finished work whose
+        events are all delivered, the ordinary case, writes nothing.
+        """
+
+        if self.service.audit is None:
+            return
+        for declaration, record in zip(declarations, records, strict=True):
+            if record is None or not record.terminal:
+                continue
+            runtime = self.children.runtime(declaration["child_id"])
+            if int(runtime["audited_event_count"]) >= len(record.events):
+                continue
+            now = self.service.now()
+            try:
+                lock_records = self.locks.records()
+            except LockStorageError:
+                lock_records = None
+            self._write_terminal_obligation(
+                declaration,
+                runtime,
+                self._terminal_duties(
+                    declaration, record, runtime, lock_records, now=now
+                ),
+                reason="parent_ending",
+                now=now,
+            )
+
+    def _adopt_terminal_obligation(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+        *,
+        names: set[str],
+        now: datetime,
+    ) -> _TerminalDuties | None:
+        """The open duties of a finished child that has no file yet, or None.
+
+        Decided from names and stored state alone; no obligation file is
+        opened, so a spoiled one is left to the rotating scan.
+        """
+
+        if (
+            record is not None and not record.terminal
+        ) or self.children.terminal_obligation_name(
+            declaration["child_id"]
+        ) in names:
+            return None
+        duties = self._terminal_duties(
+            declaration, record, runtime, lock_records, now=now
+        )
+        return duties if duties.open else None
+
+    @staticmethod
+    def _duty_time(
+        entry: dict[str, Any] | None, due: datetime, *, now: datetime
+    ) -> datetime:
+        """When a duty may run: its own time, or the retry time after a failure.
+
+        A retry time further away than the longest wait was written under
+        another clock and is not used.
+        """
+
+        if (
+            entry is None
+            or entry["next_eligible_at"] is None
+            or entry["attempts"] == 0
+        ):
+            return due
+        retry = parse_timestamp(
+            entry["next_eligible_at"], field_name="next_eligible_at"
+        )
+        if retry > now + timedelta(seconds=TERMINAL_OBLIGATION_RETRY_LIMIT_SECONDS):
+            return due
+        return max(due, retry)
+
+    @staticmethod
+    def _failed_duty(entry: dict[str, Any] | None, *, now: datetime) -> dict[str, Any]:
+        attempts = min(
+            (0 if entry is None else entry["attempts"]) + 1,
+            TERMINAL_OBLIGATION_MAX_ATTEMPTS,
+        )
+        wait = min(
+            TERMINAL_OBLIGATION_RETRY_SECONDS * 2 ** min(attempts - 1, 16),
+            TERMINAL_OBLIGATION_RETRY_LIMIT_SECONDS,
+        )
+        return {
+            "attempts": attempts,
+            "next_eligible_at": (now + timedelta(seconds=wait)).isoformat(),
+        }
+
+    def _run_terminal_lock_step(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        duties: _TerminalDuties,
+        lock_records: Any,
+    ) -> None:
+        step = duties.lock_step
+        if step in {"promote", "record"}:
+            self._finish_hold(declaration, step, lock_records)
+        elif step == "release_unsent":
+            self._release_orphaned_child_locks(declaration, record)
+        elif step == "timed_release":
+            self._release_timed_hold(declaration, record, runtime)
+        elif step == "finish_release":
+            self._release_decided_hold(
+                declaration, record, runtime["hold_release_authority"]
+            )
+        elif step == "conclude_release":
+            self._conclude_hold_release(declaration, record)
+
+    def _settle_terminal_obligation(
+        self, name: str, *, now: datetime, progress: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Read one file, reload the truth, run what is due. No provider call.
+
+        One synchronous step: nothing else of this process runs between the
+        checks and the writes. Every part of it is safe to repeat. What it
+        did is added to ``progress`` of the sweep, also when it fails.
+        """
+
+        result = _obligation_progress() if progress is None else progress
+        result["read"].add(name)
+        spoiled = False
+        try:
+            value = self.children.terminal_obligation(name)
+        except ExecutionRecordCorrupt:
+            value, spoiled = None, True
+        if value is None and not spoiled:
+            return result
+        declaration = self.children.terminal_obligation_child(name)
+        if declaration is None:
+            # No child has this name. The file stays and the inventory counts it.
+            return result
+        child_id = declaration["child_id"]
+
+        def reload() -> tuple[Any, dict[str, Any], Any, _TerminalDuties | None]:
+            record = self.children.get(child_id)
+            runtime = self.children.runtime(child_id)
+            try:
+                lock_records = self.locks.records()
+            except LockStorageError:
+                lock_records = None
+            duties = (
+                None
+                if record is not None and not record.terminal
+                else self._terminal_duties(
+                    declaration, record, runtime, lock_records, now=now
+                )
+            )
+            return record, runtime, lock_records, duties
+
+        record, runtime, lock_records, duties = reload()
+        if duties is None and not spoiled:
+            # Written just before the child settles; the scan above ends it.
+            return result
+        if duties is None or not duties.open:
+            result["changed"] = True
+            self.children.remove_terminal_obligation(name)
+            return result
+        if spoiled:
+            # Treated like a lost file: written again from the record.
+            result["changed"] = True
+            self._write_terminal_obligation(
+                declaration, runtime, duties, reason="adopted", now=now
+            )
+            return result
+        entries: dict[str, dict[str, Any]] = {
+            duty: value[duty] for duty in ("audit", "lock")
+        }
+        audit_due = duties.audit and self._duty_time(
+            entries["audit"], now, now=now
+        ) <= now
+        lock_due = duties.lock_step is not None and self._duty_time(
+            entries["lock"], duties.lock_due, now=now
+        ) <= now
+        if not audit_due and not lock_due:
+            return result
+        result["acted"] += 1
+        result["changed"] = True
+        if lock_due:
+            failed = False
+            # Hold, release and conclusion are at most four steps in a row.
+            for _attempt in range(4):
+                step = duties.lock_step
+                try:
+                    self._run_terminal_lock_step(
+                        declaration, record, runtime, duties, lock_records
+                    )
+                except DurableLockError as exc:
+                    self._sweep_failures += 1
+                    failed = True
+                    if step in {"timed_release", "finish_release"}:
+                        # A decided release that cannot be done is reported.
+                        result["error"] = result["error"] or exc
+                except Exception:  # noqa: BLE001 - counted, retried
+                    self._sweep_failures += 1
+                    failed = True
+                record, runtime, lock_records, duties = reload()
+                failed = failed or duties.lock_step == step
+                if failed or duties.lock_step is None or duties.lock_due > now:
+                    break
+            entries["lock"] = (
+                self._failed_duty(entries["lock"], now=now)
+                if failed
+                else {"attempts": 0, "next_eligible_at": None}
+            )
+            # A lock released just now has its audit event owed from now on.
+            audit_due = duties.audit and self._duty_time(
+                entries["audit"], now, now=now
+            ) <= now
+        if audit_due:
+            try:
+                if self._audit_record_events(declaration, record):
+                    self._conclude_hold_release(declaration, record)
+            except Exception:  # noqa: BLE001 - counted, retried
+                self._sweep_failures += 1
+            record, runtime, lock_records, duties = reload()
+            if duties.audit:
+                entries["audit"] = self._failed_duty(entries["audit"], now=now)
+        if duties.open:
+            self._write_terminal_obligation(
+                declaration,
+                runtime,
+                duties,
+                reason=value["reason"],
+                now=now,
+                entries=entries,
+            )
+        else:
+            self.children.remove_terminal_obligation(name)
+        return result
+
+    async def _drain_terminal_obligations(
+        self,
+        names: set[str],
+        *,
+        now: datetime,
+        stop: Callable[[], bool],
+        progress: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """A rotating scan over the obligation files, bounded per sweep.
+
+        It starts after the last file the previous sweep read. A file that
+        waits costs one read, not one of the few actions; one that fails or
+        cannot be read never keeps a later one from its turn. The files this
+        sweep has settled already are in ``progress`` and count.
+        """
+
+        progress = _obligation_progress() if progress is None else progress
+        cursor = self.children.terminal_obligation_cursor() if names else None
+        ordered = sorted(set(names) - progress["read"])
+        if cursor is not None:
+            split = bisect.bisect_right(ordered, cursor)
+            ordered = ordered[split:] + ordered[:split]
+        last = None
+        for name in ordered:
+            # The first file is read even when the sweep's time is used up.
+            if _obligation_limit_reached(progress) or (last is not None and stop()):
+                break
+            await yield_to_due_work()
+            last = name
+            try:
+                self._settle_terminal_obligation(name, now=now, progress=progress)
+            except (ExecutionStorageError, GovernanceError):
+                continue
+        return {
+            "acted": progress["acted"],
+            "changed": progress["changed"],
+            "next_name": None if last == cursor else last,
+            "error": progress["error"],
+        }
+
+    @staticmethod
+    def _token_rows(tokens: list[dict[str, Any]], lock_records: Any) -> list[Any]:
+        """The rows with the key and the generation of one of these tokens."""
+
+        named = {(token["key"], token["generation"]) for token in tokens}
+        return [item for item in lock_records if (item.key, item.generation) in named]
+
+    def _release_rows_differ(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        tokens: list[dict[str, Any]],
+        lock_records: Any,
+    ) -> bool:
+        """HAMCP-797: a row these tokens name is not this child's exact hold.
+
+        The child record decides, never the row itself: owner, task, plan,
+        attempt, operation and mode, and the row is still a hold. Nothing is
+        released, concluded or audited for such a child.
+        """
+
+        modes = {(item["key"], item["generation"]): item["mode"] for item in tokens}
+        return any(
+            not item.conflict_hold
+            or item.mode != modes[item.key, item.generation]
+            or not self._lock_record_matches_execution_authority(
+                declaration, record, item
+            )
+            for item in self._token_rows(tokens, lock_records)
+        )
+
     def _hold_owner(
         self, declaration: dict[str, Any], record: Any, tokens: list[dict[str, Any]]
     ) -> LockOwner:
+        """The owner from the child record, once every row is its exact hold.
+
+        The one check before a release, for a sweep, a start and an
+        administrator alike. No await between this check and the release.
+        """
+
         lock_records = self.locks.records()
-        owners = {
-            item.owner_id for item in lock_records
-            if any(
-                item.key == token["key"]
-                and item.generation == token["generation"]
-                for token in tokens
-            )
-        }
-        if len(owners) != 1:
+        rows = self._token_rows(tokens, lock_records)
+        if len(rows) != len(tokens) or self._release_rows_differ(
+            declaration, record, tokens, lock_records
+        ):
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-        identity = record.execution_identity()
-        return LockOwner(
-            owner_id=next(iter(owners)),
-            task_id=declaration["child_id"],
-            plan_id=declaration["plan_id"],
-            operation_id=record.operation,
-            attempt_id=identity.attempt_id,
+        return self._exact_lock_owner(declaration, record, rows)
+
+    @staticmethod
+    def _committed_at(record: Any) -> datetime:
+        return parse_timestamp(
+            record.dispatch_intent["committed_at"], field_name="committed_at"
         )
 
+    @staticmethod
+    def _authorized_rows(
+        authority: dict[str, Any], lock_records: Any
+    ) -> list[dict[str, Any]]:
+        """The tokens of a decided release whose lock rows still exist.
+
+        A row that is no longer a hold exists as well: it is not proof that
+        the release happened.
+        """
+
+        present = {(item.key, item.generation) for item in lock_records}
+        return [
+            token for token in authority["tokens"]
+            if (token["key"], token["generation"]) in present
+        ]
+
+    def _release_decided_hold(
+        self, declaration: dict[str, Any], record: Any, authority: dict[str, Any]
+    ) -> None:
+        """Release exactly the rows a stored authority names. Safe to repeat."""
+
+        tokens = authority["tokens"]
+        if not self._authorized_rows(authority, self.locks.records()):
+            return
+        self.locks.release_conflict_hold(
+            owner=self._hold_owner(declaration, record, tokens),
+            tokens=tuple(
+                LockToken(item["key"], item["generation"], item["mode"])
+                for item in tokens
+            ),
+            reason_code=authority["reason_code"],
+        )
+
+    def _release_timed_hold(
+        self, declaration: dict[str, Any], record: Any, runtime: dict[str, Any]
+    ) -> None:
+        """HAMCP-797 (J1): the 24 hours after the send are over.
+
+        The outcome stays manual review: nothing is read, sent or marked
+        verified. The caller found every row to match the stored tokens and
+        this child's exact authority; the same is checked again before the
+        authority is written, because a release that is decided is reported
+        until it is done. No await between the checks, the authority and the
+        release.
+        """
+
+        tokens = runtime["selective_hold_tokens"]
+        self._hold_owner(declaration, record, tokens)
+        authority = {
+            "authority_hash": stable_hash({
+                "policy": _TIMED_HOLD_RELEASE_REASON,
+                "child_id": declaration["child_id"],
+                "committed_at": record.dispatch_intent["committed_at"],
+            }),
+            "authorized_at": self.service.now().isoformat(),
+            "reason_code": _TIMED_HOLD_RELEASE_REASON,
+            "evidence_hash": stable_hash(record.evidence or {}),
+            "tokens": tokens,
+        }
+        self.children.update_runtime(
+            declaration["child_id"],
+            changes={"hold_release_authority": authority},
+            expected=runtime,
+        )
+        self._release_decided_hold(declaration, record, authority)
+
+    def _hold_release_entry(
+        self, declaration: dict[str, Any], record: Any, authority: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The one release event, built from the authority and the record only.
+
+        A repeat after a crash therefore has the same identity and content.
+        """
+
+        intent = record.dispatch_intent
+        entry = self._f3_audit_entry(
+            {
+                "event_type": _HOLD_RELEASE_EVENT,
+                "task_id": declaration["child_id"],
+                "audit_event_id": stable_hash({
+                    "event": _HOLD_RELEASE_EVENT,
+                    "child_id": declaration["child_id"],
+                    "authority": authority,
+                }),
+                "phase": record.state,
+                "reason_code": authority["reason_code"],
+                "dispatch_count": record.dispatch_count,
+                "observation_count": record.observation_attempts,
+                "verification_count": record.verification_attempts,
+            },
+            declaration=declaration,
+        )
+        return {
+            **entry,
+            "authority_hash": authority["authority_hash"],
+            "authorized_at": authority["authorized_at"],
+            "committed_at": None if intent is None else intent["committed_at"],
+        }
+
+    def _conclude_hold_release(
+        self, declaration: dict[str, Any], record: Any
+    ) -> bool:
+        """Deliver the release event, then clear tokens and authority together.
+
+        Until the audit log has accepted the event the authority stays: it is
+        the durable note that the event is owed.
+        """
+
+        child_id = declaration["child_id"]
+        authority = self.children.runtime(child_id)["hold_release_authority"]
+        if authority is None:
+            return True
+        if self._authorized_rows(authority, self.locks.records()):
+            return False
+        audit = self.service.audit
+        if audit is not None and audit.write_batch(
+            [self._hold_release_entry(declaration, record, authority)]
+        ) != 1:
+            return False
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "selective_hold_tokens": [],
+                "hold_release_authority": None,
+                "last_reconciliation_at": self.service.now().isoformat(),
+                "reconciliation_result": "hold_release_finalized",
+            },
+        )
+        return True
+
     def _finish_pending_hold_releases(self) -> None:
-        """Complete a previously authorized release without provider access."""
+        """Release the lock of a decided release, without provider access.
+
+        A start never needs the audit log: the authority stays, and the next
+        sweep delivers the release event and clears it. The start refuses
+        holds that are partly gone and holds of more than one owner. Other
+        rows that differ from the child's record are left alone and do not
+        fail it here; health and the inventory count them.
+        """
 
         for declaration in self.children.all_declarations():
             runtime = self.children.runtime(declaration["child_id"])
@@ -3531,38 +4254,23 @@ class F3RuntimeIntegration:
             record = self.children.get(declaration["child_id"])
             if record is None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            tokens = authority["tokens"]
-            lock_records = self.locks.records()
-            present = [
-                token for token in tokens
-                if any(
-                    item.key == token["key"]
-                    and item.generation == token["generation"]
-                    and item.conflict_hold
-                    for item in lock_records
-                )
+            tokens, lock_records = authority["tokens"], self.locks.records()
+            # Only holds count here: a row that is no hold any more is a
+            # difference, not a half-done release.
+            holds = [
+                item
+                for item in self._token_rows(tokens, lock_records)
+                if item.conflict_hold
             ]
-            if present and len(present) != len(tokens):
+            if holds and len(holds) != len(tokens):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            if present:
-                owner = self._hold_owner(declaration, record, tokens)
-                self.locks.release_conflict_hold(
-                    owner=owner,
-                    tokens=tuple(
-                        LockToken(item["key"], item["generation"], item["mode"])
-                        for item in tokens
-                    ),
-                    reason_code=authority["reason_code"],
-                )
-            self.children.update_runtime(
-                declaration["child_id"],
-                changes={
-                    "selective_hold_tokens": [],
-                    "hold_release_authority": None,
-                    "last_reconciliation_at": self.service.now().isoformat(),
-                    "reconciliation_result": "hold_release_finalized",
-                },
-            )
+            if len({item.owner_id for item in holds}) > 1:
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            if self._release_rows_differ(
+                declaration, record, tokens, lock_records
+            ):
+                continue
+            self._release_decided_hold(declaration, record, authority)
 
     def _f3_audit_entry(
         self,
@@ -5430,6 +6138,7 @@ class F3RuntimeIntegration:
                 ):
                     raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
                 return
+            self._remember_undelivered_tails(declarations, records)
             self.service._record_task_event(
                 task, event_type, new_state=new_state, changes=changes,
                 result_status=result_status, error_code=error_code,
@@ -6450,6 +7159,10 @@ class F3RuntimeIntegration:
             if not cancelled:
                 raise self._cancel_refusal(task)
             break
+        self._remember_undelivered_tails(
+            declarations,
+            [self.children.get(item["child_id"]) for item in declarations],
+        )
         self.service._record_task_event(
             task,
             "task_cancelled_pre_dispatch",
@@ -6479,7 +7192,7 @@ class F3RuntimeIntegration:
         else:
             plan = health_data["plans"].get(declaration["plan_id"])
             if plan is None:
-                raise LockOwnershipError("inverse source plan is missing")
+                raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
             # Service collection has validated safety, but projection failures
             # must never grant an inverse lock-retention context.
             if plan.policy_decision is not None:
@@ -6523,8 +7236,73 @@ class F3RuntimeIntegration:
             health_data["inverse_contexts"][task_id] = result
         return result
 
+    def _missing_sources(self, declaration: dict[str, Any]) -> frozenset[str]:
+        """HAMCP-797: which of a child's plan and parent task are proven gone.
+
+        "Not found" is no proof: an earlier read may have quarantined a
+        corrupt plan. Only the inspection reads tell a missing file from a
+        damaged one, and anything damaged or unreadable raises here.
+        """
+
+        missing = set()
+        plan_id = declaration["plan_id"]
+        try:
+            if self.service.repository.read_for_inspection(plan_id) is None:
+                missing.add("plan")
+        except ChangePlanStorageError as exc:
+            raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR) from exc
+        tasks = self.service.task_repository
+        try:
+            if (
+                tasks.read_for_inspection(declaration["public_task_id"]) is None
+                and tasks.plan_task_for_inspection(plan_id) is None
+            ):
+                missing.add("task")
+        except ExecutionTaskStorageError as exc:
+            raise GovernanceError(
+                ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+            ) from exc
+        return frozenset(missing)
+
+    def _proven_missing(self, declaration: dict[str, Any]) -> frozenset[str]:
+        """``_missing_sources``, where a damaged source proves nothing."""
+
+        try:
+            return self._missing_sources(declaration)
+        except GovernanceError:
+            return frozenset()
+
+    def _inverse_context_or_missing(
+        self, child_id: str, *, health_data: Any = None
+    ) -> tuple[Any, frozenset[str]]:
+        """The undo context, or the proof that its plan or task is gone."""
+
+        try:
+            return (
+                self._inverse_lock_context(child_id, health_data=health_data),
+                frozenset(),
+            )
+        except GovernanceError as exc:
+            if exc.code not in {
+                ErrorCode.CHANGE_PLAN_NOT_FOUND,
+                ErrorCode.EXECUTION_TASK_NOT_FOUND,
+            }:
+                raise
+            missing = self._missing_sources(self.children.declaration(child_id))
+            if not missing:
+                raise
+            return None, missing
+
     def _retain_inverse_locks(self, child_id):
-        context = self._inverse_lock_context(child_id)
+        context, missing = self._inverse_context_or_missing(child_id)
+        if missing:
+            # HAMCP-797: perhaps an undo. Sent, or without a record, it keeps
+            # its keys; a step that ended before it was sent may release them.
+            record = self.children.get(child_id)
+            return record is None or record.execution_class() not in {
+                EXECUTION_CLASS_TERMINAL_PRE_DISPATCH,
+                EXECUTION_CLASS_VERIFIED_NO_DISPATCH,
+            }
         if context is None:
             return False
         _plan, _task, declarations, records = context
@@ -9191,8 +9969,11 @@ class F3RuntimeIntegration:
                 # pending reconciliation work until its marker clears.
                 and runtime["reconciliation_result"]
                 != TERMINAL_PARENT_CLEANUP_PENDING
+                # HAMCP-797: also a child whose plan or task is gone.
                 and not (declaration["child_id"] in lock_task_ids
-                         and self._inverse_lock_context(declaration["child_id"], health_data=health_data) is not None)
+                         and self._inverse_context_or_missing(
+                             declaration["child_id"], health_data=health_data
+                         ) != (None, frozenset()))
             ):
                 continue
             if record is None and parent is not None:
@@ -9262,7 +10043,14 @@ class F3RuntimeIntegration:
         task: Any,
         declaration: dict[str, Any],
         record: Any,
-    ) -> dict[str, Any]:
+        expected: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Read once and store a summary; return it and the stored facts.
+
+        With ``expected`` the summary is stored only if nobody else changed
+        the record during the read. Otherwise nothing is stored and it refuses.
+        """
+
         if record.dispatch_intent is None:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
         prepared, _requests = await self._load_prepared(
@@ -9275,11 +10063,17 @@ class F3RuntimeIntegration:
         adapter = _ReadbackOnlyRecoveryAdapter(
             self._unsigned_profile_admission(plan, adapter)
         )
+        # The read may store evidence itself; that write moves the binding on.
+        bound = None if expected is None else [expected]
         token = _ACTIVE_F3_CHILD.set(declaration["child_id"])
+        bound_token = _BOUND_CHILD_FACTS.set(bound)
         try:
             observation = await adapter.observe(operation, None)
             verification = await adapter.verify(operation, observation)
+        except ExecutionClaimLost as exc:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE) from exc
         finally:
+            _BOUND_CHILD_FACTS.reset(bound_token)
             _ACTIVE_F3_CHILD.reset(token)
         outcome = getattr(verification.outcome, "value", verification.outcome)
         observed_hash = (
@@ -9292,11 +10086,15 @@ class F3RuntimeIntegration:
             "observed_hash": observed_hash,
             "checked_at": self.service.now().isoformat(),
         }
-        self.children.update_runtime(
-            declaration["child_id"],
-            changes={"last_readback_summary": summary},
-        )
-        return summary
+        try:
+            stored = self.children.update_runtime(
+                declaration["child_id"],
+                changes={"last_readback_summary": summary},
+                expected=None if bound is None else bound[0],
+            )
+        except ExecutionClaimLost as exc:
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE) from exc
+        return summary, stored
 
     def _audit_reconciliation_action(
         self,
@@ -9418,55 +10216,66 @@ class F3RuntimeIntegration:
                 self._project(plan, task)
             outcome = "read_only_reconciliation_completed"
         elif action == "retain_hold":
-            if not hold_tokens:
+            # A decided release keeps its tokens until its audit is delivered.
+            if not hold_tokens or runtime["hold_release_authority"] is not None:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
             outcome = "hold_retained"
         elif action == "release_hold_after_verified_resolution":
             if (
                 record is None
                 or not hold_tokens
+                or runtime["hold_release_authority"] is not None
                 # HAMCP-797: rows that do not match are never released here.
                 or self._hold_mismatch_contained(
                     declaration, record, runtime, self.locks.records()
                 )
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
-            summary = await self._read_only_reconciliation(
+            # HAMCP-797 (R220-07): bound to the record this request named, and
+            # then to the generation that storing the summary returns.
+            summary, bound = await self._read_only_reconciliation(
                 plan=plan,
                 task=task,
                 declaration=declaration,
                 record=record,
+                expected=runtime,
             )
             if not summary["verified"]:
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
-            lock_owner = self._hold_owner(declaration, record, hold_tokens)
+            try:
+                self._hold_owner(declaration, record, hold_tokens)
+            except GovernanceError:
+                if (
+                    self.children.runtime(child_id)["record_generation"]
+                    != bound["record_generation"]
+                ):
+                    # Another release finished meanwhile; this one is refused.
+                    raise GovernanceError(
+                        ErrorCode.EXECUTION_TASK_INVALID_STATE
+                    ) from None
+                raise
             authority = {
                 "authority_hash": stable_hash(
                     {"principal": authorized_principal}
                 ),
                 "authorized_at": self.service.now().isoformat(),
-                "reason_code": "verified_resolution",
+                "reason_code": _VERIFIED_HOLD_RELEASE_REASON,
                 "evidence_hash": summary["observed_hash"] or stable_hash(summary),
                 "tokens": hold_tokens,
             }
-            self.children.update_runtime(
-                child_id, changes={"hold_release_authority": authority}
-            )
-            self.locks.release_conflict_hold(
-                owner=lock_owner,
-                tokens=tuple(
-                    LockToken(item["key"], item["generation"], item["mode"])
-                    for item in hold_tokens
-                ),
-                reason_code="verified_resolution",
-            )
-            self.children.update_runtime(
-                child_id,
-                changes={
-                    "selective_hold_tokens": [],
-                    "hold_release_authority": None,
-                },
-            )
+            try:
+                self.children.update_runtime(
+                    child_id,
+                    changes={"hold_release_authority": authority},
+                    expected=bound,
+                )
+            except ExecutionClaimLost as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_INVALID_STATE
+                ) from exc
+            self._release_decided_hold(declaration, record, authority)
+            # A refused audit write leaves the event owed to the next sweep.
+            self._conclude_hold_release(declaration, record)
             outcome = "hold_released_after_verified_resolution"
         elif action == "create_governed_rollback_plan":
             result = await self.create_rollback_plan(
@@ -9511,7 +10320,8 @@ class F3RuntimeIntegration:
                 self.service.repository.generation, self.service.repository._directory_token())),
             (ErrorCode.EXECUTION_TASK_STORAGE_ERROR, self.service.task_repository._directory_token),
             (ErrorCode.EXECUTION_TASK_STORAGE_ERROR, lambda: (
-                self.children._health_generation, HealthScanFence.stamp(self.children.root))),
+                self.children._health_generation, HealthScanFence.stamp(self.children.root),
+                HealthScanFence.stamp(self.children.terminal_obligation_directory))),
             (ErrorCode.EXECUTION_TASK_STORAGE_ERROR, lambda: (
                 HealthScanFence.stamp(self.locks.root), HealthScanFence.stamp(self.locks.state_path))),
         )
@@ -9567,6 +10377,7 @@ class F3RuntimeIntegration:
                 except StopIteration as complete:
                     data["reconciliation"] = complete.value
                     break
+            pending, permanent = await self._downgrade_duties(data, fence)
             await fence.verify_files()
             if parent_repository.generation != task_generation:
                 fence.superseded()
@@ -9589,6 +10400,13 @@ class F3RuntimeIntegration:
             )
             result = self._health(collected=data)
             fence.check()
+            # HAMCP-797 (rule 4): said only now, when nothing moved.
+            result["downgrade_inventory"] = {
+                "status": "pending" if any(pending.values()) else "drained",
+                "checked_at": self.service.now().isoformat(),
+                "pending": pending,
+                "permanent_holds": permanent,
+            }
             return result
         except TaskHealthSnapshotSuperseded:
             HealthScanFence.superseded()
@@ -9603,6 +10421,145 @@ class F3RuntimeIntegration:
                 fence.check_after_failure()
             self._readiness_fault("health")
             raise
+
+    async def _downgrade_duties(
+        self, data: dict[str, Any], fence: HealthScanFence
+    ) -> tuple[dict[str, int], int]:
+        """HAMCP-797 (rule 4): every duty an older version could lose.
+
+        Counted from the child records, the parents and the lock rows of this
+        walk. An obligation file is never proof that nothing is owed; a file
+        no open duty explains is counted itself. The second value counts
+        children whose hold only an administrator ends: beta.24 keeps those.
+        """
+
+        pending = dict.fromkeys(_DOWNGRADE_DUTIES, 0)
+        permanent = 0
+        now = self.service.now()
+        parents = data["parents"]
+        for task in parents.values():
+            pending["parent_not_finished"] += (
+                task.legacy_projection.get("execution_authority")
+                == F3_EXECUTION_AUTHORITY
+                and task.state not in TERMINAL_TASK_STATES
+            )
+        rows: dict[str, list[Any]] = {}
+        for item in data["lock_records"]:
+            rows.setdefault(item.task_id, []).append(item)
+        explained = set()
+        for child_id, envelope in data["envelopes"].items():
+            await yield_to_due_work()
+            fence.check()
+            declaration, runtime = envelope["declaration"], envelope["runtime"]
+            record = data["records"][child_id]
+            own = rows.pop(child_id, [])
+            if record is None:
+                parent = parents.get(declaration["public_task_id"])
+                if parent is not None and parent.state not in TERMINAL_TASK_STATES:
+                    continue
+                found = {"unsent_lock_cleanup"} if own else set()
+                if self._unsent_lock_step(declaration, None, own) is not None:
+                    found = {"lock_undetermined"}
+            elif not record.terminal:
+                found = {"child_not_finished"}
+            else:
+                found = self._finished_child_duties(
+                    declaration, record, runtime, own, data["lock_records"], now=now
+                )
+                permanent += (
+                    not found - {"audit_tail_undelivered"}
+                    and any(item.conflict_hold for item in own)
+                )
+            for kind in found:
+                pending[kind] += 1
+            if found:
+                explained.add(self.children.terminal_obligation_name(child_id))
+        # Rows of a child that has no record here: nobody can attribute them.
+        pending["lock_undetermined"] += len(rows)
+        for name in self.children.terminal_obligation_names():
+            await yield_to_due_work()
+            fence.check()
+            fence.watch(self.children.terminal_obligation_directory / name)
+            try:
+                self.children.terminal_obligation(name)
+            except ExecutionStorageError:
+                pending["obligation_file"] += 1
+                continue
+            pending["obligation_file"] += name not in explained
+        return pending, permanent
+
+    def _finished_child_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        own: list[Any],
+        lock_records: Any,
+        *,
+        now: datetime,
+    ) -> set[str]:
+        """The kinds of duty one finished child still has.
+
+        ``own`` are its rows of ``lock_records``. A row of a decided release
+        may name another child by now, so that check looks at all of them.
+        """
+
+        found = set()
+        if self.service.audit is not None and int(
+            runtime["audited_event_count"]
+        ) < len(record.events):
+            found.add("audit_tail_undelivered")
+        if runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING:
+            found.add("parent_cleanup_pending")
+        authority = runtime["hold_release_authority"]
+        if authority is not None:
+            if self._release_rows_differ(
+                declaration, record, authority["tokens"], lock_records
+            ):
+                found.add("lock_undetermined")
+            return found | {"release_audit_owed"}
+        step = self._terminal_duties(
+            declaration, record, runtime, own, now=now
+        ).lock_step
+        if step == "undetermined" or self._hold_mismatch_contained(
+            declaration, record, runtime, own
+        ):
+            found.add("lock_undetermined")
+        elif step == "timed_release":
+            found.add("timed_hold_waiting")
+        elif step in {"promote", "record"}:
+            found.add("hold_not_made")
+        elif own and record.dispatch_intent is None:
+            found.add("unsent_lock_cleanup")
+        elif own and not (
+            all(item.conflict_hold for item in own)
+            and (
+                self._finished_unresolved(record, runtime)
+                or self._held_without_sources(declaration, record, runtime, own)
+            )
+        ):
+            found.add("finished_lock_cleanup")
+        return found
+
+    def _held_without_sources(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        own: list[Any],
+    ) -> bool:
+        """The complete hold that ``_hold_without_sources`` made, any outcome.
+
+        Recovery never releases it: perhaps it was an undo.
+        """
+
+        return (
+            self._hold_step(declaration, record, runtime, own) is None
+            and self._disposition_without_sources(
+                declaration, record, self._proven_missing(declaration)
+            )
+            == "hold"
+        )
 
     def health(self) -> dict[str, Any]:
         try:
@@ -9691,6 +10648,11 @@ class F3RuntimeIntegration:
             "recovery_single_flight_collisions": self._sweep_collisions,
             "recovery_failures": self._sweep_failures,
             **self._unsettled_counts(collected),
+            "terminal_obligations_pending": self._pending_obligation_count(
+                collected
+            ),
+            # Only a complete asynchronous walk replaces this.
+            "downgrade_inventory": {"status": "not_checked"},
             "recovery_backlog": {
                 "returned_count": len(reconciliation),
                 "count_precision": "lower_bound" if len(reconciliation) == 100 else "exact",
@@ -9715,21 +10677,30 @@ class F3RuntimeIntegration:
         }
 
     def _unsettled_counts(self, collected=None) -> dict[str, int]:
-        """Children waiting for the audit log, or with rows that do not match."""
+        """Children waiting for the audit log, or with rows that do not match.
+
+        A row whose child has no declaration here is counted once per child.
+        """
 
         records = (self.children.list() if collected is None
                    else collected["materialized"])
         lock_records = (self.locks.records() if collected is None
                         else collected["lock_records"])
         waiting = undetermined = 0
+        owners = {item.task_id for item in lock_records}
+        named = {(item.key, item.generation) for item in lock_records}
         for record in records:
-            if (
+            child_id = record.identity["task_id"]
+            settled = (
                 record.terminal
                 and record.normalized_outcome != "manual_review_required"
                 and len(record.events) < PRE_INTENT_SETTLE_BOUND
+            )
+            if settled and child_id not in owners and not any(
+                (item["key"], item["generation"]) in named
+                for item in record.lock_tokens
             ):
                 continue
-            child_id = record.identity["task_id"]
             if collected is None:
                 declaration = self.children.declaration(child_id)
                 runtime = self.children.runtime(child_id)
@@ -9737,6 +10708,12 @@ class F3RuntimeIntegration:
                 envelope = collected["envelopes"][child_id]
                 declaration = envelope["declaration"]
                 runtime = envelope["runtime"]
+            authority = runtime["hold_release_authority"]
+            undetermined += authority is not None and self._release_rows_differ(
+                declaration, record, authority["tokens"], lock_records
+            )
+            if settled:
+                continue
             waiting += (
                 runtime["reconciliation_result"] == RECORD_AUDIT_PENDING_REASON
                 and (
@@ -9760,10 +10737,57 @@ class F3RuntimeIntegration:
                     declaration, record, runtime, lock_records
                 )
             )
+        by_id = {record.identity["task_id"]: record for record in records}
+        for child_id in owners:
+            try:
+                declaration = (
+                    self.children.declaration(child_id) if collected is None
+                    else collected["envelopes"][child_id]["declaration"]
+                )
+            except (ExecutionRecordCorrupt, KeyError):
+                undetermined += 1
+                continue
+            undetermined += (
+                self._unsent_lock_step(
+                    declaration, by_id.get(child_id), lock_records
+                )
+                == "undetermined"
+            )
         return {
             "audit_blocked_count": waiting,
             "undetermined_lock_count": undetermined,
         }
+
+    def _pending_obligation_count(self, collected=None) -> int:
+        """Children with an obligation file, or with locks and no parent task.
+
+        The item list walks the parent tasks, so a child that holds its locks
+        after its task was removed is shown only here.
+        """
+
+        names = set(self.children.terminal_obligation_names())
+        if collected is None:
+            rows = self.locks.records()
+            known = set(self.service.task_repository.f3_task_ids())
+        else:
+            rows, known = collected["lock_records"], collected["parents"]
+        for child_id in {item.task_id for item in rows}:
+            if collected is None:
+                try:
+                    declaration = self.children.declaration(child_id)
+                except ExecutionRecordCorrupt:
+                    continue
+            elif child_id in collected["envelopes"]:
+                declaration = collected["envelopes"][child_id]["declaration"]
+            else:
+                continue
+            # A listed parent is there: no plan or task is read for its child.
+            if (
+                declaration["public_task_id"] not in known
+                and "task" in self._proven_missing(declaration)
+            ):
+                names.add(self.children.terminal_obligation_name(child_id))
+        return len(names)
 
     def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
@@ -10649,6 +11673,263 @@ class F3RuntimeIntegration:
                 },
             )
 
+    def _parent_ended_or_missing(
+        self, public_task_id: str, parents: dict[str, Any | None]
+    ) -> bool:
+        """A parent that cannot be read stays with active recovery."""
+
+        try:
+            if public_task_id not in parents:
+                parents[public_task_id] = self.service.task_repository.get(
+                    public_task_id
+                )
+        except Exception:  # noqa: BLE001 - read again by the next pass
+            return False
+        parent = parents[public_task_id]
+        return parent is None or parent.state in TERMINAL_TASK_STATES
+
+    def _undoes_a_change(self, declaration: dict[str, Any], plan: Any = None) -> bool:
+        """Whether the child's own plan undoes an earlier one. Doubt raises."""
+
+        if plan is None:
+            plan = self.service._load_for_projection(declaration["plan_id"])
+        if (
+            plan.plan_id != declaration["plan_id"]
+            or self.service.plan_hash(plan) != declaration["plan_hash"]
+        ):
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        return "rollback_source_plan_id" in plan.caller_context or any(
+            inverse_eligibility.markers(op) for op in plan.operations
+        )
+
+    def _ended_parent_disposition(
+        self, declaration: dict[str, Any], record: Any, plan: Any = None
+    ) -> str:
+        """HAMCP-797: what becomes of a sent child whose parent has ended.
+
+        ``readback``: the reviewed families of HAMCP-263/271 get their one
+        read. ``hold``: nothing is read; manual review and a real conflict
+        hold. An undo of any family is held, also one of a readback family.
+        ``undetermined``: an unknown family or a failed lookup; nothing is
+        settled or released, and a later pass asks again.
+        """
+
+        capability_id = declaration["capability_id"]
+        try:
+            readback = self._terminal_parent_readback_family(
+                declaration, record, plan
+            )
+            if self._undoes_a_change(declaration, plan):
+                return "hold"
+            if readback:
+                return "readback"
+            if (
+                capability_id in _TIMED_HOLD_CAPABILITIES | _LASTING_HOLD_CAPABILITIES
+                and self.registry.entry(capability_id).adapter_id
+                == record.adapter_id
+            ):
+                return "hold"
+        except Exception:  # noqa: BLE001 - doubt settles and releases nothing
+            pass
+        return "undetermined"
+
+    def _disposition_without_sources(
+        self, declaration: dict[str, Any], record: Any, missing: frozenset[str]
+    ) -> str | None:
+        """HAMCP-797: a sent child whose plan or parent task is proven gone.
+
+        It is never read or sent. ``release``: its own exact locks end.
+        Without the plan nothing tells whether it was an undo, so all but the
+        closed list are held. With the plan, the plan tells. None: both are
+        there, or neither lookup proved anything.
+        """
+
+        if "plan" in missing:
+            return (
+                "release"
+                if declaration["capability_id"] in _NEVER_AN_UNDO_CAPABILITIES
+                else "hold"
+            )
+        if "task" in missing:
+            disposition = self._ended_parent_disposition(declaration, record)
+            return "release" if disposition == "readback" else disposition
+        return None
+
+    @staticmethod
+    def _unread_settlement_due(record: Any, *, now: datetime) -> bool:
+        """Its own evidence deadline has passed and no claim is live."""
+
+        return now >= max(
+            parse_timestamp(
+                record.dispatch_intent["evidence_deadline"],
+                field_name="evidence_deadline",
+            ),
+            parse_timestamp(
+                record.claim_expires_at, field_name="claim_expires_at"
+            ),
+        )
+
+    def _settle_unread_child(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        *,
+        now: datetime,
+        release: bool = False,
+    ) -> None:
+        """HAMCP-797: manual review without a read, then the hold.
+
+        The obligation file comes first, so a stop anywhere later still ends
+        in a delivered audit event and a real hold. The plan and the ended
+        parent are never rewritten. With ``release`` the child's own locks
+        end instead, through the cleanup marker of an ended parent.
+        """
+
+        child_id = declaration["child_id"]
+        audit = self.service.audit is not None
+        self._write_terminal_obligation(
+            declaration,
+            self.children.runtime(child_id),
+            # Without an audit log the lock alone keeps the file valid.
+            _TerminalDuties(
+                audit,
+                "release" if release else "promote",
+                now,
+                "release" if release else "hold",
+            ),
+            reason="child_settling",
+            now=now,
+        )
+        # For a hold this also takes away the cleanup marker of an unfinished
+        # readback, which would release the lock instead of holding it.
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": (
+                    TERMINAL_PARENT_CLEANUP_PENDING
+                    if release
+                    else "transition_processed"
+                ),
+                "backoff_seconds": 0,
+                "next_eligible_at": None,
+            },
+        )
+        record = self.children.settle_unread_child(
+            child_id,
+            expected_claim_generation=record.claim_generation,
+            reason_code=TERMINAL_PARENT_UNVERIFIED_REASON,
+            now=now,
+        )
+        if release:
+            self._finish_terminal_parent_child_cleanup(declaration, now=now)
+            return
+        try:
+            lock_records = self.locks.records()
+            step = self._unfinished_hold(
+                declaration, record, self.children.runtime(child_id), lock_records
+            )
+            if step in {"promote", "record"}:
+                self._finish_hold(declaration, step, lock_records)
+        except Exception:  # noqa: BLE001 - counted; the file remembers it
+            self._sweep_failures += 1
+
+    def _unsent_end_due(
+        self, declaration: dict[str, Any], record: Any, parent: Any, *,
+        now: datetime,
+    ) -> bool | None:
+        """HAMCP-797: whether an unfinished, never-sent child may be ended.
+
+        None when its plan and its parent task are not proven gone: then the
+        cleanup of an ended task ends it. Its claim has to be over, and a plan
+        that still exists must have lost its authority to run.
+        """
+
+        missing = self._proven_missing(declaration)
+        if not missing or (parent is None and "task" not in missing):
+            return None
+        if parse_timestamp(
+            record.claim_expires_at, field_name="claim_expires_at"
+        ) > now:
+            return False
+        if "plan" in missing:
+            return True
+        plan = self.service.repository.read_for_inspection(
+            declaration["plan_id"]
+        )
+        return plan is not None and now >= _dispatch_authority_expiry(
+            plan
+        ) + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+
+    def _end_unsent_child(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        *,
+        now: datetime,
+        progress: dict[str, Any] | None = None,
+    ) -> bool:
+        """End it as never sent, then release its own locks.
+
+        The obligation file comes first, so a stop between the two is
+        finished by the next pass. The answer of ``cancel`` decides nothing:
+        only the stored record tells whether the child has ended. Once the
+        sweep's limits are used up the file waits for the next sweep.
+        """
+
+        progress = _obligation_progress() if progress is None else progress
+        child_id = declaration["child_id"]
+        name = self._write_terminal_obligation(
+            declaration,
+            self.children.runtime(child_id),
+            # Without an audit log the lock alone keeps the file valid.
+            _TerminalDuties(
+                self.service.audit is not None, "release_unsent", now, "release"
+            ),
+            reason="child_settling",
+            now=now,
+        )
+        self.children.cancel(
+            child_id,
+            now=now,
+            diagnostic_codes=(ORPHAN_RECONCILIATION_REASON,),
+            expected_claim_generation=record.claim_generation,
+            require_expired_claim=True,
+        )
+        ended = self.children.get(child_id)
+        if ended is None or not ended.terminal:
+            return False
+        if not _obligation_limit_reached(progress):
+            self._settle_terminal_obligation(name, now=now, progress=progress)
+        return True
+
+    def _hold_without_sources(
+        self, declaration: dict[str, Any], record: Any, *, now: datetime
+    ) -> None:
+        """HAMCP-797: a finished child with ordinary rows whose plan is gone.
+
+        Perhaps an undo, whatever its outcome, so its declared keys become a
+        real hold. While its parent is still active nothing changes: the
+        generic sweep ends the parent first.
+        """
+
+        child_id = declaration["child_id"]
+        runtime = self.children.runtime(child_id)
+        if (
+            not record.terminal
+            or runtime["reconciliation_result"] == TERMINAL_PARENT_CLEANUP_PENDING
+            or runtime["hold_release_authority"] is not None
+            or not self._unread_settlement_due(record, now=now)
+            or not self._parent_ended_or_missing(
+                declaration["public_task_id"], {}
+            )
+        ):
+            return
+        lock_records = self.locks.records()
+        step = self._hold_step(declaration, record, runtime, lock_records)
+        if step in {"promote", "record"}:
+            self._finish_hold(declaration, step, lock_records)
+
     def _reconcile_orphaned_children(
         self,
         *,
@@ -10658,10 +11939,19 @@ class F3RuntimeIntegration:
         transition_limit: int,
         start_cursor: dict[str, Any] | None = None,
         monotonic: Callable[[], float] | None = None,
+        obligation_names: set[str] | None = None,
+        progress: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run a fair historical slice without skipping pending authority."""
+        """Run a fair historical slice without skipping pending authority.
+
+        ``obligation_names`` are the existing obligation files, listed once
+        for the sweep; the names of the files written here are added.
+        ``progress`` counts what the sweep has done with these files.
+        """
 
         clock = monotonic or time.monotonic
+        if obligation_names is None:
+            obligation_names = set(self.children.terminal_obligation_names())
         lock_records = self.locks.records()
         parents: dict[str, Any | None] = {}
         terminal_parent_readbacks: list[dict[str, Any]] = []
@@ -10687,6 +11977,23 @@ class F3RuntimeIntegration:
             cursor = self.children.recovery_cursor_for_declaration(
                 declaration
             )
+            # HAMCP-789/797: before the child's own retry time is looked at.
+            # That time belongs to one recovery step, not to these duties.
+            duties = self._adopt_terminal_obligation(
+                declaration, record, runtime, lock_records,
+                names=obligation_names, now=now,
+            )
+            if duties is not None and self._parent_ended_or_missing(
+                public_task_id, parents
+            ):
+                if processed >= transition_limit:
+                    break
+                processed += 1
+                obligation_names.add(
+                    self._write_terminal_obligation(
+                        declaration, runtime, duties, reason="adopted", now=now
+                    )
+                )
             if (
                 runtime["next_eligible_at"] is not None
                 and datetime.fromisoformat(runtime["next_eligible_at"]) > now
@@ -10717,6 +12024,27 @@ class F3RuntimeIntegration:
                 runtime=runtime,
                 lock_records=lock_records,
             )
+            # HAMCP-797: with its plan or its parent task gone, a child that
+            # was never sent ends here, and its rows are an obligation.
+            unsent_end = None
+            if (
+                record is not None
+                and record.dispatch_intent is None
+                and (parent is None or parent.state in TERMINAL_TASK_STATES)
+            ):
+                if not record.terminal:
+                    unsent_end = self._unsent_end_due(
+                        declaration, record, parent, now=now
+                    )
+                elif self._unsent_lock_step(
+                    declaration, record, lock_records
+                ) is not None:
+                    unsent_end = False
+            without_sources = unsent_end is not None
+            if without_sources:
+                pending = False
+                if record.terminal:
+                    self._clear_readiness_fault(fault_key, fault_revision)
             # HAMCP-263 R1: a terminal-parent child whose durable cleanup
             # marker survived a fault or restart only finishes releasing its
             # exact-owner locks. It never reads, dispatches or projects.
@@ -10741,6 +12069,7 @@ class F3RuntimeIntegration:
                 and parent is not None and parent.state in TERMINAL_TASK_STATES
                 and record is not None and record.terminal
                 and not pending
+                and not without_sources
                 and not terminal_parent_cleanup
             )
             # HAMCP-263: a possibly dispatched child under an already
@@ -10749,22 +12078,16 @@ class F3RuntimeIntegration:
             # read-only readback; the parent itself is never changed.
             # HAMCP-271: every family listed in
             # _terminal_parent_readback_operations reads once at its expired
-            # deadline; any other family keeps its existing recovery.
+            # deadline. HAMCP-797: every other one is settled without a read.
             terminal_parent_readback = False
+            settle_unread = False
+            release_unread = False
             if (
                 not pending
                 and not terminal_fault
                 and record is not None
                 and record.dispatch_intent is not None
-                and (
-                    terminal_parent_cleanup
-                    or (
-                        not record.terminal
-                        and self._terminal_parent_readback_family(
-                            declaration, record
-                        )
-                    )
-                )
+                and (terminal_parent_cleanup or not record.terminal)
             ):
                 # Only nonterminal post-intent children, or terminal ones with
                 # a pending cleanup marker, reach this read; any other
@@ -10778,14 +12101,62 @@ class F3RuntimeIntegration:
                     readback_parent = parents[public_task_id]
                 except Exception:
                     readback_parent = None
-                terminal_parent_readback = bool(
+                disposition = None
+                if (
                     readback_parent is not None
                     and readback_parent.state in TERMINAL_TASK_STATES
                     and readback_parent.legacy_projection.get(
                         "execution_authority"
                     )
                     == F3_EXECUTION_AUTHORITY
-                )
+                ):
+                    disposition = (
+                        "readback" if terminal_parent_cleanup
+                        else self._ended_parent_disposition(declaration, record)
+                    )
+                if (
+                    readback_parent is None or disposition == "undetermined"
+                ) and (
+                    terminal_parent_cleanup
+                    or self._unread_settlement_due(record, now=now)
+                ):
+                    # HAMCP-797: its plan or its parent task may be gone.
+                    missing = self._proven_missing(declaration)
+                    if readback_parent is not None or "task" in missing:
+                        disposition = (
+                            self._disposition_without_sources(
+                                declaration, record, missing
+                            )
+                            or disposition
+                        )
+                        if terminal_parent_cleanup:
+                            # Its cleanup step asks again before it releases.
+                            disposition = "readback"
+                terminal_parent_readback = disposition == "readback"
+                if (
+                    disposition in {"hold", "release", "undetermined"}
+                    and self._unread_settlement_due(record, now=now)
+                ):
+                    settle_unread = disposition != "undetermined"
+                    release_unread = disposition == "release"
+                    if not settle_unread and self.children.terminal_obligation_name(
+                        declaration["child_id"]
+                    ) not in obligation_names:
+                        # Counted until it is known what may happen to it.
+                        if processed >= transition_limit:
+                            break
+                        processed += 1
+                        obligation_names.add(
+                            self._write_terminal_obligation(
+                                declaration,
+                                runtime,
+                                _TerminalDuties(
+                                    False, "undetermined", now, "undetermined"
+                                ),
+                                reason="adopted",
+                                now=now,
+                            )
+                        )
                 if (
                     terminal_parent_readback
                     and not terminal_parent_cleanup
@@ -10802,6 +12173,8 @@ class F3RuntimeIntegration:
                 not pending
                 and not terminal_fault
                 and not terminal_parent_readback
+                and not settle_unread
+                and not unsent_end
                 and not finish_hold
             ):
                 next_cursor = cursor
@@ -10832,6 +12205,27 @@ class F3RuntimeIntegration:
             try:
                 if terminal_fault:
                     self._reconcile_terminal_child_fault(declaration, now=now)
+                elif settle_unread:
+                    self._settle_unread_child(
+                        declaration, record, now=now, release=release_unread
+                    )
+                    obligation_names.add(
+                        self.children.terminal_obligation_name(
+                            declaration["child_id"]
+                        )
+                    )
+                    terminalized += 1
+                    finished = True
+                elif unsent_end:
+                    finished = self._end_unsent_child(
+                        declaration, record, now=now, progress=progress
+                    )
+                    obligation_names.add(
+                        self.children.terminal_obligation_name(
+                            declaration["child_id"]
+                        )
+                    )
+                    terminalized += int(finished)
                 else:
                     finished, child_terminalized = self._reconcile_orphaned_child(
                         declaration, now=now
@@ -10930,8 +12324,9 @@ class F3RuntimeIntegration:
                 or self.service.plan_hash(plan) != current["plan_hash"]
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            if not self._terminal_parent_readback_family(
-                current, record, plan
+            if (
+                self._ended_parent_disposition(current, record, plan)
+                != "readback"
             ):
                 # An unlisted family has no final read past its deadline;
                 # releasing its locks without a read is not authorized here.
@@ -11175,19 +12570,47 @@ class F3RuntimeIntegration:
             # HAMCP-271 R1-M1: unknown eligibility raises and retries with
             # the marker kept; only a proven other family returns here, and
             # neither releases anything.
-            if not self._terminal_parent_readback_family(
-                declaration, record, strict=True
+            # HAMCP-797: a plan or parent proven gone cannot answer. Then the
+            # closed rule for such a child does, in place of the family.
+            missing = self._missing_sources(declaration)
+            unsourced = self._disposition_without_sources(
+                declaration, record, missing
+            )
+            if unsourced == "undetermined" or (
+                unsourced is None
+                and not self._terminal_parent_readback_family(
+                    declaration, record, strict=True
+                )
             ):
                 return False
             parent = self.service.task_repository.get(
                 declaration["public_task_id"]
             )
-            if (
+            if "task" not in missing and (
                 parent is None
                 or parent.state not in TERMINAL_TASK_STATES
                 or parent.legacy_projection.get("execution_authority")
                 != F3_EXECUTION_AUTHORITY
             ):
+                return False
+            if unsourced == "hold" or (
+                unsourced is None
+                and record.normalized_outcome == "manual_review_required"
+                and self._undoes_a_change(declaration)
+            ):
+                # HAMCP-797: an earlier version read this undo and marked it
+                # for release. An undo keeps its locks: without the marker
+                # the next pass makes the hold.
+                self.children.update_runtime(
+                    child_id,
+                    changes={
+                        "last_reconciliation_at": now.isoformat(),
+                        "reconciliation_result": "transition_processed",
+                        "backoff_seconds": 0,
+                        "next_eligible_at": None,
+                    },
+                )
+                self._clear_readiness_fault(fault_key, fault_revision)
                 return False
             if self._release_terminal_parent_child_locks(declaration, record):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
@@ -12055,6 +13478,10 @@ class F3RuntimeIntegration:
         has_terminal_history = (
             navigation["record_count"]
             > navigation["nonterminal_record_count"]
+            # HAMCP-797: also when a child's parent task is gone.
+            or not self.children.manifest_task_ids().issubset(
+                self.service.task_repository.f3_task_ids()
+            )
         )
 
         # Nonterminal possibly-dispatched work retains first priority. Exact
@@ -12208,6 +13635,8 @@ class F3RuntimeIntegration:
             "declarations": (),
             "manifest_reads": 0,
         }
+        obligation_names = set(self.children.terminal_obligation_names())
+        obligation_progress = _obligation_progress()
         orphaned: dict[str, Any] = {
             "processed": 0,
             "terminalized": 0,
@@ -12238,6 +13667,8 @@ class F3RuntimeIntegration:
                 transition_limit=historical_limit,
                 start_cursor=page["cursor"],
                 monotonic=clock,
+                obligation_names=obligation_names,
+                progress=obligation_progress,
             )
             for declaration in orphaned["terminal_parent_readbacks"]:
                 if deadline_reached():
@@ -12247,6 +13678,13 @@ class F3RuntimeIntegration:
                         declaration, now=now
                     )
                 )
+
+        drained = await self._drain_terminal_obligations(
+            obligation_names,
+            now=now,
+            stop=deadline_reached,
+            progress=obligation_progress,
+        )
 
         # Historical cleanup receives one bounded fairness slot ahead of
         # lower-priority pre-intent work when both classes exist. Any unused
@@ -12286,6 +13724,8 @@ class F3RuntimeIntegration:
 
         stale_release_decisions = {}
         inverse_settled = set()
+        held_without_sources = set()
+        proven_missing: dict[str, frozenset[str]] = {}
         for lock_record in (
             () if deadline_reached() else self.locks.expired_records(now=now)
         ):
@@ -12296,7 +13736,16 @@ class F3RuntimeIntegration:
             except Exception:
                 self._readiness_fault("storage_read")
                 continue
-            context = self._inverse_lock_context(lock_record.task_id)
+            # HAMCP-797: a plan or task proven gone does not fail the pass. It
+            # is proven once per child: an undo has a row for each of its keys
+            # and may keep them all, and its plan is slow to read.
+            context, missing = None, proven_missing.get(lock_record.task_id)
+            if missing is None:
+                context, missing = self._inverse_context_or_missing(
+                    lock_record.task_id
+                )
+                if missing:
+                    proven_missing[lock_record.task_id] = missing
             if context is not None:
                 _plan, inverse_task, _declarations, _records = context
                 if inverse_task.task_id not in inverse_settled:
@@ -12306,6 +13755,22 @@ class F3RuntimeIntegration:
                 # sequence settlement above can release retained generations.
                 continue
             execution = self.children.get(lock_record.task_id)
+            if (
+                missing
+                and declaration["capability_id"]
+                not in _NEVER_AN_UNDO_CAPABILITIES
+                and (execution is None or execution.dispatch_intent is not None)
+            ):
+                # Perhaps an undo: a sent child is held, never released. The
+                # first row makes the hold, which covers the others.
+                if execution is not None and (
+                    lock_record.task_id not in held_without_sources
+                ):
+                    held_without_sources.add(lock_record.task_id)
+                    self._hold_without_sources(
+                        declaration, execution, now=now
+                    )
+                continue
             execution_class = (
                 None
                 if execution is None
@@ -12356,24 +13821,34 @@ class F3RuntimeIntegration:
         if not self._health_fence_holders:
             # The bound covers one continuous stretch of fenced sweeps.
             self._recovery_cursor_deferrals = 0
-        if orphaned["next_cursor"] != page["cursor"]:
+        scan_moved = orphaned["next_cursor"] != page["cursor"]
+        drain_moved = drained["next_name"] is not None
+        if scan_moved or drain_moved:
             # An idle cursor move is navigation only, yet it writes the fenced
             # children namespace and would supersede an in-flight deep-health
             # scan. Defer only that write, and only for a bounded number of
             # consecutive fenced sweeps. Any real recovery write above still
             # moves the fence; re-examining the same page is idempotent.
+            # The two scans share one decision and one count: once either has
+            # changed something the fence has moved, so both are saved.
             if (
                 self._health_fence_holders
                 and orphaned["processed"] == 0
+                and not drained["changed"]
                 and self._recovery_cursor_deferrals
                 < RECOVERY_CURSOR_HEALTH_DEFERRAL_LIMIT
             ):
                 self._recovery_cursor_deferrals += 1
             else:
-                self.children.advance_recovery_cursor(
-                    expected=page["cursor"],
-                    next_cursor=orphaned["next_cursor"],
-                )
+                if scan_moved:
+                    self.children.advance_recovery_cursor(
+                        expected=page["cursor"],
+                        next_cursor=orphaned["next_cursor"],
+                    )
+                if drain_moved:
+                    self.children.advance_terminal_obligation_cursor(
+                        drained["next_name"]
+                    )
                 self._recovery_cursor_deferrals = 0
         self._waiters_seen.update(priority_recovery["waiting_child_ids"])
         self._waiters_seen.update(pre_intent["waiting_child_ids"])
@@ -12432,6 +13907,9 @@ class F3RuntimeIntegration:
         if not deadline_reached():
             await self._retry_helper_options_flows(deadline_reached)
         self._last_sweep_complete = not deadline_reached()
+        if drained["error"] is not None:
+            # Reported once every other part of the sweep has had its turn.
+            raise drained["error"]
         return {
             "processed": processed,
             "eligible_limit": RECOVERY_BATCH_SIZE,

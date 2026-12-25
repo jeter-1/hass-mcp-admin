@@ -561,9 +561,17 @@ class StopWhileEndingTests(_ClaimedStep):
                 )
             else:
                 expiry = patch.object(self.runtime, "made_up", None, create=True)
+            original = getattr(self.runtime, name)
+
+            def dies(declaration, *args, **kwargs):
+                # The finished first step may deliver its own events first.
+                if declaration["operation_ordinal"] == 0:
+                    return original(declaration, *args, **kwargs)
+                raise SystemExit("synthetic")
+
             with (
                 expiry,
-                patch.object(self.runtime, name, side_effect=SystemExit("synthetic")),
+                patch.object(self.runtime, name, side_effect=dies),
                 self.assertRaises(SystemExit),
             ):
                 await self.sweep("startup")

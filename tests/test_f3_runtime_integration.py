@@ -1416,6 +1416,14 @@ class F3OperationalActivationTests(_OperationalActivationBase):
         self.service.f3_runtime = reconstructed
 
         self.assertEqual(reconstructed.locks.records(), ())
+        # HAMCP-797 (R220-07): the start needs no audit log. The next sweep
+        # delivers the release event and only then clears the authority.
+        self.assertIsNotNone(
+            reconstructed.children.runtime(declaration["child_id"])[
+                "hold_release_authority"
+            ]
+        )
+        await reconstructed.recover_once("startup")
         finalized = reconstructed.children.runtime(declaration["child_id"])
         self.assertIsNone(finalized["hold_release_authority"])
         self.assertEqual(finalized["selective_hold_tokens"], [])
