@@ -1,10 +1,10 @@
-"""The HAMCP-809 public descriptor change (2.19.0): none (D123b, D124b).
+"""The public descriptor change of ``create_addon_restart_plan`` since beta.23.
 
-2.19 ships the beta.23 add-on surface (D124b).  ``create_addon_restart_plan``
-keeps its beta.23 description, inputs and defaults exactly, with no ``action``
-input, so the reviewed added inputs below are empty.  The helpers stay so the
-historical descriptor pins still check the beta.23 description and the absence
-of item definitions.  The wider action selector returns with HAMCP-860.
+HAMCP-860 A2 (release 2.21.0) adds exactly ``additionalProperties: false``: an
+argument the tool does not offer is refused, not dropped.  The description,
+inputs and defaults are those of beta.23 (D124b), so the reviewed added inputs
+below are empty.  The helpers check that difference and undo it, so the
+historical descriptor pins still compare everything else.
 """
 
 import json
@@ -25,6 +25,7 @@ def without_hamcp809_inputs(case, name, schema):
     """Tool ``name``'s parameters schema without the HAMCP-809 inputs."""
 
     schema = json.loads(json.dumps(schema))
+    case.assertIs(schema.pop("additionalProperties"), False)
     for field, expected in HAMCP809_ADDED_INPUTS[name].items():
         case.assertEqual(schema["properties"].pop(field), expected)
         case.assertNotIn(field, schema.get("required", []))

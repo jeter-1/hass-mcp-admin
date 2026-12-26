@@ -362,6 +362,12 @@ _LASTING_HOLD_CAPABILITIES = frozenset(
         "set_installed_home_assistant_addon_options",
     }
 )
+# HAMCP-860 (A2.8): every add-on operation Engineering can send through
+# Supervisor. Closed: a new one must also be in the timed or the lasting set.
+_NATIVE_ADDON_CAPABILITIES = _LASTING_HOLD_CAPABILITIES | {
+    "restart_installed_home_assistant_addon",
+    "restart_engineering_addon_self",
+}
 # HAMCP-797: no rollback plan is ever built with these operations, so such a
 # child is not an undo even when its plan is gone. Closed: anything new is held.
 _NEVER_AN_UNDO_CAPABILITIES = frozenset(
@@ -10472,17 +10478,26 @@ class F3RuntimeIntegration:
     def _exit_health_fence(self) -> None:
         self._health_fence_holders = max(0, self._health_fence_holders - 1)
 
-    async def async_health(self, *, tasks=None, plans=None, fence=None) -> dict[str, Any]:
-        """Owner-loop deep diagnostic; the collection is discarded after use."""
+    async def async_health(
+        self, *, tasks=None, plans=None, fence=None, operation_counts=None
+    ) -> dict[str, Any]:
+        """Owner-loop deep diagnostic; the collection is discarded after use.
+
+        ``operation_counts``: see ``health``.
+        """
         if fence is not None:
-            return await self._async_health(tasks=tasks, plans=plans, fence=fence)
+            return await self._async_health(tasks=tasks, plans=plans, fence=fence,
+                                            operation_counts=operation_counts)
         self._enter_health_fence()
         try:
-            return await self._async_health(tasks=tasks, plans=plans, fence=None)
+            return await self._async_health(tasks=tasks, plans=plans, fence=None,
+                                            operation_counts=operation_counts)
         finally:
             self._exit_health_fence()
 
-    async def _async_health(self, *, tasks, plans, fence) -> dict[str, Any]:
+    async def _async_health(
+        self, *, tasks, plans, fence, operation_counts=None
+    ) -> dict[str, Any]:
         parent_repository = self.service.task_repository
         corruption_before = parent_repository.corruption_count
         try:
@@ -10514,7 +10529,9 @@ class F3RuntimeIntegration:
                 except StopIteration as complete:
                     data["reconciliation"] = complete.value
                     break
-            pending, permanent = await self._downgrade_duties(data, fence)
+            pending, permanent, native_addons = await self._downgrade_duties(
+                data, fence
+            )
             await fence.verify_files()
             if parent_repository.generation != task_generation:
                 fence.superseded()
@@ -10535,7 +10552,7 @@ class F3RuntimeIntegration:
                 current_conflict_hold_count=sum(record.conflict_hold for record in locks),
                 current_expired_lease_count=len(locks) - active,
             )
-            result = self._health(collected=data)
+            result = self._health(collected=data, operation_counts=operation_counts)
             fence.check()
             # HAMCP-797 (rule 4): said only now, when nothing moved.
             result["downgrade_inventory"] = {
@@ -10543,6 +10560,10 @@ class F3RuntimeIntegration:
                 "checked_at": self.service.now().isoformat(),
                 "pending": pending,
                 "permanent_holds": permanent,
+                # HAMCP-860 (A2.8): the permanent holds of native add-on
+                # operations. An older version offers no release for them,
+                # so a downgrade needs ``drained`` and 0 here.
+                "native_addon_holds": native_addons,
             }
             return result
         except TaskHealthSnapshotSuperseded:
@@ -10561,17 +10582,20 @@ class F3RuntimeIntegration:
 
     async def _downgrade_duties(
         self, data: dict[str, Any], fence: HealthScanFence
-    ) -> tuple[dict[str, int], int]:
+    ) -> tuple[dict[str, int], int, int]:
         """HAMCP-797 (rule 4): every duty an older version could lose.
 
         Counted from the child records, the parents and the lock rows of this
         walk. An obligation file is never proof that nothing is owed; a file
         no open duty explains is counted itself. The second value counts
         children whose hold only an administrator ends: beta.24 keeps those.
+        The third is how many of them are native add-on operations; only a
+        dependency on the add-on that serves ha-mcp (``addon:<slug>``) says
+        that one was not native.
         """
 
         pending = dict.fromkeys(_DOWNGRADE_DUTIES, 0)
-        permanent = 0
+        permanent = native_addons = 0
         now = self.service.now()
         parents = data["parents"]
         for task in parents.values():
@@ -10603,9 +10627,16 @@ class F3RuntimeIntegration:
                 found = self._finished_child_duties(
                     declaration, record, runtime, own, data["lock_records"], now=now
                 )
-                permanent += (
-                    not found - {"audit_tail_undelivered"}
-                    and any(item.conflict_hold for item in own)
+                lasting = not found - {"audit_tail_undelivered"} and any(
+                    item.conflict_hold for item in own
+                )
+                permanent += lasting
+                native_addons += (
+                    lasting
+                    and declaration["capability_id"] in _NATIVE_ADDON_CAPABILITIES
+                    and not str(
+                        declaration.get("provider_dependency_key") or ""
+                    ).startswith("addon:")
                 )
             for kind in found:
                 pending[kind] += 1
@@ -10623,7 +10654,7 @@ class F3RuntimeIntegration:
                 pending["obligation_file"] += 1
                 continue
             pending["obligation_file"] += name not in explained
-        return pending, permanent
+        return pending, permanent, native_addons
 
     def _finished_child_duties(
         self,
@@ -10698,14 +10729,21 @@ class F3RuntimeIntegration:
             == "hold"
         )
 
-    def health(self) -> dict[str, Any]:
+    def health(self, *, operation_counts=None) -> dict[str, Any]:
+        """The published F3 health.
+
+        HAMCP-873: a caller that also wants the dispatch counts per operation
+        passes an empty dict; it is filled from the same pass, and stays empty
+        when ``dispatch_outcome_counts`` is ``None``.
+        """
+
         try:
-            return self._health()
+            return self._health(operation_counts=operation_counts)
         except Exception:
             self._readiness_fault("health")
             raise
 
-    def _health(self, *, collected=None) -> dict[str, Any]:
+    def _health(self, *, collected=None, operation_counts=None) -> dict[str, Any]:
         child = self.children.health() if collected is None else collected["child_health"]
         lock = self.locks.snapshot() if collected is None else collected["lock_health"]
         registry = self.registry.health()
@@ -10715,7 +10753,10 @@ class F3RuntimeIntegration:
         )
         reconciliation = (self.reconciliation_items() if collected is None
                           else collected["reconciliation"])
-        dispatch_outcomes = self._dispatch_outcome_counts(collected)
+        dispatch_counts = self._dispatch_outcome_counts(collected)
+        dispatch_outcomes, dispatch_operations = dispatch_counts or (None, {})
+        if operation_counts is not None:
+            operation_counts.update(dispatch_operations)
         pending_reconciliation = bool(reconciliation)
         manual_recovery = any(item["lock_recovery"]["requires_manual_intervention"]
                               for item in reconciliation)
@@ -10926,8 +10967,12 @@ class F3RuntimeIntegration:
                 names.add(self.children.terminal_obligation_name(child_id))
         return len(names)
 
-    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
+    def _dispatch_outcome_counts(
+        self, collected=None
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]]] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
+
+        HAMCP-873: the per-operation counts come from the same pass.
 
         HAMCP-814 (ruling e2): ``None`` when the task store could not be read
         as indexed; health then discloses the counts as unavailable instead
@@ -10947,21 +10992,29 @@ class F3RuntimeIntegration:
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-            facts = [self.dispatch_facts_for_task(task) for task in parents]
+            facts = [
+                (task, self.dispatch_facts_for_task(task)) for task in parents
+            ]
         else:
             facts = [
-                self.dispatch_facts_for_task(
+                (
                     task,
-                    declarations=collected["manifests"]
-                    .get(task.task_id, {})
-                    .get("declarations", ()),
-                    records=collected["records"],
+                    self.dispatch_facts_for_task(
+                        task,
+                        declarations=collected["manifests"]
+                        .get(task.task_id, {})
+                        .get("declarations", ()),
+                        records=collected["records"],
+                    ),
                 )
                 for task in collected["parents"].values()
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-        return dispatch_projection.outcome_counts(facts)
+        return (
+            dispatch_projection.outcome_counts(item for _, item in facts),
+            dispatch_projection.operation_counts(facts),
+        )
 
     @staticmethod
     def _is_terminal_zero_dispatch_parent(task: Any) -> bool:

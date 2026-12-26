@@ -3706,7 +3706,6 @@ class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
                 "core.configuration_validation",
                 "core.state_service_discovery",
             ),
-            "create_addon_restart_plan": ("core.basic_websocket_read",),
             "create_home_assistant_restart_plan": (
                 "core.basic_rest_read",
                 "core.configuration_validation",

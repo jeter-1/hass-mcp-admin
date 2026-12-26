@@ -28,7 +28,6 @@ from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     SELF,
-    UPSTREAM_SLUG,
     FakeSupervisor,
     gateway,
     ok,
@@ -210,11 +209,10 @@ class OptionsPlanningTests(unittest.TestCase):
         self.assertEqual(error.category, "invalid_request")
         self.assertEqual(supervisor.requests, [])
 
-    def test_self_upstream_and_withheld_targets_refuse_before_any_read(self):
+    def test_self_and_withheld_targets_refuse_before_any_read(self):
         cases = (
             ("self", "self_target_refused"),
             (SELF.slug, "self_target_refused"),
-            (UPSTREAM_SLUG, "upstream_addon_identity_unavailable"),
             ("abcd5678_ha_mcp", "options_target_withheld"),
         )
         for target, code in cases:

@@ -63,10 +63,22 @@ REASONS = frozenset({"invalid_arguments", "invalid_cursor", "snapshot_expired",
     "source_rejected", "upstream_redirect_refused"})
 
 
+# HAMCP-894: which limit refused a new analysis, with fixed guidance. The
+# seconds are a bound on that limit, not a promise that the next call is taken.
+CAPACITY_LIMITS = {
+    "analysis_running": (
+        "One analysis runs at a time. The seconds are the bound on its collection; "
+        "building the page can take a little longer. Retry after them."),
+    "stored_snapshots": (
+        "Two finished reports are kept for paging and are never evicted early. The seconds are "
+        "the bound until the first one expires. Retry after them, or continue a kept report with its cursor."),
+}
+
+
 class AnalysisError(GovernanceError):
     """A fixed reason, never provider text, argument values or exception details."""
 
-    def __init__(self, reason, *, operator_remediation=None):
+    def __init__(self, reason, *, operator_remediation=None, limit=None, retry_after=None):
         reason = reason if reason in REASONS else "source_unavailable"
         code = (ErrorCode.INVALID_REQUEST if reason == "invalid_arguments" else
                 ErrorCode.INVALID_CURSOR if reason in {"invalid_cursor", "snapshot_expired"} else
@@ -80,6 +92,9 @@ class AnalysisError(GovernanceError):
         # may ride along (never interpolated, never provider text).
         if operator_remediation is not None and operator_remediation in _OPERATOR_TEXTS:
             details["operator_remediation"] = operator_remediation
+        if reason == "capacity_busy" and limit in CAPACITY_LIMITS:
+            details.update(limit=limit, retry_after_seconds=max(1, math.ceil(retry_after)),
+                           retry_guidance=CAPACITY_LIMITS[limit])
         super().__init__(code, details=details)
         self.reason = reason
 

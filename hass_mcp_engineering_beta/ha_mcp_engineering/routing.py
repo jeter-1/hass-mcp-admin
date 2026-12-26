@@ -1773,7 +1773,7 @@ class AuthenticatedMcpGateway:
                         "upstream_attempted": False,
                     }
                     resource_ids = {}
-                elif tool_name not in {"get_integration_inspection", "get_backup_inventory", "get_recorder_settings", "get_unregistered_entities", "get_configuration_definitions", "get_incident_logs", "get_history_slices", "get_automation_run_counts", "ha_search", "capture_automation_baseline", "compare_automation_baselines", "dashboard_integrity_analysis", "ha_get_app", *TRACE_SNAPSHOT_TOOLS} and telemetry.error_code in {
+                elif tool_name not in {"get_integration_inspection", "get_backup_inventory", "get_recorder_settings", "get_unregistered_entities", "get_configuration_definitions", "get_incident_logs", "get_history_slices", "get_automation_run_counts", "ha_search", "capture_automation_baseline", "compare_automation_baselines", "dashboard_integrity_analysis", "ha_get_app", "create_addon_restart_plan", *TRACE_SNAPSHOT_TOOLS} and telemetry.error_code in {
                     ErrorCode.INVALID_REQUEST.value,
                     ErrorCode.VALIDATION_FAILURE.value,
                 }:
@@ -2115,6 +2115,16 @@ class AuthenticatedMcpGateway:
                     from .tools.addons import audit_parameters as native_addons_audit
                     audit_parameters = native_addons_audit(parameters)
                     resource_ids = {}
+                elif tool_name == "create_addon_restart_plan":
+                    # HAMCP-860 (A2.2): one closed row for a success and for
+                    # every refusal; the slug stays in resource_ids, by the
+                    # shared identifier rule.
+                    from .tools.governance import (
+                        addon_restart_audit_parameters,
+                    )
+                    audit_parameters = addon_restart_audit_parameters(
+                        parameters, telemetry.audit_context
+                    )
                 elif capability.get("category") == "upstream_read_gateway":
                     # Generic reads may carry search text, templates, or other
                     # untrusted content.  Audit only the reviewed route,

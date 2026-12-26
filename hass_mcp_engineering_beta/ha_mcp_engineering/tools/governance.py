@@ -397,9 +397,9 @@ class AddonOptionsChange(TypedDict):
     value: StrictStr | StrictBool | StrictInt | StrictFloat
 
 
-# HAMCP-809 (D123b, D124b): the two types above and the map below are
-# dormant in 2.19; the add-on plan tool keeps the beta.23 surface (restart
-# only, no action input).  They return with HAMCP-860.
+# HAMCP-860: the two types above are dormant and the map below only names the
+# actions in the audit row.  The add-on plan tool offers the restart alone and
+# has no action input.
 #: The response metadata operation for each planned action.
 ADDON_ACTION_OPERATIONS = {
     "restart": "restart_addon",
@@ -408,6 +408,44 @@ ADDON_ACTION_OPERATIONS = {
     "update": "update_addon",
     "set_addon_options": "set_addon_options",
 }
+
+
+_ADDON_RESTART_ARGUMENTS = frozenset({"addon_slug", "expiration_minutes"})
+#: One more than the planner's own bound, to show that it was exceeded.
+_ADDON_AUDIT_MAX_CHANGES = 33
+_ADDON_AUDIT_PLAN_ID = "addon_restart_plan_id"
+
+
+def addon_restart_audit_parameters(
+    parameters: dict[str, Any], audit_context: dict[str, Any]
+) -> dict[str, Any]:
+    """The closed audit row of the add-on plan tool (HAMCP-860, A2.2).
+
+    The same for a success and for every refusal. An argument is recorded as a
+    known name, a bounded number or a flag; no caller text is ever copied.
+    """
+
+    action = parameters.get("action", "restart")
+    audit: dict[str, Any] = {
+        "action": (
+            action
+            if isinstance(action, str) and action in ADDON_ACTION_OPERATIONS
+            else "invalid"
+        ),
+        "acknowledged": "acknowledge_version_relation" in parameters,
+    }
+    minutes = parameters.get("expiration_minutes")
+    if type(minutes) is int and 5 <= minutes <= 1440:
+        audit["expiration_minutes"] = minutes
+    if isinstance(parameters.get("changes"), list):
+        audit["change_count"] = min(
+            len(parameters["changes"]), _ADDON_AUDIT_MAX_CHANGES
+        )
+    if not _ADDON_RESTART_ARGUMENTS.issuperset(parameters):
+        audit["unknown_fields_present"] = True
+    if _ADDON_AUDIT_PLAN_ID in audit_context:
+        audit["plan_id"] = audit_context[_ADDON_AUDIT_PLAN_ID]
+    return audit
 
 
 async def create_addon_restart_plan(
@@ -427,23 +465,82 @@ async def create_addon_restart_plan(
     slug. Start, stop, install, uninstall, update, options mutation, proxy
     requests, and arbitrary arguments are unreachable.
     """
+    metadata = {"resource_type": "addon", "operation": "restart_addon"}
+
+    async def create():
+        created = await GOVERNANCE.require().create_addon_restart_plan(
+            addon_slug=addon_slug,
+            expiration_minutes=expiration_minutes,
+        )
+        # The plan exists now, so noting its ID may never fail the call.
+        telemetry = current_telemetry()
+        plan = created.get("plan") if isinstance(created, dict) else None
+        plan_id = plan.get("plan_id") if isinstance(plan, dict) else None
+        if telemetry and isinstance(plan_id, str):
+            telemetry.audit_context[_ADDON_AUDIT_PLAN_ID] = plan_id
+        # ``self`` and the own slug are planned as their own operation.
+        if isinstance(plan, dict) and plan.get("operation") == "restart_self_addon":
+            metadata["operation"] = "restart_self_addon"
+        return created
+
     return await run_structured(
         "create_addon_restart_plan",
         "Created a governed add-on restart proposal without dispatching it.",
         _screened(
             "create_addon_restart_plan",
             locals(),
-            lambda: GOVERNANCE.require().create_addon_restart_plan(
-                addon_slug=addon_slug,
-                expiration_minutes=expiration_minutes,
-            ),
+            create,
         ),
-        metadata={
-            "resource_type": "addon",
-            "operation": "restart_addon",
-        },
+        metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
+
+
+class AddonRestartPlanTool(Tool):
+    """Refuse an argument that is not offered, before the SDK drops it.
+
+    The SDK ignores an unknown argument, so ``action: stop`` would plan a
+    restart. The refusal repeats neither the name nor the value.
+    """
+
+    async def run(self, arguments, context=None, convert_result=False):
+        if isinstance(arguments, dict) and _ADDON_RESTART_ARGUMENTS.issuperset(
+            arguments
+        ):
+            return await super().run(arguments, context, convert_result)
+
+        async def invalid():
+            raise GovernanceError(ErrorCode.INVALID_REQUEST)
+
+        rendered = await run_structured(
+            "create_addon_restart_plan",
+            "",
+            invalid,
+            metadata={
+                "resource_type": "addon",
+                "operation": "restart_addon",
+            },
+            response_limit=SETTINGS.response_size_limit,
+        )
+        return (
+            self.fn_metadata.convert_result(rendered)
+            if convert_result
+            else rendered
+        )
+
+
+def registered_addon_restart_tool():
+    tool = AddonRestartPlanTool.from_function(
+        create_addon_restart_plan,
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    )
+    tool.parameters["additionalProperties"] = False
+    return tool
 
 
 async def create_home_assistant_restart_plan(
