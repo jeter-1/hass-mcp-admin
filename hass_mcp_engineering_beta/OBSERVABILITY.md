@@ -1805,8 +1805,8 @@ nothing for them, an administrator's release refuses them, and their target
 stays blocked. A decided release whose lock differs is not reported as done.
 A start goes on with such a decided release only if all its holds are still
 there under one owner, or if none is left. If some are gone, or the holds name
-more than one owner, the start is refused, as before, and nothing is changed.
-The way back is to restore an add-on backup; never delete a record.
+more than one owner, nothing is changed and the server opens with governed
+changes off (HAMCP-879, see below).
 
 **An unreadable lock store has its own signal (HAMCP-848).** At the recovery
 bound a pass that cannot read the lock store waits, as in 2.19.0. For changes
@@ -1907,9 +1907,18 @@ changes are then refused with `lock_conflict`: look for that held undo first.
 manual-review hold before its plan is 90 days old. A child that was never sent
 ends as `cancelled_pre_dispatch` and gives its own locks back. If it cannot be
 proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
-and it can block unrelated changes; it does not stop a start. One corrupt task
-record still stops every start (HAMCP-879): restore an add-on backup, never
-delete a record.
+and it can block unrelated changes; it does not stop a start.
+
+**A stored record that a start cannot read (HAMCP-879).** One corrupt plan or
+task record that the start needs no longer stops it. The server opens with every
+governed change and every new direct control write refused; reads work, and
+`get_server_health` names the damaged record and the next step. Restart the
+add-on once. If the state stays, restore the whole add-on backup from before the
+damage. Restore an add-on backup only when more than 24 hours have passed since
+that backup finished. If not, stop the add-on and wait before you restore. The
+add-on starts by itself after a restore. Never delete a stored record or its
+quarantine copy. The full list is in `docs/GOVERNED_EXECUTION_RECOVERY.md`,
+"Stored records that cannot be read at a start".
 
 **Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
 2.4.2-beta.26 supports going back to, and only when all three conditions of step
@@ -1928,9 +1937,10 @@ release a native add-on operation, so wait until recovery has finished:
    - `native_addon_holds` is 0;
    - no damaged or set-aside record exists. Health does not count them all:
      `governance.storage_corruption_count` counts the plan records found damaged
-     since the last start, and a damaged task record stops the next start
-     (HAMCP-879). If one was found at any time, or if you are not sure, use the
-     backup.
+     since the last start, and a damaged task record is not in that count. After
+     a start with governed changes off (HAMCP-879, above) the count is 0 and
+     `status` is `not_checked`. If a damaged record was found at any time, or if
+     you are not sure, use the backup.
 
 | `pending` kind | What is still open | What ends it |
 |---|---|---|
