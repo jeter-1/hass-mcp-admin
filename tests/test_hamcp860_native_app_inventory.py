@@ -47,6 +47,9 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
+from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
+    OperationalLifecycleProviderError,
+)
 from ha_mcp_engineering.request_context import (  # noqa: E402
     begin_request,
     current_telemetry,
@@ -482,16 +485,52 @@ class ProviderLabelTests(_ServiceHarness):
         self.assertEqual(self.legacy.calls, [])
 
     async def test_a_ha_mcp_miss_keeps_its_name(self):
-        async def absent(slug):
-            self.telemetry.upstream_request_count += 1
-            raise LifecycleGatewayError(
-                "addon_not_found", provider=LEGACY_PROVIDER, request_made=True
+        # The provider's own failure type, so the gateway supplies the label.
+        for sent in (0, 1):
+            with self.subTest(requests=sent):
+                async def absent(slug, sent=sent):
+                    self.telemetry.upstream_request_count += sent
+                    raise OperationalLifecycleProviderError(
+                        "addon_not_found", dispatched=False
+                    )
+
+                self.legacy.get_addon = absent
+                reply = await self.missing(gateway(None, legacy=self.legacy))
+                self.assertCoverage(reply, LEGACY_PROVIDER, bool(sent))
+                self.assertEqual(self.supervisor.requests, [])
+
+    async def failed_apply(self, change):
+        """The reply of an approved native restart after ``change``."""
+
+        lifecycle = gateway(self.supervisor, legacy=self.legacy)
+        service = await self.started(lifecycle)
+        plan = await self.grant(
+            service,
+            await service.create_addon_restart_plan(addon_slug="core_vlc"),
+        )
+        change(lifecycle)
+        return json.loads(await run_structured(
+            "apply_change_plan", "synthetic summary",
+            lambda: service.apply(plan["plan_id"], plan["plan_hash"]),
+        ))
+
+    async def test_an_addon_gone_before_apply_names_supervisor(self):
+        reply = await self.failed_apply(
+            lambda _: self.supervisor.addons.pop("core_vlc")
+        )
+        self.assertCoverage(reply, NATIVE, True)
+        self.assertEqual(self.supervisor.posts, [])
+
+    async def test_an_addon_gone_at_dispatch_names_supervisor(self):
+        def refuse(lifecycle):
+            lifecycle.dispatch_addon_restart = mock.AsyncMock(
+                side_effect=LifecycleGatewayError(
+                    "addon_not_found", provider=NATIVE, request_made=True
+                )
             )
 
-        self.legacy.get_addon = absent
-        reply = await self.missing(gateway(None, legacy=self.legacy))
-        self.assertCoverage(reply, LEGACY_PROVIDER, True)
-        self.assertEqual(self.supervisor.requests, [])
+        reply = await self.failed_apply(refuse)
+        self.assertCoverage(reply, NATIVE, True)
 
     async def test_a_miss_before_any_request_says_so(self):
         for provider in (NATIVE, LEGACY_PROVIDER):
