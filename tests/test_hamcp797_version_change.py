@@ -161,7 +161,13 @@ class RetryBundleUndoVersionTests(claimed.RetryBundleUndoTests):
         )[:2]
         self.start_again()
         self.clock[0] += 6 * MINUTE
-        await self.service.reconcile_execution_tasks()
+        # The process always stops between the end of the task and the release.
+        with patch.object(self.runtime, "_retain_inverse_locks", return_value=True):
+            await self.sweep("startup")
+            await self.passes(2)
+        self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
+        self.assertEqual(rows, self.runtime.locks.records())
+        self.assertFalse(self.runtime._retain_inverse_locks(first["child_id"]))
         path = self.runtime.children._path(second["child_id"])
         kept = path.read_bytes()
         path.unlink()
