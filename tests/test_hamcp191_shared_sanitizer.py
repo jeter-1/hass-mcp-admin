@@ -728,8 +728,8 @@ SANITIZER_SITES = {
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     # HAMCP-809 (#793 r1 H2): the native ha_get_app, which serves the beta.23
     # delegated read's contract, screens its whole page and the option paths
-    # it audits (same family as the native ha_search reply). D124b: built but
-    # not registered in 2.19 (HAMCP-860).
+    # it audits (same family as the native ha_search reply). HAMCP-860 (A1):
+    # the options read has no public caller.
     ("tools/addons.py", "_page_data", "sanitize_untrusted_data"): (1, "delegated"),
     ("tools/addons.py", "_read_options", "sanitize_untrusted_data"): (1, "delegated"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
