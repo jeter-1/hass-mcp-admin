@@ -32,6 +32,9 @@ from urllib.parse import urlencode
 
 from tests import test_hamcp192_observing_fix as _observing
 from tests import test_hamcp797_parent_writers as writers
+from tests import test_hamcp797_release_audit as releases
+from tests import test_hamcp797_start_mismatch as mismatch
+from tests import test_hamcp797_unpromoted_hold as unpromoted
 from tests.hamcp069b_fixtures import AdmittingCore
 from tests.test_readonly_upstream_gateway import SECRET, settings
 
@@ -472,6 +475,47 @@ class DamagedRecordStartTests(_Served):
                 F3RuntimeIntegration, "recover_once", side_effect=error
             ), self.assertRaises(type(error)):
                 await self.served()
+
+
+class HalfReleasedHoldStartTests(mismatch._Facts, _Served, releases._Releases):
+    """OBSERVABILITY.md: a decided release of two locks, stopped before the
+    locks go, whose holds no longer match the record."""
+
+    restricted_start = DamagedRecordStartTests.restricted_start
+
+    async def test_holds_that_are_gone_or_have_two_owners_open_the_server(self):
+        self.clock.value = datetime.now(timezone.utc) - timedelta(hours=26)
+        declaration = await mismatch.TwoTokenReleaseTests.decided(self)
+        good = Path(self.temp.name) / "good"
+        shutil.copytree(self.root, good)
+        last = unpromoted.KEY
+
+        def one_gone(row):
+            return None if row["key"] == last else False
+
+        def two_owners(row):
+            if row["key"] == last:
+                row["owner_id"] = "runtime-" + "0" * 32
+
+        for name, change in (("one gone", one_gone), ("two owners", two_owners)):
+            shutil.rmtree(self.root)
+            shutil.copytree(good, self.root)
+            self.edit_rows(change)
+            facts = self.stored(declaration)
+            for start in range(STARTS):
+                with self.subTest(name, start=start + 1):
+                    await self.restricted_start(TASK, None, {})
+                    self.assert_unchanged(facts, declaration)
+
+        # The untouched release still completes at a normal start.
+        shutil.rmtree(self.root)
+        shutil.copytree(good, self.root)
+
+        async def probe():
+            self.assertIsNotNone(application.GOVERNANCE.service)
+
+        await self.served(probe)
+        self.assertEqual([], self.lock_rows())
 
 
 class RestrictedModeTests(_Served):
