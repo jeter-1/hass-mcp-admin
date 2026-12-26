@@ -72,6 +72,8 @@ PATH = "/" + SECRET
 URL = "http://local-ha-mcp:9583" + PATH + "/mcp"
 # No uppercase letter: about nine generated tokens in a million.
 LOWER = PREFIX + "s1y2n3t4h5-fake-6p7a8" + "g"
+# Every kind of token character: "-", "_", both ends of the alphabet, a digit.
+MIXED = "SYNTHfake" + "-Zz_" + "09Piece" + "aQ"
 OTHER_SECRET = PREFIX + "SYNTHother" + "0Path2" + "Piece" + "A"
 NAMES = (
     "private_office_lamp_brightness", "private_dining_room_light_a", "private_guest_bathroom_fan_q",
@@ -84,6 +86,17 @@ NAMES = (
 SHAPED_NAMES = tuple(PREFIX + name for name in (
     "downstairs_hall_window", "the_morning_light_show", "main_dining_room_tv_lg", "back_garden_path_lampg",
     "bedroom_2_ceiling_4_lg", "zone1_zone_two_lightsg"))
+
+
+def fully_spelled(path: str) -> dict[str, str]:
+    """``path`` with every character percent-encoded or JSON-escaped, nested too."""
+
+    found = {}
+    for case in ("02x", "02X"):
+        for name, form in (("percent", "%{}"), ("percent_nested", "%25{}"), ("json", "\\u00{}"),
+                           ("json_nested", "\\\\u00{}"), ("json_nested_twice", "\\\\\\\\u00{}")):
+            found[f"{name}_{case}"] = "".join(form.format(format(ord(char), case)) for char in path)
+    return found
 
 
 def out(value):
@@ -127,6 +140,21 @@ class RuleTests(Unconfigured):
                 shown = dump_json({"value": text})
                 self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(shown)))
                 self.assertIn(M, shown)
+        self.assertEqual(len(MIXED), SP._SHAPE_LENGTH)
+        for name, text in fully_spelled(PREFIX + MIXED).items():
+            with self.subTest(form=name):
+                self.assertEqual(out(text), M)
+
+    def test_every_token_character_is_masked_in_every_encoding(self):
+        alphabet = string.ascii_letters + string.digits + "-_"
+        for char in alphabet:
+            code = ord(char)
+            for form in (char, f"%{code:02x}", f"%{code:02X}", f"%25{code:02x}", f"\\u{code:04x}",
+                         f"\\u{code:04X}", f"\\\\u{code:04x}", f"\\\\\\\\u{code:04X}"):
+                text = "/" + PREFIX + TOKEN[:9] + form + TOKEN[10:]
+                with self.subTest(form=form):
+                    self.assertEqual(out(text), "/" + M)
+                    self.assertEqual(SP.mask_bytes(text.encode()), b"/" + b"*" * (len(text) - 1))
 
     def test_each_clause_keeps_text_that_fails_it(self):
         for name, text in {
@@ -136,9 +164,12 @@ class RuleTests(Unconfigured):
             "continued_by_dash": "x " + PATH + "- y",
             "no_uppercase_without_slash": "x " + LOWER + " y",
             "prefix_case": "x /Private_" + TOKEN + " y",
+            "prefix_case_beside_a_percent_sign": "100% /Private_" + TOKEN + " y",
         }.items():
             with self.subTest(clause=name):
                 self.assertEqual(out(text), text)
+                self.assertEqual(SP.redact_lines(text), text)
+                self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
 
     def test_names_are_never_masked(self):
         for name in SHAPED_NAMES:
@@ -158,7 +189,13 @@ class RuleTests(Unconfigured):
             with self.subTest(kept=kept):
                 for text, tail in ((piece, ""), (piece + "...", "..."), (piece + "\u2026", "\u2026"),
                                    (piece + "[truncated]", "[truncated]"), (piece + '"}\nnext', '"}\nnext'),
-                                   (piece + "... more text", "... more text")):
+                                   (piece + "... more text", "... more text"),
+                                   (piece + "<truncated>", "<truncated>"),
+                                   (piece + "<truncated> more text", "<truncated> more text"),
+                                   (piece + "[truncated] more text", "[truncated] more text"),
+                                   (piece + " <truncated>", " <truncated>"),
+                                   (piece + " <truncated>\nnext", " <truncated>\nnext"),
+                                   (piece + " [truncated]\nnext", " [truncated]\nnext")):
                     self.assertEqual(out("at " + text), "at /" + (M if masked else PREFIX + TOKEN[:kept]) + tail)
                 # Not at an edge, or without the slash, it is ordinary text.
                 for text in ("at " + piece + " and more", "at " + piece[1:]):
@@ -284,6 +321,9 @@ class ExitTests(Unconfigured):
                 masked = SP.mask_bytes(text.encode())
                 self.assertEqual(len(masked), len(text.encode()))
                 self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(masked.decode())))
+        for name, text in fully_spelled(PREFIX + MIXED).items():
+            with self.subTest(form=name):
+                self.assertEqual(SP.mask_bytes(text.encode()), b"*" * len(text))
         everything = "".join(f"%{ord(char):02x}" for char in PATH).encode()
         self.assertEqual(SP.mask_bytes(everything), everything[:3] + b"*" * (len(everything) - 3))
         for text in (LOWER, PATH[:-1], PATH[:-1] + "x", "/" + PREFIX + TOKEN[:14], "/" + PREFIX + TOKEN[:13] + "A"):

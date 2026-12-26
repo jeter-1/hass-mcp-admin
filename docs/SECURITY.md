@@ -500,8 +500,9 @@ Where it applies, exact value and shape together:
 A Home Assistant notification carries fixed text and never plan content, so
 nothing is masked in one. The shared sanitizer, the plan store and the checks
 of stored records keep to the exact configured value, so a record that exists
-is read, approved, applied and rolled back as before. Files on disk keep their
-text.
+is read, approved, applied and rolled back as before. Only the replaced span
+is wider in the shared sanitizer: a match of the configured value that overlaps
+a generated path covers that path whole. Files on disk keep their text.
 
 The rule: the public prefix, then 22 characters of `A-Z a-z 0-9 _ -`, the last
 one of `A Q g w`, not followed by another such character, and an uppercase
