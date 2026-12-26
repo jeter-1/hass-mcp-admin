@@ -55,6 +55,15 @@ from ..f3.contracts import (
     ObservationResult,
     VerificationResult,
 )
+from ..governance.set_aside import (
+    MissingRecord,
+    SetAsideChange,
+    SetAsideUnproven,
+    StartSurvey,
+    changes_with_a_missing_record,
+    prove_locks,
+    stored_lock_hash,
+)
 from ..f3.locks import (
     DurableLockError,
     DurableLockStore,
@@ -63,8 +72,10 @@ from ..f3.locks import (
     LockOwnershipError,
     LockStorageError,
     LockWaitCancelled,
+    SetAsideLocks,
     StaleRecoveryAction,
     StaleRecoveryDecision,
+    publish_set_aside_locks,
 )
 from ..f3.models import (
     EXECUTION_CLASS_POST_INTENT,
@@ -217,9 +228,14 @@ from ..governance.resources import (
     storage_helper_restore_proposal,
     storage_helper_unrecognized_fields,
 )
-from ..governance.task_models import ExecutionTaskState, TERMINAL_TASK_STATES
+from ..governance.task_models import (
+    ExecutionTask,
+    ExecutionTaskState,
+    TERMINAL_TASK_STATES,
+)
 from ..governance.storage import (
     ChangePlanStorageError,
+    NOTHING_SET_ASIDE,
     TERMINAL_STATUSES,
     is_terminal_plan,
 )
@@ -372,6 +388,38 @@ _NEVER_AN_UNDO_CAPABILITIES = frozenset(
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
 TERMINAL_POST_INTENT_LOCK_RELEASE = "terminal_post_intent_lock_release"
+
+# HAMCP-777: what a refused step says when a damaged record is in the way. The
+# backup sentences are one fixed rule; keep the wording.
+_RESTORE_WHOLE_BACKUP = (
+    "Restore the add-on backup from before the damage: the whole backup, not "
+    "one file. Restore an add-on backup only when more than 24 hours have "
+    "passed since that backup finished. If not, stop the add-on and wait "
+    "before you restore. The add-on starts by itself after a restore."
+)
+# A stored task text ends after 320 characters, too few for the rule. The task
+# stores this sentence; ``pre_dispatch_refusal`` answers with the whole rule.
+_RESTORE_WHOLE_BACKUP_STORED = (
+    "Restore the whole add-on backup from before the damage, but only one "
+    "that finished more than 24 hours ago."
+)
+_SET_ASIDE_REFUSAL = (
+    "Change {plan_id} is set aside because its stored record is damaged or "
+    "cannot be used. It reserves a lock this operation needs. Nothing was "
+    "sent for this step. "
+)
+_ENDS_AFTER_SEND = (
+    "That lock ends by itself 24 hours after the change was sent."
+)
+_UNREADABLE_TASK_REFUSAL = (
+    "A stored task record could not be read, so it is not known which locks "
+    "it needs. Nothing was sent for this step. Restart the add-on once. If "
+    "this stays: " + _RESTORE_WHOLE_BACKUP_STORED
+)
+# The check of a refusal, by the kind of text that replaces its detail.
+_LOCK_CHECK = "lock_acquisition"
+_LEGACY_TASK_CHECK = "legacy_task_conflict"
+MAX_REFUSAL_DETAILS = 64
 
 
 @dataclass(frozen=True)
@@ -845,6 +893,19 @@ class RuntimeLockStore(DurableLockStore):
 
     def acquire_once(self, requests, *, owner, timing, now=None):
         requests = tuple(requests)
+        try:
+            return self._acquire_once(
+                requests, owner=owner, timing=timing, now=now
+            )
+        except LockConflict:
+            if self.integration is not None:
+                self.integration._note_set_aside_refusal(
+                    owner.task_id,
+                    self.set_aside_blockers(requests, now=now or self.now()),
+                )
+            raise
+
+    def _acquire_once(self, requests, *, owner, timing, now):
         if self.integration is not None and owner.operation_id in _INVERSE_LOCK_CAPABILITIES:
             try:
                 transferred = self.integration._inverse_lock_acquire(
@@ -856,6 +917,37 @@ class RuntimeLockStore(DurableLockStore):
             if transferred is not None:
                 return transferred
         return super().acquire_once(requests, owner=owner, timing=timing, now=now)
+
+    def expired_records(self, *, now=None):
+        """HAMCP-777: without the rows of a set-aside step, with one exception.
+
+        One of the five timed operations that ended with a decided outcome
+        gives its rows back like any other, but all of them together: a part
+        that stays alone could never be proven again.
+        """
+
+        expired = super().expired_records(now=now)
+        steps = self.set_aside_locks().steps
+        if not steps:
+            return expired
+        lapsed = {(item.key, item.generation) for item in expired}
+        stored = self.records()
+        whole = {
+            child_id
+            for child_id in {item.task_id for item in expired} & set(steps)
+            if self.integration is not None
+            and self.integration._decided_set_aside_rows(child_id, stored)
+            and all(
+                (item.key, item.generation) in lapsed
+                for item in stored
+                if item.task_id == child_id
+            )
+        }
+        return tuple(
+            item
+            for item in expired
+            if item.task_id not in steps or item.task_id in whole
+        )
 
     def release(self, handle, *, pre_dispatch_cleanup=False):
         # Acquisition-failure cleanup already holds the child transaction and
@@ -3112,9 +3204,16 @@ class F3RuntimeIntegration:
         # child, persisted into the task verification summary at projection.
         # A restart loses an unprojected value; it is then never invented.
         self._provider_call_started_at: dict[str, str] = {}
+        self._storage_root = storage_root
+        # HAMCP-777: what a refused step says instead of the general text, by
+        # child id. Read once, when the parent of the step is written.
+        self._refusal_details: dict[str, tuple[str, str]] = {}
         self.children = ChildExecutionRepository(
             storage_root, retention_days=retention_days,
             event_sink=self._emit_lock_cleanup_audit_event,
+            set_aside=getattr(
+                service.task_repository, "set_aside", NOTHING_SET_ASIDE
+            ),
         )
         # HAMCP-789: a full record may drop bookkeeping only once the audit log
         # has it. Without an audit log nothing is owed to one.
@@ -3817,7 +3916,310 @@ class F3RuntimeIntegration:
             return "release_unsent"
         return "undetermined"
 
+    # --- HAMCP-777: changes set aside at the start -------------------------
+
+    def prove_set_aside(self, survey: StartSurvey) -> tuple[MissingRecord, ...]:
+        """Reserve the locks of every damaged change, before any pass runs.
+
+        Raises when it is not proven which locks one of them can still need;
+        then no governed change may run. Answers the changes of which a
+        record is cleanly gone: the server opens with those as before.
+        """
+
+        rows = self.locks.records()
+        missing = changes_with_a_missing_record(
+            self._storage_root, survey, children=self.children, rows=rows
+        )
+        aside = prove_locks(
+            survey,
+            children=self.children,
+            rows=rows,
+            rebuild=self._rebuilt_locks,
+            ends_after_send=self._ends_after_send,
+        )
+        publish_set_aside_locks(self._storage_root, aside)
+        now = self.service.now()
+        for child_id in () if aside is None else aside.steps:
+            record = self.children.get(child_id)
+            if record is None or not record.terminal:
+                continue
+            # No pass reads this change any more: only a file leads to what an
+            # ended step is still owed.
+            declaration = self.children.declaration(child_id)
+            runtime = self.children.runtime(child_id)
+            duties = self._terminal_duties(
+                declaration, record, runtime, rows, now=now
+            )
+            if duties.open:
+                self._write_terminal_obligation(
+                    declaration, runtime, duties, reason="adopted", now=now
+                )
+        return missing
+
+    def _rebuilt_locks(self, change: SetAsideChange) -> dict[str, str] | None:
+        """The locks the readable plan asks for, if its steps name the same."""
+
+        steps = change.declarations
+        contract = steps[0]["plan_contract_version"]
+        provider = steps[0]["provider_dependency_key"]
+        if contract != 3 or provider == "home_assistant:core":
+            identity = None
+        else:
+            identity = {
+                "slug": provider.partition(":")[2],
+                "evidence_hash": steps[0]["provider_identity_evidence_hash"],
+            }
+        plan = deepcopy(change.plan)
+        try:
+            preparation = self._prepare(
+                plan,
+                ExecutionTask.from_dict(change.manifest["public_task"]),
+                steps[0]["approval_bundle_hash"],
+                identity,
+                readback_only=True,
+            )
+            try:
+                preparation.send(None)
+            except StopIteration as done:
+                _prepared, requests, _sequence_hash = done.value
+            else:
+                preparation.close()
+                raise SetAsideUnproven("the locks of a plan cannot be rebuilt now")
+            if (
+                self._complete_lock_hash(plan, tuple(requests))
+                != steps[0]["complete_lock_request_hash"]
+            ):
+                return None
+        except SetAsideUnproven:
+            raise
+        except Exception:  # noqa: BLE001 - the rows or the declaration decide
+            return None
+        return {item.key: item.mode.value for item in requests}
+
+    @staticmethod
+    def _ends_after_send(declaration: dict[str, Any], record: Any) -> bool:
+        """D137b: one of the five timed operations, and it was sent."""
+
+        return (
+            declaration["capability_id"] in _TIMED_HOLD_CAPABILITIES
+            and record is not None
+            and record.dispatch_intent is not None
+        )
+
+    def _whole_lock_set(
+        self, declaration: dict[str, Any], record: Any, lock_records: Any
+    ) -> bool:
+        """The ordinary rows of a step are all it declared and all it recorded."""
+
+        own = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"]
+        ]
+
+        return (
+            bool(own)
+            and len(own) == len(record.lock_tokens)
+            and all(
+                not item.conflict_hold
+                and self._lock_record_matches_execution_authority(
+                    declaration, record, item
+                )
+                for item in own
+            )
+            and stored_lock_hash(declaration["plan_contract_version"], own)
+            == declaration["complete_lock_request_hash"]
+        )
+
+    def _decided_set_aside_rows(self, child_id: str, lock_records: Any) -> bool:
+        """An ended, decided step of a timed operation still has all its rows."""
+
+        record = self.children.get(child_id)
+        if (
+            record is None
+            or not record.terminal
+            or record.normalized_outcome == "manual_review_required"
+        ):
+            return False
+        declaration = self.children.declaration(child_id)
+        return declaration[
+            "capability_id"
+        ] in _TIMED_HOLD_CAPABILITIES and self._whole_lock_set(
+            declaration, record, lock_records
+        )
+
+    def _timed_end(self, record: Any) -> datetime:
+        """24 hours after the send, and never before the step's own times end."""
+
+        return max(
+            self._committed_at(record) + _TIMED_HOLD_PERIOD,
+            parse_timestamp(
+                record.dispatch_intent["evidence_deadline"],
+                field_name="evidence_deadline",
+            ),
+            parse_timestamp(record.claim_expires_at, field_name="claim_expires_at"),
+        )
+
+    def _set_aside_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        lock_records: Any,
+        duties: _TerminalDuties,
+        *,
+        now: datetime,
+    ) -> _TerminalDuties:
+        """Today's duties of a set-aside step, but no new hold before its time.
+
+        A stored release goes on. A hold is made or recorded only for a sent
+        step of the five timed operations, and only 24 hours after its send.
+        """
+
+        if (
+            duties.lock_step not in {"promote", "record", "release_unsent"}
+            or declaration["child_id"] not in self.locks.set_aside_locks().steps
+        ):
+            return duties
+        if (
+            duties.lock_step != "release_unsent"
+            and self._ends_after_send(declaration, record)
+            and (
+                duties.lock_step == "record"
+                or self._whole_lock_set(declaration, record, lock_records)
+            )
+        ):
+            return _TerminalDuties(
+                duties.audit, duties.lock_step, self._timed_end(record), "hold"
+            )
+        return _TerminalDuties(duties.audit, "undetermined", now, "undetermined")
+
+    def _end_timed_set_aside_steps(
+        self,
+        *,
+        now: datetime,
+        stop: Callable[[], bool],
+        progress: dict[str, Any],
+    ) -> None:
+        """D137b: a sent step of the five ends 24 hours after its send.
+
+        Without a read or a send, and only while its rows are exactly the ones
+        it recorded. Then the ordinary loop makes the hold and releases it.
+        """
+
+        aside = self.locks.set_aside_locks()
+        proven = {owner[0] for owner in aside.proven_owners}
+        for child_id, step in aside.steps.items():
+            if not step.ends_after_send or child_id not in proven:
+                continue
+            if stop() or _obligation_limit_reached(progress):
+                return
+            record = self.children.get(child_id)
+            if record.terminal or now < self._timed_end(record):
+                continue
+            declaration = self.children.declaration(child_id)
+            if not self._whole_lock_set(declaration, record, self.locks.records()):
+                continue
+            self._settle_unread_child(declaration, record, now=now)
+            progress["changed"] = True
+            self._settle_terminal_obligation(
+                self.children.terminal_obligation_name(child_id),
+                now=now,
+                progress=progress,
+            )
+
+    def _drop_ended_reservations(self) -> None:
+        """A sent change of the five that ended and has no rows needs none."""
+
+        aside = self.locks.set_aside_locks()
+        waiting = {
+            item.plan_id for item in aside.reservations
+            if aside.steps[item.task_id].ends_after_send
+        }
+        if not waiting:
+            return
+        holders = {item.task_id for item in self.locks.records()}
+        ended = {
+            plan_id
+            for plan_id in waiting
+            if all(
+                child_id not in holders and self.children.get(child_id).terminal
+                for child_id, step in aside.steps.items()
+                if step.plan_id == plan_id
+            )
+        }
+        if ended:
+            publish_set_aside_locks(
+                self._storage_root,
+                SetAsideLocks(
+                    tuple(
+                        item for item in aside.reservations
+                        if item.plan_id not in ended
+                    ),
+                    aside.proven_owners,
+                    aside.steps,
+                ),
+            )
+
+    def _note_refusal(self, child_id: str | None, check: str, detail: str) -> None:
+        if child_id is None:
+            return
+        self._refusal_details.pop(child_id, None)
+        while len(self._refusal_details) >= MAX_REFUSAL_DETAILS:
+            self._refusal_details.pop(next(iter(self._refusal_details)))
+        self._refusal_details[child_id] = (check, detail)
+
+    def _note_set_aside_refusal(self, child_id: str, blockers: Any) -> None:
+        """Name the change in the way; first one that does not end by itself."""
+
+        self._refusal_details.pop(child_id, None)
+        if not blockers:
+            return
+        first = min(blockers, key=lambda item: item.ends_after_send)
+        self._note_refusal(
+            child_id,
+            _LOCK_CHECK,
+            _SET_ASIDE_REFUSAL.format(plan_id=first.plan_id)
+            + (
+                _ENDS_AFTER_SEND
+                if first.ends_after_send
+                else _RESTORE_WHOLE_BACKUP_STORED
+            ),
+        )
+
+    def _refusal_reason(
+        self, declaration: dict[str, Any], record: Any
+    ) -> dict[str, Any] | None:
+        """The reason of a refused step, with the damaged record it met."""
+
+        reason = pre_dispatch_reasons.child_reason(declaration, record)
+        check, detail = self._refusal_details.pop(
+            declaration["child_id"], (None, None)
+        )
+        if reason is None or reason["check"] != check:
+            return reason
+        return {**reason, "detail": detail}
+
     def _terminal_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+        *,
+        now: datetime,
+    ) -> _TerminalDuties:
+        """HAMCP-777: the duties as today, except those of a set-aside step."""
+
+        return self._set_aside_duties(
+            declaration,
+            record,
+            lock_records,
+            self._ordinary_terminal_duties(
+                declaration, record, runtime, lock_records, now=now
+            ),
+            now=now,
+        )
+
+    def _ordinary_terminal_duties(
         self,
         declaration: dict[str, Any],
         record: Any,
@@ -4237,6 +4639,7 @@ class F3RuntimeIntegration:
         """
 
         progress = _obligation_progress() if progress is None else progress
+        self._end_timed_set_aside_steps(now=now, stop=stop, progress=progress)
         cursor = self.children.terminal_obligation_cursor() if names else None
         ordered = sorted(set(names) - progress["read"])
         if cursor is not None:
@@ -4253,6 +4656,7 @@ class F3RuntimeIntegration:
                 self._settle_terminal_obligation(name, now=now, progress=progress)
             except (ExecutionStorageError, GovernanceError):
                 continue
+        self._drop_ended_reservations()
         return {
             "acted": progress["acted"],
             "changed": progress["changed"],
@@ -5656,14 +6060,40 @@ class F3RuntimeIntegration:
                 )
                 for key, mode in current.items()
             ):
-                self._emit_f3_audit_event(
-                    {
-                        "event_type": "legacy_active_task_conflict",
-                        "task_id": _ACTIVE_F3_CHILD.get(),
-                    }
+                self._emit_legacy_conflict()
+                return True
+        # HAMCP-777: judged after the scan, which may be the first to find a
+        # damaged record. No read or rebuild takes a record off this list.
+        for named in self.service.task_repository.unusable_records():
+            if named is None or not self._locks_known_without_task(*named):
+                self._note_refusal(
+                    _ACTIVE_F3_CHILD.get(),
+                    _LEGACY_TASK_CHECK,
+                    _UNREADABLE_TASK_REFUSAL,
                 )
+                self._emit_legacy_conflict()
                 return True
         return False
+
+    def _emit_legacy_conflict(self) -> None:
+        self._emit_f3_audit_event(
+            {
+                "event_type": "legacy_active_task_conflict",
+                "task_id": _ACTIVE_F3_CHILD.get(),
+            }
+        )
+
+    def _locks_known_without_task(self, plan_id: str, task_id: str) -> bool:
+        """Its own manifest names this task: its lock rows judge it."""
+
+        try:
+            manifest = self.children.manifest_for_task(task_id)
+        except ExecutionStorageError:
+            return False
+        return manifest is not None and (
+            manifest["public_task"]["plan_id"],
+            manifest["public_task"]["task_id"],
+        ) == (plan_id, task_id)
 
     async def _consume_approval(
         self, plan: Any, task: Any, declaration: dict[str, Any]
@@ -6566,7 +6996,7 @@ class F3RuntimeIntegration:
                     # HAMCP-249 (reporting only): name the refusal on the
                     # parent, its lifecycle event and the add-on log.  A task
                     # already terminal keeps exactly what it stores.
-                    reason = pre_dispatch_reasons.child_reason(
+                    reason = self._refusal_reason(
                         declarations[failed_index], failed
                     ) or pre_dispatch_reasons.unknown_legacy(
                         declarations[failed_index]
@@ -6649,7 +7079,7 @@ class F3RuntimeIntegration:
                     # the parent, on its own child refusal event and log.
                     # The parent stays manual_review_required; nothing about
                     # the completed child or dispatch counts changes.
-                    reason = pre_dispatch_reasons.child_reason(
+                    reason = self._refusal_reason(
                         declarations[failed_index], failed
                     )
                     manual_changes: dict[str, Any] = {
@@ -7588,6 +8018,13 @@ class F3RuntimeIntegration:
     ) -> tuple[Any, frozenset[str]]:
         """The undo context, or the proof that its plan or task is gone."""
 
+        if (
+            child_id in self.locks.set_aside_locks().steps
+            and self.children.declaration(child_id)["capability_id"]
+            in _TIMED_HOLD_CAPABILITIES
+        ):
+            # HAMCP-777: none of the five is ever a step of an undo.
+            return None, frozenset()
         try:
             return (
                 self._inverse_lock_context(child_id, health_data=health_data),
@@ -10082,6 +10519,14 @@ class F3RuntimeIntegration:
             task.verification_summary.get(pre_dispatch_reasons.SUMMARY_KEY)
         )
         if stored is not None:
+            detail = stored["detail"]
+            if isinstance(detail, str) and detail.endswith(
+                _RESTORE_WHOLE_BACKUP_STORED
+            ):
+                stored["detail"] = (
+                    detail.removesuffix(_RESTORE_WHOLE_BACKUP_STORED)
+                    + _RESTORE_WHOLE_BACKUP
+                )
             return stored
         if not f3:
             return pre_dispatch_reasons.legacy_f1_refusal(task.last_error, task.target)
@@ -10770,6 +11215,24 @@ class F3RuntimeIntegration:
             self._readiness_fault("health")
             raise
 
+    def _unusable_records(self) -> set[tuple[str, str | None]]:
+        """HAMCP-777: every damaged plan or task, each once, ended or not.
+
+        An older version does not start on such a store, or it takes another
+        plan's record for this one. So the answer is never ``drained``.
+        """
+
+        plans, tasks = self.service.repository, self.service.task_repository
+        return (
+            {("plan", plan_id) for plan_id in plans.set_aside.bad_plans}
+            | {("plan", plan_id) for plan_id in plans.unusable_plan_ids()}
+            | {("task", task_id) for task_id in tasks.set_aside.bad_tasks}
+            | {
+                ("task", None if named is None else named[1])
+                for named in tasks.unusable_records()
+            }
+        )
+
     async def _downgrade_duties(
         self, data: dict[str, Any], fence: HealthScanFence
     ) -> tuple[dict[str, int], int]:
@@ -10791,6 +11254,7 @@ class F3RuntimeIntegration:
                 == F3_EXECUTION_AUTHORITY
                 and task.state not in TERMINAL_TASK_STATES
             )
+        pending["parent_not_finished"] += len(self._unusable_records())
         rows: dict[str, list[Any]] = {}
         for item in data["lock_records"]:
             rows.setdefault(item.task_id, []).append(item)
@@ -11469,6 +11933,9 @@ class F3RuntimeIntegration:
         public projection from being mistaken for a settled checkpoint.
         """
 
+        if reference["child_id"] in self.locks.set_aside_locks().steps:
+            # HAMCP-777: the stored list is navigation only.
+            return "dismissed", None, None
         public_task = self.service.task_repository.get(
             reference["public_task_id"]
         )
@@ -14308,6 +14775,19 @@ class F3RuntimeIntegration:
                     StaleRecoveryAction.RELEASE,
                     TERMINAL_POST_INTENT_LOCK_RELEASE,
                 )
+        # HAMCP-777: all rows of a set-aside step or none, also when a read of
+        # one of them failed above: the rest could never be proven again.
+        steps = self.locks.set_aside_locks().steps
+        if stale_release_decisions and steps:
+            stored = [item for item in self.locks.records() if item.task_id in steps]
+            kept = {
+                item.task_id
+                for item in stored
+                if (item.key, item.generation) not in stale_release_decisions
+            }
+            for item in stored:
+                if item.task_id in kept:
+                    stale_release_decisions.pop((item.key, item.generation), None)
         if stale_release_decisions and not deadline_reached():
             self.locks.recover_expired(
                 stale_release_decisions, now=now

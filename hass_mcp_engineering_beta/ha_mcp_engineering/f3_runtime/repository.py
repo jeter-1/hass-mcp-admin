@@ -40,6 +40,7 @@ from ..f3.persistence import (
     trim_plan,
     trimmed_events,
 )
+from ..governance.storage import NOTHING_SET_ASIDE
 from ..governance.task_models import ExecutionTask
 from ..governance.task_storage import ExecutionTaskRepository
 from ..logging_config import get_logger, log_event
@@ -250,6 +251,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         metrics = kwargs.pop("metrics", None)
         event_sink = kwargs.pop("event_sink", None)
         fault_hook = kwargs.pop("fault_hook", None)
+        set_aside = kwargs.pop("set_aside", NOTHING_SET_ASIDE)
         if kwargs or not 1 <= retention_days <= 365:
             raise ValueError("child repository options are invalid")
         from ..f3.observability import ExecutorMetrics, null_event_sink
@@ -275,6 +277,12 @@ class ChildExecutionRepository(DurableExecutionRepository):
         self.metrics = metrics or ExecutorMetrics()
         self.event_sink = event_sink or null_event_sink
         self._fault_hook = fault_hook
+        # HAMCP-777: the files of a set-aside change. No listing contains
+        # them; each can still be read by its id.
+        self._unlisted = frozenset(
+            {f"{task_id}.manifest.json" for task_id in set_aside.task_ids}
+            | {self._record_name(step_id) for step_id in set_aside.step_ids}
+        )
         self._thread_lock = threading.RLock()
         self._health_generation = 0
         self._navigation_logger = get_logger("f3_recovery_navigation")
@@ -304,6 +312,15 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     "F3 execution namespace exceeds its reviewed bound"
                 )
         return tuple(sorted(values))
+
+    def _listed_paths(self, pattern: str, limit: int) -> tuple[Path, ...]:
+        """The bound counts every file, also those that are not listed."""
+
+        return tuple(
+            path
+            for path in self._bounded_paths(pattern, limit)
+            if path.name not in self._unlisted
+        )
 
     @contextmanager
     def _exclusive_transaction(self):
@@ -977,7 +994,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
         return frozenset(
             path.name.removesuffix(".manifest.json")
-            for path in self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+            for path in self._listed_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
         )
 
     def manifest_for_task(
@@ -1005,7 +1022,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
     def list(self) -> tuple[ExecutionRecord, ...]:
         with self._exclusive_transaction():
             records = []
-            for path in self._bounded_paths(
+            for path in self._listed_paths(
                 "*.child.json", MAX_F3_CHILD_EXECUTIONS
             ):
                 try:
@@ -1029,7 +1046,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
         with self._exclusive_transaction():
             values: list[dict[str, Any]] = []
-            for path in self._bounded_paths(
+            for path in self._listed_paths(
                 "*.manifest.json", MAX_F3_PUBLIC_TASKS
             ):
                 public_task_id = path.name.removesuffix(".manifest.json")
@@ -1380,7 +1397,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         stop = should_stop or (lambda: False)
         with self._exclusive_transaction():
             cursor = self._read_recovery_cursor_unlocked()
-            paths = self._bounded_paths(
+            paths = self._listed_paths(
                 "*.manifest.json", MAX_F3_PUBLIC_TASKS
             )
             if cursor is not None and paths:
@@ -1755,6 +1772,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
             for entry in entries:
                 await yield_to_due_work()
                 fence.check()
+                if entry.name in self._unlisted:
+                    continue
                 path = Path(entry.path)
                 if entry.name.endswith(".child.json"):
                     if len(envelopes) >= MAX_F3_CHILD_EXECUTIONS:
@@ -1798,7 +1817,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
     def health(self) -> dict[str, Any]:
         records = self.list()
-        manifest_paths = self._bounded_paths(
+        manifest_paths = self._listed_paths(
             "*.manifest.json", MAX_F3_PUBLIC_TASKS
         )
         declarations = sum(

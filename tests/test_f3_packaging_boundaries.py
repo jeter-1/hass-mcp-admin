@@ -165,6 +165,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp879_damaged_record_start.py",  # HAMCP-879: f3 lock and record store errors
     "tests/test_hamcp880_unsent_lock_of_an_operation.py",  # HAMCP-880: f3 executor and locks
     "tests/test_hamcp777_set_aside_locks.py",  # HAMCP-777: locks of a set-aside change
+    "tests/test_hamcp777_set_aside_steps.py",  # HAMCP-777: steps of a set-aside change
     "tests/test_hamcp892_owed_release_entry.py",  # HAMCP-892: f3 lock and record store errors
     "tests/test_hamcp695_config_entry_read_lease.py",  # HAMCP-695: f3.contracts.OperationTarget for the 40 reviewed F3 identities
 }
@@ -510,6 +511,7 @@ class F3ImportBoundaryTests(unittest.TestCase):
             "device_configuration/service.py",  # HAMCP-297: f3.models validators, as fan/service
             "governance/configuration_reverification.py",
             "governance/reverification_storage.py",
+            "governance/set_aside.py",  # HAMCP-777: f3.locks values, lock hash
             "f3_runtime/registry.py",
             "f3_runtime/repository.py",
             "f3_runtime/runtime.py",

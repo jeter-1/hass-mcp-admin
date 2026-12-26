@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 import json
 import logging
 import os
@@ -305,6 +306,10 @@ class GovernanceRuntime:
         self._records_truncated = False
         self._error_type: str | None = None
         self._retired: ChangeGovernanceService | None = None
+        # HAMCP-777: the damaged changes this start set aside, and the changes
+        # of which a record is cleanly gone.
+        self._survey: Any = None
+        self._missing: tuple[Any, ...] = ()
 
     @property
     def restricted(self) -> bool:
@@ -389,15 +394,17 @@ class GovernanceRuntime:
         self.audit = audit
         self._root = settings.governance_path
         self._records, self._records_truncated = [], False
-        self._error_type = self._retired = None
+        self._error_type = self._retired = self._survey = None
+        self._missing = ()
         try:
-            repository = ChangePlanRepository(
-                settings.governance_path,
-                retention_days=settings.governance_retention_days,
+            sensitive_values = (settings.access_secret, settings.ha_token)
+            repository, survey, restored = self._surveyed_plans(
+                settings, sensitive_values
             )
             task_repository = ExecutionTaskRepository(
                 settings.governance_path,
                 retention_days=settings.governance_retention_days,
+                set_aside=survey.records,
             )
             websocket_client = (
                 websocket_client
@@ -526,7 +533,7 @@ class GovernanceRuntime:
                     rest_client, websocket_client, resource_gateway
                 ),
                 audit,
-                sensitive_values=(settings.access_secret, settings.ha_token),
+                sensitive_values=sensitive_values,
                 operational_gateway=operational_gateway,
                 lifecycle_gateway=lifecycle_gateway,
                 helper_state_gateway=helper_state_gateway,
@@ -575,6 +582,11 @@ class GovernanceRuntime:
                 core_runtime=core_runtime,
                 input_select_gateway=input_select_gateway,
             )
+            # The service looked into the quarantine a second time.
+            repository.quarantine_restoration["restored"] += restored
+            # HAMCP-777: before any pass, apply or background job can run.
+            self._missing = self.service.f3_runtime.prove_set_aside(survey)
+            self._survey = survey
             self.storage_error = None
         except Exception as exc:
             code = storage_refusal_code(exc)
@@ -583,6 +595,44 @@ class GovernanceRuntime:
             self.service = self.storage_error = None
             self.restrict(code, exc)
             self.find_damaged_records()
+
+    @staticmethod
+    def _surveyed_plans(
+        settings: Any, sensitive_values: tuple[str, ...]
+    ) -> tuple[ChangePlanRepository, Any, int]:
+        """HAMCP-777: the plan store without the damaged changes.
+
+        Every plan and task file is read before a store is built on them. A
+        plan that only sits in quarantine gets its chance to return first;
+        when one did, the files are read again. Also answers how many did.
+        """
+
+        from ..f3_runtime.runtime import publish_set_aside_locks
+        from .set_aside import survey_records
+
+        root = settings.governance_path
+        # What an earlier configuration of this process reserved is over.
+        publish_set_aside_locks(root, None)
+        survey = survey_records(root, sensitive_values=sensitive_values)
+        records = survey.records
+        waiting = survey.only_quarantined
+        repository = ChangePlanRepository(
+            root,
+            retention_days=settings.governance_retention_days,
+            set_aside=replace(
+                records,
+                plan_ids=records.plan_ids - waiting,
+                bad_plans=records.bad_plans - waiting,
+            ),
+        )
+        if not waiting:
+            return repository, survey, 0
+        repository.bind_known_secrets(lambda: sensitive_values)
+        restored = repository.restore_quarantined_records()["restored"]
+        if restored:
+            survey = survey_records(root, sensitive_values=sensitive_values)
+        repository.replace_set_aside(survey.records)
+        return repository, survey, restored
 
     @staticmethod
     def _configuration_validator(rest_client, websocket_client):

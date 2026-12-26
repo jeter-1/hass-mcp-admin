@@ -409,12 +409,14 @@ class SetAsideRecords:
 
     Every record of a plan in ``plan_ids``, and every task in ``task_ids``,
     is left out of listings and refused by id; its files are not touched.
+    The steps in ``step_ids`` are only left out of listings.
     ``bad_plans`` and ``bad_tasks`` name the records that are damaged
     themselves, each once.
     """
 
     plan_ids: frozenset[str] = field(default_factory=frozenset)
     task_ids: frozenset[str] = field(default_factory=frozenset)
+    step_ids: frozenset[str] = field(default_factory=frozenset)
     bad_plans: frozenset[str] = field(default_factory=frozenset)
     bad_tasks: frozenset[str] = field(default_factory=frozenset)
 

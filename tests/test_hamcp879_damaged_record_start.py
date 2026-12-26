@@ -223,6 +223,16 @@ class _Served(writers._Parents):
         await self.served(probe)
         self.assertEqual([], [path for path in self.old if path.exists()])
 
+    def lose_manifest(self, task_id):
+        """Without its manifest a damaged change cannot be set aside
+        (HAMCP-777), so the start refuses every governed change."""
+
+        _one(self.root, f"{task_id}.manifest.json").unlink()
+
+    def damage_task(self, task_id):
+        _corrupt(_one(self.root, f".{task_id}.json"))
+        self.lose_manifest(task_id)
+
     def restore(self):
         shutil.rmtree(self.root)
         shutil.copytree(self.good, self.root)
@@ -383,16 +393,20 @@ class DamagedRecordStartTests(_Served):
             for path in self.root.rglob("*.child.json"):
                 _corrupt(path)
 
+        def plan(damage):
+            damage(_one(self.root, f"{self.sent_plan}.json"))
+            self.lose_manifest(self.sent_task)
+
         return {
             "task corrupt": (
-                lambda: _corrupt(_one(self.root, f".{self.sent_task}.json")),
+                lambda: self.damage_task(self.sent_task),
                 TASK, ("execution_task", self.sent_task), {}),
             "plan corrupt": (
-                lambda: _corrupt(_one(self.root, f"{self.sent_plan}.json")),
-                None, ("change_plan", self.sent_plan), {}),
+                lambda: plan(_corrupt),
+                TASK, ("change_plan", self.sent_plan), {}),
             "plan unreadable": (
-                lambda: _unreadable(_one(self.root, f"{self.sent_plan}.json")),
-                PLAN, ("change_plan", self.sent_plan), {}),
+                lambda: plan(_unreadable),
+                TASK, ("change_plan", self.sent_plan), {}),
             "manifest gone": (
                 lambda: _one(self.root, f"{self.sent_task}.manifest.json").unlink(),
                 TASK, None, {}),
@@ -401,7 +415,8 @@ class DamagedRecordStartTests(_Served):
                 lambda: _corrupt(_one(self.root, "state.json")),
                 TASK, ("lock_store", None), {}),
             "a stored value is now a secret": (
-                lambda: None, PLAN, None, {"ha_token": self.sent_plan}),
+                lambda: self.lose_manifest(self.sent_task),
+                TASK, None, {"ha_token": self.sent_plan}),
         }
 
     async def restricted_start(self, code, record, changes):
@@ -416,7 +431,7 @@ class DamagedRecordStartTests(_Served):
             self.assertEqual("ready_f3_execution_unavailable", body["status"])
             runtime = application.GOVERNANCE
             self.assertIsNone(runtime.service)
-            self.assertIn(runtime.storage_error, (code,) if code else (PLAN, TASK))
+            self.assertEqual(code, runtime.storage_error)
             fault = runtime.readiness_state()["governance_storage"]
             named = [(item["kind"], item["record_id"]) for item in fault["records"]]
             if record is not None:
@@ -452,7 +467,7 @@ class DamagedRecordStartTests(_Served):
 
     async def test_an_old_sent_change_gets_no_deadline_written(self):
         await self.finished_and_sent(age_hours=48)
-        _corrupt(_one(self.root, f".{self.finished_task}.json"))
+        self.damage_task(self.finished_task)
         await self.restricted_start(TASK, ("execution_task", self.finished_task), {})
         sent = _one(self.root, f".{self.sent_task}.json").read_bytes()
         self.assertEqual(
@@ -738,7 +753,7 @@ class RestrictedModeTests(_Served):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.finished_and_sent()
-        _corrupt(_one(self.root, f".{self.sent_task}.json"))
+        self.damage_task(self.sent_task)
 
     async def test_reads_answer_and_every_change_is_refused(self):
         async def probe():
@@ -807,7 +822,7 @@ class RestrictedModeTests(_Served):
                 self.assertEqual(TASK, fault["error_code"])
                 self.assertEqual(
                     [{"kind": "execution_task", "record_id": self.sent_task,
-                      "state": "quarantined"}], fault["records"])
+                      "state": "unreadable"}], fault["records"])
                 self.assertIn("Restart the add-on once", fault["next_step"])
                 self.assertIn("restore the add-on backup", fault["next_step"])
                 self.assertIn(BACKUP_RULE, fault["next_step"])
@@ -922,7 +937,7 @@ class DirectControlInTheModeTests(_Served):
         await self.fan.call(request)
         self.assertEqual(1, self.fan.transport.writes)
         self.assertFalse(self.fan.service.receipt(request.task_id)["terminal"])
-        _corrupt(_one(self.root, f".{self.sent_task}.json"))
+        self.damage_task(self.sent_task)
         governed = self.governed_rows(request.task_id)
         self.assertGreater(len(governed), 0)
 
@@ -1136,9 +1151,14 @@ class BuiltThenRefusedServiceTests(_Served):
 
     async def test_no_background_job_keeps_the_retired_service(self):
         await self.finished_and_sent()
-        _corrupt(_one(self.root, f"{self.sent_plan}.json"))
         closed, used = [], []
         close = ChangeGovernanceService.aclose_projection_rebuild
+        configure = application.GOVERNANCE.configure
+
+        def then_damaged(*args, **kwargs):
+            """The start finds a damaged record before (HAMCP-777)."""
+            configure(*args, **kwargs)
+            _corrupt(_one(self.root, f"{self.sent_plan}.json"))
 
         async def closing(service):
             closed.append(service)
@@ -1158,6 +1178,7 @@ class BuiltThenRefusedServiceTests(_Served):
 
         with patch.object(ChangeGovernanceService, "aclose_projection_rebuild",
                           closing), patch.object(
+                application.GOVERNANCE, "configure", then_damaged), patch.object(
                 ChangeGovernanceService, "start_historical_validation", using):
             await self.served(
                 probe, approval_notification_service="notify.mobile_app_sample")
