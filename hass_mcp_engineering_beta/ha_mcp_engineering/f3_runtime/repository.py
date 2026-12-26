@@ -878,6 +878,9 @@ class ChildExecutionRepository(DurableExecutionRepository):
         }
         manifest["manifest_hash"] = canonical_hash(manifest)
         with self._exclusive_transaction():
+            # HAMCP-913: the one journal file is about to be replaced. First
+            # finish what an interrupted initialization left in it.
+            self._settle_initialization(task_repository)
             existing_task = task_repository.get_for_plan(task.plan_id)
             if existing_task is not None and existing_task.task_id != task.task_id:
                 raise ExecutionStorageError(
@@ -890,11 +893,24 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 return
             self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS - 1)
             self._atomic_write(self.initialization_path, manifest)
-            self._finish_initialization(manifest, task_repository)
+            self._settle_initialization(task_repository)
+            self._remove_initialization_journal()
 
-    def _finish_initialization(
-        self, manifest: dict[str, Any], task_repository: ExecutionTaskRepository
-    ) -> None:
+    def _settle_initialization(self, task_repository: ExecutionTaskRepository) -> bool:
+        """Finish the initialization the journal names; ``False`` without one.
+
+        HAMCP-913. The caller holds the transaction and decides about the
+        journal file itself. A task that is stored already is never written
+        again: it may have moved on since. Everything is read and compared
+        before the first write, so a refusal changes no file.
+        """
+
+        try:
+            manifest = json.loads(self.initialization_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as exc:
+            raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from exc
         try:
             base = dict(manifest)
             digest = base.pop("manifest_hash")
@@ -908,16 +924,32 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     raise ValueError
         except (KeyError, TypeError, ValueError):
             raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from None
-        task_repository.save(task)
+        finished = self.manifest_for_task(task.task_id, locked=True)
+        if finished is not None:
+            if finished["manifest_hash"] != digest:
+                raise ExecutionRecordCorrupt("F3 sequence authority changed")
+            return True
+        # Raises on a quarantined, doubled or unreadable task of this plan.
+        stored = task_repository.plan_task_for_inspection(task.plan_id)
+        if stored is not None:
+            task_repository.require_continuation(task, stored)
+        missing = []
         for declaration in declarations:
             existing = self._raw_envelope(declaration["child_id"])
             if existing is None:
-                self._atomic_write(
-                    self._path(declaration["child_id"]), self._new_envelope(declaration)
-                )
+                missing.append(declaration)
             elif existing["declaration"] != declaration:
                 raise ExecutionRecordCorrupt("F3 child declaration changed")
+        if stored is None:
+            task_repository.save(task)
+        for declaration in missing:
+            self._atomic_write(
+                self._path(declaration["child_id"]), self._new_envelope(declaration)
+            )
         self._atomic_write(self.root / f"{task.task_id}.manifest.json", manifest)
+        return True
+
+    def _remove_initialization_journal(self) -> None:
         try:
             self.initialization_path.unlink(missing_ok=True)
             directory_fd = os.open(self.root, os.O_RDONLY)
@@ -930,13 +962,14 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
     def recover_initialization(self, task_repository: ExecutionTaskRepository) -> bool:
         with self._exclusive_transaction():
-            try:
-                manifest = json.loads(self.initialization_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
+            if not self._settle_initialization(task_repository):
                 return False
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from exc
-            self._finish_initialization(manifest, task_repository)
+            try:
+                self._remove_initialization_journal()
+            except ExecutionStorageError:
+                # The work itself is done. The next journal replaces this one,
+                # and until then every start finds it finished.
+                pass
             return True
 
     def manifest_task_ids(self) -> frozenset[str]:

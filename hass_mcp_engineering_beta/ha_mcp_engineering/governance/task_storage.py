@@ -809,6 +809,14 @@ class ExecutionTaskRepository:
                 "Atomic execution-task write failed"
             ) from exc
 
+    @classmethod
+    def require_continuation(
+        cls, earlier: ExecutionTask, stored: ExecutionTask
+    ) -> None:
+        """HAMCP-913: ``stored`` is ``earlier``, the same or further on."""
+
+        cls._require_append_only(earlier, stored)
+
     @staticmethod
     def _require_append_only(
         previous: ExecutionTask, task: ExecutionTask
