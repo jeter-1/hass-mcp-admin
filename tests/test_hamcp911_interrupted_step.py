@@ -23,6 +23,7 @@ from tests import test_hamcp797_restored_plans as restored
 from tests.test_hamcp883_corrected_plan import result_of
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.governance.models import PlanStatus
 
 SECOND = timedelta(seconds=1)
@@ -159,6 +160,54 @@ class StoppedBeforeAStepTests(_Interrupted):
                 pass
         await self.passes(ORDERS[0])
         self.assert_complete(created)
+
+
+class OpenedAgainTests(_Interrupted):
+    """What the plan says when the runtime opens it right before a step.
+
+    The intent refuses a wrong step too, so each condition is asked by itself.
+    """
+
+    async def opened(self, change=None):
+        created = await self.stopped_before(0)
+        plan = self.plan(created)
+        self.assertEqual(PlanStatus.FAILED, plan.status)
+        if change is not None:
+            change(plan)
+            self.repository.save(plan)
+        before = self.plan(created).to_dict()
+        self.runtime._reopen_interrupted_plan(created["plan_id"])
+        return before, self.plan(created)
+
+    async def test_it_says_that_it_is_being_applied(self):
+        before, plan = await self.opened()
+        self.assertNotEqual("dispatching", before["execution_outcome"])
+        self.assertEqual(PlanStatus.APPLYING, plan.status)
+        self.assertEqual("dispatching", plan.execution_outcome)
+        self.assertIsNone(plan.failure_information)
+
+    async def test_a_plan_with_another_status_stays(self):
+        for status in (
+            PlanStatus.REJECTED,
+            PlanStatus.EXPIRED,
+            PlanStatus.VERIFICATION_FAILED,
+            PlanStatus.VERIFICATION_REQUIRED,
+        ):
+            with self.subTest(status=status):
+                await self.fresh()
+                before, plan = await self.opened(
+                    lambda plan: setattr(plan, "status", status)
+                )
+                self.assertEqual(status, plan.status)
+                self.assertEqual(before, plan.to_dict())
+
+    async def test_a_plan_whose_approval_ended_stays(self):
+        def end(plan):
+            self.clock[0] = datetime.fromisoformat(plan.approval.approval_expires_at)
+
+        before, plan = await self.opened(end)
+        self.assertEqual(PlanStatus.FAILED, plan.status)
+        self.assertEqual(before, plan.to_dict())
 
 
 class NotSentTests(_Interrupted):
@@ -407,6 +456,81 @@ class LeftoverLockTests(_Interrupted):
         self.runtime._release_earlier_verified_steps(self.plan(created), task, second)
         self.assertEqual((), tuple(self.runtime.locks.records()))
 
+    async def rows_after(self, stopped, asked, **patches):
+        """Lock rows before and after the look, and the records it read."""
+
+        created = await self.killed_at_the_release(stopped)
+        task, read = self.task(created), []
+        declarations = self.runtime.children.declarations_for_task(task.task_id)
+        get, before = self.runtime.children.get, self.runtime.locks.records()
+
+        def noted(child_id):
+            read.append(child_id)
+            return patches["get"](child_id) if "get" in patches else get(child_id)
+
+        markers = runtime_module.inverse_eligibility.markers
+        if patches.get("undo"):
+            markers = lambda _operation: ("synthetic",)  # noqa: E731
+        with patch.object(self.runtime.children, "get", noted), patch.object(
+            runtime_module.inverse_eligibility, "markers", markers
+        ):
+            self.runtime._release_earlier_verified_steps(
+                self.plan(created), task, declarations[asked]
+            )
+        names = [declarations.index(each) for each in declarations
+                 if each["child_id"] in read]
+        return tuple(before), tuple(self.runtime.locks.records()), names
+
+    async def test_only_an_earlier_step_that_holds_a_lock_is_read(self):
+        before, after, read = await self.rows_after(1, 2)
+        self.assertTrue(before)
+        self.assertEqual((), after)
+        self.assertEqual([1], read)
+
+    async def test_the_step_itself_keeps_its_locks(self):
+        before, after, read = await self.rows_after(1, 1)
+        self.assertTrue(before)
+        self.assertEqual(before, after)
+        self.assertEqual([], read)
+
+    async def test_the_first_step_does_not_look_at_the_locks(self):
+        created = await self.killed_at_the_release(0)
+        task = self.task(created)
+        first = self.runtime.children.declarations_for_task(task.task_id)[0]
+        with patch.object(self.runtime.locks, "records") as records:
+            self.runtime._release_earlier_verified_steps(
+                self.plan(created), task, first
+            )
+        records.assert_not_called()
+
+    async def test_a_missing_record_leaves_the_locks(self):
+        before, after, read = await self.rows_after(0, 1, get=lambda _child_id: None)
+        self.assertEqual([0], read)
+        self.assertEqual(before, after)
+
+    async def test_an_undo_leaves_the_locks(self):
+        """The undo hands its rows from step to step itself."""
+
+        before, after, read = await self.rows_after(0, 1, undo=True)
+        self.assertTrue(before)
+        self.assertEqual(before, after)
+        self.assertEqual([], read)
+
+    async def test_a_lock_store_error_is_no_new_failure(self):
+        """The step's own acquire reports it; the look only gives up."""
+
+        created = await self.killed_at_the_release(0)
+        task = self.task(created)
+        second = self.runtime.children.declarations_for_task(task.task_id)[1]
+        before = tuple(self.runtime.locks.records())
+        with patch.object(
+            self.runtime.locks, "records", side_effect=runtime_module.LockStorageError("x")
+        ):
+            self.runtime._release_earlier_verified_steps(
+                self.plan(created), task, second
+            )
+        self.assertEqual(before, tuple(self.runtime.locks.records()))
+
 
 class EndedApprovalTests(expiry._EndsDuringARead, _Interrupted):
     """HAMCP-912: the approval ends between the last read and the send."""
@@ -464,13 +588,26 @@ class EndedApprovalTests(expiry._EndsDuringARead, _Interrupted):
 
         created = self.created = await self.create_hvac_plan()
         await self.approve(created)
-        with patch.object(
+        child, stopped = self.runtime._execute_child, []
+
+        async def noted(*args, **kwargs):
+            try:
+                return await child(*args, **kwargs)
+            except runtime_module.PreIntentRetryRequired as exc:
+                stopped.append(exc)
+                raise
+
+        with patch.object(self.runtime, "_execute_child", noted), patch.object(
             self.service.repository, "read_for_inspection", lambda *_args: None
         ):
             with self.assertRaises(GovernanceError) as raised:
                 await self.service.apply(created["plan_id"], created["plan_hash"])
         self.assertEqual(ErrorCode.EXECUTION_TASK_STORAGE_ERROR, raised.exception.code)
         self.assertEqual([], self.sent())
+        # It goes on as it was: no other cause, and its own is not hidden.
+        (exc,) = stopped
+        self.assertIsNone(exc.__cause__)
+        self.assertFalse(exc.__suppress_context__)
 
 
 class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):

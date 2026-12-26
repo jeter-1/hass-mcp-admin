@@ -21,7 +21,7 @@ from tests import test_hamcp797_restored_plans as restored
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3_runtime.repository import ExecutionRecordCorrupt
-from ha_mcp_engineering.governance.models import PlanStatus
+from ha_mcp_engineering.governance.models import ApprovalState, PlanStatus
 from ha_mcp_engineering.governance.task_models import ExecutionTaskState
 
 EVENT = "f3_plan_result_corrected"
@@ -209,6 +209,29 @@ class CorrectedPlanTests(_Finished):
             self.assertEqual("applied", public["status"])
             self.assertEqual(calls, len(self.gateway.calls))
 
+    async def test_a_used_approval_that_a_read_marked_as_expired(self):
+        async for kind in self.each_kind():
+            expected = await self.uninterrupted(kind)
+            await self.fresh()
+            created = await self.finished(kind)
+            plan = self.plan(created)
+            self.assertIsNotNone(plan.approval.consumed_at)
+            # What ``_expire_if_needed`` writes.
+            plan.status = PlanStatus.EXPIRED
+            plan.approval.state = ApprovalState.EXPIRED
+            if plan.approval.elevated_risk_acknowledgement is not None:
+                plan.approval.elevated_risk_acknowledgement.state = (
+                    ApprovalState.EXPIRED
+                )
+            plan.approval.bundle_state = "expired"
+            self.repository.save(plan)
+            await self.runtime.recover_once("startup")
+            plan = self.plan(created)
+            self.assertEqual([("expired", "applied")], self.events())
+            self.assertEqual(ApprovalState.CONSUMED, plan.approval.state)
+            self.assertEqual("consumed", plan.approval.bundle_state)
+            self.assertEqual(expected, result_of(plan.to_dict()))
+
     def audit_refuses(self):
         write = self.service.audit.write_batch
 
@@ -365,6 +388,50 @@ class LeftAsStoredTests(_Finished):
                 pass
         self.assertEqual(PlanStatus.FAILED, self.plan(created).status)
 
+    async def test_a_send_that_only_the_step_knows(self):
+        """Asked without the check of the sequence, which refuses it as well."""
+
+        created = await self.finished("create_hvac_plan")
+        validate = self.runtime._validate_sequence_state
+
+        def other(task):
+            found = validate(task)
+            task.provider_attempts = task.provider_attempts[:-1]
+            return found
+
+        stored = self.file(created).read_bytes()
+        with patch.object(self.runtime, "_validate_sequence_state", other):
+            with patch.object(self.runtime, "_project_locked") as project:
+                self.runtime._correct_verified_plan(self.task(created).task_id)
+        project.assert_not_called()
+        self.assertEqual(stored, self.file(created).read_bytes())
+        self.assertEqual([], self.events())
+
+    async def test_a_plan_that_names_when_it_was_applied(self):
+        async for kind in self.each_kind():
+            created = await self.finished(kind)
+            plan = self.plan(created)
+            plan.applied_at = self.clock[0].isoformat()
+            self.repository.save(plan)
+            await self.assert_left_alone(created)
+
+    async def test_a_plan_that_changes_before_the_lock(self):
+        """The second look, inside the lock, decides."""
+
+        created = await self.finished("create_hvac_plan")
+        look, answers = self.runtime._verified_task_with_other_plan, []
+
+        def once(task_id):
+            answers.append(None if answers else look(task_id))
+            return answers[-1]
+
+        stored = self.file(created).read_bytes()
+        with patch.object(self.runtime, "_verified_task_with_other_plan", once):
+            self.runtime._correct_verified_plan(self.task(created).task_id)
+        self.assertEqual(2, len(answers))
+        self.assertIsNotNone(answers[0])
+        self.assertEqual(stored, self.file(created).read_bytes())
+
     async def test_a_plan_that_is_being_changed(self):
         created = await self.finished("create_hvac_plan")
         lock = self.service._plan_locks.setdefault(created["plan_id"], asyncio.Lock())
@@ -429,8 +496,10 @@ class NothingToDoTests(helper_state.ExactHelperStateRuntimeTests):
                 if hours:
                     self.clock.advance(seconds=hours * 3600)
                     self.service.get_plan(plan["plan_id"])
-                before = repository.get(plan["plan_id"]).status
-                self.assertNotEqual(PlanStatus.APPLIED, before)
+                before = repository.get(plan["plan_id"])
+                self.assertNotEqual(PlanStatus.APPLIED, before.status)
+                # No step was allowed, so the approval was never used.
+                self.assertIsNone(before.approval.consumed_at)
                 self.runtime._startup_complete = False
                 await self.runtime.recover_once("startup")
                 stored = repository.get(plan["plan_id"])
@@ -438,10 +507,35 @@ class NothingToDoTests(helper_state.ExactHelperStateRuntimeTests):
                 task = self.service.task_repository.get_for_plan(plan["plan_id"])
                 self.assertEqual(task.terminal_outcome, stored.execution_outcome)
                 self.assertEqual(0, self.helper.dispatch_count)
+                self.assertEqual(before.approval.state, stored.approval.state)
+                self.assertEqual(
+                    before.approval.bundle_state, stored.approval.bundle_state
+                )
+
+    async def test_a_plan_the_older_executor_worked_on(self):
+        """It counted a try of its own: its record is not this task's."""
+
+        plan = await self.create_and_grant()
+        self.helper.set_observed_state("on", self.clock)
+        repository = self.service.repository
+        with killed_at_the_applied_plan(repository):
+            with self.assertRaises(SystemExit):
+                await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        stored = repository.get(plan["plan_id"])
+        self.assertEqual(0, stored.operational.dispatch["attempt_count"])
+        stored.operational.dispatch["attempt_count"] = 1
+        repository.save(stored)
+        before = repository.get(plan["plan_id"]).to_dict()
+        task = self.service.task_repository.get_for_plan(plan["plan_id"])
+        with patch.object(self.runtime, "_project_locked") as project:
+            self.runtime._correct_verified_plan(task.task_id)
+        project.assert_not_called()
+        self.assertEqual(before, repository.get(plan["plan_id"]).to_dict())
 
 
+_OWN = {"test_it_keeps_its_own_outcome", "test_a_plan_the_older_executor_worked_on"}
 for _name in dir(NothingToDoTests):
-    if _name.startswith("test_") and _name != "test_it_keeps_its_own_outcome":
+    if _name.startswith("test_") and _name not in _OWN:
         setattr(NothingToDoTests, _name, None)
 
 if __name__ == "__main__":
