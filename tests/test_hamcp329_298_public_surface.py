@@ -383,7 +383,7 @@ class AdmissionSurfaceTests(unittest.TestCase):
 
     def test_the_new_groups_add_no_catalog_tool(self):
         self.service.f3_runtime = SimpleNamespace(
-            health=lambda: {}, core_runtime=_Core(())
+            health=lambda **_kwargs: {}, core_runtime=_Core(())
         )
         snapshot = self.service.core_admission_snapshot()
         self.assertNotIn("", snapshot["tools"])
