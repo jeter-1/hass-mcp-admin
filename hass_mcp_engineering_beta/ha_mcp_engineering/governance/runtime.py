@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+import json
+import logging
 import os
+from pathlib import Path
+import re
 from typing import Any
 import uuid
 from urllib.parse import urlsplit
@@ -11,6 +16,14 @@ from urllib.parse import urlsplit
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import ErrorCode, GovernanceError
 from ..configuration import parse_upstream_dashboard_endpoint
+from ..f3.locks import LockStorageError
+from ..f3.persistence import (
+    BlindRedispatchProhibited,
+    DuplicateExecutionActive,
+    ExecutionClaimLost,
+    ExecutionStorageError,
+)
+from ..logging_config import get_logger, log_event
 from ..providers import supervisor_addons
 from ..providers.native_operational import NativeOperationalProvider
 from ..providers.supervisor_self import (
@@ -124,10 +137,239 @@ def _upstream_addon_host(settings) -> str | None:
     return urlsplit(endpoint.url).hostname or ""
 
 
+CHANGE_PLAN_REFUSAL = "change_plan_storage_error"
+EXECUTION_TASK_REFUSAL = "execution_task_storage_error"
+_GOVERNANCE_REFUSALS = {
+    ErrorCode.CHANGE_PLAN_STORAGE_ERROR: CHANGE_PLAN_REFUSAL,
+    ErrorCode.EXECUTION_TASK_STORAGE_ERROR: EXECUTION_TASK_REFUSAL,
+}
+
+
+def storage_refusal_code(error: BaseException) -> str | None:
+    """HAMCP-879: the closed list of errors that mean a stored record, or the
+    lock store, cannot be read. ``None`` is every other error; it still stops
+    the start.
+    """
+
+    if isinstance(error, GovernanceError):
+        return _GOVERNANCE_REFUSALS.get(error.code)
+    if isinstance(
+        error,
+        (DuplicateExecutionActive, BlindRedispatchProhibited, ExecutionClaimLost),
+    ):
+        # A refused send or a lost claim, not a storage failure.
+        return None
+    if isinstance(error, ChangePlanStorageError):
+        return CHANGE_PLAN_REFUSAL
+    if isinstance(
+        error, (ExecutionTaskStorageError, ExecutionStorageError, LockStorageError)
+    ):
+        return EXECUTION_TASK_REFUSAL
+    return None
+
+
+# HAMCP-879: what health and the approval page say while governed changes are
+# off. The backup sentences are one fixed rule; keep the wording.
+STORAGE_REFUSAL_NEXT_STEP = (
+    "Restart the add-on once. If this stays, restore the add-on backup from "
+    "before the damage: the whole backup, not one file. Restore an add-on "
+    "backup only when more than 24 hours have passed since that backup "
+    "finished. If not, stop the add-on and wait before you restore. The "
+    "add-on starts by itself after a restore. Keep every stored record and "
+    "its quarantine copy."
+)
+
+MAX_LISTED_RECORDS = 10
+MAX_SCANNED_FILES = 20_000
+MAX_SCANNED_BYTES = 256 * 1024 * 1024
+_RECORD_ID = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
+_DIRECT_CONTROL_STORES = (
+    "ordinary-fan-v1",
+    "ordinary-power-v1",
+    "ordinary-helper-value-v1",
+    "ordinary-device-configuration-v1",
+)
+
+
+def _record_files(root: Path) -> Iterator[tuple[str, str, Path]]:
+    """``(kind, id part of the file name, path)`` of every stored record."""
+
+    tasks = root / "execution-tasks-v1"
+    operational = root / "operational-administration-v3"
+    yield "lock_store", "", root / "f3-operation-locks-v1" / "state.json"
+    for folder in (root, operational):
+        for path in folder.glob("*.json"):
+            yield "change_plan", path.name.removesuffix(".json"), path
+    for path in tasks.glob("*.json"):
+        yield "execution_task", path.name.removesuffix(".json").split(".")[-1], path
+    children = root / "f3-child-execution-v1"
+    for path in children.glob("*.manifest.json"):
+        yield "execution_manifest", path.name.split(".")[0], path
+    for path in children.glob("*.child.json"):
+        yield "execution_child", path.name.split(".")[0], path
+    for name in _DIRECT_CONTROL_STORES:
+        for folder in (root / name, root / name / "f3-operation-executions-v1"):
+            for path in folder.glob("*.json"):
+                yield "direct_control", path.name.split(".")[0], path
+
+
+def _quarantined_files(root: Path) -> Iterator[tuple[int, str, str]]:
+    """``(seconds, kind, id)`` of every quarantine copy, from its name."""
+
+    tasks = root / "execution-tasks-v1" / "quarantine"
+    for folder in (
+        root / "quarantine",
+        root / "operational-administration-v3" / "quarantine",
+        tasks,
+    ):
+        for path in folder.glob("*.corrupt"):
+            parts = path.name.split(".")
+            if len(parts) < 3 or not parts[-2].isdigit():
+                continue
+            kind = "execution_task" if folder == tasks else "change_plan"
+            yield int(parts[-2]), kind, parts[-3]
+
+
+def _unreadable(path: Path, size: int) -> bool:
+    try:
+        if size < 0:
+            return True
+        return not isinstance(json.loads(path.read_bytes()), dict)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+def damaged_records(root: str | os.PathLike[str]) -> tuple[list[dict[str, Any]], bool]:
+    """Name the damaged records under ``root``; ``True`` when some may be missing.
+
+    HAMCP-879: for the health text only. It writes and moves nothing, takes no
+    lock and shows only the kind and the id from the file name. The files, the
+    bytes read and the answer are bounded.
+    """
+
+    root = Path(root)
+    found: dict[tuple[str, str | None], str] = {}
+    seen = read = 0
+    complete = True
+    for kind, name, path in _record_files(root):
+        try:
+            state = path.lstat()
+        except OSError:
+            continue
+        size = state.st_size if path.is_file() else -1
+        seen += 1
+        read += max(size, 0)
+        if (
+            seen > MAX_SCANNED_FILES
+            or read > MAX_SCANNED_BYTES
+            or len(found) > MAX_LISTED_RECORDS
+        ):
+            complete = False
+            break
+        if kind == "lock_store":
+            if _unreadable(path, size):
+                found[kind, None] = "unreadable"
+        elif _RECORD_ID.fullmatch(name) and _unreadable(path, size):
+            found[kind, name] = "unreadable"
+    copies = []
+    for copy in _quarantined_files(root):
+        if len(copies) >= MAX_SCANNED_FILES:
+            complete = False
+            break
+        copies.append(copy)
+    for _seconds, kind, name in sorted(copies, reverse=True):
+        if _RECORD_ID.fullmatch(name):
+            found.setdefault((kind, name), "quarantined")
+    records = [
+        {"kind": kind, "record_id": name, "state": state}
+        for (kind, name), state in found.items()
+    ]
+    return (
+        records[:MAX_LISTED_RECORDS],
+        not complete or len(records) > MAX_LISTED_RECORDS,
+    )
+
+
 class GovernanceRuntime:
     def __init__(self):
         self.service: ChangeGovernanceService | None = None
         self.storage_error: str | None = None
+        self.audit: Any = None
+        self._root: str | None = None
+        self._records: list[dict[str, Any]] = []
+        self._records_truncated = False
+        self._error_type: str | None = None
+        self._retired: ChangeGovernanceService | None = None
+
+    @property
+    def restricted(self) -> bool:
+        """Governed changes are off because stored records cannot be read."""
+
+        return self.service is None and self.storage_error is not None
+
+    def restrict(self, code: str, error: BaseException | None = None) -> None:
+        """HAMCP-879: refuse every governed change until the add-on restarts.
+
+        Nothing in this process ends the mode. A service that was already
+        built is taken out of use; ``close_retired`` ends its background job.
+        """
+
+        if self.restricted:
+            return
+        self._retired, self.service = self.service, None
+        self.storage_error = code
+        self._error_type = type(error).__name__ if error is not None else None
+
+    def find_damaged_records(self) -> None:
+        """Name the damaged records for health. Reads files; never raises."""
+
+        if self._root is None:
+            return
+        try:
+            self._records, self._records_truncated = damaged_records(self._root)
+        except OSError:
+            self._records, self._records_truncated = [], True
+
+    async def close_retired(self) -> None:
+        service, self._retired = self._retired, None
+        if service is not None:
+            await service.aclose_projection_rebuild()
+
+    def log_restricted(self) -> None:
+        log_event(
+            get_logger("governance"),
+            logging.ERROR,
+            "governance_storage_unavailable",
+            "Stored records cannot be read. Governed changes stay off until "
+            "the add-on restarts; reads work.",
+            context={
+                "error_code": self.storage_error,
+                "error_type": self._error_type,
+                "records": list(self._records),
+                "records_truncated": self._records_truncated,
+            },
+        )
+
+    def readiness_state(self) -> dict[str, Any]:
+        """The F3 readiness, or why there is none (HAMCP-879)."""
+
+        if self.restricted:
+            return {
+                "request_ready": True,
+                "execution_ready": False,
+                "status": "faulted",
+                "faults": ["governance_storage"],
+                "governance_storage": {
+                    "error_code": self.storage_error,
+                    "records": [dict(item) for item in self._records],
+                    "records_truncated": self._records_truncated,
+                    "next_step": STORAGE_REFUSAL_NEXT_STEP,
+                },
+            }
+        f3_runtime = self.require().f3_runtime
+        return f3_runtime.readiness_state() if f3_runtime is not None else {}
 
     def configure(
         self,
@@ -141,6 +383,10 @@ class GovernanceRuntime:
         dashboard_provider=None,
         core_runtime=None,
     ) -> None:
+        self.audit = audit
+        self._root = settings.governance_path
+        self._records, self._records_truncated = [], False
+        self._error_type = self._retired = None
         try:
             repository = ChangePlanRepository(
                 settings.governance_path,
@@ -327,12 +573,13 @@ class GovernanceRuntime:
                 input_select_gateway=input_select_gateway,
             )
             self.storage_error = None
-        except ChangePlanStorageError:
-            self.service = None
-            self.storage_error = "change_plan_storage_error"
-        except ExecutionTaskStorageError:
-            self.service = None
-            self.storage_error = "execution_task_storage_error"
+        except Exception as exc:
+            code = storage_refusal_code(exc)
+            if code is None:
+                raise
+            self.service = self.storage_error = None
+            self.restrict(code, exc)
+            self.find_damaged_records()
 
     @staticmethod
     def _configuration_validator(rest_client, websocket_client):
@@ -349,7 +596,7 @@ class GovernanceRuntime:
         if not self.service:
             raise GovernanceError(
                 ErrorCode.EXECUTION_TASK_STORAGE_ERROR
-                if self.storage_error == "execution_task_storage_error"
+                if self.storage_error == EXECUTION_TASK_REFUSAL
                 else ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             )
         return self.service
@@ -420,7 +667,21 @@ class GovernanceRuntime:
                 "provider_availability": "unavailable",
                 "provider_contract_status": "unavailable_or_unverified",
             }
+            restricted = {}
+            if self.restricted:
+                readiness = self.readiness_state()
+                restricted = {
+                    "status": "unavailable",
+                    "f3": {
+                        "status": "unavailable",
+                        "execution_ready": False,
+                        "readiness": readiness,
+                        # Never "drained": what is stored was not read.
+                        "downgrade_inventory": {"status": "not_checked"},
+                    },
+                }
             return {
+                **restricted,
                 "enabled": True,
                 "storage": {"configured": False, "status": "error"},
                 "storage_status": "error",

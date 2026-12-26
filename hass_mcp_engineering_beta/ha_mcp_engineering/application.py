@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from contextlib import contextmanager
+import functools
 import logging
 import os
 import sys
@@ -10,9 +11,11 @@ import ipaddress
 import time
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from starlette.responses import HTMLResponse
 import uvicorn
 
 from .approval_identity import AdministratorVerifier
+from .approval_web import _page as approval_page
 from .approval_web import create_approval_application as create_ingress_web_application
 from .audit import AuditLogger
 from .bulk_executor import BULK_EXECUTOR
@@ -29,7 +32,7 @@ from .configuration import (
     load_settings,
     parse_upstream_dashboard_endpoint,
 )
-from .errors import ConfigurationError
+from .errors import ConfigurationError, GovernanceError
 from . import secret_paths
 from . import secret_set
 from .logging_config import (
@@ -44,6 +47,7 @@ from .clients import HomeAssistantWebSocketClient
 from .clients.websocket import HeldWebSocketSession
 from .governance import GOVERNANCE
 from .governance.approval_notifications import validate_notification_service
+from .governance.runtime import STORAGE_REFUSAL_NEXT_STEP, storage_refusal_code
 from .governance.validation import SENSITIVE_KEYS
 from .dependency import DEPENDENCY_ANALYSIS
 from .reliability import RELIABILITY_ANALYSIS
@@ -81,6 +85,12 @@ VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 # transient attempt (backoff 1, 2, 4, 8 s lands it at about 15 s).
 INITIAL_RECONCILIATION_READINESS_DEADLINE_SECONDS = 20.0
 STARTUP_PHASE_EVENT = "startup_phase_timing"
+DIRECT_CONTROLS = (
+    FAN_OPERATIONS,
+    POWER_OPERATIONS,
+    HELPER_VALUE_OPERATIONS,
+    DEVICE_CONFIGURATION_OPERATIONS,
+)
 
 
 def validate_settings(settings: Settings) -> None:
@@ -338,10 +348,7 @@ def create_application(
                 settings.upstream_dashboard_mcp_url
             )
         ),
-        execution_readiness=lambda: (
-            GOVERNANCE.require().f3_runtime.readiness_state()
-            if GOVERNANCE.require().f3_runtime is not None else {}
-        ),
+        execution_readiness=lambda: GOVERNANCE.readiness_state(),
         core_runtime=CORE_READMISSION,
     )
     UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
@@ -496,16 +503,10 @@ def create_application(
             audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
     DEPENDENCY_ANALYSIS.require().index.provider.options_reader_factory = SEARCH.options_reader
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    # HAMCP-297: no safety trigger in production (the empty first-build trigger).
-    DEVICE_CONFIGURATION_OPERATIONS.configure(
-        settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-        HomeAssistantWebSocketClient(settings), audit=audit)
+    # HAMCP-297: no safety trigger in production for device configuration (the
+    # empty first-build trigger).
+    for control in DIRECT_CONTROLS:
+        _configure_direct_control(control, settings, audit)
     CORE_READMISSION.register_reconciliation_listener(
         UPSTREAM_READ_GATEWAY.request_core_reconciliation
     )
@@ -523,12 +524,76 @@ def create_application(
         UPSTREAM_DASHBOARD,
         UPSTREAM_READ_GATEWAY,
         CORE_READMISSION,
-        FAN_OPERATIONS.service,
-        POWER_OPERATIONS.service,
-        HELPER_VALUE_OPERATIONS.service,
-        DEVICE_CONFIGURATION_OPERATIONS.service,
+        *(
+            _DirectControlHealth(control.service)
+            if control.service is not None
+            else None
+            for control in DIRECT_CONTROLS
+        ),
     )
     return gateway
+
+
+def _configure_direct_control(control, settings: Settings, audit) -> None:
+    """Build one direct control. HAMCP-879: when its stored records cannot be
+    read it stays off, and so does every governed change."""
+
+    control.require = functools.partial(_require_direct_control, control)
+    try:
+        control.configure(
+            settings,
+            CORE_READMISSION,
+            HomeAssistantRestClient(settings),
+            HomeAssistantWebSocketClient(settings),
+            audit=audit,
+        )
+    except Exception as exc:
+        code = storage_refusal_code(exc)
+        if code is None:
+            raise
+        control.service = None
+        GOVERNANCE.restrict(code, exc)
+        GOVERNANCE.find_damaged_records()
+
+
+def _require_direct_control(control):
+    """What a direct control's write tool gets. HAMCP-879: no new write while
+    governed changes are off; recovery and reads use ``service`` itself."""
+
+    if GOVERNANCE.restricted:
+        GOVERNANCE.require()
+    return type(control).require(control)
+
+
+class _DirectControlHealth:
+    """One direct control for health; its damaged store is an answer, not an
+    error, while governed changes are off (HAMCP-879)."""
+
+    def __init__(self, service):
+        self.service = service
+
+    def health(self) -> dict:
+        try:
+            return self.service.health()
+        except Exception as exc:
+            code = storage_refusal_code(exc)
+            if code is None or not GOVERNANCE.restricted:
+                raise
+            return {"configured": True, "status": "unavailable", "error_code": code}
+
+
+async def _governed_changes_refused(_request, _exc: Exception) -> HTMLResponse:
+    """HAMCP-879: a governed approval page while governed changes are off."""
+
+    return HTMLResponse(
+        approval_page(
+            "Governed changes are refused",
+            "<p>A stored record cannot be read. "
+            f"Error code: {GOVERNANCE.storage_error}.</p>"
+            f"<p>{STORAGE_REFUSAL_NEXT_STEP}</p>",
+        ),
+        status_code=503,
+    )
 
 
 def create_approval_application(settings=None):
@@ -540,12 +605,20 @@ def create_approval_application(settings=None):
     """
 
     settings = settings or load_settings()
-    return create_ingress_web_application(
+    verifier = AdministratorVerifier(HomeAssistantWebSocketClient(settings))
+    if not GOVERNANCE.restricted:
+        return create_ingress_web_application(
+            GOVERNANCE, administrator_verifier=verifier
+        )
+    # HAMCP-879: refused logins keep their audit entry without the service,
+    # and the governed pages say why they are closed.
+    web = create_ingress_web_application(
         GOVERNANCE,
-        administrator_verifier=AdministratorVerifier(
-            HomeAssistantWebSocketClient(settings)
-        ),
+        administrator_verifier=verifier,
+        audit_sink=GOVERNANCE.audit.write if GOVERNANCE.audit is not None else None,
     )
+    web.add_exception_handler(GovernanceError, _governed_changes_refused)
+    return web
 
 
 @contextmanager
@@ -716,12 +789,55 @@ async def _supervise_upstream_reconciliation(
     )
 
 
+async def _recover_direct_controls(trigger: str, *, strict: bool) -> None:
+    """HAMCP-879: a direct control has its own records and its own recovery.
+
+    It runs while governed changes are off. A control whose own records cannot
+    be read does not hold up the others.
+    """
+
+    for control in DIRECT_CONTROLS:
+        if control.service is None:
+            continue
+        try:
+            await control.service.recover_once()
+        except Exception as exc:
+            if strict and storage_refusal_code(exc) is None:
+                raise
+            log_event(
+                get_logger("operational_reconciliation"),
+                logging.WARNING,
+                "direct_control_recovery_pass_failed",
+                "Direct control recovery will retry.",
+                context={
+                    "control": type(control).__name__,
+                    "trigger": trigger,
+                    "error_type": type(exc).__name__,
+                },
+            )
+
+
+async def _start_restricted(trigger: str) -> None:
+    """HAMCP-879: a start with governed changes off. No job keeps using a
+    service that was built before the damage was met."""
+
+    await GOVERNANCE.close_retired()
+    GOVERNANCE.log_restricted()
+    await _recover_direct_controls(trigger, strict=True)
+
+
 async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
     """Run the one bounded F3 scheduler plus legacy read-only migration input."""
 
     logger = get_logger("operational_reconciliation")
     service = GOVERNANCE.service
     if service is None:
+        if not GOVERNANCE.restricted:
+            return
+        if strict:
+            await _start_restricted(trigger)
+        else:
+            await _recover_direct_controls(trigger, strict=False)
         return
     try:
         if service.f3_runtime is not None:
@@ -743,7 +859,13 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
         await service.reconcile_operational_plans(trigger=trigger)
     except Exception as exc:
         if strict:
-            raise
+            code = storage_refusal_code(exc)
+            if code is None:
+                raise
+            GOVERNANCE.restrict(code, exc)
+            await asyncio.to_thread(GOVERNANCE.find_damaged_records)
+            await _start_restricted(trigger)
+            return
         # A failed readback pass remains represented by the persisted
         # verification-required plan and is retried on the next pass.
         log_event(

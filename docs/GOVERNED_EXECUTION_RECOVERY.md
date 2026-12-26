@@ -24,6 +24,62 @@ owner. It requires the original approval to remain valid and exactly one
 provider dispatch. Separate controls cover owner loss, cancellation, invalid
 approvals, post-intent overlap, terminal parents and settled resources.
 
+## Stored records that cannot be read at a start
+
+HAMCP-879. When the server starts and cannot read what it stored about governed
+changes (a plan, a task, a step record or the lock store), it opens in a
+restricted mode instead of failing to start. A direct control (fan, power,
+helper value, device configuration) that cannot read its own records leads to
+the same mode. Any other error at a start still stops the start.
+
+Not every damaged file leads here. A damaged record of a finished change that
+the start does not need opens normally, as before.
+
+In this mode:
+
+- Reads work, and `/ready` answers 200.
+- Every governed change is refused with `change_plan_storage_error` or
+  `execution_task_storage_error`: create, approve, apply, roll back and cancel.
+  The approval pages answer 503 and show the same code.
+- New writes of all four direct controls are refused too. Recovery of a direct
+  command that was already sent continues, and `get_execution_task` still
+  answers for it.
+- Recovery of governed changes pauses. Nothing is sent, no lock is released and
+  no deadline is written. Clean-up of old records does not run.
+- The administrator's page that releases the hold of a direct control still
+  works. The pages for governed holds answer 503.
+- `set_automation_trace_watch` and `capture_automation_baseline` still work.
+  They write only on the server. Notifications of a watched trace are not sent
+  in this mode.
+
+`get_server_health` reports governance as `unavailable` and F3 readiness as
+`faulted` with the fault `governance_storage`. It gives the error code, up to
+ten damaged records (kind and id) and the next step. The id is missing where
+the file name does not tell it, for example for the lock store. A plan refused
+because it holds a value that is now a known secret is not listed. The downgrade
+answer is `not_checked`: do not treat it as `drained`.
+
+The mode lasts until the add-on restarts. An error that has passed since the
+start also leaves governed changes off until then.
+
+What to do:
+
+1. Restart the add-on once.
+2. If the mode stays, restore the add-on backup from before the damage. Restore
+   the whole backup, not one file: the first start that meets a damaged plan or
+   task file moves it into the `quarantine` folder, so one restored file does
+   not bring back the earlier state.
+3. Restore an add-on backup only when more than 24 hours have passed since that
+   backup finished. If not, stop the add-on and wait before you restore. The
+   add-on starts by itself after a restore.
+
+Never delete a stored record or its quarantine copy. A lock without its plan or
+task stays closed, because nothing can prove that the change has ended.
+
+After the restore and the start, recovery goes on from the restored records.
+Nothing that was sent is sent again. A change that was sent more than 24 hours
+ago and was never confirmed ends in manual review, and its locks are released.
+
 ## Operational stop
 
 The test helper was last observed ON in the failed RC5 receipt. Offline tests
