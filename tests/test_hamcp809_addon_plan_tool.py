@@ -96,6 +96,32 @@ class PassThroughTests(unittest.TestCase):
         self.assertEqual(reply["metadata"]["operation"], "restart_addon")
         self.assertEqual(reply["metadata"]["resource_type"], "addon")
 
+    def test_noting_the_plan_id_never_fails_a_plan_that_was_made(self):
+        for created, noted in (
+            ({"plan": {"plan_id": "synthetic"}}, {"addon_restart_plan_id": "synthetic"}),
+            ({"plan": {"plan_id": 7}}, {}),
+            ({"plan": ["plan_id"]}, {}),
+            (["plan"], {}),
+        ):
+            with self.subTest(created=created):
+                planned = service()
+                planned.create_addon_restart_plan.return_value = created
+                telemetry, token = begin_request()
+                try:
+                    with patch.object(
+                        governance_tools.GOVERNANCE, "require", return_value=planned
+                    ):
+                        reply = asyncio.run(served_tool().run({"addon_slug": SLUG}))
+                        self.assertEqual(telemetry.audit_context, noted)
+                        with patch.object(
+                            governance_tools, "current_telemetry", return_value=None
+                        ):
+                            unnoted = asyncio.run(served_tool().run({"addon_slug": SLUG}))
+                finally:
+                    end_request(token)
+                for text in (reply, unnoted):
+                    self.assertTrue(json.loads(text)["success"], text)
+
     def test_an_action_or_write_input_is_refused_before_the_service(self):
         for arguments in (
             *({"action": action} for action in WRITE_ACTIONS),

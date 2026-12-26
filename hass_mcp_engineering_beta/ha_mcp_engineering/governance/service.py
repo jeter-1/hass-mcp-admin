@@ -6539,7 +6539,7 @@ class ChangeGovernanceService:
             try:
                 own_slug = await self_target(addon_slug)
             except LifecycleGatewayError as exc:
-                raise _asked_provider(GovernanceError(
+                raise GovernanceError(
                     self._lifecycle_error_code(
                         exc.category, dispatched=False
                     ),
@@ -6549,7 +6549,7 @@ class ChangeGovernanceService:
                         ),
                         "failure_stage": "planning",
                     },
-                ), exc) from None
+                ) from None
             if own_slug is not None:
                 return await self._create_lifecycle_plan(
                     operation=ChangeOperation.RESTART_SELF_ADDON,
