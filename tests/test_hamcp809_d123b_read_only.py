@@ -1,4 +1,4 @@
-"""HAMCP-809 (D123b): 2.19 ships the add-on read side only.
+"""HAMCP-809 (D123b): the add-on read side is served, the writes are not.
 
 While ``NATIVE_ADDON_WRITES_OFFERED`` is False:
 

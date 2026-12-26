@@ -46,7 +46,7 @@ purpose needs, after its file list has been checked (D171b).
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | in review |
 | K1 | Core binding | A newer Core release, only if one is out | not needed so far |
-| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | planned; not landed |
+| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | in review |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part) | Native add-on restart and self restart | planned; not landed |
 | H1 | HAMCP-731, HAMCP-675 | Stop contacting ha-mcp | planned; not landed |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | planned; not landed |

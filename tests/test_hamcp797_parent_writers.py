@@ -198,6 +198,27 @@ class AuditTailPerWriterTests(_Parents):
             await self.generic_sweep()
         await self.assert_delivered_after_restart(task_id, declaration)
 
+    async def test_plan_applied_before_its_task_ended(self):
+        """HAMCP-881, HAMCP-886: F3, not the older sweep, ends this task."""
+
+        plan_id, task_id, declaration = await self.finished_child_active_parent(
+            self.reload
+        )
+        plan = self.service._load(plan_id)
+        plan.status = PlanStatus.APPLIED
+        self.service.repository.save(plan)
+        await self.generic_sweep()
+        self.assertNotIn(self.task(task_id).state, TERMINAL_TASK_STATES)
+        sends = self.lifecycle.dispatch_count
+        self.restart()
+        with self.files_as_the_parent_ends() as seen:
+            await self.runtime.recover_once("startup")
+            await self.sweeps(PASSES)
+        self.assertEqual(1, len(seen))
+        self.assertEqual("manual_review_required", self.task(task_id).state.value)
+        self.assertEqual(0, self.undelivered(declaration))
+        self.assertEqual(sends, self.lifecycle.dispatch_count)
+
     async def test_generic_projection_after_the_send(self):
         _plan, task_id, declaration = await self.finished_child_active_parent(
             self.reload

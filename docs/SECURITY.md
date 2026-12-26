@@ -1398,7 +1398,9 @@ provider, fallback, write path or tool.
 - **Permission.** `journald: true` makes the Supervisor bind-mount the host's
   `/var/log/journal` and `/run/log/journal` read-only (Supervisor 2026.09.1
   `docker/app.py`). `hassio_role` stays `homeassistant`; the `manager` log
-  routes below are still never called.
+  routes below are still never called. (Since 2.21.0 the role is `manager`,
+  for add-ons only; these log routes are still never called. See
+  [Native add-on inventory and the Supervisor manager role](#native-add-on-inventory-and-the-supervisor-manager-role-hamcp-860).)
 - **Reader.** `incident_logs/host_journal.py` is the only module that imports
   `ctypes`. It binds 14 fixed symbols (`BOUND_SYMBOLS`) of the base image's
   `libsystemd.so.0` (Debian `libsystemd0` 257.13-1~deb13u1) and reads 9 fixed
@@ -2862,3 +2864,44 @@ retirement diagnosable.
 - **Health.** `home_assistant_core_authority.recovery` gains
   `last_retirement_close_cause` and `last_retirement_at`, in full and compact
   health. Both are carried across `configure()` like `retired_at`.
+
+## Native add-on inventory and the Supervisor manager role (HAMCP-860)
+
+Since 2.21.0 Engineering lists add-ons and reads their CPU and memory use from
+Supervisor itself, through the tool `ha_get_app`. The delegated ha-mcp read
+behind that name is retired and there is no fallback to it.
+
+- **Permission change, owner-approved (D50, D173b).** `hassio_role` in
+  `hass_mcp_engineering_beta/config.yaml` goes from `homeassistant` to
+  `manager`. Supervisor offers no smaller role for the add-on list, add-on
+  statistics or add-on actions, and a role cannot be limited by path
+  (Supervisor 2026.12.0, `supervisor/api/middleware/security.py`).
+- **What the role permits, disclosed.** It is much wider than what Engineering
+  uses. Supervisor would let this token install and remove add-ons, delete
+  backups, and call host, operating system, network and Supervisor routes. If
+  the Engineering process were taken over, Supervisor would not stop those
+  calls. The limits below are in Engineering's own code only.
+- **Limits in the code.** The add-on client sends only the 12 entries of a
+  closed route table (`providers/supervisor_addons.py`, `ROUTES`). No function
+  takes a path, a method or a host from a caller; a slug is checked before it
+  enters a template; one send boundary compares each request with the table.
+  Tests hold the table to a literal list, and a source scan fails when another
+  module uses the Supervisor address or token.
+- **What is reachable in this change.** Two of the 12 routes:
+  `GET /addons` once per call, and `GET /addons/<slug>/stats` on request for at
+  most 32 started add-ons of the returned page, at most 4 at once. No start,
+  stop, restart, update or options route has a caller that a tool can reach;
+  `NATIVE_ADDON_WRITES_OFFERED` stays `False`.
+- **Add-on options are not served.** `include_options` is not in the schema. It
+  is refused as `invalid_request` before any request, like any other unknown
+  argument. The options reader stays in source without a caller, and refuses
+  Engineering itself and the withheld add-ons on its own.
+- **Untrusted text.** Every field Supervisor returns is dropped unless it is on
+  the allowlist, and what is left passes the sanitizer with Engineering's known
+  secrets and the request's registry names. A redaction makes the read partial.
+- **Failures.** A refusal by Supervisor (HTTP 403) is `permission_failure`,
+  never an empty list. Failure replies carry closed codes and no Supervisor
+  text. The audit record holds the validated arguments, or only the names of
+  known argument fields when the call was refused.
+- **Two holders for a time.** ha-mcp keeps its own `manager` role until it is
+  uninstalled, so until then two add-ons hold it.

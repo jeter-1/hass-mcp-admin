@@ -10,7 +10,7 @@ image: ghcr.io/jeter-1/hass-mcp-engineering-beta
 init: false
 homeassistant_api: true
 hassio_api: true
-hassio_role: homeassistant
+hassio_role: manager
 journald: true
 ingress: true
 ingress_port: 8110

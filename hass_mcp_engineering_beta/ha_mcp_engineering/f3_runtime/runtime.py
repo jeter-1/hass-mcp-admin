@@ -748,6 +748,27 @@ def _safety_critical_bundle_fields(record: Any) -> dict[str, Any]:
     return fields
 
 
+def _remove_restart_marks(plan: Any) -> None:
+    """HAMCP-889: undo exactly what the start wrote on an unfinished v2 plan."""
+
+    if plan.configuration_check_status == "not_run_after_restart":
+        plan.configuration_check_status = "not_run"
+    for operation in plan.operations:
+        if (
+            operation.execution_status
+            is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
+            and operation.execution_receipt == _STEP_RESTART_MARK
+        ):
+            operation.execution_status = StepExecutionStatus.PENDING
+            operation.execution_receipt = None
+
+
+_STEP_RESTART_MARK = {
+    "write_attempted": False,
+    "reason": "server_restart_after_incomplete_apply",
+}
+
+
 class RuntimeLockStore(DurableLockStore):
     """Apply child-declared selective hold policy at the core escalation hook."""
 
@@ -826,10 +847,11 @@ class _DispatchDeadlineRepository:
     Every other repository method delegates unchanged.
     """
 
-    def __init__(self, repository, plan, now):
+    def __init__(self, repository, plan, now, stored_plan):
         self._repository = repository
         self._plan = plan
         self._now = now
+        self._stored_plan = stored_plan
 
     def __getattr__(self, name):
         return getattr(self._repository, name)
@@ -838,6 +860,13 @@ class _DispatchDeadlineRepository:
         def authorize():
             if self._now() >= _dispatch_authority_expiry(self._plan):
                 raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
+            # HAMCP-881, HAMCP-886: a plan that already says it is applied has
+            # no step left to send. Unreadable raises here too.
+            stored = self._stored_plan(self._plan.plan_id)
+            if stored is None:
+                raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
+            if stored.status is PlanStatus.APPLIED:
+                raise GovernanceError(ErrorCode.DUPLICATE_APPLY_ATTEMPT)
 
         return self._repository.commit_dispatch_intent(
             task_id, authorize=authorize, **kwargs
@@ -5782,7 +5811,8 @@ class F3RuntimeIntegration:
         executor = self._executor(evidence_seconds, **executor_options)
         if not readback_only:
             executor.execution_repository = _DispatchDeadlineRepository(
-                self.children, plan, self.service.now)
+                self.children, plan, self.service.now,
+                self.service.repository.read_for_inspection)
         if plan.contract_version in {1, 2}:
             from ..governance.configuration_eligibility import bound_proof, markers
 
@@ -7403,7 +7433,7 @@ class F3RuntimeIntegration:
             }
         if context is None:
             return False
-        _plan, _task, declarations, records = context
+        _plan, task, declarations, records = context
         index = next(i for i, d in enumerate(declarations) if d["child_id"] == child_id)
         record = records[index]
         if record is None:
@@ -7417,7 +7447,16 @@ class F3RuntimeIntegration:
         if index == len(records) - 1:
             return False
         successor = records[index + 1]
-        return not (successor is not None and successor.terminal
+        if successor is None:
+            # HAMCP-888: an ended task starts no further step. A child file that
+            # is gone is not a step that was never claimed: it keeps the rows.
+            try:
+                self.children.runtime(declarations[index + 1]["child_id"])
+            except ExecutionStorageError:
+                self._readiness_fault("storage_read")
+                return True
+            return task.state not in TERMINAL_TASK_STATES
+        return not (successor.terminal
                     and successor.dispatch_intent is None
                     and successor.normalized_outcome != "succeeded_verified")
 
@@ -13359,6 +13398,7 @@ class F3RuntimeIntegration:
                 if plan.status is PlanStatus.FAILED:
                     # The start's "failed" text is no longer true.
                     plan.failure_information = None
+                    _remove_restart_marks(plan)
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
                 plan.execution_outcome = "observing"
                 self.service._save(plan)
