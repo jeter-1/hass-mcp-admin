@@ -328,6 +328,39 @@ class GovernanceInterpretationTests(unittest.TestCase):
         self.assertEqual(counts["authorization_required_count"], 1)
         self.assertEqual(_status_and_assessment("change", [item], False, 0, {}), ("blocked", "change_failed"))
 
+    def test_verification_required_is_open_unconfirmed_work(self):
+        """HAMCP-885: a known state is described, never called unrecognized."""
+
+        item = self.provider()._plan_item(self.plan("verification_required"), {})
+        self.assertEqual((item.section, item.status, item.severity), ("outstanding_work", "pending", "high"))
+        self.assertTrue(item.manual_review_required)
+        self.assertFalse(item.requires_authorization)
+        self.assertIn("could not be confirmed", item.summary)
+        self.assertNotIn("unrecognized", item.summary)
+        self.assertNotIn("verification passed", item.summary)
+        self.assertEqual(_counts([item])["open_item_count"], 1)
+        # As for an expired plan that may have been sent: someone has to look.
+        self.assertEqual(_status_and_assessment("change", [item], False, 0, {}), ("blocked", "change_pending"))
+
+    def test_verification_required_keeps_the_sent_sentence(self):
+        for sent, sentence in ((True, "A change may have been sent."), (None, "A change may have been sent."),
+                               (False, "Nothing was sent.")):
+            with self.subTest(sent=sent):
+                governance = SimpleNamespace(_handoff_plan_evidence=lambda plan, *, applied, s=sent: (False, s))
+                item = self.provider()._plan_item(self.plan("verification_required"), {}, governance_service=governance)
+                self.assertTrue(item.summary.endswith(sentence), item.summary)
+
+    def test_verified_evidence_wins_over_verification_required(self):
+        governance = SimpleNamespace(_handoff_plan_evidence=lambda plan, *, applied: (True, True))
+        item = self.provider()._plan_item(self.plan("verification_required"), {}, governance_service=governance)
+        self.assertEqual((item.section, item.status), ("completed_work", "verified"))
+        self.assertFalse(item.manual_review_required)
+
+    def test_an_unknown_state_is_still_unrecognized(self):
+        item = self.provider()._plan_item(self.plan("made_up_state"), {})
+        self.assertEqual((item.section, item.status), ("confirmed_findings", "unknown"))
+        self.assertIn("unrecognized lifecycle state made_up_state", item.summary)
+
     def test_active_plan_alone_drives_change_pending(self):
         provider = self.provider()
         historical = provider._plan_item(self.plan("expired", plan_id="expired"), {})

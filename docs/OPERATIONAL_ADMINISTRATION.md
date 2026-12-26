@@ -607,6 +607,13 @@ It reports plan type, created and attempted counts, successful, failed,
 indeterminate, and verification-failed outcomes, the current global lock, last
 success and failure, provider state, zero fallback, and unavailable rollback.
 
+A full health answer over the response size limit can leave this section out.
+`response_completeness.retrieval` then names the read that returns it alone:
+`get_server_health` with `detail="operational_administration"` (HAMCP-893). The
+section keeps its place in the answer, `governance.operational_administration`.
+If the section alone is over the limit, `response_completeness.retrieval_note`
+says so, and no other read returns the rest.
+
 ## Troubleshooting
 
 - `backup_provider_unavailable` before dispatch is potentially retryable after

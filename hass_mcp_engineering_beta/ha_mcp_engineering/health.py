@@ -358,4 +358,33 @@ def compact_health(full: dict[str, Any]) -> dict[str, Any]:
     return {**_project(full, COMPACT_HEALTH_PATHS), "full_detail_available": True}
 
 
+# HAMCP-893: the health sections that can be read alone, with the governance
+# keys that say whether the section is settled yet.
+HEALTH_SECTIONS: dict[str, dict[str, Any]] = {
+    "operational_administration": {
+        "governance": {
+            "status": True,
+            "pending_reason": True,
+            "pending_fields": True,
+            "operational_administration": True,
+        },
+    },
+}
+
+
+def health_section(full: dict[str, Any], section: str) -> dict[str, Any]:
+    """One section of the full answer, at the full answer's own path.
+
+    ``available`` is false when the full answer has no such section either.
+    """
+    kept = _project(full, HEALTH_SECTIONS[section])
+    governance = kept.get("governance")
+    return {
+        "section": section,
+        "available": isinstance(governance, dict) and section in governance,
+        **kept,
+        "full_detail_available": True,
+    }
+
+
 HEALTH = HealthRegistry()

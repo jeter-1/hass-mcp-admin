@@ -156,7 +156,11 @@ is non-atomic and makes no assertion that the dashboard stayed unchanged later.
 
 The process-owned service admits one analysis or continuation at a time with
 immediate `capacity_busy`, keeps at most two live snapshots without evicting them,
-and expires snapshots after five minutes. Only allowlisted projected bytes are
+and expires snapshots after five minutes. A `capacity_busy` refusal names the
+limit in `details.limit` (HAMCP-894): `analysis_running` or `stored_snapshots`.
+`details.retry_after_seconds` is a bound on that limit, not a promise that the
+next call is taken: the 30-second collection bound of the running analysis, or
+the time until the first kept snapshot expires. Only allowlisted projected bytes are
 frozen, up to 512 KiB each. Private ephemeral HMAC cursors bind caller, path,
 snapshot and offset. Continuations revalidate in-memory authority and perform
 zero provider reads. Pages reconstruct the same frozen report despite changing
