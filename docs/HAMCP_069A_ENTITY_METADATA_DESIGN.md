@@ -362,6 +362,16 @@ snapshot identity and an evidence fingerprint into `baseline`, and reports:
 | Aliases or name changed | **No existing model.** Assist alias resolution is not indexed. | Coverage `unavailable` for Assist and voice. HA refreshes the default conversation agent's cache when `aliases`, `area_id` or `name` change (`conversation/default_agent.py:92-99`). This is disclosed. |
 | Any of the above | `SourceCoverageItem.completeness` per source type. | Scripts, scenes, groups, template entities and dashboards are reported as `unavailable` (`dependency/provider.py:893-902`). Trigger and condition `label_id`/`area_id` selectors, `data.area_id`, non-literal `label_entities`/`area_entities` arguments, `effect_projection_clipped` and `processing_limit_exceeded` are reported as **incomplete coverage**. They are never reported as "no consumers". |
 
+HAMCP-910 adds the literal targets of the same scan (`target_references`) for
+the calls of automations. An automation is also a consumer when the change
+decides whether one of its calls reaches the entity: by a label or the floor of
+the old or the new area, by the area the entity takes from its device, or by an
+exclude block. An automation whose target cannot be read, because it is a
+template or a registry read failed, is counted in `possible_consumer_count`
+under the gap `unreadable_label_area_or_floor_action_target`. It is never
+listed as a consumer, but its physical consequence counts for the rating.
+Scripts, templates and dashboards are still not scanned.
+
 Disclosure is decision support (ADR-022): it is shown on the approval page and
 in the plan projection. Only its fingerprint and the policy-relevant facts
 (§5) are execution-binding.

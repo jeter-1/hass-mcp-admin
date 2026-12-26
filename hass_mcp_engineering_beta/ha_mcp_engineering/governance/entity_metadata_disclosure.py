@@ -10,6 +10,7 @@ change to a consumer of the touched label or area does.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
 from .entity_metadata import (
@@ -37,6 +38,17 @@ KNOWN_COVERAGE_GAPS = (
     "area_entities_not_resolved_to_members",
     "dashboards_scripts_and_templates_not_scanned",
 )
+# HAMCP-910: what a service call's target cannot show, by the kind of change it
+# may follow.  A label may stand on the entity or on its area, so a templated
+# label matters for both; an entity's label never changes its area.  A
+# templated device is no label or area target.
+UNREADABLE_TARGET_GAP = "unreadable_label_area_or_floor_action_target"
+TARGETS_NOT_READ_GAP = "action_targets_not_read"
+_UNREADABLE_FOR_ANY = frozenset(
+    {"target_templated", "data_templated", "malformed", "label_templated"}
+)
+_UNREADABLE_FOR_AREA = frozenset({"area_templated", "floor_templated"})
+_UNREADABLE_EXCLUDES = frozenset({"exclude_templated", "exclude_malformed"})
 ASSIST_COVERAGE_NOTE = (
     "Assist and voice addressing is not indexed. Home Assistant refreshes the "
     "default conversation agent when aliases, area or name change."
@@ -92,6 +104,44 @@ def _match(kind_refs: dict[str, set[str]], value: str) -> str | None:
     return None
 
 
+def _reaching_steps(references: Any, entity_id: str, entry: dict[str, Any]) -> set[int]:
+    """The steps whose literal target reaches the entity as ``entry`` has it.
+
+    Labels, area and hidden state come from ``entry``; the device, its area
+    and the areas' floors and labels come from the snapshot's registry rows.
+    """
+
+    from ..dependency.index import target_keys
+    from ..dependency.models import TargetEntityMember
+
+    key = entity_id.lower()
+    member = references.membership.entities.get(key) or TargetEntityMember(
+        device_id=None, area_id=None, labels=(), hidden=False, primary=True, disabled=False
+    )
+    membership = replace(
+        references.membership,
+        entities={
+            key: replace(
+                member,
+                labels=tuple(entry["labels"]),
+                area_id=entry["area_id"],
+                hidden=entry["hidden_by"] is not None,
+            )
+        },
+    )
+    keys = target_keys(membership, key)
+    excluded = target_keys(membership, key, exclude=True) | {("entity", key)}
+    return {
+        index
+        for index, step in enumerate(references.steps)
+        if not keys.isdisjoint(step.selections)
+        and not any(
+            (kind, item.lower() if kind == "entity" else item) in excluded
+            for kind, item in step.excludes
+        )
+    }
+
+
 def build_consumer_disclosure(
     snapshot: Any | None,
     *,
@@ -136,11 +186,12 @@ def build_consumer_disclosure(
     consumers: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     incomplete: set[str] = set()
 
+    def consequence_of(source_id: str) -> str:
+        consequence = getattr(profiles.get(source_id), "physical_consequence", None)
+        return consequence if consequence in _CONSEQUENCE_RANK else "unknown"
+
     def add(source_type: str, source_id: str, source_entity_id: Any, via: str, reference: str, outcome: str) -> None:
         profile = profiles.get(source_id)
-        consequence = getattr(profile, "physical_consequence", None)
-        if consequence not in _CONSEQUENCE_RANK:
-            consequence = "unknown"
         key = (source_type, source_id, via, reference)
         consumers[key] = {
             "source_type": source_type,
@@ -150,7 +201,7 @@ def build_consumer_disclosure(
             "reference": reference,
             "outcome": outcome,
             "services": sorted(getattr(profile, "services", ()) or ())[:8],
-            "physical_consequence": consequence,
+            "physical_consequence": consequence_of(source_id),
         }
 
     for obligation in getattr(snapshot, "obligations", ()) or ():
@@ -195,6 +246,62 @@ def build_consumer_disclosure(
                     f"{kind}:{reference}",
                     "exact" if profile.complete else "opaque",
                 )
+    # HAMCP-910: the same scan's literal targets, which are not display text.
+    # A step is a consumer when the change decides whether its call reaches the
+    # entity; where that cannot be read, its automation is a possible consumer.
+    possible: set[str] = set()
+    targets = getattr(snapshot, "target_references", None)
+    if targets is None:
+        incomplete.add(TARGETS_NOT_READ_GAP)
+        possible.update(profiles)
+    else:
+        incomplete.update(targets.gaps)
+        before = normalize_entry(current) or {}
+        after = normalize_entry(final) or {}
+        old = _reaching_steps(targets, entity_id, before)
+        new = _reaching_steps(targets, entity_id, after)
+        area_changed = bool(references["area"])
+        unreadable = _UNREADABLE_FOR_ANY | (_UNREADABLE_FOR_AREA if area_changed else set())
+        undecided = area_changed and (
+            any(targets.registries.get(kind) != "read" for kind in ("entity", "device", "area"))
+            or entity_id.lower() not in targets.membership.entities
+        )
+        for index, step in enumerate(targets.steps):
+            if step.source_type != "automation" or step.origin != "automation":
+                continue
+            exclude_unread = not _UNREADABLE_EXCLUDES.isdisjoint(step.dynamic)
+            undecided_step = undecided and any(kind != "device" for kind, _ in step.selections)
+            if (
+                undecided_step
+                or not unreadable.isdisjoint(step.dynamic)
+                or (exclude_unread and (index in old or index in new))
+            ):
+                possible.add(step.source_id)
+            if undecided_step or exclude_unread or (index in old) == (index in new):
+                continue
+            named = {item for kind, item in (*step.selections, *step.excludes) if kind == "label"}
+            changed = [f"label:{label}" for label in references["label"] if label in named]
+            if not changed and area_changed:
+                gained, lost = after["area_id"], before["area_id"]
+                area = (gained or lost) if index in new else (lost or gained)
+                changed = [f"area:{area}"]
+            for reference in changed or [f"label:{next(iter(references['label']))}"]:
+                if ("automation", step.source_id, "action_target", reference) in consumers:
+                    continue
+                add(
+                    "automation",
+                    step.source_id,
+                    step.source_entity_id,
+                    "target_membership",
+                    reference,
+                    "exact"
+                    if getattr(profiles.get(step.source_id), "complete", False)
+                    else "opaque",
+                )
+    if possible:
+        incomplete.add(UNREADABLE_TARGET_GAP)
+        # Only when there is one: a stored plan without one stays current.
+        disclosure["possible_consumer_count"] = len(possible)
     if getattr(snapshot, "automation_read_failures", ()):
         incomplete.add("automation_read_failures")
     if getattr(snapshot, "obligation_overflow_count", 0):
@@ -208,10 +315,14 @@ def build_consumer_disclosure(
         key=lambda item: (item["source_type"], item["completeness"]),
     )
     ordered = [consumers[key] for key in sorted(consumers)]
-    strongest = "none"
-    for item in ordered:
-        if _CONSEQUENCE_RANK[item["physical_consequence"]] > _CONSEQUENCE_RANK[strongest]:
-            strongest = item["physical_consequence"]
+    strongest = max(
+        (
+            "none",
+            *(item["physical_consequence"] for item in ordered),
+            *(consequence_of(source_id) for source_id in possible),
+        ),
+        key=_CONSEQUENCE_RANK.__getitem__,
+    )
     disclosure.update(
         {
             "consumers": ordered[:MAX_DISCLOSED_CONSUMERS],
