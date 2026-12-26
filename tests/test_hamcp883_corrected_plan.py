@@ -73,6 +73,21 @@ def corrections(path):
     return [(item["plan_status_before"], item["plan_status_after"]) for item in events]
 
 
+class _WouldCorrect(Exception):
+    pass
+
+
+def would_correct(runtime, task_id) -> bool:
+    """Whether the correction gets as far as writing the task's result."""
+
+    with patch.object(runtime, "_project_locked", side_effect=_WouldCorrect):
+        try:
+            runtime._correct_verified_plan(task_id)
+        except _WouldCorrect:
+            return True
+    return False
+
+
 class _Finished(restored._LaterSteps):
     async def fresh(self):
         await self.asyncTearDown()
@@ -399,11 +414,10 @@ class LeftAsStoredTests(_Finished):
             task.provider_attempts = task.provider_attempts[:-1]
             return found
 
-        stored = self.file(created).read_bytes()
+        stored, task_id = self.file(created).read_bytes(), self.task(created).task_id
+        self.assertTrue(would_correct(self.runtime, task_id))
         with patch.object(self.runtime, "_validate_sequence_state", other):
-            with patch.object(self.runtime, "_project_locked") as project:
-                self.runtime._correct_verified_plan(self.task(created).task_id)
-        project.assert_not_called()
+            self.assertFalse(would_correct(self.runtime, task_id))
         self.assertEqual(stored, self.file(created).read_bytes())
         self.assertEqual([], self.events())
 
@@ -427,7 +441,10 @@ class LeftAsStoredTests(_Finished):
 
         stored = self.file(created).read_bytes()
         with patch.object(self.runtime, "_verified_task_with_other_plan", once):
-            self.runtime._correct_verified_plan(self.task(created).task_id)
+            try:
+                self.runtime._correct_verified_plan(self.task(created).task_id)
+            except Exception as exc:
+                self.fail(f"The start would stop here: {exc!r}")
         self.assertEqual(2, len(answers))
         self.assertIsNotNone(answers[0])
         self.assertEqual(stored, self.file(created).read_bytes())
@@ -523,13 +540,12 @@ class NothingToDoTests(helper_state.ExactHelperStateRuntimeTests):
                 await self.service.apply(plan["plan_id"], plan["plan_hash"])
         stored = repository.get(plan["plan_id"])
         self.assertEqual(0, stored.operational.dispatch["attempt_count"])
+        task = self.service.task_repository.get_for_plan(plan["plan_id"])
+        self.assertTrue(would_correct(self.runtime, task.task_id))
         stored.operational.dispatch["attempt_count"] = 1
         repository.save(stored)
         before = repository.get(plan["plan_id"]).to_dict()
-        task = self.service.task_repository.get_for_plan(plan["plan_id"])
-        with patch.object(self.runtime, "_project_locked") as project:
-            self.runtime._correct_verified_plan(task.task_id)
-        project.assert_not_called()
+        self.assertFalse(would_correct(self.runtime, task.task_id))
         self.assertEqual(before, repository.get(plan["plan_id"]).to_dict())
 
 

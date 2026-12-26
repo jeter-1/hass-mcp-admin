@@ -456,6 +456,12 @@ class LeftoverLockTests(_Interrupted):
         self.runtime._release_earlier_verified_steps(self.plan(created), task, second)
         self.assertEqual((), tuple(self.runtime.locks.records()))
 
+    def look(self, plan, task, declaration):
+        try:
+            self.runtime._release_earlier_verified_steps(plan, task, declaration)
+        except Exception as exc:
+            self.fail(f"The look only gives up: {exc!r}")
+
     async def rows_after(self, stopped, asked, **patches):
         """Lock rows before and after the look, and the records it read."""
 
@@ -474,9 +480,7 @@ class LeftoverLockTests(_Interrupted):
         with patch.object(self.runtime.children, "get", noted), patch.object(
             runtime_module.inverse_eligibility, "markers", markers
         ):
-            self.runtime._release_earlier_verified_steps(
-                self.plan(created), task, declarations[asked]
-            )
+            self.look(self.plan(created), task, declarations[asked])
         names = [declarations.index(each) for each in declarations
                  if each["child_id"] in read]
         return tuple(before), tuple(self.runtime.locks.records()), names
@@ -498,9 +502,7 @@ class LeftoverLockTests(_Interrupted):
         task = self.task(created)
         first = self.runtime.children.declarations_for_task(task.task_id)[0]
         with patch.object(self.runtime.locks, "records") as records:
-            self.runtime._release_earlier_verified_steps(
-                self.plan(created), task, first
-            )
+            self.look(self.plan(created), task, first)
         records.assert_not_called()
 
     async def test_a_missing_record_leaves_the_locks(self):
@@ -526,9 +528,7 @@ class LeftoverLockTests(_Interrupted):
         with patch.object(
             self.runtime.locks, "records", side_effect=runtime_module.LockStorageError("x")
         ):
-            self.runtime._release_earlier_verified_steps(
-                self.plan(created), task, second
-            )
+            self.look(self.plan(created), task, second)
         self.assertEqual(before, tuple(self.runtime.locks.records()))
 
 
