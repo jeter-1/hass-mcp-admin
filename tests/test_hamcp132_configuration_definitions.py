@@ -2437,9 +2437,47 @@ class DiagnosisEvidenceTests(Base):
                     ("binary_sensor", [{"platform": "trend", tag: {"synthetic": {"entity_id": "sensor.x"}}}],
                      "binary_sensor.synthetic", "trend", ()),
                     ("binary_sensor", [{"platform": "trend", "sensors": {tag: {"entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend", ()),
+                    # A group's or a trend sensor's own hidden key can be its unique ID or
+                    # its entities (agy PR826-R2-01).
+                    ("group", {"synthetic": {tag: "x", **body}, "kept": body}, "group.synthetic",
+                     "group", ("group.kept",)),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {
+                        "synthetic": {tag: "x", "entity_id": "sensor.x"}}}],
                      "binary_sensor.synthetic", "trend", ())):
                 with self.subTest(path=path, value=str(value)[:60], tag=tag.split()[0]):
                     await self.assert_hidden(path, value, entity_id, integration, kept)
+
+    async def test_a_hidden_key_in_an_entry_is_no_evidence_about_it(self):
+        """agy PR826-R2-01: the key can be the entry's unique ID or its entities, so a
+        renamed entity is not absent and an unavailable one is not at fault alone."""
+
+        for tag in ("!env_var " + ENV_NAME, "!secret " + SECRET_NAME):
+            for path, value, entity_id, integration in (
+                    ("binary_sensor", [{"platform": "trend", "sensors": {
+                        "synthetic": {tag: "synthetic_uid", "entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend"),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {"synthetic": {tag: "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend"),
+                    ("group", {"synthetic": {tag: ["light.hall"]}}, "group.synthetic", "group")):
+                gap = f"source_partial:configuration_yaml:{path}"
+                for name, wanted, core_values in (
+                        ("renamed", entity_id.split(".")[0] + ".renamed", owner_core()),
+                        ("unavailable", entity_id, owner_core())):
+                    if name == "unavailable":
+                        core_values["states"].append(state(entity_id, "unavailable"))
+                    with self.subTest(name, path=path, value=str(value)[:80]):
+                        report = await self.run_report(owner_yaml(**{path: value}), core_values,
+                                                       entity_ids=(wanted,), integrations=(integration,))
+                        self.assertFalse(report["complete"])
+                        self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "partial")
+                        diagnosis_ = self.entities(report)[wanted]["diagnosis"]
+                        self.assertEqual(diagnosis_["classification"], "undetermined")
+                        if name == "renamed":
+                            self.assertIn(gap, diagnosis_["reasons"])
+                        else:
+                            self.assertEqual(diagnosis_["reasons"],
+                                             ["state_unavailable", "definition_not_matched"])
 
     async def test_two_hidden_keys_keep_the_place_of_a_withheld_one(self):
         """An entry whose key is withheld is named by its place among all entries."""
@@ -2457,11 +2495,7 @@ class DiagnosisEvidenceTests(Base):
                  ("sql", [{**owner_sql()[0], "name": {"secret_ref": SECRET_NAME}}]),
                  ("template", [{"unique_id": {"secret_ref": SECRET_NAME}, "sensor": []}]),
                  # Only a trend platform's sensors are definitions this tool reads.
-                 ("sensor", [{"platform": "synthetic", "sensors": {"secret_ref": SECRET_NAME}}]),
-                 # The key names a group and a trend sensor; no field of theirs does.
-                 ("group", {"synthetic": {"!env_var " + ENV_NAME: "Name", "entities": ["light.hall"]}}),
-                 ("binary_sensor", [{"platform": "trend", "sensors": {
-                     "synthetic": {"!env_var " + ENV_NAME: 1, "entity_id": "sensor.x"}}}])]
+                 ("sensor", [{"platform": "synthetic", "sensors": {"secret_ref": SECRET_NAME}}])]
         for path, value in cases:
             with self.subTest(path=path):
                 report = await self.run_report(owner_yaml(**{path: value}), entity_ids=("sensor.ghost",))

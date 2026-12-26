@@ -584,18 +584,17 @@ def _readable(path: str, value: Any) -> tuple[Any, bool]:
     So each unresolved node in a place the collector takes a definition from
     becomes null, which it counts and never reads: the root, its entries, a
     template block's platforms and a trend platform's sensors. Null, not
-    removed: a definition is named by its place. An entry whose own fields
-    name it is read only when each of its keys is known: the hidden one can
-    be its name. A group and a trend sensor are named by their key alone. A
-    reference as a field's value hides no definition; the collector withholds
-    it.
+    removed: a definition is named by its place. An entry is read only when
+    each of its keys is known: the hidden one can be its name, its unique ID
+    or its entities. A reference as a field's value hides no definition; the
+    collector withholds it.
     """
 
     hidden = False
 
-    def shown(node: Any, *, fields_name_it: bool = True) -> Any:
+    def shown(node: Any) -> Any:
         nonlocal hidden
-        if _unresolved(node) or fields_name_it and type(node) is dict and any(map(_reference_key, node)):
+        if _unresolved(node) or type(node) is dict and any(map(_reference_key, node)):
             hidden = True
             return None
         return node
@@ -603,7 +602,7 @@ def _readable(path: str, value: Any) -> tuple[Any, bool]:
     def each(node: Any, change: Callable[[Any], Any] = shown) -> Any:
         return [change(item) for item in node] if type(node) is list else change(node)
 
-    def keyed(node: Any, *, fields_name_it: bool) -> Any:
+    def keyed(node: Any) -> Any:
         nonlocal hidden
         if type(node) is not dict or _unresolved(node):
             return shown(node)
@@ -611,7 +610,7 @@ def _readable(path: str, value: Any) -> tuple[Any, bool]:
         for key, item in node.items():
             hidden |= _reference_key(key)
             # A null entry is counted; its key is neither read nor shown.
-            kept[key] = None if _reference_key(key) else shown(item, fields_name_it=fields_name_it)
+            kept[key] = None if _reference_key(key) else shown(item)
         return kept
 
     def block(node: Any) -> Any:
@@ -630,11 +629,11 @@ def _readable(path: str, value: Any) -> tuple[Any, bool]:
             hidden = True
             return None
         if trend and type(node.get("sensors")) is dict:
-            return {**node, "sensors": keyed(node["sensors"], fields_name_it=False)}
+            return {**node, "sensors": keyed(node["sensors"])}
         return node
 
     if path in {"group", "utility_meter"}:
-        value = keyed(value, fields_name_it=path == "utility_meter")
+        value = keyed(value)
     elif path == "template":
         value = each(value, block)
     elif path in {"sensor", "binary_sensor"}:

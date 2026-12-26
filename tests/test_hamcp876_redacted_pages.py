@@ -164,6 +164,30 @@ class HelperTests(RedactedPages):
         # Without them the same rows fit, and the third one passes the budget.
         self.assertEqual(len(compatibility._shown_rows(window, "id", budget)), 3)
 
+    async def test_the_fixed_keys_are_counted_as_they_are_shown(self):
+        """agy PR826-R2-02: the marker is longer than the secret, so the fixed keys
+        take more of the page than they do as read."""
+        window = [{"id": f"d{index:04d}", "name": "n" * 9_300} for index in range(10)]
+        extra = {"missing": [SECRET * 10] * 52}
+        shown = json.loads(json.dumps(extra).replace(SECRET, MARKER))
+        size = len(lists.compact(window[0]))
+        room = 15_904 - compatibility._PAGE_KEYS_RESERVE - size
+        # As read a row fits beside them; as shown it does not, and costs its name only.
+        self.assertLess(len(lists.compact(extra)), room)
+        self.assertGreater(len(lists.compact(shown)), room)
+        codec = compatibility.LIST_ENTITY_REGISTRY_CURSORS
+        query = codec.fingerprint({})
+        settings = replace(compatibility.SETTINGS,
+                           response_size_limit=15_904 + paging.ENVELOPE_RESERVE_CHARS)
+        with patch.object(compatibility, "SETTINGS", settings):
+            page = json.loads(compatibility._list_page(
+                codec, query, paging.open_cursor(codec, "", query), window, limit=100,
+                row_key="entities", identity="id", category="synthetic", extra=extra))
+        self.assertEqual(page["missing"], shown["missing"])
+        self.assertEqual(page["omitted_ids"], [row["id"] for row in window])
+        self.assertFalse(page["has_more"])
+        self.assertIsNone(page["page_limit_reason"])
+
     async def test_a_row_costs_its_full_size_up_to_the_reserve(self):
         for extra in ({}, {"missing": ["m" * 80] * 60}):
             room = 15_904 - len(lists.compact(extra))
