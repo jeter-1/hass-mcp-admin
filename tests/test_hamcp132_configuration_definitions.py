@@ -1085,7 +1085,9 @@ class PackagesAndIncludeTests(Base):
 
     async def test_homeassistant_node_decides_a_not_found_packages_key(self):
         for core, status in (({"name": "x"}, "absent"), (MISSING, "absent"),
-                             ("!include core.yaml", "unreadable"), ({"packages": "!include p"}, "unreadable")):
+                             ("!include core.yaml", "unreadable"), ({"packages": "!include p"}, "unreadable"),
+                             ("[REDACTED:token]", "unreadable"), ("[TRUNCATED:depth]", "unreadable"),
+                             ({"name": "[REDACTED:token]"}, "absent")):
             with self.subTest(core=core):
                 values = owner_yaml()
                 values["homeassistant"] = envelope("homeassistant", core)
@@ -1878,7 +1880,8 @@ class DefinitionReaderPurposeTests(yaml920.Harness):
         self.addCleanup(directory.cleanup)
         mount = Path(directory.name, "config")
         mount.mkdir()
-        (mount / "configuration.yaml").write_text(yaml11.safe_dump(documents, sort_keys=False))
+        text = documents if type(documents) is str else yaml11.safe_dump(documents, sort_keys=False)
+        (mount / "configuration.yaml").write_text(text)
         return config_files.native_yaml_config_reader(
             audit=audit, purpose=purpose, bases=((str(mount), "mount_config"),))
 
@@ -1909,12 +1912,10 @@ class DefinitionReaderPurposeTests(yaml920.Harness):
         for purpose in (UNKNOWN_VALUE, None, "", "Configuration_Definitions"):
             self.assertIsNone(config_files.native_yaml_config_reader(purpose=purpose))
 
-    async def test_service_reads_native_envelopes(self):
+    async def native_report(self, documents, entity_ids):
         core = SyntheticCore()
         calls = []
         values = owner_core()
-        documents = {path: {"synthetic_key": 1} for path in DEFINITION_PATHS}
-        documents["homeassistant"] = {"packages": {"synthetic_pkg": {}}}
         reader = self.native(documents)
         service = ConfigurationDefinitionsService(
             SyntheticRest(values, calls), SyntheticWebSocket(values, calls), core,
@@ -1923,9 +1924,46 @@ class DefinitionReaderPurposeTests(yaml920.Harness):
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: core.available
         try:
-            report = await service.report(("sensor.database_size",), ())
+            return await service.report(entity_ids, ())
         finally:
             end_request(token)
+
+    async def test_the_reader_leaves_no_definition_behind_a_reference_unnoticed(self):
+        """HAMCP-872 with the real reader: it keeps a tag in a key and calls the path complete."""
+
+        # No credential word in the name: the reader withholds a key with one.
+        name = "SYNTHETIC_PLACE"
+        for path, text, entity_id in (
+                ("template", "template:\n  - !env_var %s:\n      - name: Ghost\n        state: '1'\n",
+                 "sensor.ghost"),
+                ("template", "template:\n  - sensor: !env_var %s\n", "sensor.template_sensor"),
+                ("group", "group:\n  !env_var %s:\n    entities: [light.hall]\n", "group.ghost"),
+                ("group", "group:\n  ghost: !secret %s\n", "group.ghost"),
+                ("utility_meter", "utility_meter:\n  !env_var %s:\n    source: sensor.x\n", "sensor.ghost"),
+                ("sensor", "sensor:\n  - !env_var %s: filter\n    entity_id: sensor.x\n", "sensor.ghost"),
+                ("binary_sensor", "binary_sensor:\n  - platform: trend\n    sensors:\n      !env_var %s:\n"
+                                  "        entity_id: sensor.x\n", "binary_sensor.ghost")):
+            with self.subTest(text=text):
+                report = await self.native_report(text % name, (entity_id,))
+                gap = f"source_partial:configuration_yaml:{path}"
+                row = self.entities_of(report)[entity_id]
+                self.assertEqual(row["diagnosis"]["classification"], "undetermined")
+                self.assertIn(gap, row["diagnosis"]["reasons"])
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["definitions"], [])
+                self.assertNotIn(name.lower(), json.dumps(report).lower())
+
+    async def test_a_package_domain_behind_a_reference_is_no_absence(self):
+        text = ("homeassistant:\n  packages:\n    synthetic_pkg:\n      !env_var SYNTHETIC_PLACE:\n"
+                "        - name: Ghost\n          query: SELECT 1\n          column: x\n")
+        report = await self.native_report(text, ("sensor.ghost",))
+        self.assertIn("definitions_in_packages_not_read", report["omissions"])
+        self.assertEqual(self.entities_of(report)["sensor.ghost"]["diagnosis"]["classification"], "undetermined")
+
+    async def test_service_reads_native_envelopes(self):
+        documents = {path: {"synthetic_key": 1} for path in DEFINITION_PATHS}
+        documents["homeassistant"] = {"packages": {"synthetic_pkg": {}}}
+        report = await self.native_report(documents, ("sensor.database_size",))
         # Each definition path is a non-list or non-definition shape here:
         # reported, never guessed.
         self.assertEqual(report["packages"], "present")
@@ -2264,6 +2302,206 @@ class DiagnosisEvidenceTests(Base):
                 self.assertEqual(diagnosis_["classification"], "undetermined")
                 self.assertIn(reason, diagnosis_["reasons"])
                 self.assertNotIn("definition_absent", diagnosis_["reasons"])
+
+    async def test_a_definition_behind_a_reference_blocks_absence(self):
+        """HAMCP-872: a definition position the reader could not resolve is not read."""
+
+        secret, env = {"secret_ref": SECRET_NAME}, {"env_var_ref": ENV_NAME, "default_redacted": True}
+        marker = "[REDACTED:" + "secret_like_value]"
+        trend = {"platform": "trend", "sensors": {"synthetic": secret}}
+        roots = [("template", secret), ("sql", env), ("group", secret), ("utility_meter", env),
+                 ("sensor", secret), ("binary_sensor", env), ("sql", marker), ("group", marker),
+                 ("sensor", "!secret " + SECRET_NAME), ("template", "!env_var " + ENV_NAME)]
+        nested = [("sql", [*owner_sql(), secret]), ("sensor", [*owner_sensors(), marker]),
+                  ("sensor", [{"platform": secret}]), ("binary_sensor", [env]),
+                  ("template", [*owner_template(), secret]), ("template", [{"sensor": secret}]),
+                  ("template", {"binary_sensor": [env]}), ("group", {**owner_group(), "synthetic": secret}),
+                  ("utility_meter", {"synthetic": env}), ("binary_sensor", [trend]),
+                  ("binary_sensor", {"platform": "trend", "sensors": env})]
+        for path, value in roots + nested:
+            with self.subTest(path=path, shape=type(value).__name__):
+                values = owner_yaml(**{path: value})
+                report = await self.run_report(values, entity_ids=("sensor.ghost",))
+                gap = f"source_partial:configuration_yaml:{path}"
+                diagnosis_ = self.entities(report)["sensor.ghost"]["diagnosis"]
+                self.assertEqual(diagnosis_["classification"], "undetermined")
+                self.assertIn(gap, diagnosis_["reasons"])
+                self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "partial")
+                self.assert_partial(report, gap)
+
+    async def test_a_reference_at_the_root_is_never_a_definition(self):
+        report = await self.run_report(owner_yaml(sql={"secret_ref": SECRET_NAME}), integrations=("sql",))
+        self.assertEqual([d for d in report["definitions"] if d["integration"] == "sql"], [])
+
+    async def test_a_reference_root_leaves_the_package_gap(self):
+        """The reader merges packages into the path, so a path not read hides them too."""
+
+        values = owner_yaml(sql={"secret_ref": SECRET_NAME}, packages={"energy": {"sql": []}})
+        report = await self.run_report(values, entity_ids=("sensor.ghost",))
+        self.assert_partial(report, "definitions_in_packages_not_read")
+
+    async def test_a_nested_reference_leaves_the_package_gap(self):
+        """The path itself was read; only one entry of it was not (agy PR826-R1-03)."""
+
+        values = owner_yaml(sql=[*owner_sql(), {"secret_ref": SECRET_NAME}], packages={"energy": {"sql": []}})
+        report = await self.run_report(values, entity_ids=("sensor.ghost",))
+        self.assert_partial(report, "definitions_in_packages_not_read")
+        self.assertEqual(len([d for d in report["definitions"] if d["integration"] == "sql"]), 0)
+
+    async def test_a_package_domain_behind_a_reference_leaves_the_package_gap(self):
+        """The hidden key can be a definition path (HAMCP-872)."""
+
+        values = owner_yaml(packages={"energy": {"!env_var " + ENV_NAME: [{"name": "Hidden"}]}})
+        report = await self.run_report(values, entity_ids=("sensor.ghost",))
+        self.assert_partial(report, "definitions_in_packages_not_read")
+
+    async def test_a_package_behind_a_reference_beside_a_readable_one_leaves_the_gap(self):
+        """HAMCP-766: each package and each package name counts, not only the first."""
+
+        readable = {"sql": []}
+        cases = {
+            "name_env": {"!env_var " + ENV_NAME: readable},
+            "name_secret": {"!secret " + SECRET_NAME: readable},
+            "package_secret": {"energy": {"secret_ref": SECRET_NAME}},
+            "package_env": {"energy": {"env_var_ref": ENV_NAME}},
+        }
+        report = await self.run_report(owner_yaml(packages={"water": readable}), entity_ids=("sensor.ghost",))
+        self.assertNotIn("definitions_in_packages_not_read", report["omissions"])
+        for name, hidden in cases.items():
+            for beside in ({}, {"water": readable}):
+                with self.subTest(name, beside=bool(beside)):
+                    report = await self.run_report(
+                        owner_yaml(packages={**beside, **hidden}), entity_ids=("sensor.ghost",))
+                    self.assert_partial(report, "definitions_in_packages_not_read")
+                    text = json.dumps(report).lower()
+                    self.assertNotIn(ENV_NAME.lower(), text)
+                    self.assertNotIn(SECRET_NAME.lower(), text)
+
+    async def assert_hidden(self, path, value, entity_id, integration, definition_ids=()):
+        """``value`` leaves the gap, and only ``definition_ids`` are read from ``path``."""
+
+        report = await self.run_report(
+            yaml(**{path: value}), entity_ids=(entity_id,), integrations=(integration,))
+        gap = f"source_partial:configuration_yaml:{path}"
+        self.assert_partial(report, gap)
+        self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "partial")
+        self.assertEqual(list(self.definitions(report)), list(definition_ids))
+        row = self.entities(report)[entity_id]
+        self.assertEqual(row["definition"]["definition_ids"], [])
+        self.assertEqual(row["diagnosis"]["classification"], "undetermined")
+        self.assertIn(gap, row["diagnosis"]["reasons"])
+        text = json.dumps(report).lower()
+        self.assertNotIn(ENV_NAME.lower(), text)
+        self.assertNotIn(SECRET_NAME.lower(), text)
+
+    async def test_a_reference_in_a_definition_place_is_never_a_definition(self):
+        """agy PR826-R1-02: a reference is shown as a mapping, and was read as one."""
+
+        for reference in ({"secret_ref": SECRET_NAME}, {"env_var_ref": ENV_NAME, "default_redacted": True}):
+            for path, value, entity_id, integration, kept in (
+                    ("sql", reference, "sensor.ghost", "sql", ()),
+                    ("sql", [reference, owner_sql()[0]], "sensor.ghost", "sql", ("sql[1]",)),
+                    ("template", [reference], "sensor.template_sensor", "template", ()),
+                    ("template", [{"sensor": reference}], "sensor.template_sensor", "template", ()),
+                    ("template", {"sensor": [reference, {"name": "Kept"}]}, "sensor.template_sensor",
+                     "template", ("template[0].sensor[1]",)),
+                    ("group", {"synthetic": reference, "kept": {"entities": ["light.hall"]}},
+                     "group.synthetic", "group", ("group.kept",)),
+                    ("utility_meter", {"synthetic": reference}, "sensor.synthetic", "utility_meter", ()),
+                    ("sensor", [reference], "sensor.ghost", "min_max", ()),
+                    ("binary_sensor", [{"platform": "trend", "sensors": reference}],
+                     "binary_sensor.synthetic", "trend", ()),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {"synthetic": reference}}],
+                     "binary_sensor.synthetic", "trend", ())):
+                with self.subTest(path=path, value=str(value)[:40], reference=list(reference)[0]):
+                    await self.assert_hidden(path, value, entity_id, integration, kept)
+
+    async def test_a_reference_as_a_key_hides_the_definition_it_names(self):
+        """agy PR826-R1-01: Core resolves the tags in a mapping key too."""
+
+        for tag in ("!env_var " + ENV_NAME, "!secret " + SECRET_NAME):
+            body = {"entities": ["light.hall"]}
+            for path, value, entity_id, integration, kept in (
+                    ("template", [{tag: [{"name": "Hidden"}]}], "sensor.hidden", "template", ()),
+                    ("template", [{"sensor": [{tag: "Hidden", "state": "1"}]}],
+                     "sensor.template_sensor", "template", ()),
+                    ("template", [{"sensor": {tag: "Hidden", "state": "1"}}],
+                     "sensor.template_sensor", "template", ()),
+                    ("sql", [{tag: "Hidden", "query": "SELECT 1"}], "sensor.hidden", "sql", ()),
+                    ("group", {tag: body, "kept": body}, "group.hidden", "group", ("group.kept",)),
+                    ("utility_meter", {tag: {"source": "sensor.x"}}, "sensor.hidden", "utility_meter", ()),
+                    ("utility_meter", {"meter": {tag: "Hidden", "source": "sensor.x"}}, "sensor.meter",
+                     "utility_meter", ()),
+                    ("sensor", [{tag: "min_max", "entity_ids": ["sensor.x"]}], "sensor.hidden",
+                     "min_max", ()),
+                    ("sensor", [{"platform": "min_max", tag: "Hidden", "entity_ids": ["sensor.x"]}],
+                     "sensor.max_sensor", "min_max", ()),
+                    ("binary_sensor", [{"platform": "trend", tag: {"synthetic": {"entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend", ()),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {tag: {"entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend", ()),
+                    # A group's or a trend sensor's own hidden key can be its unique ID or
+                    # its entities (agy PR826-R2-01).
+                    ("group", {"synthetic": {tag: "x", **body}, "kept": body}, "group.synthetic",
+                     "group", ("group.kept",)),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {
+                        "synthetic": {tag: "x", "entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend", ())):
+                with self.subTest(path=path, value=str(value)[:60], tag=tag.split()[0]):
+                    await self.assert_hidden(path, value, entity_id, integration, kept)
+
+    async def test_a_hidden_key_in_an_entry_is_no_evidence_about_it(self):
+        """agy PR826-R2-01: the key can be the entry's unique ID or its entities, so a
+        renamed entity is not absent and an unavailable one is not at fault alone."""
+
+        for tag in ("!env_var " + ENV_NAME, "!secret " + SECRET_NAME):
+            for path, value, entity_id, integration in (
+                    ("binary_sensor", [{"platform": "trend", "sensors": {
+                        "synthetic": {tag: "synthetic_uid", "entity_id": "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend"),
+                    ("binary_sensor", [{"platform": "trend", "sensors": {"synthetic": {tag: "sensor.x"}}}],
+                     "binary_sensor.synthetic", "trend"),
+                    ("group", {"synthetic": {tag: ["light.hall"]}}, "group.synthetic", "group")):
+                gap = f"source_partial:configuration_yaml:{path}"
+                for name, wanted, core_values in (
+                        ("renamed", entity_id.split(".")[0] + ".renamed", owner_core()),
+                        ("unavailable", entity_id, owner_core())):
+                    if name == "unavailable":
+                        core_values["states"].append(state(entity_id, "unavailable"))
+                    with self.subTest(name, path=path, value=str(value)[:80]):
+                        report = await self.run_report(owner_yaml(**{path: value}), core_values,
+                                                       entity_ids=(wanted,), integrations=(integration,))
+                        self.assertFalse(report["complete"])
+                        self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "partial")
+                        diagnosis_ = self.entities(report)[wanted]["diagnosis"]
+                        self.assertEqual(diagnosis_["classification"], "undetermined")
+                        if name == "renamed":
+                            self.assertIn(gap, diagnosis_["reasons"])
+                        else:
+                            self.assertEqual(diagnosis_["reasons"],
+                                             ["state_unavailable", "definition_not_matched"])
+
+    async def test_two_hidden_keys_keep_the_place_of_a_withheld_one(self):
+        """An entry whose key is withheld is named by its place among all entries."""
+
+        body = {"entities": ["light.hall"]}
+        value = {"!env_var " + ENV_NAME: body, "!env_var " + ENV_NAME + "_B": body,
+                 "!include x.yaml": body}
+        report = await self.run_report(yaml(group=value), integrations=("group",))
+        self.assertEqual(list(self.definitions(report)), ["group[2]"])
+
+    async def test_values_that_hide_no_definition_stay_complete(self):
+        """A null path, a null entry and a reference inside a definition's own field."""
+
+        cases = [("group", None), ("template", [None]), ("utility_meter", {"synthetic": None}),
+                 ("sql", [{**owner_sql()[0], "name": {"secret_ref": SECRET_NAME}}]),
+                 ("template", [{"unique_id": {"secret_ref": SECRET_NAME}, "sensor": []}]),
+                 # Only a trend platform's sensors are definitions this tool reads.
+                 ("sensor", [{"platform": "synthetic", "sensors": {"secret_ref": SECRET_NAME}}])]
+        for path, value in cases:
+            with self.subTest(path=path):
+                report = await self.run_report(owner_yaml(**{path: value}), entity_ids=("sensor.ghost",))
+                self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "complete")
 
     async def test_absence_with_every_source_read(self):
         diagnosis_ = await self.ghost(owner_yaml())

@@ -429,8 +429,24 @@ _MARKER_TYPES = {
     "retrieval": list, "approval_disclosures_complete": bool,
     "projection": str, "list_path": str, "returned_count": int,
     "omitted_count": int, "total_count": int, "completeness": str,
-    "count_note": str,
+    "count_note": str, "retrieval_note": str,
 }
+# HAMCP-893: the omitted sections of a reply that have a read of their own.
+_SECTION_READS: dict[str, dict[tuple, dict[str, Any]]] = {
+    "get_server_health": {
+        ("data", "governance", "operational_administration"): {
+            "tool": "get_server_health",
+            "arguments": {"detail": "operational_administration"},
+        },
+    },
+}
+_SECTION_NOTE = (
+    "An omitted path that no retrieval entry covers has no separate health read."
+)
+_SECTION_CUT_NOTE = (
+    "This section does not fit the size limit by itself; no other read returns "
+    "the omitted paths."
+)
 _DATA_LOST_WARNING = (
     "The response data could not be split to fit the size limit and was left "
     "out whole; see response_completeness."
@@ -515,6 +531,28 @@ def _earlier_omissions(earlier: dict[str, Any], list_path: str | None = None) ->
                              for path in paths))
     return {"omitted_paths": paths, "omitted_path_count": count,
             "omitted_paths_complete": False, "omitted_data_only": data_only}
+
+
+def _section_reads(value: dict[str, Any]) -> tuple[dict[tuple, dict[str, Any]], str | None]:
+    """The reads for this reply's sections, by path, and the note about them.
+
+    A reply that is itself one section offers no read: that would be the same
+    read again. Its note says that the rest cannot be read.
+    """
+    reads = _SECTION_READS.get(value.get("operation"), {}) if _is_envelope(value) else {}
+    data = value.get("data")
+    if not reads or value["success"] is not True or not isinstance(data, dict):
+        return {}, None
+    if "section" in data:
+        return {}, _SECTION_CUT_NOTE
+    found = {}
+    for path, read in reads.items():
+        node: Any = value
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            found[path] = read
+    return found, _SECTION_NOTE
 
 
 def _hollow(item: Any) -> bool:
@@ -703,6 +741,16 @@ def _bounded_json(output: str, limit: int,
         omission.update(_earlier_omissions(earlier))
         omission["omitted_paths"] = list(omission["omitted_paths"])
         omission["original_chars"] = max(len(output), earlier.get("original_chars", 0))
+    section_reads, section_note = _section_reads(value)
+    if section_note is not None:
+        omission["retrieval_note"] = section_note
+        # A section an earlier bound left out is still left out.
+        omission["retrieval"].extend(
+            read for read in (earlier or {}).get("retrieval", [])
+            if read in _SECTION_READS[value["operation"]].values()
+        )
+        section_reads = {path: read for path, read in section_reads.items()
+                         if read not in omission["retrieval"]}
     data_only = omission.get("omitted_data_only", all(
         path == "/data" or path.startswith("/data/") for path in omission["omitted_paths"]))
     envelope = _is_envelope(value)
@@ -805,6 +853,13 @@ def _bounded_json(output: str, limit: int,
                 elif omission["omitted_paths_complete"]:
                     size += 1  # JSON false is one character longer than true.
                     omission["omitted_paths_complete"] = False
+                for section in [
+                        section for section in section_reads
+                        if section[:len(removed_path)] == removed_path
+                        or removed_path[:len(section)] == section]:
+                    read = section_reads.pop(section)
+                    size += len(_compact_json(read)) + bool(omission["retrieval"])
+                    omission["retrieval"].append(read)
             if (not omission["omitted_paths_complete"]
                     or "omitted_data_only" in omission):
                 # Readers that rebuild the data need to know all of the cut was
