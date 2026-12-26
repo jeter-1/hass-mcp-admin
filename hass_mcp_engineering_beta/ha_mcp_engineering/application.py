@@ -820,6 +820,19 @@ async def _recover_direct_controls(trigger: str, *, strict: bool) -> None:
             )
 
 
+async def _recover_each_direct_control() -> None:
+    """One recovery pass of every direct control; the first error ends it."""
+
+    if FAN_OPERATIONS.service is not None:
+        await FAN_OPERATIONS.service.recover_once()
+    if POWER_OPERATIONS.service is not None:
+        await POWER_OPERATIONS.service.recover_once()
+    if HELPER_VALUE_OPERATIONS.service is not None:
+        await HELPER_VALUE_OPERATIONS.service.recover_once()
+    if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
+        await DEVICE_CONFIGURATION_OPERATIONS.service.recover_once()
+
+
 async def _start_restricted(trigger: str) -> None:
     """HAMCP-879: a start with governed changes off. No job keeps using a
     service that was built before the damage was met."""
@@ -844,15 +857,14 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
         return
     try:
         if service.f3_runtime is not None:
+            # HAMCP-879: at a start the direct controls go first. A record they
+            # cannot read turns governed changes off before any of those is
+            # settled or gives back a lock.
+            if strict:
+                await _recover_each_direct_control()
             await service.f3_runtime.recover_once(trigger)
-            if FAN_OPERATIONS.service is not None:
-                await FAN_OPERATIONS.service.recover_once()
-            if POWER_OPERATIONS.service is not None:
-                await POWER_OPERATIONS.service.recover_once()
-            if HELPER_VALUE_OPERATIONS.service is not None:
-                await HELPER_VALUE_OPERATIONS.service.recover_once()
-            if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
-                await DEVICE_CONFIGURATION_OPERATIONS.service.recover_once()
+            if not strict:
+                await _recover_each_direct_control()
         elif strict:
             raise RuntimeError("F3 runtime is not initialized")
         # Task rehydration validates durable authority and deadlines first.
@@ -881,6 +893,24 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
                 "error_type": type(exc).__name__,
             },
         )
+        return
+    # HAMCP-879: old ended records go only at the end of a start that left
+    # governed changes on. An error here keeps the server and them running.
+    if strict and service.f3_runtime.readiness_state()["execution_ready"]:
+        try:
+            service.run_retention_cleanup()
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "governance_retention_failed",
+                "Old ended records were not all removed. The next start "
+                "tries again.",
+                context={
+                    "trigger": trigger,
+                    "error_type": type(exc).__name__,
+                },
+            )
 
 
 async def _supervise_f3_recovery(*, perform_startup: bool = True) -> None:

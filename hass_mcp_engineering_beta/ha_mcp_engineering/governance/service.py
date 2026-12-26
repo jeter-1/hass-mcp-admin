@@ -1409,15 +1409,13 @@ class ChangeGovernanceService:
         if bind_known_secrets is not None:
             bind_known_secrets(lambda: self.sensitive_values)
         # HAMCP-213 batch 4 (H6): records an older version quarantined on
-        # rollback return to service before cleanup and recovery see them.
+        # rollback return to service before recovery and clean-up see them.
         restore_quarantined = getattr(
             self.repository, "restore_quarantined_records", None
         )
         if restore_quarantined is not None:
             restore_quarantined()
-        self.repository.cleanup(now=self.now())
         self.repository.recover_incomplete(self._timestamp())
-        self.task_repository.cleanup(now=self.now())
         self._projection_failure_index: dict[str, ErrorCode] = {}
         self._historical_policy_projection_index: dict[
             str, HistoricalPolicyProjectionMatch
@@ -15076,6 +15074,32 @@ class ChangeGovernanceService:
             )
         self._restart_reconciliation_counters["last_result"] = result
         return task
+
+    def run_retention_cleanup(self) -> int:
+        """HAMCP-879: remove ended plans and tasks past their retention time.
+
+        Not in the constructor: a start that later meets a damaged record
+        turns governed changes off, and must not have removed anything then.
+        The start calls this once, as the last step of a start that ended well.
+        """
+
+        now = self.now()
+        try:
+            removed = self.repository.cleanup(now=now)
+        finally:
+            # Health and the plan list name plans from these two; the store's
+            # own counters already make the health totals count again.
+            self._projection_failure_index = self._still_stored(
+                self._projection_failure_index)
+            self._historical_policy_projection_index = self._still_stored(
+                self._historical_policy_projection_index)
+        return removed + self.task_repository.cleanup(now=now)
+
+    def _still_stored(self, index: dict[str, Any]) -> dict[str, Any]:
+        return {
+            plan_id: value for plan_id, value in index.items()
+            if self.repository.stored_record_size(plan_id) is not None
+        }
 
     async def reconcile_execution_tasks(
         self,
