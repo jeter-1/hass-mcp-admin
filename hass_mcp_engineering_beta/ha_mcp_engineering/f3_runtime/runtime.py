@@ -255,6 +255,7 @@ from .repository import (
     UNRECORDED_LOCKS_OTHER_CLAIM_CODE,
     canonical_hash,
     child_declaration,
+    declared_record_operation,
     deterministic_child_id,
 )
 
@@ -3746,7 +3747,7 @@ class F3RuntimeIntegration:
         ) or (
             # Tokens never stored: today's rule needs the ended parent task.
             self._rows_unrecorded(record, own)
-            and declaration["plan_contract_version"] in {1, 2}
+            and declaration["plan_contract_version"] in {1, 2, 3}
             and "task" not in missing
         ):
             return "release_unsent"
@@ -3962,6 +3963,54 @@ class F3RuntimeIntegration:
             "attempts": attempts,
             "next_eligible_at": (now + timedelta(seconds=wait)).isoformat(),
         }
+
+    def plans_still_needed(self, plan_ids: frozenset[str]) -> frozenset[str] | None:
+        """HAMCP-878: those of these aged plans that something still names.
+
+        A lock row, an owed entry, an unfinished step or a hold names its plan.
+        None when one of these lists cannot be read: then nothing is proven.
+        """
+
+        try:
+            rows = self.locks.records()
+            needed = {row.plan_id for row in rows}
+            for name in self.children.terminal_obligation_names():
+                declaration = self.children.terminal_obligation_child(name)
+                if declaration is None:
+                    return None
+                needed.add(declaration["plan_id"])
+            for plan_id in plan_ids - needed:
+                try:
+                    task = self.service.task_repository.get_for_plan(plan_id)
+                except ExecutionTaskStorageError:
+                    # Its own task is set aside or unreadable: no proof.
+                    needed.add(plan_id)
+                    continue
+                if task is not None and (
+                    task.state not in TERMINAL_TASK_STATES
+                    or any(
+                        self._child_still_needs_plan(declaration, rows)
+                        for declaration in self.children.declarations_for_task(
+                            task.task_id
+                        )
+                    )
+                ):
+                    needed.add(plan_id)
+        except (ExecutionStorageError, LockStorageError):
+            return None
+        return frozenset(needed & plan_ids)
+
+    def _child_still_needs_plan(self, declaration: dict[str, Any], rows: Any) -> bool:
+        child_id = declaration["child_id"]
+        record, runtime = self.children.get(child_id), self.children.runtime(child_id)
+        return bool(
+            (record is not None and not record.terminal)
+            or runtime["selective_hold_tokens"]
+            or runtime["hold_release_authority"] is not None
+            or self._terminal_duties(
+                declaration, record, runtime, rows, now=self.service.now()
+            ).open
+        )
 
     def _run_terminal_lock_step(
         self,
@@ -4330,6 +4379,26 @@ class F3RuntimeIntegration:
             },
         )
         return True
+
+    def _note_owed_release(self, declaration: dict[str, Any], record: Any) -> None:
+        """HAMCP-892: count the owed release event now, not at the next pass.
+
+        The stored authority already keeps the event, so a failure here loses
+        nothing: the next sweep finds it as before.
+        """
+
+        now = self.service.now()
+        try:
+            runtime = self.children.runtime(declaration["child_id"])
+            duties = self._terminal_duties(
+                declaration, record, runtime, self.locks.records(), now=now
+            )
+            if duties.open:
+                self._write_terminal_obligation(
+                    declaration, runtime, duties, reason="adopted", now=now
+                )
+        except (ExecutionStorageError, LockStorageError):
+            self._sweep_failures += 1
 
     def _finish_pending_hold_releases(self) -> None:
         """Release the lock of a decided release, without provider access.
@@ -7555,6 +7624,7 @@ class F3RuntimeIntegration:
                         owner=LockOwner(identity.owner_id, identity.task_id, identity.plan_id,
                                         current_record.operation, identity.attempt_id),
                         expected_records=observed, complete_request_hash=d["complete_lock_request_hash"],
+                        plan_contract_version=d["plan_contract_version"],
                         execution_created_at=current_record.created_at,
                         execution_updated_at=current_record.updated_at, persist_tokens=persist,
                         timing=PRODUCTION_LOCK_TIMING, now=self.service.now())
@@ -10412,7 +10482,8 @@ class F3RuntimeIntegration:
                 ) from exc
             self._release_decided_hold(declaration, record, authority)
             # A refused audit write leaves the event owed to the next sweep.
-            self._conclude_hold_release(declaration, record)
+            if not self._conclude_hold_release(declaration, record):
+                self._note_owed_release(declaration, record)
             outcome = "hold_released_after_verified_resolution"
         elif action == "create_governed_rollback_plan":
             result = await self.create_rollback_plan(
@@ -11441,14 +11512,6 @@ class F3RuntimeIntegration:
         )
 
     @staticmethod
-    def _declared_record_operation(declaration: dict[str, Any]) -> str:
-        """The adapter operation a child record of ``declaration`` carries."""
-
-        return (declaration["capability_id"]
-                if declaration["plan_contract_version"] in {1, 2}
-                else declaration["operation_id"])
-
-    @staticmethod
     def _terminal_post_intent_key_releasable(
         declaration: dict[str, Any], record: Any, key: str
     ) -> bool:
@@ -11474,7 +11537,7 @@ class F3RuntimeIntegration:
         declaration: dict[str, Any], record: Any, lock_record: Any
     ) -> bool:
         identity = record.execution_identity()
-        expected_operation = F3RuntimeIntegration._declared_record_operation(
+        expected_operation = declared_record_operation(
             declaration
         )
         token_matches = [
@@ -11515,7 +11578,7 @@ class F3RuntimeIntegration:
         process.
         """
 
-        operation = F3RuntimeIntegration._declared_record_operation(declaration)
+        operation = declared_record_operation(declaration)
         return (
             record.terminal
             and record.dispatch_intent is None
@@ -11604,6 +11667,7 @@ class F3RuntimeIntegration:
                                 attempt_id=identity.attempt_id),
                 expected_records=rows,
                 complete_request_hash=current_declaration["complete_lock_request_hash"],
+                plan_contract_version=current_declaration["plan_contract_version"],
                 execution_created_at=current_record.created_at,
                 execution_updated_at=current_record.updated_at,
                 persist_tokens=persist, timing=PRODUCTION_LOCK_TIMING,
@@ -12948,7 +13012,7 @@ class F3RuntimeIntegration:
                     owner_id=f"expired-{uuid.uuid4().hex}",
                 ),
                 adapter_id=declaration["adapter_id"],
-                operation=self._declared_record_operation(declaration),
+                operation=declared_record_operation(declaration),
                 target_type=declaration["target_type"],
                 target_id=declaration["target_id"],
                 prepared_operation_hash=declaration["prepared_operation_hash"],

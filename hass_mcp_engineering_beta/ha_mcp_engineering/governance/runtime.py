@@ -573,6 +573,7 @@ class GovernanceRuntime:
                 core_runtime=core_runtime,
                 input_select_gateway=input_select_gateway,
             )
+            self.service.run_retention_cleanup()
             self.storage_error = None
         except Exception as exc:
             code = storage_refusal_code(exc)

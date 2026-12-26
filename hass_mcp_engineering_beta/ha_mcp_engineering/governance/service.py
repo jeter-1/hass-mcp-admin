@@ -1409,15 +1409,14 @@ class ChangeGovernanceService:
         if bind_known_secrets is not None:
             bind_known_secrets(lambda: self.sensitive_values)
         # HAMCP-213 batch 4 (H6): records an older version quarantined on
-        # rollback return to service before cleanup and recovery see them.
+        # rollback return to service before recovery, and the clean-up that
+        # runs once F3 is built (run_retention_cleanup), see them.
         restore_quarantined = getattr(
             self.repository, "restore_quarantined_records", None
         )
         if restore_quarantined is not None:
             restore_quarantined()
-        self.repository.cleanup(now=self.now())
         self.repository.recover_incomplete(self._timestamp())
-        self.task_repository.cleanup(now=self.now())
         self._projection_failure_index: dict[str, ErrorCode] = {}
         self._historical_policy_projection_index: dict[
             str, HistoricalPolicyProjectionMatch
@@ -15076,6 +15075,35 @@ class ChangeGovernanceService:
             )
         self._restart_reconciliation_counters["last_result"] = result
         return task
+
+    def run_retention_cleanup(self) -> int:
+        """HAMCP-878: remove aged ended records that nothing still needs.
+
+        Runs once per start, after F3 is built: only F3 can say which plans a
+        lock, a hold, an unfinished step or an owed audit entry still names.
+        """
+
+        now = self.now()
+        aged = self.repository.aged(now) | self.task_repository.aged(now)
+        if not aged:
+            return 0
+        keep = (
+            None if self.f3_runtime is None
+            else self.f3_runtime.plans_still_needed(aged)
+        )
+        if keep is None:
+            log_event(
+                self.logger,
+                logging.WARNING,
+                "governance_retention_skipped",
+                "Aged records were kept: a list that says what still needs "
+                "them cannot be read.",
+                context={"aged_plans": len(aged)},
+            )
+            return 0
+        return self.repository.cleanup(now=now, keep=keep) + (
+            self.task_repository.cleanup(now=now, keep=keep)
+        )
 
     async def reconcile_execution_tasks(
         self,

@@ -110,6 +110,14 @@ def deterministic_child_id(
     ).hexdigest()
 
 
+def declared_record_operation(declaration: dict[str, Any]) -> str:
+    """The adapter operation a child record of ``declaration`` carries."""
+
+    return (declaration["capability_id"]
+            if declaration["plan_contract_version"] in {1, 2}
+            else declaration["operation_id"])
+
+
 def child_declaration(
     *,
     public_task_id: str,
@@ -749,11 +757,11 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 record.execution_class() != EXECUTION_CLASS_TERMINAL_PRE_DISPATCH
                 or (record.lock_tokens and not earlier)
                 or (record.preflight_completed and not earlier)
-                or declaration["plan_contract_version"] not in {1, 2}
+                or declaration["plan_contract_version"] not in {1, 2, 3}
                 or identity.task_id != declaration["child_id"]
                 or identity.plan_id != declaration["plan_id"]
                 or identity.attempt_id != declaration["attempt_id"]
-                or record.operation != declaration["capability_id"]
+                or record.operation != declared_record_operation(declaration)
                 or record.adapter_id != declaration["adapter_id"]
                 or record.target != {"target_type": declaration["target_type"], "target_id": declaration["target_id"]}
                 or parse_timestamp(record.claim_expires_at, field_name="claim_expires_at") > now

@@ -1697,24 +1697,53 @@ class ChangePlanRepository:
                 pass
         restored.append(plan_id)
 
-    def cleanup(self, *, now: datetime | None = None) -> int:
+    def aged(self, now: datetime) -> frozenset[str]:
+        """The plan ids of the ended records older than the retention period."""
+
+        with self._lock:
+            return frozenset(
+                entry.plan_id for entry in self._entries.values()
+                if self._past_retention(entry, now)
+            )
+
+    def _past_retention(self, entry: PlanNavigationEntry, now: datetime) -> bool:
+        if not entry.terminal:
+            return False
+        try:
+            return datetime.fromisoformat(
+                entry.updated_at
+            ) < now - timedelta(days=self.retention_days)
+        except ValueError:
+            return False
+
+    def _still_ended(self, entry: PlanNavigationEntry, path: Path) -> bool:
+        """HAMCP-878: whether the stored record is still the ended one listed."""
+
+        try:
+            plan = self._load(path, quarantine_corrupt=False)
+        except ChangePlanStorageError:
+            return False
+        return plan is not None and self._navigation_entry(
+            plan
+        ) == entry
+
+    def cleanup(
+        self, *, now: datetime | None = None, keep: frozenset[str] = frozenset()
+    ) -> int:
+        """Remove aged ended records, except those of the plans in ``keep``."""
+
         now = now or datetime.now(timezone.utc)
-        cutoff = now - timedelta(days=self.retention_days)
         removed = 0
         with self._lock:
             candidates = tuple(self._entries.values())
         for entry in candidates:
-            if not entry.terminal:
-                continue
-            try:
-                updated = datetime.fromisoformat(entry.updated_at)
-            except ValueError:
-                continue
-            if updated < cutoff:
+            if entry.plan_id not in keep and self._past_retention(entry, now):
                 try:
                     path = self._path(
                         entry.plan_id, operational=entry.operational
                     )
+                    if not self._still_ended(entry, path):
+                        continue
                     with self._lock:
                         # HAMCP-738 D1a (G7): refresh the token after this
                         # store's own removal only if it was current before.
