@@ -47,6 +47,9 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalError,
+)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
 )
@@ -73,11 +76,16 @@ from tests.test_hamcp476_automation_run_counts import (  # noqa: E402
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
     SELF,
+    FakeSupervisor,
+    LegacyProvider,
     gateway,
+    info,
 )
 from tests.test_hamcp809_addon_options_gateway import (  # noqa: E402
+    CHANGE,
     SECRET as OPTION_SECRET,
     SLUG,
+    OptionsSupervisor,
 )
 from tests.test_hamcp809_addon_restart_service import _ServiceHarness  # noqa: E402
 from tests.test_hamcp809_get_app_native import Supervisor, addon, fleet  # noqa: E402
@@ -237,6 +245,32 @@ class RoutedReadTests(RoutedCase):
 
 
 class UnknownIdentifierAuditTests(RoutedCase):
+    @staticmethod
+    def refused(fields, *, unknown):
+        """The whole closed row of a refused call."""
+
+        return {"validation": "rejected", "argument_fields": fields,
+                "unknown_fields_present": unknown,
+                "provider": "engineering", "fallback": "none"}
+
+    async def test_a_refused_known_field_has_the_same_closed_row(self):
+        cases = (
+            ({"limit": 0}, ["limit"], False),
+            ({"slug": UNKNOWN_ID_VALUE + "/"}, ["slug"], False),
+            ({"slug": SLUG, "include_options": True}, ["slug"], True),
+        )
+        for arguments, fields, unknown in cases:
+            with self.subTest(arguments=arguments):
+                supervisor = Supervisor(fleet(2, 1))
+                reply, row, text = await self.post(arguments, supervisor)
+                self.assertEqual(reply["error_code"], "invalid_request")
+                self.assertEqual(supervisor.requests, [])
+                self.assertEqual(row["resource_ids"], {})
+                self.assertEqual(
+                    row["parameters"], self.refused(fields, unknown=unknown)
+                )
+                self.assertNotIn(UNKNOWN_ID_VALUE, text)
+
     async def test_an_unknown_identifier_leaves_nothing_in_the_row(self):
         supervisor = Supervisor(fleet(2, 1))
         reply, row, text = await self.post(
@@ -245,8 +279,7 @@ class UnknownIdentifierAuditTests(RoutedCase):
         self.assertEqual(reply["error_code"], "invalid_request")
         self.assertEqual(supervisor.requests, [])
         self.assertEqual(row["resource_ids"], {})
-        self.assertEqual(row["parameters"]["validation"], "rejected")
-        self.assertIs(row["parameters"]["unknown_fields_present"], True)
+        self.assertEqual(row["parameters"], self.refused([], unknown=True))
         for needle in (UNKNOWN_ID_KEY, UNKNOWN_ID_VALUE):
             self.assertNotIn(needle, text)
             self.assertNotIn(needle, json.dumps(reply))
@@ -543,6 +576,17 @@ class ProviderLabelTests(_ServiceHarness):
                 )
                 self.assertCoverage(await self.missing(lifecycle), provider, False)
 
+    async def test_a_native_miss_before_any_request_says_so(self):
+        # The client's own failure, converted by the gateway.
+        with mock.patch.object(
+            sa.SupervisorAddonClient, "addon_info",
+            mock.AsyncMock(side_effect=sa.SupervisorAddonError("addon_not_found")),
+        ):
+            reply = await self.missing(
+                gateway(self.supervisor, legacy=self.legacy)
+            )
+        self.assertCoverage(reply, NATIVE, False)
+
     async def test_a_native_refusal_makes_no_request_and_blames_no_provider(self):
         reply = await self.missing(
             gateway(self.supervisor, legacy=self.legacy, self_identity=None)
@@ -573,6 +617,105 @@ class ProviderLabelTests(_ServiceHarness):
         for path in Path(self.temp.name).rglob("*"):
             if path.is_file():
                 self.assertNotIn("request_made", path.read_text(encoding="utf-8"))
+
+
+class FailureConversionTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-858: every converted provider failure carries its own label.
+
+    Each place that turns a provider's failure into a gateway failure is
+    driven with that provider's own error, so the label is the gateway's.
+    """
+
+    async def assertConverted(self, call, *, provider, made, dispatched):
+        with self.assertRaises(LifecycleGatewayError) as caught:
+            await call
+        self.assertEqual(caught.exception.category, "addon_not_found")
+        self.assertEqual(caught.exception.provider, provider)
+        self.assertIs(caught.exception.request_made, made)
+        self.assertIs(caught.exception.dispatched, dispatched)
+
+    async def test_every_supervisor_failure(self):
+        other = lambda: FakeSupervisor({"core_vlc": info("core_vlc")})  # noqa: E731
+        baseline = (await gateway(OptionsSupervisor()).planning_evidence(
+            "set_addon_options", SLUG, changes=CHANGE
+        ))["baseline"]
+
+        def plan_options(lifecycle):
+            return lifecycle.planning_evidence(
+                "set_addon_options", SLUG, changes=CHANGE
+            )
+
+        hook = mock.Mock()
+        sites = {
+            "addon_info": (other, lambda g: g.planning_evidence(
+                "restart_addon", "core_vlc")),
+            "dispatch": (other, lambda g: g.dispatch_addon_restart(
+                "core_vlc", before_dispatch=hook, provider=NATIVE)),
+            "restart_self": (other, lambda g: g.dispatch_self_addon_restart(
+                SELF.slug, before_dispatch=hook, provider=NATIVE,
+                planned_process_instance_id=g.process_instance_id)),
+            "options_role_allowed": (OptionsSupervisor, plan_options),
+            "options_snapshot": (OptionsSupervisor, plan_options),
+            "validate_options": (OptionsSupervisor, plan_options),
+            "set_addon_options": (OptionsSupervisor, lambda g: (
+                g.dispatch_addon_options(SLUG, baseline=baseline,
+                                         before_dispatch=hook, provider=NATIVE))),
+        }
+        # (an answer came, the request was sent) -> a request was made
+        states = {(False, False): False, (True, False): True, (False, True): True}
+        for method, (supervisor, call) in sites.items():
+            for (answered, sent), made in states.items():
+                if method == "set_addon_options" and sent:
+                    continue  # A sent options write is an outcome, not a failure.
+                with self.subTest(method=method, answered=answered, sent=sent):
+                    failure = sa.SupervisorAddonError(
+                        "addon_not_found", dispatched=sent,
+                        response_received=answered,
+                    )
+                    client = mock.AsyncMock(side_effect=failure)
+                    with mock.patch.object(sa.SupervisorAddonClient, method, client):
+                        await self.assertConverted(
+                            call(gateway(supervisor())),
+                            provider=NATIVE, made=made, dispatched=sent,
+                        )
+                    client.assert_awaited_once()
+
+    async def test_every_ha_mcp_or_core_failure(self):
+        hook = mock.Mock()
+        sites = {
+            "get_addon": lambda g: g.planning_evidence("restart_addon", "core_vlc"),
+            "restart_addon": lambda g: g.dispatch_addon_restart(
+                "core_vlc", before_dispatch=hook, provider=LEGACY_PROVIDER),
+            "reload": lambda g: g.dispatch_reload("automation", before_dispatch=hook),
+            "restart_home_assistant": lambda g: g.dispatch_home_assistant_restart(
+                before_dispatch=hook),
+        }
+        for method, call in sites.items():
+            for sent in (0, 1):
+                for error, provider in ((OperationalLifecycleProviderError,
+                                         LEGACY_PROVIDER),
+                                        (NativeOperationalError, None)):
+                    if method == "restart_addon" and provider is None:
+                        continue  # Core never restarts an add-on.
+                    with self.subTest(method=method, requests=sent,
+                                      error=error.__name__):
+                        telemetry, token = begin_request()
+                        telemetry.upstream_request_count = sent
+                        legacy = LegacyProvider()
+                        asked = mock.AsyncMock(
+                            side_effect=error("addon_not_found", dispatched=bool(sent))
+                        )
+                        setattr(legacy, method, asked)
+                        try:
+                            await self.assertConverted(
+                                call(gateway(None, legacy=legacy)),
+                                provider=provider,
+                                made=bool(sent) and provider is not None,
+                                dispatched=bool(sent),
+                            )
+                        finally:
+                            end_request(token)
+                        asked.assert_awaited_once()
 
 
 if __name__ == "__main__":
