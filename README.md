@@ -16,23 +16,23 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.25**, the 2.20.0 build: Core 2026.12.3 in
-CI, oversized replies, recovery around Core restarts, audit records, plan and
-approval state, and fixes found by review. Release pull request #821 merged
-it to `main` as 5cbc80f9, and it was published on 2026-12-25 with tag
-`v2.4.2-beta.25`. Josh accepted it as installed with notes (D166b). Its
-source catalog is 118 tools (115 registered by Engineering and 3 delegated
-reads), the same as 2.4.2-beta.24. Read the
-[2.4.2-beta.25 release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and the
-[2.4.2-beta.25 acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md).
+The current source version is **2.4.2-beta.26**, the 2.21.0 build. It is
+in progress: its items land through reviewed pull requests into the
+`release/2.21.0` integration branch (removal of the ha-mcp dependency,
+native add-on list, stats and restart, recovery of damaged records and held
+locks, secret screening, and small fixes). Read the
+[2.4.2-beta.26 release notes](docs/V2_4_2_BETA26_RELEASE_NOTES.md) and the
+[2.4.2-beta.26 acceptance contract](docs/V2_4_2_BETA26_ACCEPTANCE.md).
 
-The previous release is 2.4.2-beta.24, the 2.19.0 build. Release pull
-request #793 merged it to `main` as 713e6c03, and it was published on
-2026-12-21 with tag `v2.4.2-beta.24`; read its
-[release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.25 returns to this release; first read the
-[2.4.2-beta.25 Rollback section](docs/V2_4_2_BETA25_RELEASE_NOTES.md#rollback).
+The most recent published release is 2.4.2-beta.25, the 2.20.0 build.
+Release pull request #821 merged it to `main` as 5cbc80f9, and it was
+published on 2026-12-25 with tag `v2.4.2-beta.25`. Josh accepted it as
+installed with notes (D166b). Its source catalog is 118 tools (115
+registered by Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md). The final
+2.4.2-beta.26 release pull request states this version's catalog and
+rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
