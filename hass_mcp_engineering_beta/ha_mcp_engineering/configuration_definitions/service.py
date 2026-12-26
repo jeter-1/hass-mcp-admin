@@ -255,12 +255,12 @@ class ConfigurationDefinitionsService:
         yaml_gaps: list[str] = []
         for path in paths_for(entity_ids, integrations):
             envelope, failure = await self._yaml(reader, path, authority)
-            value = envelope["value"] if envelope is not None and envelope["found"] else None
-            # HAMCP-872: a node behind a reference at the root holds a name,
-            # not definitions; the collector never reads it as one.
-            envelopes[path] = None if _unresolved(value) else envelope
-            complete = (envelope is not None and envelope["completeness"] == "complete"
-                        and not _hides_definition(path, value))
+            hidden = False
+            if envelope is not None and envelope["found"]:
+                value, hidden = _readable(path, envelope["value"])
+                envelope = {**envelope, "value": value}
+            envelopes[path] = envelope
+            complete = envelope is not None and envelope["completeness"] == "complete" and not hidden
             yaml_complete &= complete
             self._source(sources, f"configuration_yaml:{path}",
                          "unavailable" if envelope is None else "complete" if complete else "partial",
@@ -571,39 +571,77 @@ def _unresolved(value: Any) -> bool:
         type(value) is str and _REFERENCE_LIKE.match(value) is not None)
 
 
-def _hides_definition(path: str, value: Any) -> bool:
-    """Whether a place that holds a definition holds an unresolved node (HAMCP-872).
+def _reference_key(key: Any) -> bool:
+    return type(key) is str and _REFERENCE_LIKE.match(key) is not None
 
-    Core resolves ``!secret`` and ``!env_var`` before it reads a definition
-    path; the reader shows the reference, and a reference is not an absence.
-    Checked are the places the collector takes a definition from: the root,
-    its entries, a template block's platforms, a platform name and a trend
-    sensor. A reference inside a definition's own field hides no definition,
-    and a null place is a legitimate absence.
+
+def _readable(path: str, value: Any) -> tuple[Any, bool]:
+    """``value`` without the definitions behind a reference, and whether there were any (HAMCP-872).
+
+    Core resolves ``!secret`` and ``!env_var``, in a mapping key too, before
+    it reads a definition path; the reader shows the reference. A reference
+    is no absence, and the collector would read its mapping as a definition.
+    So each unresolved node in a place the collector takes a definition from
+    becomes null, which it counts and never reads: the root, its entries, a
+    template block's platforms and a trend platform's sensors. Null, not
+    removed: a definition is named by its place. An entry whose own fields
+    name it is read only when each of its keys is known: the hidden one can
+    be its name. A group and a trend sensor are named by their key alone. A
+    reference as a field's value hides no definition; the collector withholds
+    it.
     """
 
-    if _unresolved(value):
-        return True
+    hidden = False
+
+    def shown(node: Any, *, fields_name_it: bool = True) -> Any:
+        nonlocal hidden
+        if _unresolved(node) or fields_name_it and type(node) is dict and any(map(_reference_key, node)):
+            hidden = True
+            return None
+        return node
+
+    def each(node: Any, change: Callable[[Any], Any] = shown) -> Any:
+        return [change(item) for item in node] if type(node) is list else change(node)
+
+    def keyed(node: Any, *, fields_name_it: bool) -> Any:
+        nonlocal hidden
+        if type(node) is not dict or _unresolved(node):
+            return shown(node)
+        kept: dict[Any, Any] = {}
+        for key, item in node.items():
+            hidden |= _reference_key(key)
+            # A null entry is counted; its key is neither read nor shown.
+            kept[key] = None if _reference_key(key) else shown(item, fields_name_it=fields_name_it)
+        return kept
+
+    def block(node: Any) -> Any:
+        node = shown(node)
+        if type(node) is not dict:
+            return node
+        return {key: each(item) if key in TEMPLATE_PLATFORMS else item for key, item in node.items()}
+
+    def platform_entry(node: Any) -> Any:
+        nonlocal hidden
+        node = shown(node)
+        if type(node) is not dict:
+            return node
+        trend = node.get("platform") == "trend"
+        if _unresolved(node.get("platform")) or trend and _unresolved(node.get("sensors")):
+            hidden = True
+            return None
+        if trend and type(node.get("sensors")) is dict:
+            return {**node, "sensors": keyed(node["sensors"], fields_name_it=False)}
+        return node
+
     if path in {"group", "utility_meter"}:
-        return type(value) is dict and any(map(_unresolved, value.values()))
-    for entry in value if type(value) is list else [value]:
-        if _unresolved(entry):
-            return True
-        if type(entry) is not dict:
-            continue
-        if path == "template":
-            places = [entry.get(platform) for platform in TEMPLATE_PLATFORMS]
-        elif path in {"sensor", "binary_sensor"}:
-            sensors = entry.get("sensors") if entry.get("platform") == "trend" else None
-            places = [entry.get("platform"), sensors]
-            if type(sensors) is dict and not _unresolved(sensors):
-                places.append(list(sensors.values()))
-        else:
-            continue
-        for place in places:
-            if _unresolved(place) or type(place) is list and any(map(_unresolved, place)):
-                return True
-    return False
+        value = keyed(value, fields_name_it=path == "utility_meter")
+    elif path == "template":
+        value = each(value, block)
+    elif path in {"sensor", "binary_sensor"}:
+        value = each(value, platform_entry)
+    else:
+        value = each(value)
+    return value, hidden
 
 
 def _packages_read(packages: dict) -> bool:
@@ -612,17 +650,17 @@ def _packages_read(packages: dict) -> bool:
     Core resolves ``!secret`` and ``!env_var`` before it merges packages; the
     reader does not, so a packages node, a package or a package key behind a
     reference, a reader marker or an unread include (null) can hold a
-    definition no definition path shows. A node behind a reference holds a
-    name, not a package mapping, and the reader skips a key behind one without
-    marking the read partial. An empty read shows no package that was read;
-    a complete empty node is absent and never reaches here. Only the node's
-    shape is read; no name is kept.
+    definition no definition path shows, and so can a domain key in a package.
+    A node behind a reference holds a name, not a package mapping, and the
+    reader skips a key behind one without marking the read partial. An empty
+    read shows no package that was read; a complete empty node is absent and
+    never reaches here. Only the node's shape is read; no name is kept.
     """
 
     value = packages["value"]
     return type(value) is dict and bool(value) and all(
-        type(key) is str and not _REFERENCE_LIKE.match(key)
-        and type(item) is dict and not _is_reference(item) for key, item in value.items())
+        type(key) is str and not _reference_key(key) and type(item) is dict and not _is_reference(item)
+        and not any(map(_reference_key, item)) for key, item in value.items())
 
 
 def _overflow(rows: list, sanitized_rows: Any, excess: int) -> int:

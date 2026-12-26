@@ -179,26 +179,32 @@ def _as_shown(value: dict[str, Any], *keys: str) -> dict[str, Any]:
     return shown if isinstance(shown, dict) and all(key in shown for key in keys) else value
 
 
-def _shown_rows(window, identity, budget):
+# The page keys a page adds around its rows and its fixed keys, cursor
+# included (tests/test_hamcp876_redacted_pages.py measures them).
+_PAGE_KEYS_RESERVE = 1024
+
+
+def _shown_rows(window, identity, budget, extra=None):
     """HAMCP-876: the rows of ``window`` one page can reach, as ``dump`` shows them.
 
     The marker can be longer than what it replaces. A page filled with rows as
     read could then pass the response limit after its cursor was issued, and
     the rows cut from it were on no page. No row past the budget is redacted:
     ``limit`` has no upper bound. A shorter window only ends the page earlier;
-    its cursor names the next row.
+    its cursor names the next row. ``extra`` is the page's fixed keys as shown.
     """
     if not (secret_paths.configured() or secret_set.configured()):
         return window
+    room = budget - len(json.dumps(extra or {}, separators=(",", ":"), default=str))
     rows, used = [], 0
     for row in window:
-        if used > budget:
+        if used > room:
             break
         row = _as_shown(row, identity)
         rows.append(row)
         size = len(json.dumps(row, separators=(",", ":"), default=str))
         # A row too large for a page costs only its name in ``omitted_ids``.
-        used += size if size <= budget // 2 else len(row[identity])
+        used += size if size <= room - _PAGE_KEYS_RESERVE else len(row[identity])
     return rows
 
 
@@ -220,8 +226,9 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
     digest = paging.set_digest(codec, [row[identity] for row in rows])
     offset = position.require_set(codec, digest, len(rows))
     budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
+    extra = None if extra is None else _as_shown(extra)
     reply = paging.fill_page(
-        _shown_rows(rows[offset : offset + max(1, limit)], identity, budget),
+        _shown_rows(rows[offset : offset + max(1, limit)], identity, budget, extra),
         codec=codec,
         query=fingerprint,
         digest=digest,
@@ -230,7 +237,7 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
         row_key=row_key,
         identity=identity,
         budget=budget,
-        extra=None if extra is None else _as_shown(extra),
+        extra=extra,
     )
     return dump(reply, limit=SETTINGS.response_size_limit)
 

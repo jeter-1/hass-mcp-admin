@@ -153,6 +153,63 @@ class HelperTests(RedactedPages):
                     self.assertLessEqual(
                         len(lists.compact(page)), size_limit - paging.ENVELOPE_RESERVE_CHARS)
 
+    async def test_a_large_fixed_value_does_not_end_a_page_of_named_rows(self):
+        """agy PR826-R1-04: a row that fits no page costs its name only, however
+        much of the page the fixed keys take."""
+        window = [{"id": f"d{index:04d}", "name": "n" * 6_000} for index in range(10)]
+        budget, extra = 15_904, {"missing": ["m" * 80] * 135}
+        self.assertGreater(len(lists.compact(extra)), budget // 2)
+        rows = compatibility._shown_rows(window, "id", budget, extra)
+        self.assertEqual(len(rows), 10)
+        # Without them the same rows fit, and the third one passes the budget.
+        self.assertEqual(len(compatibility._shown_rows(window, "id", budget)), 3)
+
+    async def test_a_row_costs_its_full_size_up_to_the_reserve(self):
+        for extra in ({}, {"missing": ["m" * 80] * 60}):
+            room = 15_904 - len(lists.compact(extra))
+            edge = room - compatibility._PAGE_KEYS_RESERVE
+            for size, count in ((edge, 2), (edge + 1, 10), (edge // 3, 4)):
+                with self.subTest(size=size, fixed_keys=len(extra)):
+                    row = {"id": "d0000", "name": ""}
+                    row["name"] = "n" * (size - len(lists.compact(row)))
+                    self.assertEqual(
+                        len(compatibility._shown_rows([row] * 10, "id", 15_904, extra)), count)
+
+    async def test_every_missing_entity_and_large_row_is_on_the_page(self):
+        missing = [f"sensor.missing_{index:03d}_" + "m" * 100 for index in range(85)]
+        found = [f"sensor.found_{index:02d}" for index in range(10)]
+
+        async def registry(command):
+            if command["type"] != "config/entity_registry/get_entries":
+                return []
+            return {entity_id: {"entity_id": entity_id, "platform": "demo", "name": "n" * 6_000}
+                    if entity_id in found else None for entity_id in command["entity_ids"]}
+
+        settings = replace(compatibility.SETTINGS, response_size_limit=20_000)
+        with patch.object(compatibility, "ws_command", new=registry), \
+                patch.object(compatibility, "SETTINGS", settings):
+            text = await inspect.unwrap(compatibility.list_entity_registry)(
+                entity_ids=missing + found, limit=100)
+        page = json.loads(text)
+        self.assertEqual(page["omitted_ids"], found)
+        self.assertFalse(page["has_more"])
+        self.assertIsNone(page["page_limit_reason"])
+
+    async def test_the_reserve_covers_the_keys_of_every_page(self):
+        """A row counted at its full size is one ``fill_page`` would not skip."""
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                rows, _expected = source(tool, "p", count=ROWS)
+                page = (await self.walk(tool, rows, size_limit=20_000))[0]
+                self.assertTrue(page["has_more"])
+                # search_services gives its few fixed keys to the page only.
+                fixed = {} if tool == "search_services" else {
+                    key: value for key, value in page.items()
+                    if key not in {*paging._PAGE_KEYS, ROW_KEYS[tool]}}
+                page[ROW_KEYS[tool]] = []
+                self.assertLess(len(lists.compact(page)) - len(lists.compact(fixed)),
+                                compatibility._PAGE_KEYS_RESERVE)
+
     def test_a_value_that_is_a_key_name_leaves_the_row_readable(self):
         secret_set.configure(["entity_id"])
         row = {"entity_id": "sensor.synthetic", "name": "n"}
