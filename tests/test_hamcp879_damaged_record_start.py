@@ -22,6 +22,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import signal
 import socket
 import tempfile
 import time
@@ -286,6 +287,11 @@ class _Served(writers._Parents):
         for name in grants:
             setattr(core, name, getattr(admitting, name))
         self.verdict = AdministratorVerdict.ADMINISTRATOR
+        # The two listeners restore the signal handlers in the order they end,
+        # so one can stay bound to an ended server. The stream watcher of a
+        # later test module would read that as a shutdown and cut its answers.
+        handlers = {kind: signal.getsignal(kind)
+                    for kind in (signal.SIGINT, signal.SIGTERM)}
         with (
             # Several starts share this process: the stream watcher of an
             # earlier start must not take its ended server for this one.
@@ -322,6 +328,8 @@ class _Served(writers._Parents):
             finally:
                 process.cancel()
                 await asyncio.gather(process, return_exceptions=True)
+                for kind, handler in handlers.items():
+                    signal.signal(kind, handler)
                 peer.close()
                 for name in grants:
                     core.__dict__.pop(name, None)
