@@ -445,11 +445,26 @@ class BindingNegativeTests(Harness):
         result = self.pipeline(self.good(dashboard=rebuild(DASH, specs, self.core_version)))
         self.assert_rejected(result, DASH, "Supervisor Ingress peer")
 
-    def test_peer_log_disagreement_or_wrong_protocol_fails_both_cases(self):
-        for changes, fragment in (({"peer_log": {"forwarded": 40, "peer_posts": 39}}, "peer access log"),
-                                  ({"peer_log": {"forwarded": 0, "peer_posts": 0}}, "peer access log"),
+    def test_peer_contact_a_missing_control_or_a_wrong_protocol_fails_both_cases(self):
+        def log(**changes):
+            return {"peer_log": {**ev.QUIET_PEER_LOG, **changes}}
+
+        contact, control = "a request from Engineering", "control missing"
+        unread = "peer request log was not observed"
+        for changes, fragment in ((log(engineering_requests=1), contact),
+                                  (log(engineering_posts=1), contact),
+                                  (log(engineering_requests=2, engineering_posts=2), contact),
+                                  (log(control_requests=0), control),
+                                  (log(control_posts=0), control),
+                                  (log(control_requests=0, control_posts=0), control),
+                                  (log(control_requests=2), control),
+                                  (log(control_posts=2), control),
+                                  (log(engineering_requests=None), unread),
+                                  (log(engineering_posts=False), unread),
+                                  (log(control_requests=True), unread),
+                                  ({"peer_log": {"forwarded": 40, "peer_posts": 40}}, unread),
                                   ({"protocols": ["2025-06-18"]}, "2025-03-26"),
-                                  ({"protocols": [ev.PROTOCOL, "2025-06-18"]}, "2025-03-26"),
+                                  ({"protocols": [ev.PROTOCOL, ev.PROTOCOL]}, "2025-03-26"),
                                   ({"protocols": []}, "2025-03-26")):
             with self.subTest(changes=changes):
                 self.setUp()
@@ -649,7 +664,7 @@ class ProxyLogTests(unittest.TestCase):
                                              headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback
                 self.assertIn(ev.RECEIPT, response.read().decode())
-            self.assertEqual(proxy.forwarded, 1)
+            self.assertEqual((proxy.received, proxy.forwarded), (1, 1))
             self.assertEqual(governed.calls(proxy.since(0), governed.GUIDE_TOOL), 1)
             self.assertEqual(proxy.since(0)[0]["receipt_sha256"], [ev.RECEIPT_SHA256])
         finally:
@@ -694,12 +709,84 @@ class ProxyLogTests(unittest.TestCase):
                     caught.exception.close()
             self.assertEqual(reached, [])
             self.assertEqual(proxy.forwarded, 0)
+            # Refused, and still counted: Engineering asking for any path is a contact (HAMCP-897).
+            self.assertEqual(proxy.received, 4)
             self.assertEqual(proxy.since(0), [])
         finally:
             proxy.stop()
             peer.shutdown()
             peer.server_close()
 
+
+class PeerLogEvidenceTests(unittest.TestCase):
+    """HAMCP-897: the real proxy, the real control request and a loopback peer with uvicorn's log lines."""
+
+    def observe(self, *, before=(), answers=True, polls=3):
+        import threading
+        import urllib.error
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import urllib.request
+        lines = []
+
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": ev.PROTOCOL}}).encode()
+                if answers:
+                    lines.append(f'INFO: 127.0.0.1:1 - "POST {self.path} HTTP/1.1" 200 OK')
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.send_response(405)
+                self.end_headers()
+
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        proxy = governed.RecordingProxy(0, peer.server_address[1])
+        proxy.start()
+        port = proxy.server.server_address[1]
+        lane = SimpleNamespace(proxy=proxy, peer_container="synthetic-peer")
+        docker = lambda *_a, **_k: SimpleNamespace(stdout="", stderr="\n".join(lines))  # noqa: E731
+        try:
+            for method, path in before:
+                request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                                 data=b"{}" if method == "POST" else None)
+                try:
+                    urllib.request.urlopen(request, timeout=10).close()  # noqa: S310 - loopback
+                except urllib.error.HTTPError as error:
+                    error.close()
+            with unittest.mock.patch.object(governed, "PROXY_PORT", port), \
+                    unittest.mock.patch.object(governed, "CONTROL_LOG_POLLS", polls), \
+                    unittest.mock.patch.object(governed, "docker", docker):
+                return asyncio.run(governed.peer_log_evidence(lane, governed.STAGES[0], 0, 0))
+        finally:
+            proxy.stop()
+            peer.shutdown()
+            peer.server_close()
+
+    def test_a_silent_stage_and_a_working_log_pass(self):
+        log, protocols = self.observe()
+        self.assertEqual((log, protocols), (ev.QUIET_PEER_LOG, [ev.PROTOCOL]))
+        self.assertIsNone(governed.peer_log_problem(log))
+
+    def test_every_kind_of_request_during_the_stage_is_seen(self):
+        for method, path in (("POST", governed.STRICT_PATH), ("GET", governed.STRICT_PATH), ("POST", "/other")):
+            with self.subTest(method=method, path=path):
+                log, _ = self.observe(before=((method, path),))
+                self.assertEqual(log["engineering_requests"], 1)
+                self.assertIn("a request from Engineering", governed.peer_log_problem(log))
+
+    def test_a_peer_log_without_the_control_line_is_refused(self):
+        log, _ = self.observe(answers=False)
+        self.assertEqual(log["control_posts"], 0)
+        self.assertIn("control missing", governed.peer_log_problem(log))
 
 
 class WorkflowStepTests(unittest.TestCase):
@@ -1847,7 +1934,11 @@ class NativeSavePolicyTests(unittest.TestCase):
 class StageProxy(FakeProxy):
     def __init__(self):
         super().__init__()
-        self.forwarded = 0
+        self.received = 0
+
+    def request(self, count=1):
+        self.received += count
+        self.entries.extend({"method": "initialize", "protocol": ev.PROTOCOL} for _ in range(count))
 
 
 # Health read variants, each still carrying the stage's expected version in data.server.version.
@@ -1866,6 +1957,7 @@ class FakeStageSession:
     """One stage's Engineering MCP: the health read, then the real dashboard and typed flows."""
 
     TYPED_TOOLS = frozenset(entry[0] for entry in governed.TYPED_TABLE.values())
+    peer_contacts = 0  # HAMCP-897: Engineering asks ha-mcp nothing
 
     def __init__(self, proxy, stage, core_version, version, health="ok"):
         self.proxy, self.stage, self.version, self.health = proxy, stage, version, health
@@ -1880,8 +1972,7 @@ class FakeStageSession:
         return False
 
     async def initialize(self):
-        self.proxy.entries.extend([{"protocol": ev.PROTOCOL}, {"protocol": ev.PROTOCOL}])
-        self.proxy.forwarded += 2
+        self.proxy.request(self.peer_contacts)
 
     async def call_tool(self, name, args):
         self.calls.append(name)
@@ -1898,7 +1989,7 @@ class FakeStageSession:
 class StageHealthTests(Harness):
     """Residual A: the ACTUAL run_stages / run_stage / mcp_call health read, then the real pipeline."""
 
-    def run_stages(self, configuration, bad_stage=None, health="ok"):
+    def run_stages(self, configuration, bad_stage=None, health="ok", *, contacts=0, control=None):
         stages = governed.STAGES_BY_CONFIGURATION[configuration]
         plan = governed.Plan("amd64", {}, {"version": self.core_version}, governed.LANE_IMAGE,
                              ev.ENGINEERING_VERSION, self.base / "work", "governed91-health-amd64",
@@ -1915,6 +2006,7 @@ class StageHealthTests(Harness):
                                        health if stage.key == bad_stage else "ok")
             session.typed.events = session.dashboard.events = events
             session.dashboard.relay = relay
+            session.peer_contacts = contacts
             sessions.append(session)
             return session
 
@@ -1942,13 +2034,22 @@ class StageHealthTests(Harness):
         async def reset_core(_lane):
             return None
 
+        self.control_urls = []
+
+        def post_initialize(url):
+            self.control_urls.append(url)
+            if control is not None:
+                raise control
+            proxy.request()
+
         lane = governed.LaneContext(work=self.base / "work", data=self.base / "work" / "data",
                                     core_url="http://127.0.0.1:1", token="synthetic-token", rest=None,
                                     socket=FakeCoreSocket(), proxy=proxy, peer_container="governed91-health-peer",
                                     upstream_version=stages[0].upstream_version, ingress=ingress,
                                     host_probe=host_probe, events=events, relay=relay)
         patch = unittest.mock.patch.object
-        with patch(governed, "docker", docker), patch(governed, "peer_posts", lambda *_a: proxy.forwarded), \
+        with patch(governed, "docker", docker), patch(governed, "peer_posts", lambda *_a: proxy.received), \
+                patch(governed, "post_initialize", post_initialize), \
                 patch(governed, "_wait_ready", lambda *_a: True), patch(governed, "core_state", core_state), \
                 patch(governed, "reset_core", reset_core), patch(governed.asyncio, "sleep", _no_sleep), \
                 patch(mcp, "ClientSession", client_session), \
@@ -1976,6 +2077,32 @@ class StageHealthTests(Harness):
                     self.assertEqual(result["manifest"]["result"], "PASS")
                     self.assertEqual(result["gate"]["acceptance"][configuration], "ACCEPTED")
                     self.assertEqual(result["gate_code"], 0)
+                finally:
+                    self.tearDown()
+
+    def test_the_control_request_goes_through_the_proxy_after_the_stage(self):
+        evidence, _ = self.run_stages("91_only")
+        self.assertEqual(self.control_urls, [f"http://127.0.0.1:{governed.PROXY_PORT}{governed.STRICT_PATH}"])
+        self.assertEqual(evidence["stages"]["91_only"]["peer_log"], ev.QUIET_PEER_LOG)
+        self.assertEqual(evidence["stages"]["91_only"]["protocols"], [ev.PROTOCOL])
+
+    def test_a_contact_with_ha_mcp_during_the_stage_is_not_accepted(self):
+        evidence, _ = self.run_stages("91_only", contacts=1)
+        result = self.pipeline(evidence, configuration="91_only")
+        for case in governed.CASES:
+            self.assert_rejected(result, case, "a request from Engineering")
+
+    def test_a_control_request_that_does_not_arrive_is_not_accepted(self):
+        import httpx
+        for error in (httpx.ConnectError("synthetic"), OSError("synthetic")):
+            with self.subTest(error=type(error).__name__):
+                self.setUp()
+                try:
+                    evidence, _ = self.run_stages("91_only", control=error)
+                    self.assertNotIn("failure", evidence["stages"]["91_only"])
+                    result = self.pipeline(evidence, configuration="91_only")
+                    for case in governed.CASES:
+                        self.assert_rejected(result, case, "control missing")
                 finally:
                     self.tearDown()
 

@@ -161,6 +161,10 @@ def identity_for(stage, architecture: str = ARCHITECTURE,
     return ident
 
 
+# HAMCP-897: Engineering asked ha-mcp nothing, and both logs show the runner's one control request.
+QUIET_PEER_LOG = {"engineering_requests": 0, "engineering_posts": 0, "control_requests": 1, "control_posts": 1}
+
+
 def evidence(configuration: str = "91_only", operations: dict[str, list] | None = None, *,
              dashboard: list | None = None, typed: list | None = None, protocols=None, peer_log=None,
              identities: dict[str, Any] | None = None, core_version: str = CORE_VERSION,
@@ -186,8 +190,8 @@ def evidence(configuration: str = "91_only", operations: dict[str, list] | None 
         ident = identities[stage.key] if stage.key in identities \
             else identity_for(stage, architecture, engineering_version)
         out["stages"][stage.key] = {
-            "protocols": [PROTOCOL, PROTOCOL] if protocols is None else list(protocols),
-            "peer_log": {"forwarded": 40, "peer_posts": 40} if peer_log is None else dict(peer_log),
+            "protocols": [PROTOCOL] if protocols is None else list(protocols),
+            "peer_log": dict(QUIET_PEER_LOG) if peer_log is None else dict(peer_log),
             "identity": {} if ident is None else ident}
     return out
 
