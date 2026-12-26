@@ -179,13 +179,13 @@ Do not edit the generated block by hand.
 | History, recorder and statistics | [Recorder settings](#recorder-settings) | partial | 1 | 0 | RCG-078 |
 | History, recorder and statistics | [Long-term statistics](#statistics-long-term) | partial | 2 | 0 | RCG-079, RCG-080 |
 | History, recorder and statistics | [Energy dashboard preferences](#energy-prefs) | unavailable | 0 | 0 | RCG-081 |
-| Supervisor and system | [Add-ons](#addons) | partial | 2 | 1 | RCG-082, RCG-083, RCG-084 |
+| Supervisor and system | [Add-ons](#addons) | partial | 2 | 1 | RCG-083, RCG-084 |
 | Supervisor and system | [Backups](#backups) | partial | 1 | 1 | RCG-085, RCG-086 |
 | Supervisor and system | [System health](#system-health) | partial | 4 | 0 | RCG-087 |
 | Supervisor and system | [Security posture metadata](#security-metadata) | partial | 1 | 0 | RCG-094 |
 | Supervisor and system | [Repairs](#repairs) | partial | 2 | 0 | RCG-088 |
 | Supervisor and system | [Updates](#updates) | partial | 1 | 0 | RCG-089, RCG-090 |
-| Supervisor and system | [Home Assistant restart and reload](#home-assistant-restart-reload) | partial | 1 | 3 | RCG-091, RCG-092 |
+| Supervisor and system | [Home Assistant restart and reload](#home-assistant-restart-reload) | partial | 1 | 3 | RCG-092 |
 
 ### Matrix-wide notes
 
@@ -194,7 +194,7 @@ Do not edit the generated block by hand.
 - Signed registry sequence 15 carries three exact Core releases, and sequences 16 to 20 carry them unchanged. 2026.10.0: 22 profiles, including core.entity_registry_metadata_operation. 2026.10.1: 26, adding core.configuration_delete_operation, core.entity_registry_availability_operation, core.entity_assistant_exposure_operation and core.label_registry_operation (first signed for 2026.10.1 in sequence 13; sequences 14 and 15 carry them, and add 2026.10.3). 2026.10.3: all 31, adding core.config_entry_helper_options_operation, core.typed_input_select_option_operation, core.script_trace_read, core.dashboard_metadata_operation and core.scene_configuration_operation (sequence 15). Runtime enablement and current Core authority still apply to every one. Each exact Core release, including each patch release, needs its own signed entry. A row that cites sequence 15 describes these 2026.10.x entries, and its 'only' ranges over them; sequence 16 also signs the same 31 profiles for Core 2026.11.0, and sequence 19 for Core 2026.11.3 (next note). Per-source version-coverage gaps are not repeated.
 - Sequence 20 (sha256 3571e7c5cec4c013791ecd66bcda5ccde7088d38456a8ee8564e3680eb628172, generated 2026-11-30) is the journal tip in upstream-trust/ha-core-release-registry.json (HAMCP-549). It extends Core 2026.11.3 from 38 to 39 profiles, adding core.storage_collection_helper_configuration_operation (HAMCP-346), and carries every other entry unchanged. Sequence 19 (sha256 d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1, generated 2026-11-25; HAMCP-462) signed Core 2026.11.3 with the same 38 profiles as Core 2026.11.0. For 2026.11.0: sequence 16 signed the same 31 as 2026.10.3, sequence 17 added core.typed_helper_value_operation, and sequence 18 added core.marketplace_read, core.security_metadata_read, core.device_configuration_entity_operation, core.scene_create_delete_operation, core.created_helper_delete_operation and core.thread_matter_topology_read. Tests and the pull-request acceptance path read this in-repo journal; the runtime fetches the registry from the registry branch (CORE_REGISTRY_URL in ha_core_readmission/registry.py), so the deployed registry state is unknown from source.
 - core.scene_configuration_operation is already in sequence 15 for Core 2026.10.3. Text that says it awaits sequence 16 (for example the comment in governance/scene_configuration.py) is stale.
-- On ha-mcp 9.2.0, the only reviewed release, add-on restart, Home Assistant restart and reload are admitted and backup creation stays held (HAMCP-401, HAMCP-381). The rows for 7.14.1 to 9.1.2, including 8.6.0 (formerly on HOLD, HAMCP-156), are retired (HAMCP-437) and refuse as unknown versions.
+- On ha-mcp 9.2.0, the only reviewed release, the lifecycle provider is admitted and backup creation stays held (HAMCP-401, HAMCP-381). No new plan uses either: backup, reload and Home Assistant restart are native (HAMCP-644), and so is the add-on restart (HAMCP-860). The rows for 7.14.1 to 9.1.2, including 8.6.0 (formerly on HOLD, HAMCP-156), are retired (HAMCP-437) and refuse as unknown versions.
 - ha-mcp tools classified mixed_or_requires_wrapper without an adapter (ha_get_logs, ha_manage_backup, ha_manage_energy_prefs, ha_manage_updates) are unreachable and appear only in gaps.
 - Redaction and sanitization of each path are recorded as implemented; this matrix did not re-verify the generic gateway sanitizer.
 - A pending_signed_registry_admission refusal does not by itself prove that a profile is unsigned: the same reason is also reported while Core authority is transiently retired for re-verification (HAMCP-275, architect report on beta.54). HAMCP-276 (options apply refused at dispatch_authority) and HAMCP-274 (input_select option planning refused) are separate apply and planning failures.
@@ -1027,20 +1027,19 @@ Write paths: none.
 <a id="addons"></a>
 #### Add-ons (`addons`)
 
-Completeness: **partial**. Inventory readable; only restart is writable and only on admitted upstream versions (deployed upstream version unknown from source).
+Completeness: **partial**. Inventory readable; only the restart is writable, natively through Supervisor (HAMCP-860).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_get_app` | engineering (native Supervisor add-on client, GET /addons) | installed-app-inventory-read-v1; closed arguments slug, include_stats, offset, limit (1-100); the slug is filtered inside Engineering and never sent | native; Core-independent (supervisor_api_only, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy installed_app_inventory_read_v1; the delegated read is retired (HAMCP-860) | partial | One GET /addons per call and no per-add-on info call: slug, name, description, repository, state, installed, version (= installed_version), installed_version, latest_version, version_relation, and update_available only next to both versions. Options and every field outside the allowlist are withheld and named in fields_withheld (<=32 names plus an overflow count). offset/limit paging with next_offset; a page that exceeds the response bound is shortened and disclosed. include_stats reads GET /addons/<slug>/stats for at most 32 started add-ons on the page, at most 4 in flight (stats_withheld, stats_unavailable warnings). No store reload, so store_freshness is unknown. | `addons.py` `NAME = "ha_get_app"`<br>`supervisor_addons.py` `async def list_addons`<br>`routes.py` `"ha_get_app": CoreIndependence(` |
-| `internal:supervisor_self` | supervisor /addons/self/info | SupervisorSelfAddonIdentityResolver | native | partial | Own add-on identity only; used to refuse self-restart. | `supervisor_self.py` `class SupervisorSelfAddonIdentityResolver` |
+| `internal:supervisor_self` | supervisor /addons/self/info | SupervisorSelfAddonIdentityResolver | native | partial | Own add-on identity only; it tells a restart of Engineering itself from the restart of another add-on. | `supervisor_self.py` `class SupervisorSelfAddonIdentityResolver` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `create_addon_restart_plan` | restart | governed plan, exact-hash external approval | upstream:ha_get_app+ha_manage_app (9.2.0), lifecycle disposition admitted for ha-mcp 9.2.0; 7.14.1-9.1.2 are retired rows that refuse as unknown versions | Restart only; self-restart refused; tool names come from each admitted release's reviewed contract row (HAMCP-401), never from the upstream renamed-tool redirect. | `governance.py` `create_addon_restart_plan":`<br>`operational_lifecycle.py` `ADDON_ACTION_TOOL =`<br>`operational_lifecycle.py` `self_addon_identity_resolver:` |
+| `create_addon_restart_plan` | restart | governed plan, exact-hash external approval | native: direct_supervisor_addon_lifecycle (direct-supervisor-addon-v1); Supervisor POST /addons/<slug>/restart, or /addons/self/restart for Engineering itself; planning is Core-independent (supervisor_api_only); no upstream dispatch, no fallback | Restart only, of any installed add-on and of Engineering itself (restart_self_addon). The configured ha-mcp address has no say in the route. An argument that is not offered is refused before any plan. A plan made before 2.21.0 keeps the ha-mcp provider it names. | `governance.py` `create_addon_restart_plan":`<br>`supervisor_addons.py` `PROVIDER_ID =`<br>`operational_lifecycle.py` `self_addon_identity_resolver:` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-082 | Add-on restart on ha-mcp releases before 9.2.0: lifecycle was held there (tool renamed to ha_manage_app), and HAMCP-437 I2a retired those registry rows, so they refuse as unknown versions. 9.2.0 lifecycle is admitted with ha_manage_app and ha_get_app (HAMCP-401). | upstream_admission | Review the 8.x ha_manage_app surface and admit the lifecycle disposition per release; tool names are selected per admitted release. | HAMCP-401 |
 | RCG-083 | Add-on options/config reads | owner_decision | Options may carry secrets. The native read refuses an options request (HAMCP-860, 2.21.0); showing any value needs an owner decision plus redaction review. | - |
 | RCG-084 | Add-on start/stop/update/options writes | owner_decision | New write surface = security architecture change; explicit scope. | - |
 
@@ -1130,7 +1129,7 @@ Write paths: none.
 <a id="home-assistant-restart-reload"></a>
 #### Home Assistant restart and reload (`home_assistant_restart_reload`)
 
-Completeness: **partial**. Planned restarts/reloads only on admitted upstream; legacy reload_domain/call_service deprecated and routed to ORDINARY_SERVICE_EXECUTION (not fully verified).
+Completeness: **partial**. Planned restarts and reloads are native; legacy reload_domain/call_service deprecated and routed to ORDINARY_SERVICE_EXECUTION (not fully verified).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
@@ -1138,13 +1137,12 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the native add-on restart ships (HAMCP-860). | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
+| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. The add-on restart is in the Add-ons section. | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
 | `create_reload_plan` | reload | governed plan; NATIVE_RELOAD_DOMAINS automation, script, input_boolean, input_number | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service <domain>.reload | Four domains only; one fixed reload service each, no service data. | `governance.py` `create_reload_plan":`<br>`native_operational.py` `NATIVE_RELOAD_DOMAINS = {` |
 | `create_config_entry_reload_plan` | reload | governed plan; exact config entry id; unknown, disabled and ignored entries refused | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry; HAMCP-695: the row and the F3 lease add core.config_entry_read for the config_entries/get_single; without F3 the apply refuses core_authority_unavailable before the approval check | One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source. | `governance.py` `create_config_entry_reload_plan":`<br>`native_operational.py` `CONFIG_ENTRY_RELOAD_SERVICE =` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-091 | Add-on restart at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart and reload are native) | upstream_admission | Native add-on restart is a separate 2.21.0 change (HAMCP-860); until then it stays on ha-mcp. | - |
 | RCG-092 | Other reload domains | feature_work | Extend NATIVE_RELOAD_DOMAINS with negative tests. | - |
 
 ### Tools that read no Home Assistant data source directly
@@ -1239,7 +1237,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 219 | `e49ec24425042e91` |
+| tool_catalog | 219 | `9f3bda228fb8c9ee` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 42 | `b4ea383e9df2d628` |
 | provider_registry | 305 | `4c20945551941e33` |

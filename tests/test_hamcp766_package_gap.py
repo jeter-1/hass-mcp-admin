@@ -260,6 +260,44 @@ class NativeReaderTests(yaml920.Harness):
                 for secret_name in (PACKAGE, *self.REFERENCE_NAMES):
                     self.assertNotIn(secret_name, text_)
 
+    async def test_a_reference_in_place_of_the_homeassistant_node_hides_its_packages(self):
+        """agy PR826-R2-03: Core resolves the tags there too, so no ``packages`` key
+        in the shown node is no proof that there are none."""
+
+        body = "      sql:\n        - name: Synthetic Package Query\n          query: SELECT 1;\n"
+        cases = {
+            "secret_node": "homeassistant: !secret synthetic_pkgs_ref\n",
+            "env_node": f"homeassistant: !env_var {ENV_NAME}\n",
+            "secret_key": "homeassistant:\n  name: Home\n  !secret synthetic_pkg_key_ref:\n    pkg_synthetic_one:\n" + body,
+            "env_key": f"homeassistant:\n  !env_var {ENV_NAME}:\n    pkg_synthetic_one:\n" + body,
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                report = await self.report(self.mount(text), ("sql", "utility_meter"))
+                self.assertEqual(report["packages"], "unreadable")
+                self.assertIn("packages_not_determined", report["omissions"])
+                self.assertFalse(report["complete"])
+                for hidden in (PACKAGE, *self.REFERENCE_NAMES):
+                    self.assertNotIn(hidden, json.dumps(report))
+
+    async def test_a_reference_as_a_homeassistant_value_leaves_packages_absent(self):
+        """An ordinary house: only the node or one of its own keys can hold the packages."""
+
+        for text in ("sql: []\n", "homeassistant:\n",
+                     "homeassistant:\n  name: !secret synthetic_pkgs_ref\n",
+                     f"homeassistant:\n  name: Home\n  latitude: !env_var {ENV_NAME}\n",
+                     f"homeassistant:\n  elevation: !env_var {ENV_NAME} 10\n",
+                     "homeassistant:\n  allowlist_external_dirs:\n    - !secret synthetic_pkgs_ref\n",
+                     "homeassistant:\n  customize:\n    !secret synthetic_pkg_key_ref:\n      icon: mdi:home\n",
+                     f"homeassistant:\n  customize:\n    !env_var {ENV_NAME}:\n      icon: mdi:home\n"):
+            with self.subTest(text):
+                report = await self.report(self.mount(text), ("sql", "utility_meter"))
+                self.assertEqual(report["packages"], "absent")
+                self.assertNotIn("packages_not_determined", report["omissions"])
+                self.assertTrue(report["complete"])
+                for hidden in self.REFERENCE_NAMES:
+                    self.assertNotIn(hidden, json.dumps(report))
+
     async def test_a_ghost_entity_behind_a_reference_is_undetermined(self):
         for name in ("secret_container", "env_container", "secret_package", "secret_package_key",
                      "env_package_key", "env_package_key_default", "included_env_package_key",

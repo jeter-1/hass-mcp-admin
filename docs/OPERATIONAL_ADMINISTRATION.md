@@ -85,9 +85,15 @@ never a false pass. A busy logbook window therefore delays verification
 rather than weakening it. This was proven on one restart of a default
 install (Core 2026.12.0, `scripts/core_operational_local.py`).
 
-The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
-2.17 add-on build, and that provider is disclosed in plan and audit evidence.
-The lifecycle provider's only remaining operation is `restart_addon`.
+Since 2.21.0 the add-on restart is native too (HAMCP-860). A new plan for
+`restart_addon`, or for `restart_self_addon` when the target is Engineering
+itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
+ha-mcp address is configured. Verification reads the add-on from Supervisor:
+another add-on must be started again with unchanged identity and version after
+Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
+must show a new process (`process_identity`). A plan made by an older version
+keeps the ha-mcp provider it names, and the paragraphs below about the reviewed
+upstream add-on and its endpoint binding apply only to such a plan.
 
 Upgrade note: a plan written before this build that was never dispatched for
 reload, restart or backup carries ha-mcp provider evidence. It fails closed at
@@ -212,6 +218,25 @@ persisted invocations across legacy plan events and durable task events:
 matching request IDs count once, different request IDs count separately, and
 anonymous legacy evidence counts separately only before task creation.
 Rehydrating health does not increment either counter.
+
+The dispatch counters of each operation (`dispatch_attempts`,
+`dispatch_successes`, `pre_dispatch_failures`, `post_dispatch_failures`) and
+`backup_applies_attempted` count plans applied before F3 from their plan
+records and F3 plans from their F3 task (HAMCP-873). For an F3 plan an attempt
+is a change that was sent or may have been sent, a success is a recorded
+provider response that was not a refusal, and a failure counts as post-dispatch
+when something was or may have been sent. A lost response is therefore an
+attempt without a success, also when readback later verified the result.
+`counter_sources.dispatch` says what the counters cover:
+`legacy_plans_and_f3_tasks`, `legacy_plans_only` without an F3 runtime, or
+`legacy_plans_only_f3_unavailable` when the F3 tasks could not be read; the
+counters are then too low, not zero by evidence. A provider's refusal is never
+a dispatch success, also when readback then found the wanted state.
+`verification_failures` still counts plan records with the status
+`verification_failed`. An F3 plan gets that status when its task needs a manual
+review, not when readback found a mismatch: that plan is `failed`.
+`last_failure_category` and `last_operational_failure_category` stay empty for
+F3 plans.
 
 Startup first rehydrates task authority without provider actions, then invokes
 the existing bounded operational reconciler for eligible dispatched plans.
@@ -601,6 +626,13 @@ It reports plan type, created and attempted counts, successful, failed,
 indeterminate, and verification-failed outcomes, the current global lock, last
 success and failure, provider state, zero fallback, and unavailable rollback.
 
+A full health answer over the response size limit can leave this section out.
+`response_completeness.retrieval` then names the read that returns it alone:
+`get_server_health` with `detail="operational_administration"` (HAMCP-893). The
+section keeps its place in the answer, `governance.operational_administration`.
+If the section alone is over the limit, `response_completeness.retrieval_note`
+says so, and no other read returns the rest.
+
 ## Troubleshooting
 
 - `backup_provider_unavailable` before dispatch is potentially retryable after
@@ -614,7 +646,13 @@ success and failure, provider state, zero fallback, and unavailable rollback.
 - `operational_validation_failed` means validation or exact service
   availability blocked dispatch; approval is not consumed.
 - `operational_contract_mismatch` means reviewed provider evidence drifted
-  before dispatch; refresh evidence and create a new plan.
+  before dispatch; refresh evidence and create a new plan. An add-on restart
+  also ends here when Supervisor's answer does not identify the add-on
+  completely: it has no usable version (at most 64 characters), or its name is
+  missing or has 200 characters or more. Names are cut at 200 characters, so
+  one of that length cannot be told from a longer one. A new plan does not help
+  until the add-on reports a complete name and version. For Engineering's own
+  restart the same case is `self_addon_identity_unavailable`.
 - `addon_not_found` is a non-retryable expected domain outcome: the exact
   requested slug is not installed. No plan, approval, dispatch, or fallback
   occurred, and the last exact provider-health state remains available. Use the
@@ -632,7 +670,9 @@ success and failure, provider state, zero fallback, and unavailable rollback.
   `transport_failure`; self-restart planning retains the established top-level
   operational error.
 - `operational_verification_pending` means the single dispatch is durable and
-  only reconciliation may continue.
+  only reconciliation may continue. A sent add-on restart also stays here while
+  the add-on's name or version cannot be read completely; it is never confirmed
+  or sent again from such an answer, and it ends in manual review.
 - `restart_evidence_window_expired` means no qualified Core outage was acquired
   within the immutable 180 seconds after the original dispatch. Reconciliation
   cannot reopen that plan, and a later unrelated outage is ineligible. If an

@@ -241,7 +241,7 @@ class CompactHealthTests(unittest.TestCase):
         rest.assert_called_once()
         ws.assert_called_once()
 
-    def test_the_schema_offers_exactly_full_and_compact(self):
+    def test_the_schema_offers_exactly_the_reviewed_values(self):
         (tool,) = [
             tool for tool in run(get_registered_server().list_tools())
             if tool.name == "get_server_health"
@@ -252,7 +252,7 @@ class CompactHealthTests(unittest.TestCase):
         )
         detail = properties["detail"]
         self.assertEqual(detail.get("default"), "full")
-        self.assertEqual(sorted(detail.get("enum", [])), ["compact", "full"])
+        self.assertEqual(sorted(detail.get("enum", [])), ["compact", "full", "operational_administration"])  # + HAMCP-893
         self.assertNotIn("detail", tool.inputSchema.get("required", []))
 
     def test_compact_stays_small_on_a_large_house(self):

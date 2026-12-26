@@ -530,7 +530,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
+        "provider": "direct_supervisor_addon_lifecycle",
         "policy": "governed_exact_addon_restart_proposal",
         "fallback": "none",
         "external_approval_required": True,

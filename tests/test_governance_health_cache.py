@@ -86,7 +86,7 @@ class GovernanceHealthCacheTests(unittest.IsolatedAsyncioTestCase):
         provider = {"provider": "synthetic", "operational_status": "available", "fallback": "none"}
         self.service.lifecycle_gateway = SimpleNamespace(health_snapshot=lambda: dict(provider))
         f3_state = {"status": "ready", "active_locks": 0, "recovery_failure_count": 0}
-        f3_health = Mock(side_effect=lambda: dict(f3_state))
+        f3_health = Mock(side_effect=lambda **_kwargs: dict(f3_state))
         self.service.f3_runtime = SimpleNamespace(health=f3_health)
         self.service.health_summary()
         f3_health.assert_called_once()
