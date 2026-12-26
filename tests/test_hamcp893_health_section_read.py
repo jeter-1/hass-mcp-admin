@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.health import HEALTH_SECTIONS, health_section  # noqa: E402
+from ha_mcp_engineering.models import responses  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json_with_truncation, earlier_marker  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -196,11 +197,35 @@ class NamedReadTests(unittest.TestCase):
             "another tool": envelope(big, operation="get_history"),
             "a bare value": {"data": big},
             "a failure": failure,
+            "a failure that holds data": envelope(big, success=False),
         }.items():
             with self.subTest(name):
                 marker = bound(value)["response_completeness"]
                 self.assertEqual(marker["retrieval"], [])
                 self.assertNotIn("retrieval_note", marker)
+
+    def test_a_section_the_answer_never_had_is_not_named(self):
+        reply = bound(envelope({"governance": {f"part_{index:03d}": "p" * 90 for index in range(200)}}), 2_000)
+        self.assertNotIn("governance", reply["data"])
+        self.assertEqual(entries(reply), [])
+        self.assertIn(NOTE, reply["response_completeness"]["retrieval_note"])
+
+    def test_two_sections_are_both_counted_against_the_limit(self):
+        other = {"tool": "get_server_health", "arguments": {"detail": "synthetic_section"}}
+        reads = responses._SECTION_READS["get_server_health"]
+        with patch.dict(reads, {("data", "governance", "synthetic_section"): other}):
+            for limit in range(2_000, 2_400):
+                reply = bound(envelope(
+                    {f"k{index:02d}": "v" * 30 for index in range(40)}
+                    | {"governance": {SECTION: section(1_500), "synthetic_section": section(1_500)}}), limit)
+            self.assertCountEqual(entries(reply), [READ, other])
+
+    def test_an_entry_that_is_no_section_read_is_not_carried_over(self):
+        first = bound(envelope({"first": "f" * 9_000, "second": "s" * 3_000,
+                                "governance": {SECTION: section(8_000)}}), 8_000)
+        first["response_completeness"]["retrieval"].append({"tool": "made_up_tool", "arguments": {}})
+        self.assertIsNotNone(earlier_marker(first))
+        self.assertEqual(entries(bound(first, 3_000)), [READ])
 
     def test_a_note_that_is_not_text_makes_the_marker_foreign(self):
         first = bound(envelope({"filler": "f" * 9_000, "governance": {SECTION: section(9_000)}}))

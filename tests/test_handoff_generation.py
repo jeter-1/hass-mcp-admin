@@ -350,6 +350,12 @@ class GovernanceInterpretationTests(unittest.TestCase):
                 item = self.provider()._plan_item(self.plan("verification_required"), {}, governance_service=governance)
                 self.assertTrue(item.summary.endswith(sentence), item.summary)
 
+    def test_verified_evidence_wins_over_verification_required(self):
+        governance = SimpleNamespace(_handoff_plan_evidence=lambda plan, *, applied: (True, True))
+        item = self.provider()._plan_item(self.plan("verification_required"), {}, governance_service=governance)
+        self.assertEqual((item.section, item.status), ("completed_work", "verified"))
+        self.assertFalse(item.manual_review_required)
+
     def test_an_unknown_state_is_still_unrecognized(self):
         item = self.provider()._plan_item(self.plan("made_up_state"), {})
         self.assertEqual((item.section, item.status), ("confirmed_findings", "unknown"))

@@ -128,6 +128,8 @@ class WalkTests(RedactedPages):
                 named = [name for page in pages for name in page.get("omitted_ids", [])]
                 self.assertEqual(self.seen(tool, pages), [])
                 self.assertEqual(named, expected)
+                # Such a row costs the page its name only, so one page names them all.
+                self.assertEqual(len(pages), 1)
 
 
 class HelperTests(RedactedPages):

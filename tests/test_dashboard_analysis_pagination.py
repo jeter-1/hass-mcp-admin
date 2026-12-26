@@ -172,6 +172,9 @@ class PaginationTests(unittest.IsolatedAsyncioTestCase):
                          {"reason": "capacity_busy"})
         self.assertEqual(c.AnalysisError("timeout", limit="stored_snapshots", retry_after=5).details,
                          {"reason": "timeout"})
+        # Never "retry after 0 seconds".
+        self.assertEqual(c.AnalysisError("capacity_busy", limit="stored_snapshots", retry_after=0)
+                         .details["retry_after_seconds"], 1)
 
     async def test_inflight_refused_and_cancelled_collection_drained(self):
         entered, release = asyncio.Event(), asyncio.Event()
