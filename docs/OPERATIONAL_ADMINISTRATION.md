@@ -213,6 +213,25 @@ matching request IDs count once, different request IDs count separately, and
 anonymous legacy evidence counts separately only before task creation.
 Rehydrating health does not increment either counter.
 
+The dispatch counters of each operation (`dispatch_attempts`,
+`dispatch_successes`, `pre_dispatch_failures`, `post_dispatch_failures`) and
+`backup_applies_attempted` count plans applied before F3 from their plan
+records and F3 plans from their F3 task (HAMCP-873). For an F3 plan an attempt
+is a change that was sent or may have been sent, a success is a recorded
+provider response that was not a refusal, and a failure counts as post-dispatch
+when something was or may have been sent. A lost response is therefore an
+attempt without a success, also when readback later verified the result.
+`counter_sources.dispatch` says what the counters cover:
+`legacy_plans_and_f3_tasks`, `legacy_plans_only` without an F3 runtime, or
+`legacy_plans_only_f3_unavailable` when the F3 tasks could not be read; the
+counters are then too low, not zero by evidence. A provider's refusal is never
+a dispatch success, also when readback then found the wanted state.
+`verification_failures` still counts plan records with the status
+`verification_failed`. An F3 plan gets that status when its task needs a manual
+review, not when readback found a mismatch: that plan is `failed`.
+`last_failure_category` and `last_operational_failure_category` stay empty for
+F3 plans.
+
 Startup first rehydrates task authority without provider actions, then invokes
 the existing bounded operational reconciler for eligible dispatched plans.
 That reconciler remains readback-only. Pre-dispatch tasks are not automatically

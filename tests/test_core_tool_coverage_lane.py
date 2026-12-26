@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, call as mock_call, patch
+from unittest.mock import call as mock_call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -750,18 +750,28 @@ class RecoveryPass(unittest.IsolatedAsyncioTestCase):
     async def test_it_runs_all_three_steps_of_a_production_sweep_in_order(self):
         for trigger in ("startup", "periodic"):
             with self.subTest(trigger):
-                service = Mock()
-                service.f3_runtime.recover_once = AsyncMock()
-                service.reconcile_execution_tasks = AsyncMock()
-                service.reconcile_operational_plans = AsyncMock()
+                ran = []
+
+                def step(name):
+                    # Noted in the body: a call that nobody awaits does not run.
+                    async def run(*args, **kwargs):
+                        ran.append(getattr(mock_call, name)(*args, **kwargs))
+
+                    return run
+
+                service = SimpleNamespace(
+                    f3_runtime=SimpleNamespace(recover_once=step("recover_once")),
+                    reconcile_execution_tasks=step("reconcile_execution_tasks"),
+                    reconcile_operational_plans=step("reconcile_operational_plans"),
+                )
                 await lane.recovery_pass(service, trigger)
                 self.assertEqual(
                     [
-                        mock_call.f3_runtime.recover_once(trigger),
+                        mock_call.recover_once(trigger),
                         mock_call.reconcile_execution_tasks(trigger=trigger),
                         mock_call.reconcile_operational_plans(trigger=trigger),
                     ],
-                    service.mock_calls,
+                    ran,
                 )
 
 

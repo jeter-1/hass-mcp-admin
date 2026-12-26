@@ -20277,9 +20277,11 @@ class ChangeGovernanceService:
                 self._health_incremental_record(incremental)
                 phase_started = time.monotonic()
                 f3 = None
+                f3_operations: dict[str, dict[str, int]] = {}
                 if self.f3_runtime is not None:
                     f3 = await self.f3_runtime.async_health(
-                        tasks=tasks, plans={plan.plan_id: plan for plan in plans}, fence=fence)
+                        tasks=tasks, plans={plan.plan_id: plan for plan in plans}, fence=fence,
+                        operation_counts=f3_operations)
                 else:
                     await fence.verify_files()
                 # D1h checkpoint (e): after the last await before the overlay.
@@ -20296,7 +20298,8 @@ class ChangeGovernanceService:
                     cache_rebuilt=True,
                     home_assistant_status=home_assistant_status,
                     home_assistant_websocket_status=home_assistant_websocket_status,
-                    phase_elapsed_ms=phases, collected_f3=f3, validated=True,
+                    phase_elapsed_ms=phases, collected_f3=f3,
+                    f3_operations=f3_operations, validated=True,
                 )
                 fence.check()
                 self._require_health_generations(plan_generation, task_generation)
@@ -20732,6 +20735,7 @@ class ChangeGovernanceService:
         home_assistant_websocket_status: str | None,
         phase_elapsed_ms: dict[str, float] | None = None,
         collected_f3: dict[str, Any] | None = None,
+        f3_operations: dict[str, dict[str, int]] | None = None,
         validated: bool = False,
     ) -> dict[str, Any]:
         overlay_started = time.monotonic()
@@ -20766,7 +20770,10 @@ class ChangeGovernanceService:
         )
         summary["historical_validation"] = self._historical_validation_health()
         if self.f3_runtime is not None:
-            summary["f3"] = (self.f3_runtime.health() if collected_f3 is None else collected_f3)
+            if collected_f3 is None:
+                f3_operations = {}
+                collected_f3 = self.f3_runtime.health(operation_counts=f3_operations)
+            summary["f3"] = collected_f3
             f3_outcomes = summary["f3"].get("dispatch_outcome_counts")
             if isinstance(f3_outcomes, dict):
                 execution["dispatch_outcome_counts"] = {
@@ -20794,6 +20801,22 @@ class ChangeGovernanceService:
         )
 
         operational = summary["operational_administration"]
+        # HAMCP-873: the cached counters hold plans applied before F3 only; a
+        # plan has its dispatch facts in one of the two places, never both.
+        if self.f3_runtime is not None and isinstance(f3_outcomes, dict):
+            for operation, row in operational["operations"].items():
+                for counter, count in f3_operations.get(operation, {}).items():
+                    row[counter] += count
+            operational["backup_applies_attempted"] += f3_operations.get(
+                ChangeOperation.CREATE_FULL_BACKUP.value, {}
+            ).get("dispatch_attempts", 0)
+        operational["counter_sources"]["dispatch"] = (
+            "legacy_plans_only"
+            if self.f3_runtime is None
+            else "legacy_plans_and_f3_tasks"
+            if isinstance(f3_outcomes, dict)
+            else "legacy_plans_only_f3_unavailable"
+        )
         operational["active_operational_applies"] = sum(
             lock.locked()
             for target, lock in self._target_locks.items()

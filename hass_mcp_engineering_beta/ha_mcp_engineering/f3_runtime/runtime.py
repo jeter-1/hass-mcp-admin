@@ -10472,17 +10472,26 @@ class F3RuntimeIntegration:
     def _exit_health_fence(self) -> None:
         self._health_fence_holders = max(0, self._health_fence_holders - 1)
 
-    async def async_health(self, *, tasks=None, plans=None, fence=None) -> dict[str, Any]:
-        """Owner-loop deep diagnostic; the collection is discarded after use."""
+    async def async_health(
+        self, *, tasks=None, plans=None, fence=None, operation_counts=None
+    ) -> dict[str, Any]:
+        """Owner-loop deep diagnostic; the collection is discarded after use.
+
+        ``operation_counts``: see ``health``.
+        """
         if fence is not None:
-            return await self._async_health(tasks=tasks, plans=plans, fence=fence)
+            return await self._async_health(tasks=tasks, plans=plans, fence=fence,
+                                            operation_counts=operation_counts)
         self._enter_health_fence()
         try:
-            return await self._async_health(tasks=tasks, plans=plans, fence=None)
+            return await self._async_health(tasks=tasks, plans=plans, fence=None,
+                                            operation_counts=operation_counts)
         finally:
             self._exit_health_fence()
 
-    async def _async_health(self, *, tasks, plans, fence) -> dict[str, Any]:
+    async def _async_health(
+        self, *, tasks, plans, fence, operation_counts=None
+    ) -> dict[str, Any]:
         parent_repository = self.service.task_repository
         corruption_before = parent_repository.corruption_count
         try:
@@ -10535,7 +10544,7 @@ class F3RuntimeIntegration:
                 current_conflict_hold_count=sum(record.conflict_hold for record in locks),
                 current_expired_lease_count=len(locks) - active,
             )
-            result = self._health(collected=data)
+            result = self._health(collected=data, operation_counts=operation_counts)
             fence.check()
             # HAMCP-797 (rule 4): said only now, when nothing moved.
             result["downgrade_inventory"] = {
@@ -10698,14 +10707,21 @@ class F3RuntimeIntegration:
             == "hold"
         )
 
-    def health(self) -> dict[str, Any]:
+    def health(self, *, operation_counts=None) -> dict[str, Any]:
+        """The published F3 health.
+
+        HAMCP-873: a caller that also wants the dispatch counts per operation
+        passes an empty dict; it is filled from the same pass, and stays empty
+        when ``dispatch_outcome_counts`` is ``None``.
+        """
+
         try:
-            return self._health()
+            return self._health(operation_counts=operation_counts)
         except Exception:
             self._readiness_fault("health")
             raise
 
-    def _health(self, *, collected=None) -> dict[str, Any]:
+    def _health(self, *, collected=None, operation_counts=None) -> dict[str, Any]:
         child = self.children.health() if collected is None else collected["child_health"]
         lock = self.locks.snapshot() if collected is None else collected["lock_health"]
         registry = self.registry.health()
@@ -10715,7 +10731,10 @@ class F3RuntimeIntegration:
         )
         reconciliation = (self.reconciliation_items() if collected is None
                           else collected["reconciliation"])
-        dispatch_outcomes = self._dispatch_outcome_counts(collected)
+        dispatch_counts = self._dispatch_outcome_counts(collected)
+        dispatch_outcomes, dispatch_operations = dispatch_counts or (None, {})
+        if operation_counts is not None:
+            operation_counts.update(dispatch_operations)
         pending_reconciliation = bool(reconciliation)
         manual_recovery = any(item["lock_recovery"]["requires_manual_intervention"]
                               for item in reconciliation)
@@ -10926,8 +10945,12 @@ class F3RuntimeIntegration:
                 names.add(self.children.terminal_obligation_name(child_id))
         return len(names)
 
-    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
+    def _dispatch_outcome_counts(
+        self, collected=None
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]]] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
+
+        HAMCP-873: the per-operation counts come from the same pass.
 
         HAMCP-814 (ruling e2): ``None`` when the task store could not be read
         as indexed; health then discloses the counts as unavailable instead
@@ -10947,21 +10970,29 @@ class F3RuntimeIntegration:
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-            facts = [self.dispatch_facts_for_task(task) for task in parents]
+            facts = [
+                (task, self.dispatch_facts_for_task(task)) for task in parents
+            ]
         else:
             facts = [
-                self.dispatch_facts_for_task(
+                (
                     task,
-                    declarations=collected["manifests"]
-                    .get(task.task_id, {})
-                    .get("declarations", ()),
-                    records=collected["records"],
+                    self.dispatch_facts_for_task(
+                        task,
+                        declarations=collected["manifests"]
+                        .get(task.task_id, {})
+                        .get("declarations", ()),
+                        records=collected["records"],
+                    ),
                 )
                 for task in collected["parents"].values()
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-        return dispatch_projection.outcome_counts(facts)
+        return (
+            dispatch_projection.outcome_counts(item for _, item in facts),
+            dispatch_projection.operation_counts(facts),
+        )
 
     @staticmethod
     def _is_terminal_zero_dispatch_parent(task: Any) -> bool:
