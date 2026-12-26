@@ -869,7 +869,7 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(word)
             for condition in (False, True):
                 with self.subTest(via=via, word=word, condition=condition, screens="endpoint list only"):
-                    self.assertFalse(secret_paths.configured() or secret_set.configured())
+                    self.assertFalse(secret_paths.fragments() or secret_set.configured())
                     reply, serialized = await self.reply(text, condition=condition, endpoint=endpoint)
                     self.assertEqual(reply["error_code"], "home_assistant_api_error")
                     self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
@@ -889,7 +889,7 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             ha_url="http://supervisor/core", ha_token=TOKEN, access_secret=COOKIE_SECRET, port=8100,
             audit_path="unused-synthetic-audit.jsonl", rate_limit_per_minute=120, rate_limit_burst=20,
             destructive_services=frozenset(), upstream_dashboard_mcp_url=endpoint))
-        self.assertTrue(secret_paths.configured() and secret_set.configured())
+        self.assertTrue(secret_paths.fragments() and secret_set.configured())
         for condition in (False, True):
             with self.subTest(condition=condition):
                 reply, serialized = await self.reply(
