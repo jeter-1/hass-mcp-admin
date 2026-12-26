@@ -8,13 +8,13 @@ change the version that the recovery itself compares.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from datetime import timedelta
 import unittest
 from unittest.mock import patch
 
 from tests import test_hamcp797_claimed_later_step as claimed
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.f3.persistence import ExecutionStorageError
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.governance import policy, service
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
@@ -22,6 +22,7 @@ from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 # Only by name: an imported test class would run here a second time.
 MINUTE = claimed.MINUTE
 OLDER = "f2-v2"
+LATE = ErrorCode.DUPLICATE_APPLY_ATTEMPT
 
 
 @contextmanager
@@ -102,36 +103,94 @@ class RetryBundleUndoVersionTests(claimed.RetryBundleUndoTests):
         self.assertTrue(self.ready())
         self.assertEqual([self.first], self.sent())
 
-    async def test_known_limit_a_step_never_claimed_keeps_the_rows(self):
-        """KNOWN LIMIT (HAMCP-888), not the wanted behaviour.
+    async def test_a_step_never_claimed_frees_the_rows_with_its_task(self):
+        """HAMCP-888 (1): the first step was verified, the second never began.
 
-        The rows of the first step stay for good, and with them every new
-        change is refused. To be fixed before a release changes the policy
-        version, the approval version or how a stored plan is judged. No
-        update to this source's version from the release before it does.
+        While the task is open the first step keeps its rows for the second.
+        The task ends in the first pass, so no step can follow: the rows go,
+        the add-on is ready and another change is applied.
         """
 
         with older_version():
             created = await self.approved(120)
             await never_claimed(self, created)
+        rows = self.runtime.locks.records()
+        self.assertEqual(11, len(rows))
+        self.assertNotIn(self.task(created).state, TERMINAL_TASK_STATES)
+        self.assertTrue(self.runtime._retain_inverse_locks(rows[0].task_id))
         self.start_again()
         self.clock[0] += 6 * MINUTE
         await self.sweep("startup")
         await self.passes(2)
-        self.clock[0] += timedelta(hours=26)
-        await self.sweep()
+        self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+        self.assertEqual({}, self.runtime._readiness_faults)
+        self.assertTrue(self.ready())
+        self.assertIsNone(self.child(created, 1))
+        self.assertEqual([self.first], self.sent())
+        # Nothing begins the second step later: neither a start with the version
+        # it was approved under, nor another apply of the same plan.
+        with older_version():
+            self.start_again()
+            self.clock[0] += 6 * MINUTE
+            await self.sweep("startup")
+            await self.passes(2)
+            with self.assertRaises(GovernanceError) as refused:
+                await self.service.apply(created["plan_id"], created["plan_hash"])
+        self.assertEqual(LATE, refused.exception.code)
+        self.assertIsNone(self.child(created, 1))
+        self.assertEqual([self.first], self.sent())
+        self.assertEqual((), tuple(self.runtime.locks.records()))
         self.start_again()
         await self.sweep("startup")
-        self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
-        self.assertEqual([self.first], self.sent())
-        self.assertEqual(11, len(self.runtime.locks.records()))
-        self.assertEqual({}, self.runtime._readiness_faults)
-        self.assertFalse(self.ready())
         other = await self.first_contract()
         await self.approve(other)
-        with self.assertRaises(GovernanceError) as refused:
-            await self.service.apply(other["plan_id"], other["plan_hash"])
-        self.assertEqual(ErrorCode.EXECUTION_TASK_STORAGE_ERROR, refused.exception.code)
+        await self.service.apply(other["plan_id"], other["plan_hash"])
+        self.assertEqual("applied", self.plan(other).status.value)
+        self.assertEqual(2, len(self.sent()))
+
+    async def test_a_step_whose_file_is_gone_keeps_the_rows(self):
+        """A lost record is not "never claimed": it does not free the rows."""
+
+        with older_version():
+            created = await self.approved(120)
+            await never_claimed(self, created)
+        rows = self.runtime.locks.records()
+        first, second = self.runtime.children.declarations_for_task(
+            self.task(created).task_id
+        )[:2]
+        self.start_again()
+        self.clock[0] += 6 * MINUTE
+        # The process always stops between the end of the task and the release.
+        with patch.object(self.runtime, "_retain_inverse_locks", return_value=True):
+            await self.sweep("startup")
+            await self.passes(2)
+        self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
+        self.assertEqual(rows, self.runtime.locks.records())
+        self.assertFalse(self.runtime._retain_inverse_locks(first["child_id"]))
+        path = self.runtime.children._path(second["child_id"])
+        kept = path.read_bytes()
+        path.unlink()
+        self.assertEqual({}, self.runtime._readiness_faults)
+        self.assertTrue(self.runtime._retain_inverse_locks(first["child_id"]))
+        # Other changes wait at once, not only when a later pass finds it.
+        self.assertEqual(["storage_read"], list(self.runtime._readiness_faults))
+        self.assertFalse(self.ready())
+        for _ in range(3):
+            with self.assertRaises(ExecutionStorageError):
+                await self.sweep("startup")
+            self.clock[0] += 6 * MINUTE
+        self.assertEqual(
+            [r.key for r in rows], [r.key for r in self.runtime.locks.records()]
+        )
+        self.assertFalse(self.ready())
+        # The add-on backup is restored: the step was never claimed after all.
+        path.write_bytes(kept)
+        await self.sweep("startup")
+        await self.passes(3)
+        self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+        self.assertTrue(self.ready())
         self.assertEqual([self.first], self.sent())
 
 

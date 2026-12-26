@@ -156,6 +156,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp797_two_duties.py",  # HAMCP-797: f3 lock error
     "tests/test_hamcp797_unpromoted_hold.py",  # HAMCP-797: f3 record store
     "tests/test_hamcp797_unrecorded_release.py",  # HAMCP-797: f3 record and lock stores
+    "tests/test_hamcp797_version_change.py",  # HAMCP-888: f3 record store error
     "tests/test_hamcp797_window_guards.py",  # HAMCP-797: f3 store errors and models
     "tests/test_hamcp797_window_limits.py",  # HAMCP-797: f3 record store and models
     "tests/test_hamcp797_window_recovery.py",  # HAMCP-797: f3 executor and record store

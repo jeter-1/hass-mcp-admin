@@ -190,8 +190,10 @@ PINS: dict[str, dict[str, int]] = {
     # (ruling D2-1) and the legacy conflict check reads only nonterminal
     # tasks. Not a page, so it stays pinned (reported, not gated, by the
     # Evidence probe).
+    # HAMCP-881, HAMCP-886: the stored plan is read once more just before each
+    # send, so an apply reads one plan record more for each step it sends.
     "apply (new task save)": {
-        "plan_records_deserialized": 6,
+        "plan_records_deserialized": 7,
         "plan_terminal_records_deserialized": 1,
         "task_records_deserialized": 27,
         "task_terminal_records_deserialized": 8,
