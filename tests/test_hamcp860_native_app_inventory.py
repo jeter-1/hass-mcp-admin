@@ -292,6 +292,18 @@ class UnknownIdentifierAuditTests(RoutedCase):
         self.assertEqual(row["parameters"]["slug"], "synthetic_001")
         self.assertEqual(row["resource_ids"], {})
 
+    async def test_the_row_keeps_the_tools_own_summary(self):
+        build = addons._page_data
+
+        def noted(*args, **kwargs):
+            current_telemetry().audit_context["synthetic_summary"] = "kept"
+            return build(*args, **kwargs)
+
+        with mock.patch.object(addons, "_page_data", noted):
+            reply, row, _ = await self.post({}, Supervisor(fleet(2, 1)))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(row["analysis_summary"]["synthetic_summary"], "kept")
+
 
 class MarkerTests(RoutedCase):
     def setUp(self):
