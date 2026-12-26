@@ -1085,7 +1085,9 @@ class PackagesAndIncludeTests(Base):
 
     async def test_homeassistant_node_decides_a_not_found_packages_key(self):
         for core, status in (({"name": "x"}, "absent"), (MISSING, "absent"),
-                             ("!include core.yaml", "unreadable"), ({"packages": "!include p"}, "unreadable")):
+                             ("!include core.yaml", "unreadable"), ({"packages": "!include p"}, "unreadable"),
+                             ("[REDACTED:token]", "unreadable"), ("[TRUNCATED:depth]", "unreadable"),
+                             ({"name": "[REDACTED:token]"}, "absent")):
             with self.subTest(core=core):
                 values = owner_yaml()
                 values["homeassistant"] = envelope("homeassistant", core)
