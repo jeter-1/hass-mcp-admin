@@ -242,7 +242,8 @@ class HelperTests(RedactedPages):
     def test_nothing_is_copied_when_no_secret_is_configured(self):
         secret_set.reset()
         window = [{"id": "a"}]
-        self.assertIs(compatibility._shown_rows(window, "id", 4_000), window)
+        with patch.object(secret_paths, "configured", return_value=False):
+            self.assertIs(compatibility._shown_rows(window, "id", 4_000), window)
 
     def test_only_the_rows_a_page_can_reach_are_redacted(self):
         window = [{"id": f"d{index:05d}", "name": "n" * 90} for index in range(20_000)]
