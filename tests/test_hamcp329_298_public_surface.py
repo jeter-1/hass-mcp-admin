@@ -323,7 +323,7 @@ class AdmissionSurfaceTests(unittest.TestCase):
 
     def views(self, admitted=()):
         self.service.f3_runtime = SimpleNamespace(
-            health=lambda: {}, core_runtime=_Core(admitted)
+            health=lambda **_kwargs: {}, core_runtime=_Core(admitted)
         )
         operational = self.service.health_summary()["operational_administration"]
         with mock.patch.object(HEALTH, "governance", SimpleNamespace(service=self.service)):

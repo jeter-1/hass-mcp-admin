@@ -9,11 +9,12 @@ reads the health summary.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
@@ -24,6 +25,7 @@ from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
 )
 from tests import test_f3_runtime_integration as integration  # noqa: E402
+from tests import test_hamcp809_addon_options_service as addon_options  # noqa: E402
 
 SOURCE = "legacy_plans_and_f3_tasks"
 NOTHING = (0, 0, 0, 0)
@@ -47,14 +49,17 @@ class _Counted:
         except Exception as error:  # a refusal is one of the counted endings
             return error
 
-    async def assert_counts(self, operation, expected, *, source=SOURCE):
+    async def assert_counts(
+        self, operation, expected, *, source=SOURCE, service=None
+    ):
         """Both ways to build the summary agree, twice, and nothing leaks."""
 
+        service = service or self.service
         for summary in (
-            self.service.health_summary(),
-            await self.service.async_health_summary(),
-            self.service.health_summary(),
-            await self.service.async_health_summary(),
+            service.health_summary(),
+            await service.async_health_summary(),
+            service.health_summary(),
+            await service.async_health_summary(),
         ):
             operational = summary["operational_administration"]
             self.assertEqual(expected, counters(summary, operation))
@@ -150,7 +155,41 @@ class LifecycleCounterTests(
             wraps=self.runtime.dispatch_facts_for_task,
         ) as facts:
             self.runtime._dispatch_outcome_counts()
+            self.assertEqual(1, facts.call_count)
+            facts.reset_mock()
+            summary = await self.service.async_health_summary()
         self.assertEqual(1, facts.call_count)
+        self.assertEqual(
+            (1, 1, 0, 0), counters(summary, self.operation_of_last_task())
+        )
+
+    async def test_the_runtime_health_itself_does_not_carry_the_counts(self):
+        await self.send(self.reload())
+        operation = self.operation_of_last_task()
+        for asked in (False, True):
+            for kind in ("sync", "async"):
+                with self.subTest(kind=kind, asked=asked):
+                    counts = {}
+                    arguments = {"operation_counts": counts} if asked else {}
+                    health = (
+                        self.runtime.health(**arguments)
+                        if kind == "sync"
+                        else await self.runtime.async_health(**arguments)
+                    )
+                    self.assertNotIn("dispatch_operation_counts", health)
+                    self.assertIn("dispatch_outcome_counts", health)
+                    self.assertEqual([operation] if asked else [], list(counts))
+
+    async def test_the_collected_runtime_health_is_published_unchanged(self):
+        await self.send(self.reload())
+        collected = await self.runtime.async_health()
+        before = json.dumps(collected, sort_keys=True, default=repr)
+        with patch.object(
+            self.runtime, "async_health", AsyncMock(return_value=collected)
+        ):
+            summary = await self.service.async_health_summary()
+        self.assertEqual(before, json.dumps(collected, sort_keys=True, default=repr))
+        self.assertEqual(collected, summary["f3"])
 
     def last_task(self):
         return max(
@@ -227,17 +266,98 @@ class BackupCounterTests(
         await self.backup_counts((2, 2, 0, 0), attempted=2)
 
 
+class AddonOptionsCounterTests(
+    _Counted, _without_inherited_tests(addon_options.F3AddonOptionsTests)
+):
+    """Supervisor's refusal of an options write is read back, so its record
+    holds a received response and no confirmed failure."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # HAMCP-809 (D123b): the write is not offered yet; its code is.
+        offered = patch.object(
+            addon_options.service_module, "NATIVE_ADDON_WRITES_OFFERED", True
+        )
+        offered.start()
+        self.addCleanup(offered.stop)
+
+    async def applied(self):
+        service, plan = await self.granted()
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        return service, result
+
+    async def test_options_supervisor_refused_are_not_a_success(self):
+        self.supervisor.options_reply = (
+            400,
+            json.dumps({"result": "error", "message": "synthetic"}).encode(),
+        )
+        service, result = await self.applied()
+        self.assertEqual("failed_post_dispatch", result["task_state"])
+        await self.assert_counts(
+            "set_addon_options", (1, 0, 0, 1), service=service
+        )
+
+    async def test_options_supervisor_took_are_a_success(self):
+        service, result = await self.applied()
+        self.assertEqual("succeeded_verified", result["task_state"])
+        await self.assert_counts(
+            "set_addon_options", (1, 1, 0, 0), service=service
+        )
+
+
 class OperationCountTests(unittest.TestCase):
     @staticmethod
-    def parent(state, phase, *, sent, already_present=False, operation="op"):
+    def parent(
+        state,
+        phase,
+        *,
+        sent,
+        already_present=False,
+        operation="op",
+        refused=False,
+    ):
         return (
             SimpleNamespace(operation=operation, state=state),
             SimpleNamespace(
                 dispatch_phase=phase,
                 provider_dispatch_occurred=sent,
                 already_present=already_present,
+                provider_refused=refused,
             ),
         )
+
+    def row(self, *arguments, **options):
+        counts = projection.operation_counts([self.parent(*arguments, **options)])
+        return tuple(counts["op"].values())
+
+    def test_what_may_have_been_sent_decides_the_kind_of_failure(self):
+        # Not the name of the ending: the two can disagree.
+        self.assertEqual(
+            (0, 0, 1, 0),
+            self.row(
+                "failed_post_dispatch",
+                projection.PHASE_INTENT_RECORDED_NOT_SENT,
+                sent=False,
+            ),
+        )
+        self.assertEqual(
+            (1, 0, 0, 1),
+            self.row(
+                "failed_pre_dispatch", projection.PHASE_SEND_UNCERTAIN, sent=True
+            ),
+        )
+
+    def test_a_refusal_is_an_attempt_and_not_a_success(self):
+        answered = projection.PHASE_SENT_RESPONSE_RECEIVED
+        for state, expected in (
+            ("failed_post_dispatch", (1, 0, 0, 1)),
+            # Refused, and the readback found the wanted state all the same.
+            ("succeeded_verified", (1, 0, 0, 0)),
+        ):
+            with self.subTest(state=state):
+                self.assertEqual(
+                    expected, self.row(state, answered, sent=True, refused=True)
+                )
 
     def test_a_change_that_was_already_present_is_not_a_failure(self):
         self.assertEqual(
@@ -266,6 +386,72 @@ class OperationCountTests(unittest.TestCase):
         )
         self.assertEqual([1, 1, 0, 0], list(counts["op"].values()))
         self.assertEqual([1, 1, 0, 1], list(counts["other"].values()))
+
+
+class RefusedChildTests(unittest.TestCase):
+    """Which recorded codes say that the provider answered with a refusal."""
+
+    @staticmethod
+    def child(*codes, outcome="observing"):
+        return projection.child_facts(
+            SimpleNamespace(
+                operation="op",
+                dispatch_intent={"committed_at": "2030-01-01T00:00:00+00:00"},
+                dispatch_count=1,
+                provider_response_received=True,
+                normalized_outcome=outcome,
+                execution_class=lambda: "synthetic",
+                identity={},
+                events=[
+                    {
+                        "event_type": projection.DISPATCH_RESULT_EVENT,
+                        "occurred_at": "2030-01-01T00:00:01+00:00",
+                        "diagnostic_codes": list(codes),
+                    }
+                ],
+            )
+        )
+
+    def test_each_refusal_code_marks_the_child(self):
+        for code in (
+            "provider_rejection_confirmed",
+            "provider_rejection_readback_decides",
+            "provider_rejected_mutation",
+            "structured_provider_rejection_received",
+        ):
+            with self.subTest(code=code):
+                child = self.child(code)
+                # The phase that task replies publish is the same as before.
+                self.assertEqual(
+                    projection.PHASE_SENT_RESPONSE_RECEIVED, child.phase
+                )
+                self.assertIs(True, child.provider_refused)
+                self.assertNotIn("provider_refused", child.public_fields())
+
+    def test_a_plain_answer_does_not(self):
+        for codes in ((), ("provider_response_received",)):
+            with self.subTest(codes=codes):
+                self.assertIs(False, self.child(*codes).provider_refused)
+
+    def test_one_refused_child_marks_its_parent(self):
+        def parent(*children):
+            return projection.DispatchFacts(
+                dispatch_phase=projection.PHASE_SENT_RESPONSE_RECEIVED,
+                provider_dispatch_occurred=True,
+                changed_by_engineering=None,
+                intent_recorded=True,
+                attempt_counts_basis=projection.BASIS_SAVED_INTENT,
+                dispatched_at=None,
+                dispatched_at_basis="x",
+                dispatch_intent_recorded_at=None,
+                provider_response_recorded_at=None,
+                children=children,
+            )
+
+        taken = self.child("provider_response_received")
+        refused = self.child("provider_rejection_confirmed")
+        self.assertIs(False, parent(taken).provider_refused)
+        self.assertIs(True, parent(taken, refused).provider_refused)
 
 
 if __name__ == "__main__":

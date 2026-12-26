@@ -224,8 +224,12 @@ attempt without a success, also when readback later verified the result.
 `counter_sources.dispatch` says what the counters cover:
 `legacy_plans_and_f3_tasks`, `legacy_plans_only` without an F3 runtime, or
 `legacy_plans_only_f3_unavailable` when the F3 tasks could not be read; the
-counters are then too low, not zero by evidence. `verification_failures` and
-`last_failure_category` still come from plan records only and stay empty for
+counters are then too low, not zero by evidence. A provider's refusal is never
+a dispatch success, also when readback then found the wanted state.
+`verification_failures` still counts plan records with the status
+`verification_failed`. An F3 plan gets that status when its task needs a manual
+review, not when readback found a mismatch: that plan is `failed`.
+`last_failure_category` and `last_operational_failure_category` stay empty for
 F3 plans.
 
 Startup first rehydrates task authority without provider actions, then invokes

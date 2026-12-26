@@ -110,6 +110,16 @@ _B_CONFLICTING_CODES = frozenset(
         "readback_only_recovery",
     }
 )
+# HAMCP-873: the provider answered the request with a refusal. Some adapters
+# still let the readback decide, so the child's phase does not say it.
+_REFUSAL_CODES = frozenset(
+    {
+        PROVIDER_REJECTED_MUTATION,
+        "provider_rejection_confirmed",
+        "provider_rejection_readback_decides",
+        "structured_provider_rejection_received",
+    }
+)
 # Design section 3 (c): the adapters' uncertainty codes on a dispatch result.
 _C_UNCERTAINTY_CODES = frozenset(
     {
@@ -197,6 +207,8 @@ class ChildFacts:
     evidence_conflict: bool = False
     send_time_captured: bool = False
     provider_call_started_at: str | None = None
+    # Read by the health counters only; not a published field.
+    provider_refused: bool = False
 
     @property
     def attempt_counts_basis(self) -> str:
@@ -248,6 +260,10 @@ class DispatchFacts:
     is_parent: bool = False
     children: tuple[ChildFacts, ...] = ()
     child_dispatch_phases: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def provider_refused(self) -> bool:
+        return any(child.provider_refused for child in self.children)
 
     @property
     def dispatch_performed(self) -> bool | None:
@@ -484,6 +500,7 @@ def child_facts(
         return ChildFacts(
             phase=PHASE_SENT_RESPONSE_RECEIVED,
             verified=outcome == "succeeded_verified",
+            provider_refused=bool(codes & _REFUSAL_CODES),
             **base,
         )
     return ChildFacts(phase=PHASE_SEND_UNCERTAIN, **base)
@@ -927,6 +944,7 @@ def operation_counts(
         row["dispatch_attempts"] += int(sent)
         row["dispatch_successes"] += int(
             facts.dispatch_phase == PHASE_SENT_RESPONSE_RECEIVED
+            and not facts.provider_refused
         )
         if task.state in _FAILED_PARENT_STATES and not facts.already_present:
             row[
