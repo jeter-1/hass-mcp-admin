@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.2-beta.26 - 2.21.0 build: remove ha-mcp, native add-on list, stats and restart, recovery, secret screening (HAMCP-896)
+
+Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). In progress: its
+items land in `release/2.21.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.21.0`, created from `main` at
+  a1ccce95, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.25 to 2.4.2-beta.26 (owner decision D171b).
+- New in-progress `V2_4_2_BETA26` release notes and acceptance contract.
+- Native add-on list and statistics: `ha_get_app` reads Supervisor itself and
+  no longer goes through ha-mcp, so it also works while Home Assistant Core is
+  down. The name, `slug` and `include_stats` are kept. The list is now paged:
+  new `offset` and `limit`, 50 add-ons per page by default. Add-on options are
+  not offered (HAMCP-860 part; supersedes HAMCP-460).
+- **Permission change:** `hassio_role` is now `manager` (owner decisions D50
+  and D173b). The role is much wider than what Engineering uses; see
+  `docs/SECURITY.md` (HAMCP-860).
+- An `addon_not_found` failure names the provider that was asked, or `unknown`,
+  and says a request was attempted only when one was (HAMCP-858).
+
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
 Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). Its
