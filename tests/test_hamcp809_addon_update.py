@@ -52,8 +52,6 @@ from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
 
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     SELF,
-    UPSTREAM_HOST,
-    UPSTREAM_SLUG,
     FakeSupervisor,
     info,
     run,
@@ -248,7 +246,6 @@ class Harness:
             self_addon_identity_resolver=resolve,
             native=self.native,  # type: ignore[arg-type]
             addons=sa.SupervisorAddonClient(transport=self.supervisor),
-            upstream_addon_host=UPSTREAM_HOST,
             addon_backups=self.backups,  # type: ignore[arg-type]
             sleep=self.clock.sleep,
             monotonic=self.clock.monotonic,
@@ -342,12 +339,11 @@ class AddonUpdatePlanningTests(unittest.TestCase):
         baseline = harness.plan()["baseline"]
         self.assertEqual(baseline["version_relation"], "not_comparable")
 
-    def test_self_and_upstream_are_refused_before_any_request(self):
+    def test_self_is_refused_before_any_request(self):
         for target, code in (
             ("self", "self_target_refused"),
             ("SELF", "self_target_refused"),
             (SELF.slug, "self_target_refused"),
-            (UPSTREAM_SLUG, "upstream_addon_identity_unavailable"),
         ):
             with self.subTest(target=target):
                 harness = Harness()

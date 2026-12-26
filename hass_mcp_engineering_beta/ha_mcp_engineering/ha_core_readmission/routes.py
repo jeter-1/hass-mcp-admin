@@ -553,7 +553,6 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.state_service_discovery",
         CONFIG_ENTRY_READ_PROFILE,
     ),
-    "create_addon_restart_plan": ("core.basic_websocket_read",),
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",
         "core.configuration_validation",
@@ -662,6 +661,13 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "token, reads no add-on info or options, and must stay "
             "available while Core is down; it makes no Core API call and no "
             "upstream dispatch (HAMCP-809, HAMCP-860).",
+        ),
+        "create_addon_restart_plan": CoreIndependence(
+            CORE_INDEPENDENT_SUPERVISOR_ONLY,
+            "Plans one add-on restart from fixed Supervisor add-on reads, so "
+            "a plan can be made while Core is down. It dispatches nothing: "
+            "applying the plan still needs the owner's external approval and "
+            "apply_change_plan's own authority (HAMCP-860).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,

@@ -1,48 +1,36 @@
-"""HAMCP-809 (D123b): the add-on read side is served, the writes are not.
+"""HAMCP-809 (D123b), after HAMCP-860 A2: only the add-on restart is offered.
 
-While ``NATIVE_ADDON_WRITES_OFFERED`` is False:
+While ``ADDON_ACTIONS_BEYOND_RESTART_OFFERED`` is False:
 
 - start, stop, update and set_addon_options are refused at planning, before
   any Supervisor or ha-mcp request, with no plan stored, on the direct and
   the F3 service paths, with or without a native client;
-- no add-on outcome record is written, since nothing reaches a write;
-- the runtime wires no native Supervisor client, so every add-on restart,
-  ``self`` included, plans on the beta.23 ha-mcp provider and no native
-  restart, self-restart or write route is reachable.
+- no add-on outcome record is written, since nothing reaches a write.
+
+A restart is native in the running application; a service that has no native
+client still plans it on ha-mcp, as beta.23 did.
 
 Every add-on, slug and value is synthetic.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
-from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
-from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.runtime import CORE_READMISSION  # noqa: E402
 
-from tests.support.process_isolation import restore_after_class  # noqa: E402
-from tests.test_beta_observability import preserve_create_application_state  # noqa: E402
-from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
-    _evidence as core_capability_evidence,
-    _snapshot as core_snapshot,
-)
-from tests.test_hamcp809_793_r1_fixes import app_settings  # noqa: E402
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
     SELF,
+    UPSTREAM_SLUG,
     gateway,
     info,
     self_record,
@@ -67,8 +55,8 @@ WRITES = {
 
 
 class OffSwitchTests(unittest.TestCase):
-    def test_native_addon_writes_are_not_offered(self):
-        self.assertIs(service_module.NATIVE_ADDON_WRITES_OFFERED, False)
+    def test_no_other_addon_action_is_offered(self):
+        self.assertIs(service_module.ADDON_ACTIONS_BEYOND_RESTART_OFFERED, False)
 
 
 class WriteRefusalTests(_ServiceHarness):
@@ -89,7 +77,7 @@ class WriteRefusalTests(_ServiceHarness):
 
     async def assertEveryWriteRefused(self, service):
         for action, inputs in WRITES.items():
-            for slug in ("core_vlc", "self", SELF.slug):
+            for slug in ("core_vlc", "self", SELF.slug, UPSTREAM_SLUG):
                 with self.subTest(action=action, slug=slug):
                     with self.assertRaises(GovernanceError) as raised:
                         await service.create_addon_restart_plan(
@@ -129,7 +117,7 @@ class WriteRefusalTests(_ServiceHarness):
                 await self.assertEveryWriteRefused(service)
 
 
-class RestartStaysLegacyTests(_ServiceHarness):
+class RestartWithoutTheClientTests(_ServiceHarness):
     """Without the native client, every restart plans on ha-mcp."""
 
     async def test_an_addon_restart_plans_on_the_legacy_provider(self):
@@ -157,50 +145,6 @@ class RestartStaysLegacyTests(_ServiceHarness):
         self.assertEqual(
             [plan.operation.value for plan in self.repository.list()], ["restart_addon"]
         )
-
-
-class RuntimeWiringTests(unittest.TestCase):
-    """The application wires no native Supervisor add-on client."""
-
-    @classmethod
-    def setUpClass(cls):
-        restore_after_class(cls)
-        preserve_create_application_state(cls)
-
-        class SyntheticCoreSource:
-            async def capture_core_snapshot(self):
-                return core_snapshot("2026.8.1", evidence=core_capability_evidence())
-
-        cls.tempdir = tempfile.TemporaryDirectory()
-        create_application(
-            app_settings(str(Path(cls.tempdir.name) / "audit.jsonl")),
-            core_snapshot_source=SyntheticCoreSource(),
-        )
-        asyncio.run(CORE_READMISSION.reconcile_once("startup"))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tempdir.cleanup()
-
-    def test_the_lifecycle_gateway_has_no_native_addon_client(self):
-        lifecycle = GOVERNANCE.require().lifecycle_gateway
-        self.assertIsNotNone(lifecycle)
-        self.assertIsNone(lifecycle.addons)
-
-    def test_no_native_self_restart_target_is_resolved(self):
-        lifecycle = GOVERNANCE.require().lifecycle_gateway
-        for target in ("self", "SELF", SELF.slug, "core_vlc"):
-            with self.subTest(target=target):
-                self.assertIsNone(
-                    asyncio.run(lifecycle.self_addon_restart_target(target))
-                )
-
-
-def tearDownModule():
-    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
-    # secret-path redaction and known-secret set; reset both.
-    secret_paths.reset()
-    secret_set.reset()
 
 
 if __name__ == "__main__":

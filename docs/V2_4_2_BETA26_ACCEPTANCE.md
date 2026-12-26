@@ -46,8 +46,8 @@ purpose needs, after its file list has been checked (D171b).
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | in review |
 | K1 | Core binding | A newer Core release, only if one is out | not needed so far |
-| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | in review |
-| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part) | Native add-on restart and self restart | planned; not landed |
+| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
+| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | in review |
 | H1 | HAMCP-731, HAMCP-675 | Stop contacting ha-mcp | planned; not landed |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | planned; not landed |
 | H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
@@ -88,7 +88,26 @@ release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
 one at a time. **Pending.** Unit N1 names each read and each live step.
 
+For the native add-on restart (unit A2) they include:
+
+- **Read.** `get_server_health` with `detail="compact"`:
+  `governance.f3.downgrade_inventory` has `native_addon_holds`, and it is 0.
+- **Live step, own approval.** Restart one add-on that nothing depends on. The
+  plan names `direct_supervisor_addon_lifecycle`; the add-on's own log shows one
+  restart; the task ends as verified.
+- **Live step, own approval.** Restart Engineering itself. The task is verified
+  after the start, with a new process identity.
+- **After each step** the inventory is `drained` and `native_addon_holds` is 0.
+
 ## Rollback
 
 **Pending.** The final release pull request states the rollback target and
 whether rolling back is safe.
+
+Before any rollback, `governance.f3.downgrade_inventory` must show
+`status: drained` and `native_addon_holds` 0, in that order of work: approve and
+apply nothing new, release what can be released, then stop the add-on. The steps
+are in
+[`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
+downgrade". They are checked before this release is offered to the owner. Which
+rollbacks are supported is the owner's decision (A2-4), still open.

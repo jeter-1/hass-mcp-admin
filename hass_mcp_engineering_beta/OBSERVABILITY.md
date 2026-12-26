@@ -1,6 +1,6 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
-## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858)
+## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858, HAMCP-857)
 
 Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
 2.19.0 section below keeps its own release's wording.
@@ -19,6 +19,26 @@ Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
   `upstream_operational_lifecycle`, and `unknown` when the failure carries none.
   `upstream_attempted` is `true` only when a request was made. Both values are
   in memory only; no stored record has a new field.
+- **Add-on restarts are native.** The runtime always wires the Supervisor add-on
+  client (`governance/runtime.py`), so a new plan for `restart_addon` or
+  `restart_self_addon` names `direct_supervisor_addon_lifecycle`, whatever
+  `upstream_dashboard_mcp_url` holds. A plan keeps the provider it was made
+  with: one that an older version made with ha-mcp still goes there. The full
+  health rows of the add-on operations report the provider as available now.
+  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options` cannot be
+  planned (`ADDON_ACTIONS_BEYOND_RESTART_OFFERED`, `governance/service.py`).
+- **Audit record of `create_addon_restart_plan`.** The slug is in `resource_ids`
+  under the shared identifier rule. `parameters` holds only: `action`
+  (`restart` when none was given, one of the five known names, else `invalid`);
+  `acknowledged` (whether `acknowledge_version_relation` was given);
+  `expiration_minutes` when it is a whole number from 5 to 1440;
+  `change_count`, capped at 33, when `changes` is a list;
+  `unknown_fields_present: true` when an argument is not offered; and `plan_id`
+  when a plan was made. A refused value or an unknown field's name is never
+  recorded.
+- **`native_addon_holds`** in `governance.f3.downgrade_inventory` counts the
+  `permanent_holds` that belong to a native add-on operation, both restarts
+  included. It does not change `status`. See "Before a downgrade" below.
 
 ## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
 
@@ -30,6 +50,8 @@ Every field is additive, and these items change no tool description or
 schema. Nor does A2 in 2.19: D124b (#796) ships the beta.23 add-on
 tools. Fields from items that
 have not landed are added when they land.
+What this section says about add-on operations describes 2.19 to 2.20; the
+2.21.0 section above replaces it for the two restarts.
 
 **Add-on operations (HAMCP-809 A2, #782; built, not enabled in 2.19,
 D124b, #796).** No native add-on tool is registered, no native Supervisor
@@ -1889,14 +1911,18 @@ and it can block unrelated changes; it does not stop a start. One corrupt task
 record still stops every start (HAMCP-879): restore an add-on backup, never
 delete a record.
 
-**Before a downgrade to 2.4.2-beta.24.** An older version does not know these
-files and loses what they stand for, so wait until recovery has finished:
+**Before a downgrade to 2.4.2-beta.25 or 2.4.2-beta.24.** 2.4.2-beta.25 is the
+main target. 2.4.2-beta.24 does not know these files and loses what they stand
+for. Neither can check or release a native add-on operation, so wait until
+recovery has finished:
 
 1. Approve and apply nothing new.
 2. Call `get_server_health` with `detail="compact"` and read
    `governance.f3.downgrade_inventory`.
-3. Stop the add-on while its `status` is `drained`. `pending` lists what is
-   still open, per kind.
+3. If `native_addon_holds` is not 0, release here what can be released: an older
+   version cannot do it.
+4. Stop the add-on while `status` is `drained` **and** `native_addon_holds` is
+   0. `pending` lists what is still open, per kind.
 
 | `pending` kind | What is still open | What ends it |
 |---|---|---|
@@ -1911,5 +1937,29 @@ A later change makes the answer stale (`checked_at` says when it was read). No
 answer, an error, an answer without the inventory and `not_checked` all mean
 "not drained": wait and ask again. `permanent_holds` counts complete holds that
 recovery never ends, also that of a verified change whose plan is gone (perhaps
-an undo). They do not block the downgrade, because beta.24 keeps them. An
-undetermined lock does block it. No other older version was tested.
+an undo). They do not block the downgrade, because both versions keep them,
+except those that `native_addon_holds` counts. An undetermined lock does block
+it.
+
+**Native add-on operations and an older version.** Neither version sends such an
+operation again.
+
+| Record of a native restart | 2.4.2-beta.25 | 2.4.2-beta.24 |
+|---|---|---|
+| planned, or approved and not applied | readable; an apply is refused before anything is sent; it expires | the same |
+| sent and not finished | ends in manual review with a hold on `addon:<slug>`; the result cannot be checked | the same |
+| that hold | recovery gives it back 24 hours after the send while the plan is still stored | stays |
+| finished | readable | readable |
+
+- **A count that stays above 0.** A restart hold is counted when its plan is no
+  longer stored; before that it is `timed_hold_waiting`. Recovery does not give
+  it back, and the administrator's release needs the plan (HAMCP-878). While it
+  stays, governed restarts of that one add-on are refused with `lock_conflict`,
+  on every version. Whether a downgrade is supported then has not been decided.
+- **An older version restarts add-ons through ha-mcp again**, so it needs that
+  add-on for it.
+- **2.4.2-beta.23 or older.** Not supported by a version switch once a native
+  add-on restart has been planned, not even when it has finished: these versions
+  do not know the restart of Engineering itself. The way back is the backup of
+  the add-on made before the update; it also brings back the old records.
+  No other older version was tested.

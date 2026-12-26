@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 import httpx  # noqa: E402
+from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
 
 from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
@@ -46,6 +47,7 @@ from ha_mcp_engineering.f3.persistence import (  # noqa: E402
     append_execution_event,
     consecutive_recovery_claims,
 )
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     LifecycleGatewayError,
@@ -146,22 +148,27 @@ class NativeRestartTests(_F3Harness):
                 self.assertEqual(self.supervisor.posts, [post])
                 self.assertEqual(self.legacy.calls, [])
 
-    async def test_the_lock_names_the_target_alone(self):
+    async def test_the_locks_name_the_target_and_not_ha_mcp(self):
         service = await self.f3()
         seen = []
         acquire = service.f3_runtime.locks.acquire
 
-        def spy(*args, **kwargs):
-            handle = acquire(*args, **kwargs)
-            seen.extend(item.key for item in service.f3_runtime.locks.records())
+        async def spy(*args, **kwargs):
+            handle = await acquire(*args, **kwargs)
+            seen.extend(service.f3_runtime.locks.records())
             return handle
 
         created = await service.create_addon_restart_plan(addon_slug=SLUG)
         plan = await self.grant(service, created)
         with mock.patch.object(service.f3_runtime.locks, "acquire", spy):
             await service.apply(plan["plan_id"], plan["plan_hash"])
-        addon_keys = {key for key in seen if key.startswith("addon:")}
-        self.assertEqual(addon_keys, {f"addon:{SLUG}"})
+        # The shared key is the label of the provider, not an add-on.
+        self.assertEqual(
+            {(row.key, str(row.mode).lower()) for row in seen
+             if row.key.startswith("addon:")},
+            {(f"addon:{SLUG}", "exclusive"),
+             ("addon:home-assistant-supervisor", "shared")},
+        )
 
     async def test_a_plan_stored_with_ha_mcp_is_not_moved(self):
         old = await self.f3(gateway(None, legacy=self.legacy))
@@ -223,8 +230,7 @@ class WiringTests(unittest.TestCase):
                 )
                 lifecycle = GOVERNANCE.require().lifecycle_gateway
                 self.assertIsInstance(lifecycle.addons, sa.SupervisorAddonClient)
-                for slug in (SLUG, UPSTREAM_SLUG):
-                    self.assertTrue(lifecycle._addon_restart_is_native(slug, None))
+                self.assertTrue(lifecycle._addon_restart_is_native(None))
 
 
 class PlanToolTests(_F3Harness):
@@ -237,10 +243,13 @@ class PlanToolTests(_F3Harness):
 
         async def app(_scope, receive, send):
             rpc = json.loads((await receive())["body"])
-            rendered = await tool.run(rpc["params"]["arguments"])
+            try:
+                rendered, failed = await tool.run(rpc["params"]["arguments"]), False
+            except ToolError as error:  # as the server answers a bad value
+                rendered, failed = str(error), True
             body = {"jsonrpc": "2.0", "id": rpc["id"], "result": {
                 "content": [{"type": "text", "text": rendered}],
-                "isError": False}}
+                "isError": failed}}
             await send({"type": "http.response.start", "status": 200,
                         "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body",
@@ -272,11 +281,12 @@ class PlanToolTests(_F3Harness):
         (body,) = [line.removeprefix("data: ") for line in response.text.splitlines()
                    if line.startswith(("data: ", "{"))]
         reply = json.loads(body)["result"]["content"][0]["text"]
-        return json.loads(reply), row, text + response.text
+        return reply, row, text + response.text
 
     async def test_a_plan_needs_no_core_and_its_row_names_it(self):
         reply, row, _ = await self.post(
             {"addon_slug": SLUG, "expiration_minutes": 30})
+        reply = json.loads(reply)
         self.assertTrue(reply["success"], reply)
         self.assertEqual(row["resource_ids"], {"addon_slug": SLUG})
         self.assertEqual(row["parameters"], {
@@ -302,6 +312,7 @@ class PlanToolTests(_F3Harness):
         ):
             with self.subTest(extra=list(extra), expected=expected):
                 reply, row, text = await self.post({"addon_slug": SLUG, **extra})
+                reply = json.loads(reply)
                 self.assertIs(reply["success"], False)
                 self.assertEqual(reply["error_code"], "invalid_request")
                 self.assertEqual(self.supervisor.requests, [])
@@ -324,6 +335,67 @@ class PlanToolTests(_F3Harness):
                 _, row, _ = await self.post(
                     {"addon_slug": SLUG, "expiration_minutes": minutes})
                 self.assertEqual(row["parameters"]["expiration_minutes"], minutes)
+
+
+class ServerCallPathTests(_F3Harness):
+    """The refusal as a client meets it: through the server's own call path."""
+
+    async def call(self, service, arguments):
+        with mock.patch.object(
+            governance_tools.GOVERNANCE, "require", return_value=service
+        ):
+            result = await get_registered_server().call_tool(NAME, arguments)
+        rendered = str(result)
+        # The server returns the content alone, or with its structured form.
+        content = result[0] if isinstance(result, tuple) else result
+        return json.loads(content[0].text), rendered
+
+    async def test_an_argument_that_is_not_offered_does_nothing(self):
+        service = await self.f3()
+        self.supervisor.requests.clear()
+        with mock.patch.object(
+            service, "create_addon_restart_plan",
+            wraps=service.create_addon_restart_plan,
+        ) as planner:
+            for extra in ({"action": "stop"}, {"action": "restart"},
+                          {NEEDLE: NEEDLE}, {"changes": [NEEDLE]}):
+                with self.subTest(extra=extra):
+                    reply, rendered = await self.call(
+                        service, {"addon_slug": SLUG, **extra})
+                    self.assertIs(reply["success"], False)
+                    self.assertEqual(reply["error_code"], "invalid_request")
+                    self.assertNotIn(NEEDLE, rendered)
+                    self.assertNotIn("stop", rendered)
+            planner.assert_not_called()
+            self.assertEqual(self.supervisor.requests, [])
+            self.assertEqual(self.legacy.calls, [])
+            self.assertEqual(self.repository.list(), [])
+            self.assertEqual(service.task_repository.list(), [])
+            reply, _ = await self.call(service, {"addon_slug": SLUG})
+            self.assertTrue(reply["success"], reply)
+            planner.assert_called_once()
+
+    async def test_the_descriptor_gains_only_the_closed_schema(self):
+        from mcp.server.fastmcp.tools import Tool
+
+        function = governance_tools.create_addon_restart_plan
+        plain = Tool.from_function(function)
+        tools = await get_registered_server().list_tools()
+        (served,) = [tool for tool in tools if tool.name == NAME]
+        self.assertEqual(served.description, plain.description)
+        self.assertEqual(served.inputSchema,
+                         {**plain.parameters, "additionalProperties": False})
+        self.assertNotIn("additionalProperties", plain.parameters)
+        self.assertEqual(
+            served.annotations.model_dump(exclude_none=True),
+            {"readOnlyHint": False, "destructiveHint": False,
+             "idempotentHint": False, "openWorldHint": False})
+        names = [tool.name for tool in tools]
+        self.assertEqual(len(names), 116)
+        self.assertEqual(
+            names[names.index(NAME) - 1:names.index(NAME) + 2],
+            ["create_scene_configuration_plan", NAME,
+             "create_home_assistant_restart_plan"])
 
 
 class _HeldHarness(_F3Harness):
@@ -400,6 +472,16 @@ class NativeHoldCountTests(_HeldHarness):
                 runtime, capability_id="apply_dashboard_configuration")
             self.assertEqual(found["permanent_holds"], 1)
             self.assertEqual(found["native_addon_holds"], 0)
+
+    async def test_every_native_operation_has_a_hold_rule(self):
+        self.assertEqual(f3_runtime._NATIVE_ADDON_CAPABILITIES,
+                         set(ADDON_CAPABILITIES))
+        self.assertLessEqual(f3_runtime._LASTING_HOLD_CAPABILITIES,
+                             f3_runtime._NATIVE_ADDON_CAPABILITIES)
+        self.assertLessEqual(
+            f3_runtime._NATIVE_ADDON_CAPABILITIES
+            - f3_runtime._LASTING_HOLD_CAPABILITIES,
+            f3_runtime._TIMED_HOLD_CAPABILITIES)
 
     async def test_nothing_is_counted_without_a_hold(self):
         service = await self.f3()

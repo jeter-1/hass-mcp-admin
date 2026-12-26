@@ -45,6 +45,24 @@ Each item is listed by its own pull request; the others are pending.
 - **Clearer failures.** When an add-on is not found, the reply names the
   provider that was asked, instead of always naming ha-mcp.
 
+### Native add-on restart (unit A2: HAMCP-900, HAMCP-250, HAMCP-151; HAMCP-860, HAMCP-857 and HAMCP-436 in part)
+
+- **Add-on restarts no longer use ha-mcp.** `create_addon_restart_plan` makes the
+  same kind of plan as before, and you still approve it. Applying it now asks
+  Supervisor directly, for any add-on and for Engineering itself. The configured
+  ha-mcp address does not matter any more.
+- **ha-mcp is an ordinary add-on here.** Engineering can restart it like any
+  other. The result then says only that Supervisor confirmed the restart and that
+  the add-on is running again.
+- **Nothing else was switched on.** Engineering still cannot start, stop or
+  update an add-on or change its options.
+- **A wrong argument is refused.** The tool used to ignore an argument it does
+  not know, so a request with `action: stop` made a plan to restart. Now it is
+  refused and no plan is made.
+- **Plans made before the update** keep the way they were made with. One that you
+  approved but did not apply still goes through ha-mcp. Making a new plan is
+  simpler.
+
 ## Known limitations
 
 **Pending.** The release documentation (unit N1) states them.
@@ -70,3 +88,11 @@ strength of this document while this section is pending.
 
 **Pending.** The final release pull request states the rollback target and
 whether rolling back is safe.
+
+One step is new in this release and comes before any rollback: read
+`governance.f3.downgrade_inventory` in the compact health and stop the add-on
+only while `status` is `drained` and `native_addon_holds` is 0.
+[`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
+downgrade", has the steps and what an older version does with a restart that was
+planned here. Which rollbacks are supported is the owner's decision and is still
+open (A2-4).

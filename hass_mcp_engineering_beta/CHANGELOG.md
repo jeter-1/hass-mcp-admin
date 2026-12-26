@@ -20,6 +20,21 @@ this entry with its Evidence, release CI, catalog and rollback.
   `docs/SECURITY.md` (HAMCP-860).
 - An `addon_not_found` failure names the provider that was asked, or `unknown`,
   and says a request was attempted only when one was (HAMCP-858).
+- Native add-on restart: a new `create_addon_restart_plan` plan, also one for
+  Engineering itself, is carried out through Supervisor and no longer through
+  ha-mcp, whatever ha-mcp address is configured. The add-on that serves ha-mcp
+  is restarted like any other. Approval by an administrator is still needed.
+  Start, stop, update and option changes stay refused (HAMCP-860 part,
+  HAMCP-857 part, HAMCP-250, HAMCP-151, HAMCP-436 part).
+- `create_addon_restart_plan` refuses an argument it does not offer. Before, it
+  dropped the argument, so `action: stop` planned a restart. Its schema gains
+  `additionalProperties: false`; name, description, inputs and defaults are
+  unchanged.
+- The audit record of that tool has a closed set of fields, on success and on
+  refusal, and never holds a refused value (HAMCP-900).
+- `get_server_health` adds `native_addon_holds` to
+  `governance.f3.downgrade_inventory`. Going back to an older version now needs
+  `status: drained` and this count at 0; see `OBSERVABILITY.md` (HAMCP-857).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

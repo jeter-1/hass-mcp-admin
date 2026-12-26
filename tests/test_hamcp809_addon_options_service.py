@@ -40,7 +40,6 @@ from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
     SELF,
-    UPSTREAM_SLUG,
     gateway,
     info,
 )
@@ -426,13 +425,10 @@ class GovernedAddonOptionsTests(_ServiceHarness):
         self.assertEqual(self.repository.list(), [])
         self.assertEqual(self.options_posts(), [])
 
-    async def test_self_and_upstream_options_are_never_planned(self):
-        self.supervisor.addons = {
-            SELF.slug: info(SELF.slug),
-            UPSTREAM_SLUG: info(UPSTREAM_SLUG),
-        }
+    async def test_self_options_are_never_planned(self):
+        self.supervisor.addons = {SELF.slug: info(SELF.slug)}
         service = await self.started(self.lifecycle())
-        for target in ("self", SELF.slug, UPSTREAM_SLUG):
+        for target in ("self", SELF.slug):
             with self.subTest(target=target):
                 with self.assertRaises(GovernanceError):
                     await service.create_addon_restart_plan(
@@ -1096,7 +1092,7 @@ class F3AddonOptionsTests(GovernedAddonOptionsTests):
 # HAMCP-809 (D123b): these native writes are not offered in 2.19.  The
 # dormant code stays tested here, with the switch on, for HAMCP-860.
 _WRITES_ON = unittest.mock.patch.object(
-    service_module, "NATIVE_ADDON_WRITES_OFFERED", True
+    service_module, "ADDON_ACTIONS_BEYOND_RESTART_OFFERED", True
 )
 
 

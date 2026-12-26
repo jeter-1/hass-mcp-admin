@@ -12,6 +12,12 @@ and statistics, as the native `ha_get_app` (the existing tool name was kept, not
 build by D173b). `include_options` (O2) is not offered; add-on options, start,
 stop and update are planned for 2.22.
 
+**Built so far (2.21.0, HAMCP-860 unit A2):** the native restart, of another
+add-on and of Engineering itself, behind the existing `create_addon_restart_plan`.
+Every add-on is native, also the one that serves ha-mcp: the configured address
+no longer decides the route. The audit record follows the closed list noted at
+O12.
+
 Base: `origin/release/2.16.0` `acb43b4f9040f4cc05e4423300d66733d8037851`
 (`origin/main` after #656).
 
@@ -1030,7 +1036,12 @@ invalid value refuses startup and locks the connector out.
 **O11 Effect.** The options plan does not restart the app. A restart is the
 separate governed restart plan; the two are not combined.
 
-**O12 Audit and panel.** Audit and the approval panel show:
+**O12 Audit and panel.** *As built in 2.21.0 (HAMCP-860 A2): the audit record of
+the plan tool holds the slug, the action, whether a version acknowledgement was
+given, the expiry, the number of changes (capped) and the plan ID. Paths,
+values, withheld names and counts, the password-check result and the disclosures
+are not in it; they belong to the plan and the approval panel only.* Audit and
+the approval panel show:
 
 - the slug;
 - the changed paths before and after (shown values only);

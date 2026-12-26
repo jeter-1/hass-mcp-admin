@@ -91,11 +91,6 @@ START_EVIDENCE_MAX_ENTRIES = 2_000
 START_EVIDENCE_MAX_MATCHES = 5
 RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS = 180.0
 _SAFE_IDENTITY = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
-# HAMCP-809 (e8): the configured upstream endpoint host that names a
-# Supervisor add-on (its slug with ``_`` as ``-``). Any other configured host
-# cannot be matched to an add-on, so every new add-on restart stays on the
-# reviewed ha-mcp provider and its class rules.
-_ADDON_HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}\Z")
 # Supervisor read failures after a dispatch that leave the outcome open.
 _NATIVE_ADDON_PENDING_READS = frozenset(
     {"supervisor_unavailable", "addon_not_found"}
@@ -300,7 +295,6 @@ class OperationalLifecycleGateway:
         sensitive_values: tuple[str, ...] = (),
         native: NativeOperationalProvider | None = None,
         addons: SupervisorAddonClient | None = None,
-        upstream_addon_host: str | None = None,
         addon_backups: BackupAdministrationGateway | None = None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
@@ -309,14 +303,12 @@ class OperationalLifecycleGateway:
         backup_poll_seconds: float = ADDON_UPDATE_BACKUP_POLL_SECONDS,
     ) -> None:
         # HAMCP-644: reload and Home Assistant restart use ``native`` when it
-        # is configured. HAMCP-809: a new add-on restart uses ``addons`` (the
-        # Supervisor itself) when it is configured, except for the upstream
-        # ha-mcp add-on, which keeps the reviewed ha-mcp provider. A plan
-        # keeps the provider it was made with: a beta.23 plan names the
-        # ha-mcp provider and applies through it.
+        # is configured. HAMCP-860: every new add-on restart uses ``addons``
+        # (the Supervisor itself) when it is configured, whatever ha-mcp
+        # address is set. A plan keeps the provider it was made with: an
+        # older plan names the ha-mcp provider and applies through it.
         self.native = native
         self.addons = addons
-        self.upstream_addon_host = upstream_addon_host
         self.provider = provider
         self.rest = rest
         self.websocket = websocket
@@ -371,7 +363,7 @@ class OperationalLifecycleGateway:
         if operation == "update_addon":
             return await self._addon_update_planning(target, provider)
         if operation == "restart_addon" and self._addon_restart_is_native(
-            target, provider
+            provider
         ):
             return await self._native_addon_restart_planning(target)
         try:
@@ -501,36 +493,18 @@ class OperationalLifecycleGateway:
             raise _provider_failure(exc) from None
         return {"provider": provider_evidence, "baseline": baseline}
 
-    def _addon_restart_is_native(
-        self, target: str, provider: str | None
-    ) -> bool:
+    def _addon_restart_is_native(self, provider: str | None) -> bool:
         """Route one add-on restart by the plan's provider (HAMCP-809)."""
 
         if provider == LEGACY_LIFECYCLE_PROVIDER_ID:
             return False
         if provider is None:
-            return self.addons is not None and not self._upstream_addon_route(
-                target
-            )
+            return self.addons is not None
         if provider != supervisor_addons.PROVIDER_ID:
             raise LifecycleGatewayError("provider_identity_mismatch")
         if self.addons is None:
             raise LifecycleGatewayError("provider_unavailable")
         return True
-
-    def _upstream_addon_route(self, target: str) -> bool:
-        """True when ``target`` may be the upstream ha-mcp add-on (e8).
-
-        A configured host that names no add-on keeps every target on the
-        ha-mcp provider: which add-on serves it cannot be known.
-        """
-
-        host = self.upstream_addon_host
-        if host is None:
-            return False
-        if not isinstance(host, str) or not _ADDON_HOSTNAME.fullmatch(host):
-            return True
-        return isinstance(target, str) and target.replace("_", "-") == host
 
     async def _native_addon_target(
         self, target: str
@@ -538,8 +512,7 @@ class OperationalLifecycleGateway:
         """Refuse every target the native slug route must never reach.
 
         Runs before any Supervisor request: the Engineering add-on (``self``
-        in any case, or its own slug), an unknown self identity, and the
-        upstream ha-mcp add-on.
+        in any case, or its own slug) and an unknown self identity.
         """
 
         if isinstance(target, str) and target.casefold() == "self":
@@ -547,10 +520,6 @@ class OperationalLifecycleGateway:
         self_identity = await self._bound_self_identity()
         if target == self_identity.slug:
             raise LifecycleGatewayError("self_target_refused")
-        if self._upstream_addon_route(target):
-            raise LifecycleGatewayError(
-                "upstream_addon_identity_unavailable"
-            )
         return self_identity
 
     async def _bound_self_identity(self) -> SupervisorSelfAddonIdentity:
@@ -573,9 +542,10 @@ class OperationalLifecycleGateway:
 
         ``self`` in any case and the bound own slug both name the
         Engineering add-on, whose restart is its own operation over the
-        caller-relative route. Without the native client every restart,
-        self included, stays on the reviewed ha-mcp provider. An unknown
-        self identity fails closed: no target can be told apart from it.
+        caller-relative route. The served runtime always wires the native
+        client; a gateway built without it has no self restart of its own.
+        An unknown self identity fails closed: no target can be told apart
+        from it.
         """
 
         if self.addons is None:
@@ -689,7 +659,7 @@ class OperationalLifecycleGateway:
         """Plan one native start or stop of another add-on (D53).
 
         Only the Supervisor client starts or stops an add-on; Engineering
-        itself and the upstream ha-mcp add-on are refused before any request.
+        itself is refused before any request.
         """
 
         if provider is not None and provider != supervisor_addons.PROVIDER_ID:
@@ -734,8 +704,8 @@ class OperationalLifecycleGateway:
         The plan binds the installed and latest versions Supervisor reported
         as of its last store refresh; Engineering never reloads the store.
         Only an update Supervisor offers, to a newer or not comparable
-        version, is planned; Engineering itself and the upstream ha-mcp
-        add-on are refused before any request.
+        version, is planned; Engineering itself is refused before any
+        request.
         """
 
         if provider is not None and provider != supervisor_addons.PROVIDER_ID:

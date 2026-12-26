@@ -85,9 +85,15 @@ never a false pass. A busy logbook window therefore delays verification
 rather than weakening it. This was proven on one restart of a default
 install (Core 2026.12.0, `scripts/core_operational_local.py`).
 
-The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
-2.17 add-on build, and that provider is disclosed in plan and audit evidence.
-The lifecycle provider's only remaining operation is `restart_addon`.
+Since 2.21.0 the add-on restart is native too (HAMCP-860). A new plan for
+`restart_addon`, or for `restart_self_addon` when the target is Engineering
+itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
+ha-mcp address is configured. Verification reads the add-on from Supervisor:
+another add-on must be started again with unchanged identity and version after
+Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
+must show a new process (`process_identity`). A plan made by an older version
+keeps the ha-mcp provider it names, and the paragraphs below about the reviewed
+upstream add-on and its endpoint binding apply only to such a plan.
 
 Upgrade note: a plan written before this build that was never dispatched for
 reload, restart or backup carries ha-mcp provider evidence. It fails closed at
