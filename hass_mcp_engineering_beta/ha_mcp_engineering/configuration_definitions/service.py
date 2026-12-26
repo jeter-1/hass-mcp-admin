@@ -18,7 +18,7 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..observability import METRICS
-from ..recorder_settings.projection import _is_reference, gateway_envelope, packages_status
+from ..recorder_settings.projection import _is_marker, _is_reference, gateway_envelope, packages_status
 from ..request_context import current_caller_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
 from ..search.yaml_redaction import _REFERENCE_LIKE
@@ -27,7 +27,7 @@ from . import credentials, diagnosis
 from .matching import Matcher
 from .naming import SLUGIFY_PIN
 from .projection import Definitions, paths_for
-from .schemas import CORE_PIN
+from .schemas import CORE_PIN, TEMPLATE_PLATFORMS
 
 MAX_ENTRY_ENTITIES = 20
 # Projection fields read by matching and diagnosis, never rendered.
@@ -255,8 +255,12 @@ class ConfigurationDefinitionsService:
         yaml_gaps: list[str] = []
         for path in paths_for(entity_ids, integrations):
             envelope, failure = await self._yaml(reader, path, authority)
-            envelopes[path] = envelope
-            complete = envelope is not None and envelope["completeness"] == "complete"
+            value = envelope["value"] if envelope is not None and envelope["found"] else None
+            # HAMCP-872: a node behind a reference at the root holds a name,
+            # not definitions; the collector never reads it as one.
+            envelopes[path] = None if _unresolved(value) else envelope
+            complete = (envelope is not None and envelope["completeness"] == "complete"
+                        and not _hides_definition(path, value))
             yaml_complete &= complete
             self._source(sources, f"configuration_yaml:{path}",
                          "unavailable" if envelope is None else "complete" if complete else "partial",
@@ -285,9 +289,8 @@ class ConfigurationDefinitionsService:
         # and r2).
         package_gap = None if package_state == "absent" else "packages_not_determined"
         if package_state == "present":
-            package_gap = "definitions_in_packages_not_read" if not packages_read or any(
-                envelope is None or envelope["completeness"] != "complete"
-                for envelope in envelopes.values()) else None
+            # ``yaml_gaps`` holds exactly the paths not read in full here.
+            package_gap = "definitions_in_packages_not_read" if not packages_read or yaml_gaps else None
         if package_gap:
             yaml_complete = False
             omit(package_gap)
@@ -559,6 +562,48 @@ class ConfigurationDefinitionsService:
                 changed = True
             if not changed:
                 return sanitized.value
+
+
+def _unresolved(value: Any) -> bool:
+    """Whether a node is a reference or a reader marker instead of its value."""
+
+    return _is_reference(value) or _is_marker(value) or (
+        type(value) is str and _REFERENCE_LIKE.match(value) is not None)
+
+
+def _hides_definition(path: str, value: Any) -> bool:
+    """Whether a place that holds a definition holds an unresolved node (HAMCP-872).
+
+    Core resolves ``!secret`` and ``!env_var`` before it reads a definition
+    path; the reader shows the reference, and a reference is not an absence.
+    Checked are the places the collector takes a definition from: the root,
+    its entries, a template block's platforms, a platform name and a trend
+    sensor. A reference inside a definition's own field hides no definition,
+    and a null place is a legitimate absence.
+    """
+
+    if _unresolved(value):
+        return True
+    if path in {"group", "utility_meter"}:
+        return type(value) is dict and any(map(_unresolved, value.values()))
+    for entry in value if type(value) is list else [value]:
+        if _unresolved(entry):
+            return True
+        if type(entry) is not dict:
+            continue
+        if path == "template":
+            places = [entry.get(platform) for platform in TEMPLATE_PLATFORMS]
+        elif path in {"sensor", "binary_sensor"}:
+            sensors = entry.get("sensors") if entry.get("platform") == "trend" else None
+            places = [entry.get("platform"), sensors]
+            if type(sensors) is dict and not _unresolved(sensors):
+                places.append(list(sensors.values()))
+        else:
+            continue
+        for place in places:
+            if _unresolved(place) or type(place) is list and any(map(_unresolved, place)):
+                return True
+    return False
 
 
 def _packages_read(packages: dict) -> bool:

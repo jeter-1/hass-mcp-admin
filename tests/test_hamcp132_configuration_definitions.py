@@ -2265,6 +2265,54 @@ class DiagnosisEvidenceTests(Base):
                 self.assertIn(reason, diagnosis_["reasons"])
                 self.assertNotIn("definition_absent", diagnosis_["reasons"])
 
+    async def test_a_definition_behind_a_reference_blocks_absence(self):
+        """HAMCP-872: a definition position the reader could not resolve is not read."""
+
+        secret, env = {"secret_ref": SECRET_NAME}, {"env_var_ref": ENV_NAME, "default_redacted": True}
+        marker = "[REDACTED:" + "secret_like_value]"
+        trend = {"platform": "trend", "sensors": {"synthetic": secret}}
+        roots = [("template", secret), ("sql", env), ("group", secret), ("utility_meter", env),
+                 ("sensor", secret), ("binary_sensor", env), ("sql", marker), ("group", marker),
+                 ("sensor", "!secret " + SECRET_NAME), ("template", "!env_var " + ENV_NAME)]
+        nested = [("sql", [*owner_sql(), secret]), ("sensor", [*owner_sensors(), marker]),
+                  ("sensor", [{"platform": secret}]), ("binary_sensor", [env]),
+                  ("template", [*owner_template(), secret]), ("template", [{"sensor": secret}]),
+                  ("template", {"binary_sensor": [env]}), ("group", {**owner_group(), "synthetic": secret}),
+                  ("utility_meter", {"synthetic": env}), ("binary_sensor", [trend]),
+                  ("binary_sensor", {"platform": "trend", "sensors": env})]
+        for path, value in roots + nested:
+            with self.subTest(path=path, shape=type(value).__name__):
+                values = owner_yaml(**{path: value})
+                report = await self.run_report(values, entity_ids=("sensor.ghost",))
+                gap = f"source_partial:configuration_yaml:{path}"
+                diagnosis_ = self.entities(report)["sensor.ghost"]["diagnosis"]
+                self.assertEqual(diagnosis_["classification"], "undetermined")
+                self.assertIn(gap, diagnosis_["reasons"])
+                self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "partial")
+                self.assert_partial(report, gap)
+
+    async def test_a_reference_at_the_root_is_never_a_definition(self):
+        report = await self.run_report(owner_yaml(sql={"secret_ref": SECRET_NAME}), integrations=("sql",))
+        self.assertEqual([d for d in report["definitions"] if d["integration"] == "sql"], [])
+
+    async def test_a_reference_root_leaves_the_package_gap(self):
+        """The reader merges packages into the path, so a path not read hides them too."""
+
+        values = owner_yaml(sql={"secret_ref": SECRET_NAME}, packages={"energy": {"sql": []}})
+        report = await self.run_report(values, entity_ids=("sensor.ghost",))
+        self.assert_partial(report, "definitions_in_packages_not_read")
+
+    async def test_values_that_hide_no_definition_stay_complete(self):
+        """A null path, a null entry and a reference inside a definition's own field."""
+
+        cases = [("group", None), ("template", [None]), ("utility_meter", {"synthetic": None}),
+                 ("sql", [{**owner_sql()[0], "name": {"secret_ref": SECRET_NAME}}]),
+                 ("template", [{"unique_id": {"secret_ref": SECRET_NAME}, "sensor": []}])]
+        for path, value in cases:
+            with self.subTest(path=path):
+                report = await self.run_report(owner_yaml(**{path: value}), entity_ids=("sensor.ghost",))
+                self.assertEqual(source(report, f"configuration_yaml:{path}")["status"], "complete")
+
     async def test_absence_with_every_source_read(self):
         diagnosis_ = await self.ghost(owner_yaml())
         self.assertEqual(diagnosis_, {"classification": "not_found",

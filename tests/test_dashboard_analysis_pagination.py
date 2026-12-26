@@ -126,6 +126,53 @@ class PaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.collector.calls, 2)
         await self.service.analyze(url_path="home", cursor=first["pagination"]["next_cursor"])
 
+    async def busy(self, **arguments):
+        with self.assertRaises(c.AnalysisError) as error:
+            await self.service.analyze(**arguments)
+        details = error.exception.details
+        self.assertEqual(error.exception.reason, "capacity_busy")
+        self.assertTrue(error.exception.retryable)
+        self.assertEqual(set(details), {"reason", "limit", "retry_after_seconds", "retry_guidance"})
+        self.assertIs(type(details["retry_after_seconds"]), int)
+        self.assertIn("bound", details["retry_guidance"])
+        return details
+
+    async def test_stored_snapshot_refusal_names_the_limit_and_the_wait(self):
+        """HAMCP-894: the wait is when the first stored snapshot expires, and it works."""
+
+        await self.service.analyze(url_path="home")
+        self.time = 40
+        await self.service.analyze(url_path="other")
+        for now, wait in ((40, 260), (100.25, 200), (299.5, 1)):
+            self.time = now
+            details = await self.busy(url_path="third")
+            self.assertEqual((details["limit"], details["retry_after_seconds"]), ("stored_snapshots", wait))
+        self.assertEqual(self.collector.calls, 2)
+        self.time = 299.5 + wait
+        await self.service.analyze(url_path="third")
+        self.assertEqual(len(self.service.snapshots), c.SNAPSHOTS)
+        self.assertEqual((c.SNAPSHOTS, c.TTL_SECONDS, c.COLLECTION_SECONDS), (2, 300, 30))
+
+    async def test_running_refusal_names_the_other_limit(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def hold():
+            entered.set()
+            await release.wait()
+        self.collector.hook = hold
+        task = asyncio.create_task(self.service.analyze(url_path="home"))
+        await entered.wait()
+        details = await self.busy(url_path="other")
+        self.assertEqual((details["limit"], details["retry_after_seconds"]),
+                         ("analysis_running", c.COLLECTION_SECONDS))
+        release.set()
+        await task
+
+    async def test_only_a_known_limit_enters_the_details(self):
+        self.assertEqual(c.AnalysisError("capacity_busy", limit="made_up", retry_after=5).details,
+                         {"reason": "capacity_busy"})
+        self.assertEqual(c.AnalysisError("timeout", limit="stored_snapshots", retry_after=5).details,
+                         {"reason": "timeout"})
+
     async def test_inflight_refused_and_cancelled_collection_drained(self):
         entered, release = asyncio.Event(), asyncio.Event()
         async def hold():

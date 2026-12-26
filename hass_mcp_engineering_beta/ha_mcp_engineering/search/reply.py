@@ -400,7 +400,9 @@ def _assemble(spec: ReplySpec, kept: dict, echoes: dict, echo_reasons: Reasons,
         # search did not run.
         reply["applied"]["domain_filter"] = echoes["domain_filter"]
     reply["partial_reasons"] = entries
-    reply["count"] = sum(len(buckets[bucket]) for bucket in buckets)
+    # HAMCP-558: every record on the page, also one whose bucket ``fields``
+    # leaves out, so the count agrees with ``limit`` and ``next_offset``.
+    reply["count"] = sum(len(kept[surface.name]) for surface in surfaces)
     reply["offset"] = spec.offset
     reply["limit"] = spec.limit
     more = [paging[name] for name in paging]

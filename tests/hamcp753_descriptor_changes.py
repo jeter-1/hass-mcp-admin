@@ -4,12 +4,14 @@ HAMCP-753 adds one optional input to ``get_server_health``: ``detail``
 (``"full"``, the default, or ``"compact"``). The full answer is unchanged.
 The description gains six lines after the ``deep_storage_audit`` sentence.
 No other tool, input, default or output schema changes. Historical
-descriptor pins undo this first (it is the newest change to
-``get_server_health``): the input and text must equal the reviewed ones
-exactly and are removed, so every other byte stays pinned.
+descriptor pins undo this first: the input and text must equal the reviewed
+ones exactly and are removed, so every other byte stays pinned. The newer
+HAMCP-893 change to the same input is undone here before that.
 """
 
 import json
+
+from hamcp893_descriptor_changes import without_hamcp893_inputs, without_hamcp893_text
 
 HAMCP753_TOOLS = ("get_server_health",)
 HAMCP753_ADDED_INPUTS = {
@@ -33,7 +35,7 @@ def without_hamcp753_inputs(case, name, schema):
     """Tool ``name``'s parameters schema without the HAMCP-753 input."""
 
     case.assertIn(name, HAMCP753_TOOLS)
-    schema = json.loads(json.dumps(schema))
+    schema = without_hamcp893_inputs(case, name, schema)
     for field, expected in HAMCP753_ADDED_INPUTS.items():
         case.assertEqual(schema["properties"].pop(field), expected)
     return schema
@@ -44,7 +46,7 @@ def without_hamcp753_descriptor_change(case, name, descriptor):
 
     descriptor = json.loads(json.dumps(descriptor))
     descriptor["inputSchema"] = without_hamcp753_inputs(case, name, descriptor["inputSchema"])
-    description = descriptor["description"]
+    description = without_hamcp893_text(case, name, descriptor["description"])
     case.assertEqual(description.count(HAMCP753_TEXT), 1)
     case.assertIn(HAMCP753_ANCHOR + HAMCP753_TEXT, description)
     descriptor["description"] = description.replace(HAMCP753_TEXT, "")

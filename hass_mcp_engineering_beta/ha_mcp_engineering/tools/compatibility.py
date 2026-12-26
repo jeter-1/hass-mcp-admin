@@ -29,6 +29,7 @@ import yaml
 
 from .. import paging
 from .. import secret_paths
+from .. import secret_set
 from ..capabilities import (
     build_capability_catalog,
     build_capability_view,
@@ -45,7 +46,7 @@ from ..clients.websocket import (
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
-from ..health import HEALTH, KEEP_LAST_HEALTH_PATHS, compact_health
+from ..health import HEALTH, HEALTH_SECTIONS, KEEP_LAST_HEALTH_PATHS, compact_health, health_section
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.contracts import parse_timestamp_ms
@@ -168,6 +169,39 @@ def dump(data: Any) -> str:
 dump = dump_json
 
 
+def _as_shown(value: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """``value`` as ``dump`` will show it.
+
+    A value that would no longer be a mapping with ``keys`` stays as it is;
+    ``dump`` still redacts it.
+    """
+    shown = secret_set.redact_tree(secret_paths.redact_tree(value))
+    return shown if isinstance(shown, dict) and all(key in shown for key in keys) else value
+
+
+def _shown_rows(window, identity, budget):
+    """HAMCP-876: the rows of ``window`` one page can reach, as ``dump`` shows them.
+
+    The marker can be longer than what it replaces. A page filled with rows as
+    read could then pass the response limit after its cursor was issued, and
+    the rows cut from it were on no page. No row past the budget is redacted:
+    ``limit`` has no upper bound. A shorter window only ends the page earlier;
+    its cursor names the next row.
+    """
+    if not (secret_paths.configured() or secret_set.configured()):
+        return window
+    rows, used = [], 0
+    for row in window:
+        if used > budget:
+            break
+        row = _as_shown(row, identity)
+        rows.append(row)
+        size = len(json.dumps(row, separators=(",", ":"), default=str))
+        # A row too large for a page costs only its name in ``omitted_ids``.
+        used += size if size <= budget // 2 else len(row[identity])
+    return rows
+
+
 def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, category,
                extra=None):
     """HAMCP-425 (PC-1): one page of ``rows``, the whole filtered match set.
@@ -185,8 +219,9 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
     rows = sorted(rows, key=lambda row: row[identity])
     digest = paging.set_digest(codec, [row[identity] for row in rows])
     offset = position.require_set(codec, digest, len(rows))
+    budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
     reply = paging.fill_page(
-        rows[offset : offset + max(1, limit)],
+        _shown_rows(rows[offset : offset + max(1, limit)], identity, budget),
         codec=codec,
         query=fingerprint,
         digest=digest,
@@ -194,8 +229,8 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
         total=len(rows),
         row_key=row_key,
         identity=identity,
-        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
-        extra=extra,
+        budget=budget,
+        extra=None if extra is None else _as_shown(extra),
     )
     return dump(reply, limit=SETTINGS.response_size_limit)
 
@@ -332,7 +367,7 @@ async def list_capabilities(
 async def get_server_health(
     check_ha: bool = True,
     deep_storage_audit: bool = False,
-    detail: Literal["full", "compact"] = "full",
+    detail: Literal["full", "compact", "operational_administration"] = "full",
 ) -> str:
     """Return safe beta runtime, connectivity, audit, logging, and latency health.
 
@@ -345,6 +380,9 @@ async def get_server_health(
     counts, and the tool call, retry and timeout counts, each equal to the
     full answer's value, plus full_detail_available. The default "full" is
     the whole answer.
+    detail="operational_administration" returns only that section of the full
+    answer's governance data. A full answer over the size limit can leave the
+    section out; response_completeness.retrieval then names this read.
 
     home_assistant_core_authority carries projection_degraded and
     projection_reason_code only when Engineering refuses an inconsistent Core
@@ -353,7 +391,9 @@ async def get_server_health(
     count_semantics, and the overall call still succeeds.
     """
     async def action():
-        if not isinstance(detail, str) or detail not in ("full", "compact"):
+        if not isinstance(detail, str) or (
+            detail not in ("full", "compact") and detail not in HEALTH_SECTIONS
+        ):
             raise InvalidRequestError(
                 details={"reason": "invalid_arguments", "argument": "detail"}
             )
@@ -425,6 +465,8 @@ async def get_server_health(
             server["build_dirty"] = BUILD_DIRTY
         if detail == "compact":
             return compact_health(snapshot)
+        if detail in HEALTH_SECTIONS:
+            return health_section(snapshot, detail)
         return snapshot
 
     return await run_structured(
@@ -4156,8 +4198,9 @@ async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") 
     out.sort(key=lambda row: row["service"])
     digest = paging.set_digest(codec, [row["service"] for row in out])
     offset = position.require_set(codec, digest, len(out))
+    budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
     reply = paging.fill_page(
-        out[offset : offset + effective_limit],
+        _shown_rows(out[offset : offset + effective_limit], "service", budget),
         codec=codec,
         query=fingerprint,
         digest=digest,
@@ -4165,7 +4208,7 @@ async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") 
         total=len(out),
         row_key="results",
         identity="service",
-        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        budget=budget,
         extra={
             "requested_limit": requested_limit,
             "effective_limit": effective_limit,
