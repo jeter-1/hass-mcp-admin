@@ -1,0 +1,587 @@
+"""HAMCP-860/857 (release 2.21.0, A2): both add-on restarts are native.
+
+- a new restart of any add-on, and of Engineering itself, plans and runs
+  through Supervisor, whatever ha-mcp address is configured;
+- start, stop, update and options stay refused, with no request and no plan;
+- a restart plan stored with the ha-mcp provider is never moved to Supervisor;
+- the plan tool refuses an argument it does not offer, without repeating it,
+  and its audit row holds the closed A2.2 fields only;
+- ``native_addon_holds`` counts every lasting hold of a native add-on
+  operation, restarts included, and does not change ``status``;
+- the exact shipped beta.25 and beta.24 code opens the restart records of this
+  version, sends nothing and keeps every lock at least as long.
+
+Every add-on, slug and value is synthetic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from datetime import timedelta
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+import httpx  # noqa: E402
+
+from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering.application import create_application  # noqa: E402
+from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
+from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
+    LifecycleGatewayError,
+)
+from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
+from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
+from ha_mcp_engineering.tools import governance as governance_tools  # noqa: E402
+from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
+
+from tests.support.process_isolation import restore_after_class  # noqa: E402
+from tests.test_beta_observability import preserve_create_application_state  # noqa: E402
+from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
+    _evidence as core_capability_evidence,
+    _snapshot as core_snapshot,
+)
+from tests.test_hamcp476_automation_run_counts import (  # noqa: E402
+    settings as gateway_settings,
+)
+from tests.test_hamcp809_793_r1_fixes import app_settings  # noqa: E402
+from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
+    LEGACY_PROVIDER,
+    RUNTIME,
+    SELF,
+    UPSTREAM_SLUG,
+    gateway,
+    info,
+    self_record,
+)
+from tests.test_hamcp809_addon_restart_service import (  # noqa: E402
+    _ServiceHarness,
+    _with_f3,
+)
+from tests.test_hamcp860_native_app_inventory import no_core_lease  # noqa: E402
+
+NAME = "create_addon_restart_plan"
+SLUG = "core_vlc"
+ADDON_CAPABILITIES = (
+    "restart_installed_home_assistant_addon",
+    "restart_engineering_addon_self",
+    "start_installed_home_assistant_addon",
+    "stop_installed_home_assistant_addon",
+    "update_installed_home_assistant_addon",
+    "set_installed_home_assistant_addon_options",
+)
+# The ha-mcp address, as the add-on option may hold it.
+ADDRESSES = {
+    "none": "",
+    "an add-on": "http://abcd1234-ha-mcp-synthetic:9583/private_synthetic",
+    "an address": "http://192.0.2.10:9583/private_synthetic",
+}
+ACK = {"installed_version": "1.0.0", "latest_version": "1.1.0",
+       "version_relation": "newer"}
+# The tag commits of v2.4.2-beta.24 and v2.4.2-beta.25.
+SHIPPED = {
+    "beta24": "713e6c03259868ab58eb477728c16462e6c64984",
+    "beta25": "5cbc80f9f23b69f0ef5c030bad16e6878cf4088c",
+}
+NEEDLE = "zzneedle-hamcp860"
+
+
+class _F3Harness(_ServiceHarness):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.supervisor.self_record = self_record()
+        self.supervisor.addons[UPSTREAM_SLUG] = info(UPSTREAM_SLUG)
+
+    def lifecycle(self, supervisor=None):
+        return gateway(supervisor or self.supervisor, legacy=self.legacy,
+                       runtime=RUNTIME)
+
+    async def f3(self, lifecycle=None):
+        lifecycle = lifecycle or self.lifecycle()
+        service = _with_f3(self, self.service(lifecycle), lifecycle)
+        await service.f3_runtime.recover_once("startup")
+        return service
+
+
+class NativeRestartTests(_F3Harness):
+    async def test_every_restart_is_sent_once_through_supervisor(self):
+        # The add-on that serves ha-mcp is an ordinary target now.
+        for slug, post in (
+            (SLUG, ("/addons/{}/restart", (SLUG,))),
+            (UPSTREAM_SLUG, ("/addons/{}/restart", (UPSTREAM_SLUG,))),
+            ("self", ("/addons/self/restart", ())),
+        ):
+            with self.subTest(slug=slug):
+                service = await self.f3()
+                self.supervisor.requests.clear()
+                created = await service.create_addon_restart_plan(addon_slug=slug)
+                stored = self.repository.get(created["plan"]["plan_id"])
+                self.assertEqual(stored.operational.provider, sa.PROVIDER_ID)
+                plan = await self.grant(service, created)
+                result = await service.apply(plan["plan_id"], plan["plan_hash"])
+                self.assertIs(result["provider_dispatch_occurred"], True, result)
+                self.assertEqual(self.supervisor.posts, [post])
+                self.assertEqual(self.legacy.calls, [])
+
+    async def test_the_lock_names_the_target_alone(self):
+        service = await self.f3()
+        seen = []
+        acquire = service.f3_runtime.locks.acquire
+
+        def spy(*args, **kwargs):
+            handle = acquire(*args, **kwargs)
+            seen.extend(item.key for item in service.f3_runtime.locks.records())
+            return handle
+
+        created = await service.create_addon_restart_plan(addon_slug=SLUG)
+        plan = await self.grant(service, created)
+        with mock.patch.object(service.f3_runtime.locks, "acquire", spy):
+            await service.apply(plan["plan_id"], plan["plan_hash"])
+        addon_keys = {key for key in seen if key.startswith("addon:")}
+        self.assertEqual(addon_keys, {f"addon:{SLUG}"})
+
+    async def test_a_plan_stored_with_ha_mcp_is_not_moved(self):
+        old = await self.f3(gateway(None, legacy=self.legacy))
+        created = await old.create_addon_restart_plan(addon_slug=SLUG)
+        plan = await self.grant(old, created)
+        self.assertEqual(
+            self.repository.get(plan["plan_id"]).operational.provider,
+            LEGACY_PROVIDER,
+        )
+        new = await self.f3()
+        await new.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(self.supervisor.requests, [])
+        self.assertEqual(
+            self.repository.get(plan["plan_id"]).operational.provider,
+            LEGACY_PROVIDER,
+        )
+
+    async def test_the_other_four_are_refused_before_any_request(self):
+        service = await self.f3()
+        self.supervisor.requests.clear()
+        for action, inputs in {
+            "start": {}, "stop": {},
+            "update": {"acknowledge_version_relation": ACK},
+            "set_addon_options": {
+                "changes": [{"path": ["log_level"], "value": "debug"}]},
+        }.items():
+            for slug in (SLUG, UPSTREAM_SLUG, "self", SELF.slug):
+                with self.subTest(action=action, slug=slug):
+                    with self.assertRaises(GovernanceError) as raised:
+                        await service.create_addon_restart_plan(
+                            addon_slug=slug, action=action, **inputs)
+                    self.assertEqual(raised.exception.code,
+                                     ErrorCode.OPERATIONAL_VALIDATION_FAILED)
+        self.assertEqual(self.supervisor.requests, [])
+        self.assertEqual(self.legacy.calls, [])
+        self.assertEqual(self.repository.list(), [])
+
+
+class WiringTests(unittest.TestCase):
+    """The configured ha-mcp address has no say in the route."""
+
+    @classmethod
+    def setUpClass(cls):
+        restore_after_class(cls)
+        preserve_create_application_state(cls)
+
+    def test_every_address_gives_the_native_client(self):
+        class Source:
+            async def capture_core_snapshot(self):
+                return core_snapshot(
+                    "2026.8.1", evidence=core_capability_evidence())
+
+        for name, address in ADDRESSES.items():
+            with self.subTest(address=name), tempfile.TemporaryDirectory() as root:
+                create_application(
+                    replace(app_settings(str(Path(root) / "audit.jsonl")),
+                            upstream_dashboard_mcp_url=address),
+                    core_snapshot_source=Source(),
+                )
+                lifecycle = GOVERNANCE.require().lifecycle_gateway
+                self.assertIsInstance(lifecycle.addons, sa.SupervisorAddonClient)
+                for slug in (SLUG, UPSTREAM_SLUG):
+                    self.assertTrue(lifecycle._addon_restart_is_native(slug, None))
+
+
+class PlanToolTests(_F3Harness):
+    """The served tool behind the gateway, down to the persisted audit row."""
+
+    async def post(self, arguments):
+        service = await self.f3()
+        self.supervisor.requests.clear()
+        tool = get_registered_server()._tool_manager.get_tool(NAME)
+
+        async def app(_scope, receive, send):
+            rpc = json.loads((await receive())["body"])
+            rendered = await tool.run(rpc["params"]["arguments"])
+            body = {"jsonrpc": "2.0", "id": rpc["id"], "result": {
+                "content": [{"type": "text", "text": rendered}],
+                "isError": False}}
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body",
+                        "body": json.dumps(body).encode()})
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "a.jsonl"
+        config = gateway_settings(audit_path=str(path))
+        front = AuthenticatedMcpGateway(
+            app, config, AuditLogger(str(path), config.access_secret),
+            core_runtime=no_core_lease(),
+        )
+        with mock.patch.object(
+            governance_tools.GOVERNANCE, "require", return_value=service
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=front),
+                base_url=f"http://127.0.0.1:{config.port}",
+            ) as http:
+                response = await http.post(
+                    f"/{config.access_secret}/mcp",
+                    json={"jsonrpc": "2.0", "id": "synthetic-request",
+                          "method": "tools/call",
+                          "params": {"name": NAME, "arguments": arguments}},
+                )
+        text = path.read_text(encoding="utf-8")
+        (row,) = [item for item in map(json.loads, text.splitlines())
+                  if item.get("tool_name") == NAME]
+        # A refusal of the gateway itself comes as an event stream.
+        (body,) = [line.removeprefix("data: ") for line in response.text.splitlines()
+                   if line.startswith(("data: ", "{"))]
+        reply = json.loads(body)["result"]["content"][0]["text"]
+        return json.loads(reply), row, text + response.text
+
+    async def test_a_plan_needs_no_core_and_its_row_names_it(self):
+        reply, row, _ = await self.post(
+            {"addon_slug": SLUG, "expiration_minutes": 30})
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(row["resource_ids"], {"addon_slug": SLUG})
+        self.assertEqual(row["parameters"], {
+            "action": "restart", "expiration_minutes": 30,
+            "acknowledged": False,
+            "plan_id": reply["data"]["plan"]["plan_id"],
+        })
+
+    async def test_an_argument_that_is_not_offered_is_refused(self):
+        # ``action: stop`` used to be dropped, and a restart was planned.
+        change = {"path": [NEEDLE], "value": NEEDLE}
+        for extra, expected in (
+            ({"action": "stop"}, {"action": "stop"}),
+            ({"action": NEEDLE}, {"action": "invalid"}),
+            ({"action": [NEEDLE]}, {"action": "invalid"}),
+            ({"acknowledge_version_relation": {NEEDLE: NEEDLE}},
+             {"acknowledged": True}),
+            ({"changes": [change] * 2}, {"change_count": 2}),
+            ({"changes": [change] * 33}, {"change_count": 33}),
+            ({"changes": [change] * 40}, {"change_count": 33}),
+            ({"changes": NEEDLE}, {}),
+            ({f"{NEEDLE}_id": NEEDLE}, {}),
+        ):
+            with self.subTest(extra=list(extra), expected=expected):
+                reply, row, text = await self.post({"addon_slug": SLUG, **extra})
+                self.assertIs(reply["success"], False)
+                self.assertEqual(reply["error_code"], "invalid_request")
+                self.assertEqual(self.supervisor.requests, [])
+                self.assertEqual(self.repository.list(), [])
+                self.assertNotIn(NEEDLE, text)
+                self.assertEqual(row["parameters"], {
+                    "action": "restart", "acknowledged": False,
+                    "unknown_fields_present": True, **expected,
+                })
+
+    async def test_a_value_out_of_range_is_not_in_the_row(self):
+        for minutes in (4, 1441, True, "30", 30.0, NEEDLE):
+            with self.subTest(minutes=minutes):
+                _, row, _ = await self.post(
+                    {"addon_slug": SLUG, "expiration_minutes": minutes})
+                self.assertNotIn("expiration_minutes", row["parameters"])
+                self.assertNotIn(NEEDLE, json.dumps(row))
+        for minutes in (5, 1440):
+            with self.subTest(minutes=minutes):
+                _, row, _ = await self.post(
+                    {"addon_slug": SLUG, "expiration_minutes": minutes})
+                self.assertEqual(row["parameters"]["expiration_minutes"], minutes)
+
+
+class _HeldHarness(_F3Harness):
+    async def held(self, slug=SLUG, lifecycle=None):
+        """A verified restart whose lock and plan are left behind."""
+
+        service = await self.f3(lifecycle)
+        runtime = service.f3_runtime
+        created = await service.create_addon_restart_plan(addon_slug=slug)
+        plan = await self.grant(service, created)
+        with mock.patch.object(
+            runtime.locks, "release", side_effect=lambda *_a, **_k: None
+        ):
+            result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "succeeded_verified", result)
+        (declaration,) = runtime.children.declarations_for_task(result["task_id"])
+        (path,) = (Path(self.temp.name) / "plans").rglob(f"{plan['plan_id']}.json")
+        path.unlink()
+        for _ in range(3):
+            self.clock.advance(hours=25)
+            await runtime.recover_once("periodic")
+        rows = [row for row in runtime.locks.records()
+                if row.task_id == declaration["child_id"]]
+        self.assertTrue(rows and all(row.conflict_hold for row in rows), rows)
+        return runtime, declaration
+
+
+class NativeHoldCountTests(_HeldHarness):
+    """A2.8: the holds that an older version could not release."""
+
+    async def inventory(self, runtime):
+        return (await runtime.async_health())["downgrade_inventory"]
+
+    async def counted(self, runtime, **changes):
+        """The inventory with the declaration's fields replaced on read."""
+
+        children = runtime.children
+        collect = children.collect_health
+
+        async def changed(fence):
+            data = await collect(fence)
+            for envelope in data["envelopes"].values():
+                envelope["declaration"] = {**envelope["declaration"], **changes}
+            return data
+
+        with mock.patch.object(children, "collect_health", changed):
+            return await self.inventory(runtime)
+
+    async def test_a_native_restart_hold_is_counted_and_drained(self):
+        runtime, declaration = await self.held()
+        self.assertEqual(declaration["provider_dependency_key"],
+                         "home_assistant:core")
+        found = await self.inventory(runtime)
+        self.assertEqual(found["status"], "drained", found)
+        self.assertEqual(found["permanent_holds"], 1)
+        self.assertEqual(found["native_addon_holds"], 1)
+
+    async def test_the_capability_and_the_provider_key_decide(self):
+        runtime, _ = await self.held()
+        for capability in ADDON_CAPABILITIES:
+            for key in ("home_assistant:core", None, "synthetic:unknown"):
+                with self.subTest(capability=capability, key=key):
+                    found = await self.counted(
+                        runtime, capability_id=capability,
+                        provider_dependency_key=key)
+                    self.assertEqual(found["native_addon_holds"], 1, found)
+        with self.subTest("ha-mcp restart"):
+            found = await self.counted(
+                runtime, provider_dependency_key=f"addon:{UPSTREAM_SLUG}")
+            self.assertEqual(found["permanent_holds"], 1)
+            self.assertEqual(found["native_addon_holds"], 0)
+        with self.subTest("not an add-on operation"):
+            found = await self.counted(
+                runtime, capability_id="apply_dashboard_configuration")
+            self.assertEqual(found["permanent_holds"], 1)
+            self.assertEqual(found["native_addon_holds"], 0)
+
+    async def test_nothing_is_counted_without_a_hold(self):
+        service = await self.f3()
+        found = await self.inventory(service.f3_runtime)
+        self.assertEqual(found["native_addon_holds"], 0)
+        created = await service.create_addon_restart_plan(addon_slug=SLUG)
+        plan = await self.grant(service, created)
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "succeeded_verified")
+        self.clock.advance(hours=1)
+        await service.f3_runtime.recover_once("periodic")
+        found = await self.inventory(service.f3_runtime)
+        self.assertEqual(found["status"], "drained", found)
+        self.assertEqual(found["native_addon_holds"], 0)
+
+    async def test_a_timed_hold_that_waits_is_pending_not_counted(self):
+        service = await self.f3()
+        runtime = service.f3_runtime
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "observing", result)
+        # Never confirmed by a new process: manual review with a timed hold.
+        self.clock.advance(hours=1)
+        await runtime.recover_once("periodic")
+        found = await self.inventory(runtime)
+        self.assertEqual(found["pending"]["timed_hold_waiting"], 1, found)
+        self.assertEqual(found["status"], "pending")
+        self.assertEqual(found["native_addon_holds"], 0)
+        self.clock.advance(hours=24)
+        for _ in range(3):
+            await runtime.recover_once("periodic")
+            self.clock.advance(seconds=301)
+        found = await self.inventory(runtime)
+        self.assertEqual(found["status"], "drained", found)
+        self.assertEqual(found["native_addon_holds"], 0)
+
+    async def test_the_compact_health_shows_the_count(self):
+        from ha_mcp_engineering.health import HealthRegistry, compact_health
+
+        runtime, _ = await self.held()
+        registry = HealthRegistry()
+        registry.governance = runtime.service
+        full = await registry.async_snapshot(
+            {"status": "not_checked"}, deep_storage_audit=False)
+        block = compact_health(full)["governance"]["f3"]["downgrade_inventory"]
+        self.assertEqual(block["native_addon_holds"], 1)
+
+
+def _available(commit) -> bool:
+    try:
+        return not subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", commit + "^{commit}"],
+            capture_output=True,
+        ).returncode
+    except OSError:
+        return False
+
+
+@unittest.skipUnless(all(map(_available, SHIPPED.values())),
+                     "a shipped commit is not in this checkout")
+class RollbackTests(_HeldHarness):
+    """A2.8: the exact shipped code opens restart records of this version."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.sources = {}
+        for name, commit in SHIPPED.items():
+            archive = subprocess.run(
+                ["git", "-C", str(ROOT), "archive", commit],
+                capture_output=True, check=True).stdout
+            cls.sources[name] = Path(scratch.name).resolve() / name
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(cls.sources[name], filter="data")
+
+    async def opened_by(self, name, plan, *hours, child=None, apply=False):
+        source, now = self.sources[name], self.clock()
+        request = {
+            "plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
+            "child_id": child, "apply": apply,
+            "times": [(now + timedelta(hours=step)).isoformat()
+                      for step in (0, *hours)],
+        }
+        done = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-P", str(ROOT / "tests/hamcp860_restart_reader.py"),
+             str(source), self.temp.name, json.dumps(request)],
+            cwd=source, capture_output=True, text=True, timeout=300,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                (str(source), str(source / "hass_mcp_engineering_beta")))},
+        )
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        (line,) = [i for i in done.stdout.splitlines() if i.startswith("RESULT ")]
+        answer = json.loads(line.removeprefix("RESULT "))
+        self.assertTrue(answer["ready"], answer)
+        self.assertEqual(answer["sends"], [])
+        return answer
+
+    async def both(self, plan, *hours, **options):
+        names = tuple(self.sources)
+        answers = await asyncio.gather(
+            *(self.opened_by(name, plan, *hours, **options) for name in names))
+        return dict(zip(names, answers))
+
+    async def sent(self, slug):
+        """A restart that was sent and is not yet confirmed."""
+
+        service = await self.f3()
+        created = await service.create_addon_restart_plan(addon_slug=slug)
+        plan = await self.grant(service, created)
+        with mock.patch.object(
+            service.lifecycle_gateway, "verify_addon_restart",
+            side_effect=LifecycleGatewayError("addon_observation_unavailable"),
+        ):
+            result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "observing", result)
+        (item,) = service.f3_runtime.children.declarations_for_task(
+            result["task_id"])
+        return service.f3_runtime, plan, item["child_id"]
+
+    async def test_a_plan_that_was_not_applied(self):
+        for slug, operation in (
+            (SLUG, "restart_addon"), ("self", "restart_self_addon")
+        ):
+            service = await self.f3()
+            created = await service.create_addon_restart_plan(addon_slug=slug)
+            for name, answer in (await self.both(created["plan"])).items():
+                with self.subTest("planned", slug=slug, version=name):
+                    self.assertEqual(answer["operation"], operation)
+                    self.assertEqual(answer["status"], "awaiting_approval")
+            plan = await self.grant(service, created)
+            for name, answer in (await self.both(plan, 1, apply=True)).items():
+                with self.subTest("approved", slug=slug, version=name):
+                    self.assertEqual(answer["apply"], "failed_pre_dispatch", answer)
+                    self.assertIs(answer["provider_dispatch_occurred"], False)
+                    self.assertEqual(answer["rows"], [])
+
+    async def test_a_finished_restart(self):
+        service = await self.f3()
+        created = await service.create_addon_restart_plan(addon_slug=SLUG)
+        plan = await self.grant(service, created)
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(result["task_state"], "succeeded_verified")
+        (item,) = service.f3_runtime.children.declarations_for_task(
+            result["task_id"])
+        for name, answer in (
+            await self.both(plan, 1, 25, child=item["child_id"])
+        ).items():
+            with self.subTest(version=name):
+                self.assertEqual(answer["outcome"], "succeeded_verified")
+                self.assertEqual(answer["dispatch_count"], 1)
+                self.assertEqual(answer["rows"], [])
+
+    async def test_a_restart_that_was_sent(self):
+        for slug, key in ((SLUG, f"addon:{SLUG}"), ("self", f"addon:{SELF.slug}")):
+            _, plan, child = await self.sent(slug)
+            # Past the evidence deadline: held. Only beta.25 frees it later.
+            early = await self.both(plan, 1, 1.1, child=child)
+            late = await self.both(plan, 1, 1.1, 25, 25.1, 25.2, child=child)
+            for name in self.sources:
+                with self.subTest(slug=slug, version=name):
+                    self.assertEqual(early[name]["outcome"],
+                                     "manual_review_required")
+                    self.assertEqual(early[name]["rows"], [[key, True]])
+                    self.assertEqual(late[name]["dispatch_count"], 1)
+                    self.assertEqual(
+                        late[name]["rows"],
+                        [] if name == "beta25" else [[key, True]])
+            # The next target starts from an empty store.
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+
+    async def test_the_lasting_hold_of_a_plan_that_is_gone(self):
+        runtime, declaration = await self.held()
+        plan = {"plan_id": declaration["plan_id"], "plan_hash": "0" * 64}
+        for name, answer in (
+            await self.both(plan, 1, 25, 49, child=declaration["child_id"])
+        ).items():
+            with self.subTest(version=name):
+                self.assertEqual(answer["outcome"], "succeeded_verified")
+                self.assertEqual(answer["rows"], [[f"addon:{SLUG}", True]])
+
+
+def tearDownModule():
+    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
+    # secret-path redaction and known-secret set; reset both.
+    secret_paths.reset()
+    secret_set.reset()
+
+
+if __name__ == "__main__":
+    unittest.main()
