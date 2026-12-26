@@ -465,6 +465,8 @@ async def create_addon_restart_plan(
     slug. Start, stop, install, uninstall, update, options mutation, proxy
     requests, and arbitrary arguments are unreachable.
     """
+    metadata = {"resource_type": "addon", "operation": "restart_addon"}
+
     async def create():
         created = await GOVERNANCE.require().create_addon_restart_plan(
             addon_slug=addon_slug,
@@ -476,6 +478,9 @@ async def create_addon_restart_plan(
         plan_id = plan.get("plan_id") if isinstance(plan, dict) else None
         if telemetry and isinstance(plan_id, str):
             telemetry.audit_context[_ADDON_AUDIT_PLAN_ID] = plan_id
+        # ``self`` and the own slug are planned as their own operation.
+        if isinstance(plan, dict) and plan.get("operation") == "restart_self_addon":
+            metadata["operation"] = "restart_self_addon"
         return created
 
     return await run_structured(
@@ -486,10 +491,7 @@ async def create_addon_restart_plan(
             locals(),
             create,
         ),
-        metadata={
-            "resource_type": "addon",
-            "operation": "restart_addon",
-        },
+        metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
 

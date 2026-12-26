@@ -1948,14 +1948,20 @@ operation again.
 |---|---|---|
 | planned, or approved and not applied | readable; an apply is refused before anything is sent; it expires | the same |
 | sent and not finished | ends in manual review with a hold on `addon:<slug>`; the result cannot be checked | the same |
-| that hold | recovery gives it back 24 hours after the send while the plan is still stored | stays |
+| sent and not finished, but the task it belongs to has already ended | ends in manual review with a hold on `addon:<slug>` | stays `observing` and keeps its lock on `addon:<slug>`; nothing settles it |
+| the timed hold of a restart in manual review | recovery gives it back 24 hours after the send while the plan is still stored | stays |
+| the lasting hold of a restart whose plan is gone | stays | stays |
 | finished | readable | readable |
 
-- **A count that stays above 0.** A restart hold is counted when its plan is no
-  longer stored; before that it is `timed_hold_waiting`. Recovery does not give
-  it back, and the administrator's release needs the plan (HAMCP-878). While it
-  stays, governed restarts of that one add-on are refused with `lock_conflict`,
-  on every version. Whether a downgrade is supported then has not been decided.
+- **Two kinds of hold.** A restart that was sent and could not be confirmed goes
+  to manual review with a *timed* hold; it is `timed_hold_waiting`, and recovery
+  ends it. A *lasting* hold is made when recovery finds the plan of a sent
+  restart gone, also when that restart was verified. Recovery never ends it.
+- **A count that stays above 0.** `native_addon_holds` counts lasting holds
+  only. The administrator's release needs the plan (HAMCP-878). While such a
+  hold stays, governed restarts of that one add-on are refused with
+  `lock_conflict`, on every version. Whether a downgrade is supported then has
+  not been decided.
 - **An older version restarts add-ons through ha-mcp again**, so it needs that
   add-on for it.
 - **2.4.2-beta.23 or older.** Not supported by a version switch once a native

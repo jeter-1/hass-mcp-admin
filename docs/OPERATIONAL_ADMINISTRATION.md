@@ -620,7 +620,13 @@ success and failure, provider state, zero fallback, and unavailable rollback.
 - `operational_validation_failed` means validation or exact service
   availability blocked dispatch; approval is not consumed.
 - `operational_contract_mismatch` means reviewed provider evidence drifted
-  before dispatch; refresh evidence and create a new plan.
+  before dispatch; refresh evidence and create a new plan. An add-on restart
+  also ends here when Supervisor's answer does not identify the add-on
+  completely: it has no usable version (at most 64 characters), or its name is
+  missing or has 200 characters or more. Names are cut at 200 characters, so
+  one of that length cannot be told from a longer one. A new plan does not help
+  until the add-on reports a complete name and version. For Engineering's own
+  restart the same case is `self_addon_identity_unavailable`.
 - `addon_not_found` is a non-retryable expected domain outcome: the exact
   requested slug is not installed. No plan, approval, dispatch, or fallback
   occurred, and the last exact provider-health state remains available. Use the
@@ -638,7 +644,9 @@ success and failure, provider state, zero fallback, and unavailable rollback.
   `transport_failure`; self-restart planning retains the established top-level
   operational error.
 - `operational_verification_pending` means the single dispatch is durable and
-  only reconciliation may continue.
+  only reconciliation may continue. A sent add-on restart also stays here while
+  the add-on's name or version cannot be read completely; it is never confirmed
+  or sent again from such an answer, and it ends in manual review.
 - `restart_evidence_window_expired` means no qualified Core outage was acquired
   within the immutable 180 seconds after the original dispatch. Reconciliation
   cannot reopen that plan, and a later unrelated outage is ineligible. If an

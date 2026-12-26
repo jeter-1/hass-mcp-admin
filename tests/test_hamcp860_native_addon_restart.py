@@ -49,6 +49,7 @@ from ha_mcp_engineering.f3.persistence import (  # noqa: E402
 )
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
+from ha_mcp_engineering.governance import operational_lifecycle  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     LifecycleGatewayError,
 )
@@ -207,6 +208,274 @@ class NativeRestartTests(_F3Harness):
         self.assertEqual(self.repository.list(), [])
 
 
+class ExactIdentityTests(_F3Harness):
+    """PR829-R1-H1: a shortened or missing identity value is never proof.
+
+    The Supervisor client cuts a long name and drops a version it cannot
+    show, so two different add-on states can look the same afterwards.
+    """
+
+    # The add-on when it was planned, and when it is read again.
+    LOSSY = {
+        "two versions of 65 characters": (
+            {"version": "1" * 64 + "a"}, {"version": "1" * 64 + "b"}),
+        "two names of 201 characters": (
+            {"name": "n" * 200 + "a"}, {"name": "n" * 200 + "b"}),
+        # A value at the cap cannot be told from a cut one.
+        "a name of 200 characters": ({"name": "n" * 200}, {"name": "n" * 200}),
+        "no version": ({"version": None}, {"version": None}),
+        "no name": ({"name": None}, {"name": None}),
+        "a name that is not text": ({"name": 7}, {"name": 8}),
+        # The same for a value that is only lost on one side.
+        "a name that grew to 200 characters": (
+            {"name": "n" * 200}, {"name": "n" * 201}),
+    }
+    TARGETS = (SLUG, "self")
+
+    def put(self, slug, changes):
+        if slug == "self":
+            self.supervisor.self_record = self_record() | changes
+        else:
+            self.supervisor.addons[slug] = info(slug) | changes
+
+    async def plain(self, lifecycle=None):
+        return await self.started(lifecycle or self.lifecycle())
+
+    @staticmethod
+    def old_code():
+        """The check as it was: every shortened value is accepted."""
+
+        return mock.patch.object(
+            operational_lifecycle, "_identity_is_complete", return_value=True)
+
+    def bound(self, changes):
+        """Engineering's identity as its own resolver would report it."""
+
+        shown = self_record() | changes
+        name, version = shown["name"], shown["version"]
+        return replace(
+            SELF, name=name[:200] if isinstance(name, str) else None,
+            version=version if version and len(version) <= 64 else None,
+            repository=(shown["repository"] or "")[:200] or None)
+
+    def lossy_lifecycle(self, slug, changes, **options):
+        identity = self.bound(changes) if slug == "self" else SELF
+        return gateway(self.supervisor, legacy=self.legacy, runtime=RUNTIME,
+                       self_identity=identity, **options)
+
+    async def test_no_plan_is_made(self):
+        for name, (planned, _) in self.LOSSY.items():
+            for slug in self.TARGETS:
+                with self.subTest(name, slug=slug):
+                    self.put(slug, planned)
+                    service = await self.plain(
+                        self.lossy_lifecycle(slug, planned))
+                    with self.assertRaises(GovernanceError) as raised:
+                        await service.create_addon_restart_plan(addon_slug=slug)
+                    self.assertEqual(
+                        raised.exception.code,
+                        ErrorCode.SELF_ADDON_IDENTITY_UNAVAILABLE
+                        if slug == "self"
+                        else ErrorCode.OPERATIONAL_CONTRACT_MISMATCH)
+                    # The answer names no value of the add-on.
+                    answer = json.dumps(raised.exception.as_dict()
+                                        if hasattr(raised.exception, "as_dict")
+                                        else vars(raised.exception), default=str)
+                    for value in ("n" * 20, "1" * 20):
+                        self.assertNotIn(value, answer + str(raised.exception))
+        self.assertEqual(self.supervisor.posts, [])
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_a_stored_plan_is_refused_before_it_is_sent(self):
+        for name, (planned, current) in self.LOSSY.items():
+            for slug in self.TARGETS:
+                for f3 in (False, True):
+                    with self.subTest(name, slug=slug, f3=f3):
+                        lifecycle = self.lossy_lifecycle(slug, planned)
+                        service = await (self.f3 if f3 else self.plain)(lifecycle)
+                        self.put(slug, planned)
+                        with self.old_code():
+                            created = await service.create_addon_restart_plan(
+                                addon_slug=slug)
+                        plan = await self.grant(service, created)
+                        self.put(slug, current)
+                        if f3:
+                            result = await service.apply(
+                                plan["plan_id"], plan["plan_hash"])
+                            self.assertEqual(
+                                result["task_state"], "failed_pre_dispatch")
+                            self.assertIs(
+                                result["provider_dispatch_occurred"], False)
+                        else:
+                            with self.assertRaises(GovernanceError):
+                                await service.apply(
+                                    plan["plan_id"], plan["plan_hash"])
+                        self.assertEqual(self.supervisor.posts, [])
+
+    async def read_back(self, slug, planned, current):
+        """One restart planned by the old code and read back by this one."""
+
+        self.put(slug, planned)
+        target = SELF.slug if slug == "self" else slug
+        operation = "restart_self_addon" if slug == "self" else "restart_addon"
+        with self.old_code():
+            evidence = await self.lossy_lifecycle(
+                slug, planned).planning_evidence(operation, target)
+        self.put(slug, current)
+        after = self.lossy_lifecycle(
+            slug, planned, process_instance_id="synthetic-next")
+        verify = (after.verify_self_addon_restart if slug == "self"
+                  else after.verify_addon_restart)
+        return await verify(
+            target, baseline=evidence["baseline"],
+            provider_response_received=True,
+            provider_evidence=evidence["provider"])
+
+    async def test_a_sent_restart_is_not_confirmed(self):
+        # Lost on both sides, only when it was planned, only afterwards.
+        for name, (planned, current) in self.LOSSY.items():
+            for sides in ((planned, current), (planned, {}), ({}, current)):
+                for slug in self.TARGETS:
+                    with self.subTest(name, slug=slug, sides=sides):
+                        result = await self.read_back(slug, *sides)
+                        self.assertEqual(result, {
+                            "status": "pending",
+                            "mismatch_fields": ["addon_identity"],
+                            "evidence": {
+                                "failure_category": "addon_identity_incomplete",
+                                "redispatch_performed": False,
+                            },
+                        })
+
+    async def test_a_complete_identity_still_settles_the_restart(self):
+        longest = {"version": "1" * 64, "name": "n" * 199}
+        for slug in self.TARGETS:
+            for same in ({}, longest):
+                with self.subTest(slug=slug, same=list(same)):
+                    result = await self.read_back(slug, same, same)
+                    self.assertEqual(result["status"], "verified", result)
+                    self.assertIs(result["evidence"]["version_unchanged"], True)
+            for changes in ({"version": "1.0.1"}, {"name": "Synthetic other"},
+                            {"name": "n" * 199}):
+                with self.subTest(slug=slug, changes=changes):
+                    result = await self.read_back(slug, {}, changes)
+                    self.assertEqual(result["status"], "failed", result)
+                    self.assertEqual(
+                        result["mismatch_fields"], ["addon_identity"])
+
+    async def test_the_ha_mcp_route_of_an_old_plan_is_unchanged(self):
+        # Its provider reports what it always did; equal values still settle.
+        class Lossy(type(self.legacy)):
+            changes: dict = {}
+
+            async def get_addon(self, slug):
+                return await super().get_addon(slug) | self.changes
+
+        legacy = Lossy()
+        lifecycle = gateway(self.supervisor, legacy=legacy, runtime=RUNTIME)
+        for name, (planned, current) in {
+            "no version": ({"version": None}, {"version": None}),
+            "no name": ({"name": None}, {"name": None}),
+            "a name of 200 characters": ({"name": "n" * 200}, {"name": "n" * 200}),
+            "a version that is gone": ({}, {"version": None}),
+        }.items():
+            with self.subTest(name):
+                legacy.changes = planned
+                evidence = await lifecycle.planning_evidence(
+                    "restart_addon", SLUG, provider=LEGACY_PROVIDER)
+                self.assertEqual(
+                    evidence["provider"]["provider"], LEGACY_PROVIDER)
+                legacy.changes = current
+                result = await lifecycle.verify_addon_restart(
+                    SLUG, baseline=evidence["baseline"],
+                    provider_response_received=True,
+                    provider_evidence=evidence["provider"])
+                self.assertEqual(
+                    result["status"],
+                    "verified" if planned == current else "failed", result)
+        self.assertEqual(self.supervisor.requests, [])
+
+    async def test_an_acknowledged_restart_stays_open_through_the_service(self):
+        # The add-on was ordinary when it was sent; the read-back is not.
+        for name, (_, current) in self.LOSSY.items():
+            for f3 in (False, True):
+                with self.subTest(name, f3=f3):
+                    self.put(SLUG, {})
+                    self.supervisor.requests.clear()
+                    service = await (self.f3 if f3 else self.plain)()
+                    created = await service.create_addon_restart_plan(
+                        addon_slug=SLUG)
+                    plan = await self.grant(service, created)
+                    send = type(self.supervisor).__call__
+
+                    async def answer(supervisor, request):
+                        reply = await send(supervisor, request)
+                        if request.method == "POST":
+                            self.put(SLUG, current)
+                        return reply
+
+                    with mock.patch.object(
+                        type(self.supervisor), "__call__", answer
+                    ):
+                        result = await service.apply(
+                            plan["plan_id"], plan["plan_hash"])
+                    if f3:
+                        self.assertEqual(result["task_state"], "observing", result)
+                        for _ in range(3):  # reading again sends nothing
+                            self.clock.advance(minutes=20)
+                            await service.f3_runtime.recover_once("periodic")
+                        task = service.task_repository.get(result["task_id"])
+                        self.assertEqual(
+                            task.state.value, "manual_review_required")
+                    else:
+                        stored = self.repository.get(plan["plan_id"])
+                        self.assertEqual(
+                            stored.operational.verification.status, "pending")
+                    self.assertEqual(
+                        self.supervisor.posts, [("/addons/{}/restart", (SLUG,))])
+                    # The next one starts from an empty store.
+                    await self.asyncTearDown()
+                    await self.asyncSetUp()
+
+    async def test_the_longest_exact_values_still_restart(self):
+        longest = {"version": "1" * 64, "name": "n" * 199}
+        for f3 in (False, True):
+            with self.subTest(f3=f3):
+                self.put(SLUG, longest)
+                self.supervisor.requests.clear()
+                service = await (self.f3 if f3 else self.plain)()
+                created = await service.create_addon_restart_plan(addon_slug=SLUG)
+                plan = await self.grant(service, created)
+                await service.apply(plan["plan_id"], plan["plan_hash"])
+                stored = self.repository.get(plan["plan_id"])
+                self.assertEqual(stored.status.value, "applied")
+                self.assertEqual(
+                    self.supervisor.posts, [("/addons/{}/restart", (SLUG,))])
+
+    async def test_a_changed_ordinary_addon_is_stale(self):
+        for changes in ({"version": "1.0.1"}, {"name": "Synthetic other"},
+                        {"repository": "synthetic"}):
+            for slug in self.TARGETS:
+                for f3 in (False, True):
+                    with self.subTest(changes=changes, slug=slug, f3=f3):
+                        self.put(slug, {})
+                        service = await (self.f3 if f3 else self.plain)()
+                        created = await service.create_addon_restart_plan(
+                            addon_slug=slug)
+                        plan = await self.grant(service, created)
+                        self.put(slug, changes)
+                        if f3:
+                            result = await service.apply(
+                                plan["plan_id"], plan["plan_hash"])
+                            self.assertEqual(
+                                result["task_state"], "failed_pre_dispatch")
+                        else:
+                            with self.assertRaises(GovernanceError):
+                                await service.apply(
+                                    plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(self.supervisor.posts, [])
+
+
 class WiringTests(unittest.TestCase):
     """The configured ha-mcp address has no say in the route."""
 
@@ -294,6 +563,24 @@ class PlanToolTests(_F3Harness):
             "acknowledged": False,
             "plan_id": reply["data"]["plan"]["plan_id"],
         })
+
+    async def test_the_reply_names_the_operation_of_the_plan(self):
+        for slug, operation in (
+            (SLUG, "restart_addon"),
+            ("self", "restart_self_addon"),
+            (SELF.slug, "restart_self_addon"),
+        ):
+            with self.subTest(slug=slug):
+                reply = json.loads((await self.post({"addon_slug": slug}))[0])
+                self.assertTrue(reply["success"], reply)
+                self.assertEqual(reply["data"]["plan"]["operation"], operation)
+                self.assertEqual(reply["metadata"]["operation"], operation)
+                self.assertEqual(reply["metadata"]["resource_type"], "addon")
+        # No plan, so there is only the operation that was asked for.
+        self.supervisor.addons.clear()
+        reply = json.loads((await self.post({"addon_slug": SLUG}))[0])
+        self.assertFalse(reply["success"], reply)
+        self.assertEqual(reply["metadata"]["operation"], "restart_addon")
 
     async def test_an_argument_that_is_not_offered_is_refused(self):
         # ``action: stop`` used to be dropped, and a restart was planned.
@@ -450,6 +737,25 @@ class NativeHoldCountTests(_HeldHarness):
                          "home_assistant:core")
         found = await self.inventory(runtime)
         self.assertEqual(found["status"], "drained", found)
+        self.assertEqual(found["permanent_holds"], 1)
+        self.assertEqual(found["native_addon_holds"], 1)
+
+    async def test_a_verified_self_restart_whose_plan_is_gone_is_counted(self):
+        lifecycle = self.lifecycle()
+        send = type(self.supervisor).__call__
+
+        async def answer(supervisor, request):
+            reply = await send(supervisor, request)
+            if request.method == "POST":  # Engineering comes back anew
+                lifecycle.process_instance_id = "synthetic-next"
+            return reply
+
+        with mock.patch.object(type(self.supervisor), "__call__", answer):
+            runtime, declaration = await self.held("self", lifecycle)
+        self.assertEqual(declaration["capability_id"],
+                         "restart_engineering_addon_self")
+        self.assertEqual(self.supervisor.posts, [("/addons/self/restart", ())])
+        found = await self.inventory(runtime)
         self.assertEqual(found["permanent_holds"], 1)
         self.assertEqual(found["native_addon_holds"], 1)
 

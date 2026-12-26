@@ -599,7 +599,9 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 "self_addon_identity_unavailable"
             ) from None
-        if not _is_bound_self_record(addon, self_identity):
+        if not _identity_is_complete(addon) or not _is_bound_self_record(
+            addon, self_identity
+        ):
             raise LifecycleGatewayError("self_addon_identity_unavailable")
         return {
             "provider": supervisor_addons.provider_evidence("self_restart"),
@@ -631,6 +633,8 @@ class OperationalLifecycleGateway:
         addon = await self._native_addon_record(target)
         if addon["slug"] != target:
             raise LifecycleGatewayError("self_addon_identity_unavailable")
+        if not _identity_is_complete(addon):
+            raise LifecycleGatewayError("addon_response_contract_mismatch")
         if _self_lookalike(addon, self_identity):
             raise LifecycleGatewayError("self_addon_identity_unavailable")
         return {
@@ -1527,6 +1531,8 @@ class OperationalLifecycleGateway:
                 raise LifecycleGatewayError(
                     exc.category, dispatched=True
                 ) from None
+            if not _identities_are_complete(baseline, addon):
+                return _identity_unproven_result()
             if baseline.get("target_class") != "other_addon":
                 return {
                     "status": "failed",
@@ -1898,6 +1904,8 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
+        if not _identities_are_complete(baseline, addon):
+            return _identity_unproven_result()
         if (
             baseline.get("target_class") != "engineering_addon"
             or addon["slug"] != slug
@@ -2733,6 +2741,47 @@ def _native_record(info: Any) -> dict[str, Any]:
         "version": record.installed_version,
         "state": record.state,
         "repository": record.repository,
+    }
+
+
+def _identity_is_complete(addon: Any) -> bool:
+    """True when a restart may compare this add-on's name and version.
+
+    The Supervisor client drops a version it cannot show and cuts a name at
+    ``TEXT_CAP``, so a missing value, or a name of that length, can stand for
+    two different add-ons (PR829-R1-H1).
+    """
+
+    if not isinstance(addon, dict):
+        return False
+    name = addon.get("name")
+    return (
+        isinstance(addon.get("version"), str)
+        and isinstance(name, str)
+        and len(name) < supervisor_addons.TEXT_CAP
+    )
+
+
+def _identities_are_complete(
+    baseline: dict[str, Any], addon: dict[str, Any]
+) -> bool:
+    """True when both sides of a restart's read-back can be compared."""
+
+    return _identity_is_complete(
+        baseline.get("addon")
+    ) and _identity_is_complete(addon)
+
+
+def _identity_unproven_result() -> dict[str, Any]:
+    """An incomplete identity after the send proves neither outcome."""
+
+    return {
+        "status": "pending",
+        "mismatch_fields": ["addon_identity"],
+        "evidence": {
+            "failure_category": "addon_identity_incomplete",
+            "redispatch_performed": False,
+        },
     }
 
 
