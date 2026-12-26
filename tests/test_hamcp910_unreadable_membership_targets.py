@@ -490,6 +490,7 @@ class DisclosureTests(unittest.TestCase):
         for exclude, change in (
             ({"entity_id": "lock.synthetic_door"}, AREA_CHANGE),
             ({"label_id": OTHER_LABEL}, LABEL_CHANGE), ({"area_id": AREA}, LABEL_CHANGE),
+            ({"label_id": LABEL.upper()}, LABEL_CHANGE),
         ):
             with self.subTest(exclude=exclude, change=change):
                 self.check({"device_id": DEVICE, "exclude": exclude}, change, row,
