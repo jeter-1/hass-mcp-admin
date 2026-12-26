@@ -721,7 +721,7 @@ class ProxyLogTests(unittest.TestCase):
 class PeerLogEvidenceTests(unittest.TestCase):
     """HAMCP-897: the real proxy, the real control request and a loopback peer with uvicorn's log lines."""
 
-    def observe(self, *, before=(), answers=True, polls=3):
+    def observe(self, *, before=(), direct=(), late=(), answers=True, polls=3):
         import threading
         import urllib.error
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -754,16 +754,27 @@ class PeerLogEvidenceTests(unittest.TestCase):
         port = proxy.server.server_address[1]
         lane = SimpleNamespace(proxy=proxy, peer_container="synthetic-peer")
         docker = lambda *_a, **_k: SimpleNamespace(stdout="", stderr="\n".join(lines))  # noqa: E731
-        try:
-            for method, path in before:
-                request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+        post_initialize = governed.post_initialize
+
+        def send(requests, to):
+            for method, path in requests:
+                request = urllib.request.Request(f"http://127.0.0.1:{to}{path}", method=method,
                                                  data=b"{}" if method == "POST" else None)
                 try:
                     urllib.request.urlopen(request, timeout=10).close()  # noqa: S310 - loopback
                 except urllib.error.HTTPError as error:
                     error.close()
+
+        def control(url):
+            send(late, port)
+            return post_initialize(url)
+
+        try:
+            send(before, port)
+            send(direct, peer.server_address[1])
             with unittest.mock.patch.object(governed, "PROXY_PORT", port), \
                     unittest.mock.patch.object(governed, "CONTROL_LOG_POLLS", polls), \
+                    unittest.mock.patch.object(governed, "post_initialize", control), \
                     unittest.mock.patch.object(governed, "docker", docker):
                 return asyncio.run(governed.peer_log_evidence(lane, governed.STAGES[0], 0, 0))
         finally:
@@ -782,6 +793,16 @@ class PeerLogEvidenceTests(unittest.TestCase):
                 log, _ = self.observe(before=((method, path),))
                 self.assertEqual(log["engineering_requests"], 1)
                 self.assertIn("a request from Engineering", governed.peer_log_problem(log))
+
+    def test_a_request_that_goes_around_the_proxy_is_seen_in_the_peer_log(self):
+        log, _ = self.observe(direct=(("POST", governed.STRICT_PATH),))
+        self.assertEqual((log["engineering_requests"], log["engineering_posts"]), (0, 1))
+        self.assertIn("a request from Engineering", governed.peer_log_problem(log))
+
+    def test_a_late_request_beside_the_control_is_refused(self):
+        log, _ = self.observe(late=(("GET", governed.STRICT_PATH),))
+        self.assertEqual((log["control_requests"], log["control_posts"]), (2, 1))
+        self.assertIn("control missing", governed.peer_log_problem(log))
 
     def test_a_peer_log_without_the_control_line_is_refused(self):
         log, _ = self.observe(answers=False)
