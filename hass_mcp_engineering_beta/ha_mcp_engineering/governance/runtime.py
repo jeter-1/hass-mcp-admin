@@ -16,13 +16,6 @@ from urllib.parse import urlsplit
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import ErrorCode, GovernanceError
 from ..configuration import parse_upstream_dashboard_endpoint
-from ..f3.locks import LockStorageError
-from ..f3.persistence import (
-    BlindRedispatchProhibited,
-    DuplicateExecutionActive,
-    ExecutionClaimLost,
-    ExecutionStorageError,
-)
 from ..logging_config import get_logger, log_event
 from ..providers import supervisor_addons
 from ..providers.native_operational import NativeOperationalProvider
@@ -148,21 +141,29 @@ _GOVERNANCE_REFUSALS = {
 def storage_refusal_code(error: BaseException) -> str | None:
     """HAMCP-879: the closed list of errors that mean a stored record, or the
     lock store, cannot be read. ``None`` is every other error; it still stops
-    the start.
+    the start, and so do a refused send and a lost claim, which are kinds of
+    ``ExecutionStorageError``.
     """
+
+    from ..f3_runtime.runtime import (
+        ExecutionRecordCorrupt,
+        ExecutionStorageError,
+        LockStorageError,
+        UnrecordedLockAuthorityError,
+    )
 
     if isinstance(error, GovernanceError):
         return _GOVERNANCE_REFUSALS.get(error.code)
-    if isinstance(
-        error,
-        (DuplicateExecutionActive, BlindRedispatchProhibited, ExecutionClaimLost),
-    ):
-        # A refused send or a lost claim, not a storage failure.
-        return None
     if isinstance(error, ChangePlanStorageError):
         return CHANGE_PLAN_REFUSAL
-    if isinstance(
-        error, (ExecutionTaskStorageError, ExecutionStorageError, LockStorageError)
+    if type(error) is ExecutionStorageError or isinstance(
+        error,
+        (
+            ExecutionTaskStorageError,
+            ExecutionRecordCorrupt,
+            LockStorageError,
+            UnrecordedLockAuthorityError,
+        ),
     ):
         return EXECUTION_TASK_REFUSAL
     return None

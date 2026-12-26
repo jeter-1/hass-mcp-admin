@@ -54,6 +54,7 @@ from ha_mcp_engineering.f3.persistence import (
     ExecutionRecordCorrupt,
     ExecutionStorageError,
 )
+from ha_mcp_engineering.f3_runtime.repository import UnrecordedLockAuthorityError
 from ha_mcp_engineering.governance import runtime as governance_runtime
 from ha_mcp_engineering.governance.runtime import (
     GovernanceRuntime,
@@ -852,6 +853,7 @@ class ClosedListTests(unittest.TestCase):
             (ExecutionTaskStorageError("x"), TASK),
             (ExecutionStorageError("x"), TASK),
             (ExecutionRecordCorrupt("x"), TASK),
+            (UnrecordedLockAuthorityError("x"), TASK),
             (LockStorageError("x"), TASK),
             (LockRecordCorrupt("x"), TASK),
             (GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR), PLAN),

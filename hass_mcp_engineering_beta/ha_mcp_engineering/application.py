@@ -18,7 +18,7 @@ from .approval_identity import AdministratorVerifier
 from .approval_web import _page as approval_page
 from .approval_web import create_approval_application as create_ingress_web_application
 from .audit import AuditLogger
-from .bulk_executor import BULK_EXECUTOR
+from .bulk_executor import BULK_EXECUTOR, run_bulk
 from .fan.service import FAN_OPERATIONS
 from .power.service import POWER_OPERATIONS
 from .helper_value.service import HELPER_VALUE_OPERATIONS
@@ -85,12 +85,15 @@ VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 # transient attempt (backoff 1, 2, 4, 8 s lands it at about 15 s).
 INITIAL_RECONCILIATION_READINESS_DEADLINE_SECONDS = 20.0
 STARTUP_PHASE_EVENT = "startup_phase_timing"
-DIRECT_CONTROLS = (
-    FAN_OPERATIONS,
-    POWER_OPERATIONS,
-    HELPER_VALUE_OPERATIONS,
-    DEVICE_CONFIGURATION_OPERATIONS,
-)
+
+
+def _direct_controls() -> tuple:
+    return (
+        FAN_OPERATIONS,
+        POWER_OPERATIONS,
+        HELPER_VALUE_OPERATIONS,
+        DEVICE_CONFIGURATION_OPERATIONS,
+    )
 
 
 def validate_settings(settings: Settings) -> None:
@@ -505,7 +508,7 @@ def create_application(
     DEPENDENCY_ANALYSIS.require().index.provider.options_reader_factory = SEARCH.options_reader
     # HAMCP-297: no safety trigger in production for device configuration (the
     # empty first-build trigger).
-    for control in DIRECT_CONTROLS:
+    for control in _direct_controls():
         _configure_direct_control(control, settings, audit)
     CORE_READMISSION.register_reconciliation_listener(
         UPSTREAM_READ_GATEWAY.request_core_reconciliation
@@ -528,7 +531,7 @@ def create_application(
             _DirectControlHealth(control.service)
             if control.service is not None
             else None
-            for control in DIRECT_CONTROLS
+            for control in _direct_controls()
         ),
     )
     return gateway
@@ -796,7 +799,7 @@ async def _recover_direct_controls(trigger: str, *, strict: bool) -> None:
     be read does not hold up the others.
     """
 
-    for control in DIRECT_CONTROLS:
+    for control in _direct_controls():
         if control.service is None:
             continue
         try:
@@ -863,7 +866,7 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
             if code is None:
                 raise
             GOVERNANCE.restrict(code, exc)
-            await asyncio.to_thread(GOVERNANCE.find_damaged_records)
+            await run_bulk(GOVERNANCE.find_damaged_records)
             await _start_restricted(trigger)
             return
         # A failed readback pass remains represented by the persisted

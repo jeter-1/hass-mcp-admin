@@ -60,6 +60,13 @@ def assert_applied_means_done(test, service):
             test.assertEqual("succeeded_verified", record.normalized_outcome)
 
 
+def stop_the_pass(_code, error):
+    """HAMCP-879: a start turns governed changes off here. These tests want the
+    error itself."""
+
+    raise error
+
+
 class _ProductionSweep(recovery._WindowFixture):
     # Only the forced state of R220-01b turns this off.
     applied_is_checked = True
@@ -75,7 +82,7 @@ class _ProductionSweep(recovery._WindowFixture):
         absent = SimpleNamespace(service=None)
         with patch.multiple(
             application,
-            GOVERNANCE=SimpleNamespace(service=self.service),
+            GOVERNANCE=SimpleNamespace(service=self.service, restrict=stop_the_pass),
             FAN_OPERATIONS=SimpleNamespace(service=fan),
             POWER_OPERATIONS=absent,
             HELPER_VALUE_OPERATIONS=absent,

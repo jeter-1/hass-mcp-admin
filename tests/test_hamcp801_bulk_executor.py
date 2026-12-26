@@ -257,6 +257,8 @@ class ContextCopyTests(BulkExecutorCase):
 # Code-derived from the E1 design note's caller table (release/2.19.0 at
 # 14469502): every bulk site and how many calls it has.
 BULK_SITES = {
+    # HAMCP-879: the scan for damaged records.
+    "application.py": 1,
     "audit_baseline/capture_contracts.py": 1,
     "automation_runs/service.py": 1,
     "clients/logbook.py": 2,
@@ -431,7 +433,7 @@ class StaticSweepTests(unittest.TestCase):
     def test_every_listed_bulk_site_uses_run_bulk(self):
         _, bulk_calls = sweep()
         self.assertEqual(dict(bulk_calls), BULK_SITES)
-        self.assertEqual(sum(BULK_SITES.values()) + 3, 30)
+        self.assertEqual(sum(BULK_SITES.values()) + 3, 31)
 
 
 class ShutdownTests(BulkExecutorCase):
