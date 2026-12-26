@@ -14,7 +14,10 @@ from unittest.mock import patch
 
 from tests import test_hamcp797_restored_plans as restored
 
+from ha_mcp_engineering.errors import GovernanceError
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime
 from ha_mcp_engineering.governance.models import PlanStatus
+from ha_mcp_engineering.governance.storage import ChangePlanStorageError
 from ha_mcp_engineering.governance.task_models import (
     TERMINAL_TASK_STATES,
     ExecutionTaskState,
@@ -172,6 +175,38 @@ class AppliedTooEarlyTests(_Stopped):
                 self.assertIsNone(self.child(created, 1).dispatch_intent)
                 if change is not None:
                     path.write_bytes(kept)
+
+    async def test_an_unreadable_plan_is_left_where_it_is(self):
+        """The look before the send only reads: it moves no damaged file."""
+
+        created = await self.create_hvac_plan()
+        await self.approve(created)
+        repository = self.service.repository
+        (path,) = [
+            p for p in repository._read_paths(created["plan_id"]) if p.exists()
+        ]
+        guarded = f3_runtime._DispatchDeadlineRepository
+        original = guarded.commit_dispatch_intent
+        seen = []
+
+        def commit(guard, task_id, **kwargs):
+            kept = path.read_bytes()
+            path.write_bytes(b"not json")
+            try:
+                return original(guard, task_id, **kwargs)
+            except ChangePlanStorageError:
+                moved = [p.name for p in repository.quarantine.glob("*")]
+                seen.append((path.exists(), moved))
+                raise
+            finally:
+                path.write_bytes(kept)
+
+        with patch.object(guarded, "commit_dispatch_intent", commit):
+            with self.assertRaises(GovernanceError):
+                await self.service.apply(created["plan_id"], created["plan_hash"])
+        self.assertEqual([(True, [])], seen)
+        self.assertEqual([], self.sent())
+        self.assertIsNone(self.child(created, 0).dispatch_intent)
 
     async def test_an_ordinary_run_sends_every_step(self):
         for restart in (False, True):

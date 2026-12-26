@@ -7453,6 +7453,7 @@ class F3RuntimeIntegration:
             try:
                 self.children.runtime(declarations[index + 1]["child_id"])
             except ExecutionStorageError:
+                self._readiness_fault("storage_read")
                 return True
             return task.state not in TERMINAL_TASK_STATES
         return not (successor.terminal

@@ -171,7 +171,11 @@ class RetryBundleUndoVersionTests(claimed.RetryBundleUndoTests):
         path = self.runtime.children._path(second["child_id"])
         kept = path.read_bytes()
         path.unlink()
+        self.assertEqual({}, self.runtime._readiness_faults)
         self.assertTrue(self.runtime._retain_inverse_locks(first["child_id"]))
+        # Other changes wait at once, not only when a later pass finds it.
+        self.assertEqual(["storage_read"], list(self.runtime._readiness_faults))
+        self.assertFalse(self.ready())
         for _ in range(3):
             with self.assertRaises(ExecutionStorageError):
                 await self.sweep("startup")

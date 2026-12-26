@@ -15165,7 +15165,6 @@ class ChangeGovernanceService:
                     PlanStatus.VERIFICATION_FAILED,
                 } and not (
                     plan.status is PlanStatus.APPLIED
-                    and self.f3_runtime is not None
                     and task.legacy_projection.get("execution_authority")
                     == F3_EXECUTION_AUTHORITY
                 ):

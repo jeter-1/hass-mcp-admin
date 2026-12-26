@@ -34,7 +34,7 @@ FLAGS = ("f3", "intent", "dispatched", "expired", "approved", "lifecycle", "rest
 COUNTS = ("completed", "pending", "manual_review_required", "failed")
 
 
-def decide(status, state, **flags):
+def decide(status, state, *, runtime=True, **flags):
     """The calls made for one open task, and the one count that went up."""
 
     calls = []
@@ -64,7 +64,7 @@ def decide(status, state, **flags):
         task_repository=SimpleNamespace(
             navigation_metrics=lambda: {}, list_nonterminal=lambda: [task]
         ),
-        f3_runtime=object(),
+        f3_runtime=object() if runtime else None,
         _task_reconciliation_runs=0,
         _plan_locks={},
         _load_task=lambda _id: task,
@@ -119,6 +119,11 @@ class ReconcilerStateTests(unittest.TestCase):
                     # The task then says manual review, the plan still applied.
                     expected = (("manual_review",), ("manual_review_required",))
                 self.assertEqual(expected, decide(status, state, **flags))
+                if not flags["intent"]:
+                    # The same without F3: it is the task that says whose it is.
+                    self.assertEqual(
+                        expected, decide(status, state, runtime=False, **flags)
+                    )
 
     def test_every_open_task_is_counted_once(self):
         for status, state, flags in combinations():
