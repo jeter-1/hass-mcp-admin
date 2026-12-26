@@ -49,6 +49,13 @@ BEFORE = {
     "second step claimed, not sent": (3, 3, 1, 3, 1),
     "second step sent": (3, 3, 2, 3, 2),
 }
+# HAMCP-911: in these two states the plan says ``failed`` only because the start
+# marked it. 2.20.0 sent one more step and then gave the plan up. Now the plan
+# goes on, and every step goes out once.
+FINISHES = {
+    ("approval used, first step not sent", PlanStatus.FAILED),
+    ("first step verified", PlanStatus.FAILED),
+}
 
 
 class _Stopped(restored._LaterSteps):
@@ -239,6 +246,15 @@ class AppliedTooEarlyTests(_Stopped):
                     await self.to_the_end(created)
                     self.assertIn(self.task(created).state, TERMINAL_TASK_STATES)
                     self.assert_nothing_left()
+                    if (where, status) in FINISHES:
+                        self.assertLess(sends, 3)
+                        self.assertEqual(
+                            [self.HELPER, self.SCRIPT, self.AUTOMATION], self.sent())
+                        self.assertEqual(
+                            [("succeeded_verified", 1)] * 3, self.outcomes(created))
+                        self.assertEqual(
+                            PlanStatus.APPLIED, self.plan(created).status)
+                        continue
                     if status is not PlanStatus.APPLIED:
                         self.assertEqual(sends, len(self.sent()))
                         continue

@@ -1,0 +1,441 @@
+"""HAMCP-911, HAMCP-912: a stop in the middle of a change with several steps.
+
+The next start marks an interrupted plan as failed. The recovery then sent the
+steps that were left while the stored plan still said "failed". Now the plan
+says "applying" again right before a step goes out, and a plan that failed for
+any other reason sends nothing. A step must not wait for a lock that its own
+plan's last step left behind either. An apply whose approval ends before the
+send names that reason to its caller.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests import test_beta37_exact_helper_state as helper_state
+from tests import test_hamcp797_later_step_expiry as expiry
+from tests import test_hamcp797_restored_plans as restored
+from tests.test_hamcp883_corrected_plan import result_of
+
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.governance.models import PlanStatus
+
+SECOND = timedelta(seconds=1)
+MAY_SEND = {PlanStatus.APPLYING, PlanStatus.VERIFICATION_REQUIRED}
+
+
+def kept_folder(case):
+    """Where the files of the moment of the stop wait for the next start."""
+
+    folder = Path(tempfile.mkdtemp())
+    case.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+    return folder / "kept"
+
+
+class _Interrupted(restored._LaterSteps):
+    """Each send also notes what the stored plan says at that moment."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.said, self.created = [], None
+        write = self.gateway.write
+
+        async def noted(*args, **kwargs):
+            self.said.append(self.plan(self.created).status)
+            return await write(*args, **kwargs)
+
+        self.gateway.write = noted
+
+    async def fresh(self):
+        await self.asyncTearDown()
+        await self.asyncSetUp()
+
+    async def stopped_before(self, step, kind="create_hvac_plan"):
+        """The approval is used and the step is claimed, but not allowed yet."""
+
+        self.created = await getattr(self, kind)()
+        await self.killed(self.created, after="nothing", step=step)
+        self.assertEqual(step, len(self.sent()))
+        return self.created
+
+    async def passes(self, order, first=600 * SECOND):
+        """A start and seven passes, F3 or the older reconciler first."""
+
+        for number in range(8):
+            self.clock[0] += first if number == 0 else 600 * SECOND
+            trigger = "periodic" if number else "startup"
+            for name in order:
+                if name == "recovery":
+                    await self.runtime.recover_once(trigger)
+                else:
+                    await self.service.reconcile_execution_tasks(trigger=trigger)
+
+    def assert_never_sent_as_failed(self):
+        self.assertLessEqual(set(self.said), MAY_SEND)
+
+    def assert_nothing_left(self):
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+        self.assertEqual({}, self.runtime._readiness_faults)
+        self.assertTrue(self.runtime.readiness_state()["execution_ready"])
+
+    def assert_complete(self, created, steps=3):
+        self.assertEqual(steps, len(self.sent()))
+        self.assertEqual(steps, len(set(self.sent())))
+        self.assert_never_sent_as_failed()
+        self.assertEqual("succeeded_verified", self.task(created).state.value)
+        self.assertEqual(PlanStatus.APPLIED, self.plan(created).status)
+        self.assertIsNone(self.plan(created).failure_information)
+        self.assert_nothing_left()
+
+
+ORDERS = (("recovery", "reconciler"), ("reconciler", "recovery"))
+
+
+class StoppedBeforeAStepTests(_Interrupted):
+    async def uninterrupted(self, kind):
+        self.created = await getattr(self, kind)()
+        await self.approve(self.created)
+        await self.service.apply(self.created["plan_id"], self.created["plan_hash"])
+        result = result_of(self.plan(self.created).to_dict())
+        await self.fresh()
+        return result
+
+    async def every_stop(self, kind, steps):
+        expected = await self.uninterrupted(kind)
+        for step in range(steps):
+            for order in ORDERS:
+                for first in (SECOND, 600 * SECOND):
+                    with self.subTest(step=step, order=order, first=first):
+                        await self.fresh()
+                        created = await self.stopped_before(step, kind)
+                        await self.passes(order, first)
+                        self.assert_complete(created, steps)
+                        self.assertEqual(
+                            expected, result_of(self.plan(created).to_dict())
+                        )
+
+    async def test_each_step_goes_out_once(self):
+        await self.every_stop("create_hvac_plan", 3)
+
+    async def test_the_one_step_of_a_first_contract_plan(self):
+        await self.every_stop("first_contract", 1)
+
+    async def test_another_stop_after_the_plan_was_opened_again(self):
+        """The next start marks it failed once more, and the step still goes."""
+
+        for step in (0, 1):
+            with self.subTest(step=step):
+                await self.fresh()
+                created = await self.stopped_before(step)
+                self.assertEqual(PlanStatus.FAILED, self.plan(created).status)
+                self.clock[0] += 600 * SECOND
+                with patch.object(
+                    self.runtime.children,
+                    "commit_dispatch_intent",
+                    side_effect=SystemExit("synthetic kill"),
+                ):
+                    with self.assertRaises(SystemExit):
+                        await self.runtime.recover_once("startup")
+                self.assertIn(self.plan(created).status, MAY_SEND)
+                self.start_again()
+                if step == 0:
+                    self.assertEqual(PlanStatus.FAILED, self.plan(created).status)
+                await self.passes(ORDERS[0])
+                self.assert_complete(created)
+
+    async def test_another_apply_does_not_send_it_twice(self):
+        created = await self.stopped_before(1)
+        for number in range(3):
+            self.clock[0] += 600 * SECOND
+            await self.runtime.recover_once("periodic" if number else "startup")
+            try:
+                await self.service.apply(created["plan_id"], created["plan_hash"])
+            except GovernanceError:
+                pass
+        await self.passes(ORDERS[0])
+        self.assert_complete(created)
+
+
+class NotSentTests(_Interrupted):
+    """A step is left, but nothing may go out any more."""
+
+    async def test_the_approval_ended_in_between(self):
+        for step in (0, 1, 2):
+            for order in ORDERS:
+                with self.subTest(step=step, order=order):
+                    await self.fresh()
+                    created = await self.stopped_before(step)
+                    self.clock[0] = datetime.fromisoformat(
+                        self.plan(created).approval.approval_expires_at
+                    )
+                    await self.passes(order, 0 * SECOND)
+                    self.assertEqual(step, len(self.sent()))
+                    self.assertNotIn(
+                        self.plan(created).status, MAY_SEND | {PlanStatus.APPLIED}
+                    )
+                    self.assert_nothing_left()
+
+    async def failed(self, change):
+        created = await self.stopped_before(0)
+        plan = self.plan(created)
+        change(plan)
+        self.repository.save(plan)
+        for order in ORDERS:
+            await self.passes(order)
+        self.assertEqual([], self.sent())
+        self.assertNotEqual(PlanStatus.APPLIED, self.plan(created).status)
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+        return created
+
+    async def test_a_plan_that_failed_for_another_reason(self):
+        other = {"error_code": "configuration_conflict", "reason": "synthetic"}
+        for change in (
+            lambda plan: setattr(plan, "failure_information", other),
+            lambda plan: plan.failure_information.update(detail="synthetic"),
+            lambda plan: setattr(plan.operations[2], "failure_information", other),
+        ):
+            with self.subTest():
+                await self.fresh()
+                await self.failed(change)
+
+    async def test_a_plan_that_fails_at_the_last_moment(self):
+        """The stored plan is read once more in the same step as the intent."""
+
+        for step in (0, 1, 2):
+            with self.subTest(step=step):
+                await self.fresh()
+                created = await self.stopped_before(step)
+                self.clock[0] += 600 * SECOND
+                commit = self.runtime.children.commit_dispatch_intent
+
+                def then_fail(*args, **kwargs):
+                    plan = self.plan(created)
+                    self.assertIn(plan.status, MAY_SEND)
+                    plan.status = PlanStatus.FAILED
+                    self.service.repository.save(plan)
+                    return commit(*args, **kwargs)
+
+                with patch.object(
+                    self.runtime.children, "commit_dispatch_intent", then_fail
+                ):
+                    await self.runtime.recover_once("startup")
+                self.assertEqual(step, len(self.sent()))
+
+
+class LeftoverLockTests(_Interrupted):
+    """The process dies after a step was verified, before it gave up its locks."""
+
+    async def killed_at_the_release(self, step):
+        created = self.created = await self.create_hvac_plan()
+        await self.approve(created)
+        store, kept = type(self.runtime.locks), kept_folder(self)
+        release, calls = store.release, []
+
+        def stop(*args, **kwargs):
+            calls.append(1)
+            if len(calls) <= step:
+                return release(*args, **kwargs)
+            shutil.copytree(self.root, kept)
+            raise SystemExit("synthetic kill")
+
+        with patch.object(store, "release", stop), self.assertRaises(SystemExit):
+            await self.service.apply(created["plan_id"], created["plan_hash"])
+        shutil.rmtree(self.root)
+        shutil.copytree(kept, self.root)
+        self.start_again()
+        self.assertEqual("succeeded_verified", self.child(created, step).normalized_outcome)
+        self.assertTrue(self.runtime.locks.records())
+        return created
+
+    async def test_the_next_step_still_goes_out(self):
+        for step in (0, 1, 2):
+            for order in ORDERS:
+                with self.subTest(step=step, order=order):
+                    await self.fresh()
+                    created = await self.killed_at_the_release(step)
+                    self.assertEqual(step + 1, len(self.sent()))
+                    await self.passes(order)
+                    self.assert_complete(created)
+
+    async def test_a_held_or_foreign_lock_stays(self):
+        """Not exactly the rows of that step: nothing is released for it."""
+
+        def held(record):
+            object.__setattr__(record, "conflict_hold", True)
+
+        def newer(record):
+            object.__setattr__(record, "generation", record.generation + 1)
+
+        for change in (held, newer):
+            with self.subTest(change=change.__name__):
+                await self.fresh()
+                created = await self.killed_at_the_release(0)
+                records = self.runtime.locks.records
+
+                def changed():
+                    found = records()
+                    for record in found:
+                        change(record)
+                    return found
+
+                task = self.task(created)
+                _, second, _ = self.runtime.children.declarations_for_task(task.task_id)
+                before = len(records())
+                with patch.object(self.runtime.locks, "records", changed):
+                    self.runtime._release_earlier_verified_steps(
+                        self.plan(created), task, second
+                    )
+                self.assertEqual(before, len(records()))
+
+    async def test_only_an_earlier_verified_step_gives_up_its_locks(self):
+        created = await self.killed_at_the_release(0)
+        task = self.task(created)
+        first, second, _ = self.runtime.children.declarations_for_task(task.task_id)
+        before = len(self.runtime.locks.records())
+        get = self.runtime.children.get
+
+        def unproven(child_id):
+            record = get(child_id)
+            if record is not None:
+                record.normalized_outcome = "manual_review_required"
+            return record
+
+        self.runtime._release_earlier_verified_steps(self.plan(created), task, first)
+        with patch.object(self.runtime.children, "get", unproven):
+            self.runtime._release_earlier_verified_steps(
+                self.plan(created), task, second
+            )
+        self.assertEqual(before, len(self.runtime.locks.records()))
+        self.runtime._release_earlier_verified_steps(self.plan(created), task, second)
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+
+
+class EndedApprovalTests(expiry._EndsDuringARead, _Interrupted):
+    """HAMCP-912: the approval ends between the last read and the send."""
+
+    async def refused(self, *, step, early):
+        target = (self.HELPER, self.SCRIPT)[step]
+        self.created = await self.create_hvac_plan()
+        await self.approve(self.created)
+        reads = self.reads_before_the_send(target)
+        await self.service.apply(self.created["plan_id"], self.created["plan_hash"])
+        last = reads[0]
+        await self.fresh()
+        created = self.created = await self.create_hvac_plan()
+        await self.approve(created)
+        plan = self.plan(created)
+        if early:
+            end = datetime.fromisoformat(plan.expires_at) - 600 * SECOND
+            plan.approval.approval_expires_at = end.isoformat()
+            self.service.repository.save(plan)
+        end = self.end(created)
+        self.clock[0] = end - 5 * SECOND
+        self.slow_read(target, last, end)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.apply(created["plan_id"], created["plan_hash"])
+        self.assertEqual(step, len(self.sent()))
+        # The step itself is ended by the next pass, as before.
+        self.assertFalse(self.runtime.readiness_state()["execution_ready"])
+        for _ in range(3):
+            await self.sweep()
+            self.clock[0] += 600 * SECOND
+        self.assertEqual(step, len(self.sent()))
+        self.assert_nothing_left()
+        self.assertEqual(
+            {
+                "reason": raised.exception.details["reason"],
+                "provider_dispatch_occurred": bool(step),
+            },
+            raised.exception.details,
+        )
+        self.assertIsInstance(raised.exception.details["reason"], str)
+        return raised.exception.code
+
+    async def test_the_caller_gets_the_reason(self):
+        for step in (0, 1):
+            for early, code in (
+                (False, ErrorCode.CHANGE_PLAN_EXPIRED),
+                (True, ErrorCode.EXTERNAL_APPROVAL_EXPIRED),
+            ):
+                with self.subTest(step=step, early=early):
+                    await self.fresh()
+                    self.assertEqual(code, await self.refused(step=step, early=early))
+
+    async def test_another_refusal_keeps_its_code(self):
+        """The plan is gone at the last moment: no word about the approval."""
+
+        created = self.created = await self.create_hvac_plan()
+        await self.approve(created)
+        with patch.object(
+            self.service.repository, "read_for_inspection", lambda *_args: None
+        ):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.service.apply(created["plan_id"], created["plan_hash"])
+        self.assertEqual(ErrorCode.EXECUTION_TASK_STORAGE_ERROR, raised.exception.code)
+        self.assertEqual([], self.sent())
+
+
+class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):
+    """A contract 3 plan has one step and its own text of the start."""
+
+    async def test_its_step_goes_out_once(self):
+        for reconciler_first in (False, True):
+            with self.subTest(reconciler_first=reconciler_first):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                await self.one(reconciler_first)
+
+    async def one(self, reconciler_first):
+        plan, repository = await self.create_and_grant(), self.service.repository
+        said, send = [], self.helper.set_state
+
+        async def noted(entity_id, state, *, before_dispatch):
+            async def allowed():
+                await before_dispatch()
+                said.append(repository.read_for_inspection(plan["plan_id"]).status)
+
+            return await send(entity_id, state, before_dispatch=allowed)
+
+        self.helper.set_state = noted
+        kept = kept_folder(self)
+
+        def stop(*args, **kwargs):
+            shutil.copytree(repository.root, kept)
+            raise SystemExit("synthetic kill")
+
+        with patch.object(self.runtime.children, "commit_dispatch_intent", stop):
+            with self.assertRaises(SystemExit):
+                await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        shutil.rmtree(repository.root)
+        shutil.copytree(kept, repository.root)
+        repository.recover_incomplete(self.service._timestamp())
+        self.assertEqual(
+            PlanStatus.FAILED, repository.read_for_inspection(plan["plan_id"]).status
+        )
+        self.runtime._startup_complete = False
+        for trigger in ("startup", "periodic", "periodic"):
+            self.clock.advance(seconds=600)
+            if reconciler_first:
+                await self.service.reconcile_execution_tasks(trigger=trigger)
+            await self.runtime.recover_once(trigger)
+        self.assertEqual(1, self.helper.dispatch_count)
+        self.assertEqual([PlanStatus.APPLYING], said)
+        self.assertEqual(
+            PlanStatus.APPLIED, repository.read_for_inspection(plan["plan_id"]).status
+        )
+        task = self.service.task_repository.get_for_plan(plan["plan_id"])
+        self.assertEqual("succeeded_verified", task.state.value)
+
+
+for _name in dir(OperationalPlanTests):
+    if _name.startswith("test_") and _name != "test_its_step_goes_out_once":
+        setattr(OperationalPlanTests, _name, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -178,6 +178,13 @@ class ApprovalEndsInTheLastReadTests(_EndsDuringARead, restored._LaterSteps):
                 self.assertIsNone(self.child(created).dispatch_intent)
                 end, original = self.end(created), self.runtime._consume_approval
                 self.clock[0] = end - 5 * SECOND
+                write, sent_at = self.gateway.write, []
+
+                async def timed(*args):
+                    sent_at.append(self.clock[0])
+                    return await write(*args)
+
+                self.gateway.write = timed
 
                 async def consume(*args):
                     self.clock[0] = max(self.clock[0], end + late * SECOND)
@@ -186,11 +193,16 @@ class ApprovalEndsInTheLastReadTests(_EndsDuringARead, restored._LaterSteps):
                 with patch.object(self.runtime, "_consume_approval", consume):
                     await self.sweep("startup")
                     await self.sweeps()
-                self.assertEqual([self.HELPER] if late < 0 else [], self.sent())
+                # The plan goes on after the restart (HAMCP-911): one step per
+                # pass, two passes before the end, and none after it.
+                self.assertEqual(
+                    [self.HELPER, self.SCRIPT] if late < 0 else [], self.sent())
+                self.assertEqual(len(self.sent()), len(sent_at))
+                self.assertTrue(all(moment < end for moment in sent_at), sent_at)
                 self.assertEqual((), tuple(self.runtime.locks.records()))
                 self.assertTrue(self.runtime.readiness_state()["execution_ready"])
-                if late >= 0:
-                    self.assert_refused_as_expired(self.child(created))
+                self.assert_refused_as_expired(
+                    self.child(created, 2 if late < 0 else 0))
 
 
 class OrdinaryUndoTests(_EndsDuringARead, claimed._ClaimedStep):

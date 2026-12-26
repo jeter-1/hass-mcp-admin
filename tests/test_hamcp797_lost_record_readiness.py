@@ -216,20 +216,28 @@ class StoppedApplyTests(_Lost):
         if "execution_storage" in faults:
             await self.kept_until_a_restart(restore)
         elif loss == "child_missing":
-            await self.ends_without_its_locks(restore, where, task)
+            await self.keeps_its_locks(restore, where, task)
         else:
             await self.recovers(restore, where, task)
         if os.environ.get("HAMCP797_SHOW"):
             print("FAILED-APPLY", loss, where, sorted(faults))
 
-    async def ends_without_its_locks(self, restore, where, task):
-        """The executor finds no record after the error and releases the locks.
+    async def keeps_its_locks(self, restore, where, task):
+        """HAMCP-882: the executor finds no record after the error.
 
-        KNOWN FAULT, the same in beta.24 (f3/executor.py, "execution record
-        disappeared"): the change may have been sent. Not correct, so not
-        asserted. The end must still be truthful, with nothing sent again.
+        The change may have been sent, so its locks stay. Nothing settles while
+        the record is gone; once it is back, the change settles at the normal
+        time and only then gives up its locks.
         """
 
+        rows = self.runtime.locks.records()
+        self.assertTrue(rows)
+        for _ in range(3):
+            self.clock[0] += timedelta(seconds=30)
+            await self.sweep(strict=False)
+            self.assertEqual(rows, self.runtime.locks.records())
+            self.assertIn("recovery_pass", self.faults())
+            self.assertFalse(self.runtime.readiness_state()["execution_ready"])
         restore()
         await self.sweep(strict=False)
         self.assert_ready()
@@ -237,7 +245,7 @@ class StoppedApplyTests(_Lost):
         self.assert_published(declaration, response=False)
         hours = 0
         while self.parent(declaration).state not in TERMINAL_TASK_STATES:
-            self.assertLess(hours, 26)
+            self.assertLess(hours, 1)
             self.clock[0] += timedelta(hours=1)
             hours += 1
             await self.sweep()
@@ -251,9 +259,10 @@ class StoppedApplyTests(_Lost):
         self.assertEqual(1, len(ended.provider_attempts))
         self.assertEqual(1, record.dispatch_count)
         self.assertEqual(SENDS[where], len(self.ws.writes()))
+        self.assertEqual((), self.runtime.locks.records())
         if os.environ.get("HAMCP797_SHOW"):
             print(
-                "NO-LOCKS", where, "parent", ended.state.value, "child",
+                "KEPT-LOCKS", where, "parent", ended.state.value, "child",
                 record.normalized_outcome, "hours", hours,
                 "locks", len(self.runtime.locks.records()),
             )
@@ -433,10 +442,9 @@ class AppliedPlanTests(_Lost):
         facts = self.runtime.dispatch_facts_for_task(task)
         self.assertIs(True, facts.provider_dispatch_occurred)
         plan = self.service._load(created["plan_id"])
-        # KNOWN LIMIT, the same in beta.24: a start marks the interrupted plan
-        # failed and nothing corrects it. Not correct, so not asserted.
-        if os.environ.get("HAMCP797_SHOW"):
-            print("CRASH-PLAN", plan.status.value, plan.execution_outcome, plan.failure_information)
+        # HAMCP-883: the next start corrects the plan the stop left behind.
+        self.assertEqual("applied", plan.status.value)
+        self.assertIsNone(plan.failure_information)
         self.assertEqual(1, len(self.ws.writes()))
         self.assertEqual((), self.runtime.locks.records())
 

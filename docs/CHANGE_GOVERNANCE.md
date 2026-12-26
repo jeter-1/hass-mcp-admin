@@ -536,7 +536,10 @@ returns `already_applied` without another write. Approval is consumed before the
 write so an ambiguous upstream failure cannot be retried as an unrestricted
 duplicate. Per-plan and per-target locks prevent concurrent duplicate writes.
 Current-state fingerprints reject stale plans. On restart, an abandoned
-`applying` record is marked failed and requires a new plan.
+`applying` record is marked failed. If the approval was already used and has not
+ended, recovery goes on with the steps that were not sent yet; see "A stop in
+the middle of a change" in `docs/GOVERNED_EXECUTION_RECOVERY.md`. Otherwise the
+change requires a new plan.
 
 ## Rollback
 
@@ -648,6 +651,12 @@ serialization, corruption, permission, or atomic-replacement failures.
 Both storage codes, `change_plan_storage_error` and
 `execution_task_storage_error`, are also the answer to every governed change
 while the server runs with governed changes off (HAMCP-879).
+
+If the approval or the plan ends while a step is being prepared, that step is
+not sent and `apply_change_plan` answers `external_approval_expired` or
+`change_plan_expired` (HAMCP-912). `provider_dispatch_occurred` says whether an
+earlier step of the same change was sent. The server refuses new governed
+changes until the next recovery pass has ended that step.
 
 For `create_automation`, a Home Assistant 404 during the ID-availability probe
 is expected and does not set request failure telemetry. An existing ID returns
