@@ -1,0 +1,94 @@
+# Engineering 2.4.2-beta.26 acceptance
+
+**Status: in progress.** This contract covers the 2.21.0 build, released as
+2.4.2-beta.26. It follows 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866,
+#821). Its content lands through item pull requests into the
+`release/2.21.0` integration branch. The final release pull request
+completes every section marked **pending** before it is offered for review.
+
+See also the release notes:
+[`V2_4_2_BETA26_RELEASE_NOTES.md`](V2_4_2_BETA26_RELEASE_NOTES.md).
+
+**Release target.** `2.4.2-beta.26`, following 2.4.2-beta.25. The owner
+approved this version with the plan that starts the 2.21.0 build: decision
+D171b (Josh, 2026-12-25, "Yes, approved"), recorded in the owner decision
+record kept outside this repository. The change to `config.yaml` and
+`version.py` is a protected-file edit, limited to the version line, and D171b
+covers it. "2.21.0" names the build, not the version string.
+
+**Why the version is materialized now.** `main` carries 2.4.2-beta.25
+(#821), and CI validates every pull request against `origin/main`, whatever
+its base (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`):
+a pull request that changes any file under `hass_mcp_engineering_beta/` other
+than its `AGENTS.md` must carry a version newer than `main`. So 2.4.2-beta.26
+is materialized once on `release/2.21.0`, created from `main` at a1ccce95,
+and item pull requests carry no version change of their own. The version is
+materialized in all three version authorities (`config.yaml`, `version.py`
+and `scripts/validate_addon_metadata.py`), with no staged declaration left.
+
+The contract has four stages:
+1. source and offline acceptance;
+2. release CI;
+3. publication;
+4. installed read-only acceptance, then the separately approved live steps.
+
+It authorizes none of the later stages.
+
+## Items
+
+Each item is reviewed in its own pull request into `release/2.21.0`, or in a
+merge train where the owner approved one (T1, T2, K1 and N1; D171b). An item
+that has not landed is not part of this release, and this contract makes no
+claim about its behavior. Each unit edits only the protected files its stated
+purpose needs, after its file list has been checked (D171b).
+
+| Unit | Item | Scope | State |
+| --- | --- | --- | --- |
+| D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | in review |
+| K1 | Core binding | A newer Core release, only if one is out | not needed so far |
+| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | planned; not landed |
+| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part) | Native add-on restart and self restart | planned; not landed |
+| H1 | HAMCP-731, HAMCP-675 | Stop contacting ha-mcp | planned; not landed |
+| H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | planned; not landed |
+| H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
+| H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
+| F1 | HAMCP-879, HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | One damaged task record or plan | planned; not landed |
+| F2 | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | planned; not landed |
+| F3 | HAMCP-882, HAMCP-883 | Crash and missing-record outcomes | planned; not landed |
+| F4 | HAMCP-881, HAMCP-886, HAMCP-888, HAMCP-889 | Older reconciler and leftover steps | planned; not landed |
+| S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | planned; not landed |
+| T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | planned; not landed |
+| T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | planned; not landed |
+| N1 | HAMCP-901 | Release documentation | planned; not landed |
+
+## 1. Source and offline acceptance
+
+**Pending.** The final release pull request binds each landed item's
+owner decision and scope, its pull request, reviewed head and review record,
+its offline evidence (success and refusal paths and negative reachability),
+and its security section. It also binds `2.4.2-beta.26` materialized with
+exact document resolution, the final head SHA, its `validate` run and the
+single Evidence tier log. The Evidence tier runs once, on the final release
+head.
+
+## 2. Release CI
+
+The exact materialized final head's `validate` check passes, including the
+release transition. **Pending.**
+
+## 3. Publication
+
+Publication happens only through Josh's Ready action and the repository's
+head-bound workflow. **Pending.**
+
+## 4. Installed acceptance (separately authorized, after deploy)
+
+This stage runs only after Josh separately authorizes deploying this
+release. It starts with reads. Each live step (an add-on restart, a reload,
+a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
+one at a time. **Pending.** Unit N1 names each read and each live step.
+
+## Rollback
+
+**Pending.** The final release pull request states the rollback target and
+whether rolling back is safe.

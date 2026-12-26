@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.2-beta.26 - 2.21.0 build: remove ha-mcp, native add-on list, stats and restart, recovery, secret screening (HAMCP-896)
+
+Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). In progress: its
+items land in `release/2.21.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.21.0`, created from `main` at
+  a1ccce95, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.25 to 2.4.2-beta.26 (owner decision D171b).
+- New in-progress `V2_4_2_BETA26` release notes and acceptance contract.
+  None of the other 2.21.0 items has landed yet.
+
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
 Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). Its
