@@ -1,0 +1,296 @@
+"""HAMCP-777: how the lock store treats the locks of a set-aside change."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+import itertools
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BETA_DIR = ROOT / "hass_mcp_engineering_beta"
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(BETA_DIR))
+
+from ha_mcp_engineering.f3.contracts import LockMode  # noqa: E402
+from ha_mcp_engineering.f3.locks import (  # noqa: E402
+    DurableLockStore,
+    LockConflict,
+    LockOwnershipError,
+    LockReservation,
+    SetAsideBlocker,
+    SetAsideLocks,
+    SetAsideStep,
+    publish_set_aside_locks,
+)
+from tests.test_f3_lock_manager import (  # noqa: E402
+    TIMING,
+    FakeClock,
+    _owner,
+    _request,
+)
+
+
+KEY = "dashboard:a"
+MODES = {"shared": LockMode.SHARED, "exclusive": LockMode.EXCLUSIVE}
+OWNER_FIELDS = ("task_id", "plan_id", "operation_id", "attempt_id")
+
+
+def identity(owner) -> tuple[str, str, str, str]:
+    return tuple(getattr(owner, name) for name in OWNER_FIELDS)
+
+
+def aside(*reservations, proven=(), steps=None, ends=False) -> SetAsideLocks:
+    if steps is None:
+        steps = {item.task_id: SetAsideStep(item.plan_id, ends) for item in reservations}
+    return SetAsideLocks(tuple(reservations), frozenset(proven), steps)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = temporary.name
+        self.addCleanup(publish_set_aside_locks, self.root, None)
+        self.clock = FakeClock()
+        self.store = DurableLockStore(self.root)
+
+    def acquire(self, owner, *requests, store=None):
+        return (store or self.store).acquire_once(
+            requests, owner=owner, timing=TIMING, now=self.clock.now()
+        )
+
+    def refused(self, owner, *requests, store=None) -> bool:
+        """Whether a request is refused; a refusal leaves the file as it was."""
+        store = store or self.store
+        before = store.state_path.read_bytes() if store.state_path.exists() else None
+        try:
+            handle = self.acquire(owner, *requests, store=store)
+        except LockConflict:
+            after = store.state_path.read_bytes() if store.state_path.exists() else None
+            self.assertEqual(before, after)
+            return True
+        store.release(handle)
+        return False
+
+
+class OneRuleTests(Fixture):
+    def test_the_mode_alone_decides_for_a_reservation(self):
+        for held, asked in itertools.product(MODES, MODES):
+            with self.subTest(held=held, asked=asked):
+                publish_set_aside_locks(
+                    self.root, aside(LockReservation(KEY, held, "step", "change"))
+                )
+                self.assertIs(
+                    self.refused(_owner("b"), _request(KEY, MODES[asked])),
+                    "exclusive" in (held, asked),
+                )
+
+    def test_a_proven_row_blocks_as_a_running_lease_does(self):
+        """All combinations of mode, lease, hold and how far the proof fits."""
+        changes = [None, *OWNER_FIELDS, "unproven"]
+        for held, asked, expired, hold, change in itertools.product(
+            MODES, MODES, (False, True), (False, True), changes
+        ):
+            with self.subTest(held=held, asked=asked, expired=expired, hold=hold, change=change):
+                owner = _owner("a")
+                self.acquire(owner, _request(KEY, MODES[held]))
+                row = replace(self.store.records()[0], conflict_hold=hold)
+                proven = [] if change == "unproven" else [identity(
+                    owner if change is None else replace(owner, **{change: "other"})
+                )]
+                now = self.clock.now() + timedelta(seconds=61 if expired else 1)
+                publish_set_aside_locks(self.root, None)
+                today = DurableLockStore.holder_blocks(row, asked, now)
+                self.assertIs(today, hold or expired or "exclusive" in (held, asked))
+                publish_set_aside_locks(self.root, aside(proven=proven))
+                answer = DurableLockStore.holder_blocks(row, asked, now)
+                if change is None and not hold:
+                    self.assertIs(answer, "exclusive" in (held, asked))
+                else:
+                    self.assertIs(answer, today)
+                publish_set_aside_locks(self.root, None)
+                self.store.release(self.acquire(owner, _request(KEY, MODES[held])))
+
+    def test_an_expired_proven_shared_row_lets_another_shared_owner_in(self):
+        owner = _owner("a")
+        self.acquire(owner, _request(KEY, LockMode.SHARED))
+        self.clock.advance(61)
+        self.assertTrue(self.refused(_owner("b"), _request(KEY, LockMode.SHARED)))
+        publish_set_aside_locks(self.root, aside(proven=[identity(owner)]))
+        self.assertFalse(self.refused(_owner("b"), _request(KEY, LockMode.SHARED)))
+        self.assertTrue(self.refused(_owner("b"), _request(KEY)))
+        self.assertEqual([item.task_id for item in self.store.records()], [owner.task_id])
+
+
+class ReservationTests(Fixture):
+    def test_only_the_reserved_key_is_refused(self):
+        publish_set_aside_locks(
+            self.root, aside(LockReservation(KEY, "exclusive", "step", "change"))
+        )
+        self.assertFalse(self.refused(_owner("b"), _request("dashboard:b")))
+        with self.assertRaises(LockConflict) as caught:
+            self.acquire(_owner("b"), _request("dashboard:b"), _request(KEY))
+        self.assertEqual(caught.exception.keys, (KEY,))
+        self.assertEqual(self.store.records(), ())
+
+    def test_every_store_on_the_folder_sees_it_and_no_other_folder_does(self):
+        second = DurableLockStore(Path(self.root) / "." )
+        with tempfile.TemporaryDirectory() as other_root:
+            link = Path(other_root) / "link"
+            link.symlink_to(self.root)
+            linked, other = DurableLockStore(link), DurableLockStore(other_root)
+            publish_set_aside_locks(
+                self.root, aside(LockReservation(KEY, "exclusive", "step", "change"))
+            )
+            for store, expected in ((self.store, True), (second, True), (linked, True), (other, False)):
+                self.assertIs(self.refused(_owner("b"), _request(KEY), store=store), expected)
+
+    def test_a_new_value_replaces_the_old_one_as_a_whole(self):
+        publish_set_aside_locks(
+            self.root, aside(LockReservation(KEY, "exclusive", "step", "change"))
+        )
+        publish_set_aside_locks(
+            self.root, aside(LockReservation("dashboard:b", "exclusive", "next", "change"))
+        )
+        self.assertFalse(self.refused(_owner("b"), _request(KEY)))
+        self.assertTrue(self.refused(_owner("b"), _request("dashboard:b")))
+        publish_set_aside_locks(self.root, None)
+        self.assertFalse(self.refused(_owner("b"), _request("dashboard:b")))
+
+    def test_it_is_looked_up_inside_the_transaction(self):
+        def publish(stage):
+            if stage == "before_state_read":
+                publish_set_aside_locks(
+                    self.root, aside(LockReservation(KEY, "exclusive", "step", "change"))
+                )
+
+        self.store._fault_hook = publish
+        with self.assertRaises(LockConflict):
+            self.acquire(_owner("b"), _request(KEY))
+        self.store._fault_hook = None
+        self.assertEqual(self.store.records(), ())
+
+    def test_an_owner_that_already_has_its_locks_keeps_them(self):
+        handle = self.acquire(_owner("b"), _request(KEY))
+        publish_set_aside_locks(
+            self.root, aside(LockReservation(KEY, "exclusive", "step", "change"))
+        )
+        self.assertEqual(self.acquire(_owner("b"), _request(KEY)).tokens, handle.tokens)
+        self.store.validate_handle(handle, now=self.clock.now())
+        self.store.renew(handle, now=self.clock.now())
+
+    def test_a_reservation_is_checked_when_it_is_made(self):
+        for key, mode in (("", "shared"), (KEY, "other")):
+            with self.assertRaises(ValueError):
+                LockReservation(key, mode, "step", "change")
+        with self.assertRaises(ValueError):
+            aside(LockReservation(KEY, "shared", "step", "change"), steps={})
+
+
+class TransferTests(Fixture):
+    """The step after an undo step takes over its locks by the same rule."""
+
+    def transfer(self, handle, mode):
+        return self.store.transfer_complete(
+            (_request(KEY, MODES[mode]),), predecessor=handle,
+            expected_records=tuple(
+                item for item in self.store.records() if item.task_id == handle.owner.task_id
+            ),
+            owner=replace(handle.owner, owner_id="next", task_id="next", attempt_id="next"),
+            timing=TIMING, now=self.clock.now(),
+        )
+
+    def test_every_holder_beside_the_set(self):
+        """A shared set beside: a reservation, or a row of a set-aside step."""
+        for kind, held, own in itertools.product(
+            ("reservation", "expired_proven", "expired_other_attempt", "expired_unproven"),
+            MODES, MODES,
+        ):
+            with self.subTest(kind=kind, held=held, own=own):
+                publish_set_aside_locks(self.root, None)
+                self.store.state_path.unlink(missing_ok=True)
+                foreign = _owner("aside")
+                if kind != "reservation":
+                    if "exclusive" in (held, own):
+                        continue  # two such rows cannot stand side by side
+                    self.acquire(foreign, _request(KEY, MODES[held]))
+                    self.clock.advance(59)
+                handle = self.acquire(_owner("a"), _request(KEY, MODES[own]))
+                self.clock.advance(2)
+                expected = "exclusive" in (held, own) or kind in (
+                    "expired_other_attempt", "expired_unproven"
+                )
+                publish_set_aside_locks(self.root, {
+                    "reservation": aside(LockReservation(KEY, held, "step", "change")),
+                    "expired_proven": aside(proven=[identity(foreign)]),
+                    "expired_other_attempt": aside(
+                        proven=[identity(replace(foreign, attempt_id="other"))]
+                    ),
+                    "expired_unproven": aside(),
+                }[kind])
+                before = self.store.state_path.read_bytes()
+                if expected:
+                    with self.assertRaises(LockOwnershipError):
+                        self.transfer(handle, own)
+                    self.assertEqual(self.store.state_path.read_bytes(), before)
+                else:
+                    self.assertEqual(self.transfer(handle, own).owner.task_id, "next")
+
+
+class BlockerTests(Fixture):
+    def blockers(self, *requests):
+        return self.store.set_aside_blockers(requests, now=self.clock.now())
+
+    def test_nothing_set_aside_names_nobody_and_reads_nothing(self):
+        self.acquire(_owner("a"), _request(KEY))
+        reads = []
+        self.store._fault_hook = reads.append
+        self.assertEqual(self.blockers(_request(KEY)), ())
+        self.assertEqual(reads, [])
+
+    def test_a_reservation_and_a_row_are_named_once_per_step_and_key(self):
+        owner = _owner("a")
+        self.acquire(owner, _request(KEY), _request("dashboard:c"))
+        ordinary = _owner("ordinary")
+        self.acquire(ordinary, _request("dashboard:d"))
+        self.clock.advance(61)
+        publish_set_aside_locks(self.root, aside(
+            LockReservation(KEY, "exclusive", owner.task_id, owner.plan_id),
+            LockReservation("dashboard:b", "shared", "step", "change"),
+            steps={
+                owner.task_id: SetAsideStep(owner.plan_id, True),
+                "step": SetAsideStep("change", False),
+            },
+        ))
+        self.assertEqual(
+            self.blockers(
+                _request("dashboard:d"), _request("dashboard:c"),
+                _request("dashboard:b"), _request(KEY),
+            ),
+            (
+                SetAsideBlocker(KEY, owner.task_id, owner.plan_id, False, True),
+                SetAsideBlocker("dashboard:b", "step", "change", False, False),
+                SetAsideBlocker("dashboard:c", owner.task_id, owner.plan_id, False, True),
+            ),
+        )
+        # A shared request beside a shared reservation is not refused, so not named.
+        self.assertEqual(self.blockers(_request("dashboard:b", LockMode.SHARED)), ())
+        self.assertEqual(self.blockers(_request("dashboard:e")), ())
+
+    def test_a_hold_of_a_set_aside_step_says_that_it_is_a_hold(self):
+        handle = self.acquire(_owner("a"), _request(KEY))
+        self.store.promote_to_conflict_hold(handle, reason_code="unresolved")
+        publish_set_aside_locks(self.root, aside(
+            steps={handle.owner.task_id: SetAsideStep(handle.owner.plan_id, True)}
+        ))
+        (blocker,) = self.blockers(_request(KEY, LockMode.SHARED))
+        self.assertTrue(blocker.conflict_hold)
+
+
+if __name__ == "__main__":
+    unittest.main()

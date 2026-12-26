@@ -164,6 +164,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp878_records_a_lock_needs.py",  # HAMCP-878: f3 lock and record store errors
     "tests/test_hamcp879_damaged_record_start.py",  # HAMCP-879: f3 lock and record store errors
     "tests/test_hamcp880_unsent_lock_of_an_operation.py",  # HAMCP-880: f3 executor and locks
+    "tests/test_hamcp777_set_aside_locks.py",  # HAMCP-777: locks of a set-aside change
     "tests/test_hamcp892_owed_release_entry.py",  # HAMCP-892: f3 lock and record store errors
     "tests/test_hamcp695_config_entry_read_lease.py",  # HAMCP-695: f3.contracts.OperationTarget for the 40 reviewed F3 identities
 }
