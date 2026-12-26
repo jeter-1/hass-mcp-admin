@@ -331,14 +331,19 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-860 (2.21.0 A1; HAMCP-460): native ha_get_app reads Supervisor's
     # add-on list directly (supervisor_api_only).
     "ha_get_app",
+    # HAMCP-897 (2.21.0 H1): the last delegated reads.  Native get_blueprint,
+    # get_system_health (HAMCP-675) and ha_search replace them.  ha-mcp 9.2.0
+    # serves ha_get_blueprint as ha_manage_blueprints; the gateway matches the
+    # upstream name, so both are listed (HAMCP-731).
+    "ha_get_blueprint",
+    "ha_get_system_health",
+    "ha_manage_blueprints",
+    "ha_search",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
-# HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
-# replaces.  The read gateway still admits each one (with its own Core gate
-# below) as an internal route for that native tool's fixed sub-call pages, but
-# never lists, aliases or capability-records it, on any reviewed release.
-# Native ha_search is registered statically in every build.
-INTERNAL_ONLY_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_search",)
+# HAMCP-897: ha_search's internal ha-mcp route is retired too.  Empty until the
+# read gateway itself goes (HAMCP-652).
+INTERNAL_ONLY_DELEGATED_READ_TOOLS: tuple[str, ...] = ()
 INTERNAL_ONLY_DELEGATED_READS = frozenset(INTERNAL_ONLY_DELEGATED_READ_TOOLS)
 # control_helper (HAMCP-311): signed-only, acquired by the typed helper value
 # service itself; never an F3 plan requirement.
@@ -347,14 +352,8 @@ HELPER_VALUE_PROFILE = "core.typed_helper_value_operation"
 # device-configuration service itself; never an F3 plan requirement.
 DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 
-DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
-    "ha_get_blueprint": ("core.basic_websocket_read",),
-    "ha_manage_blueprints": ("core.basic_websocket_read",),
-    # HAMCP-129 (O1): the basic profiles attest neither these exact commands
-    # nor Supervisor; Engineering's allowlist projection fails closed on drift.
-    "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
-    "ha_search": ("core.delegated_device_effective_area",),
-}
+# HAMCP-897: no delegated read is left to require anything of Core.
+DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {}
 
 STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "dashboard_integrity_analysis": (
@@ -462,9 +461,7 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_automation_run_counts": ("core.basic_rest_read",),
     # HAMCP-501 W6: native ha_search reads search.core_contracts.READS except
     # timer/list and counter/list (HAMCP-551, get_helper_settings only)
-    # (CORE_REQUIREMENTS; a test pins the equality).  Its flow-helper
-    # sub-call pages keep the delegated route's own requirement
-    # (DELEGATED_CORE_REQUIREMENTS["ha_search"], G2); S1 b+ dropped the
+    # (CORE_REQUIREMENTS; a test pins the equality).  S1 b+ dropped the
     # automation, script and scene configuration reads.  HAMCP-537: automation
     # and script bodies come from the mounted configuration files, which take
     # no Core requirement (STATIC_TOOL_MOUNTED_SOURCES), and scenes from the
@@ -785,9 +782,8 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
 
 CORE_ROUTE_MAPPED = "mapped"
 CORE_ROUTE_INDEPENDENT = "core_independent"
-# A published delegated read: the upstream read gateway acquires its exact
-# DELEGATED_CORE_REQUIREMENTS before dispatch and withholds it when Core
-# authority is unavailable.
+# A published delegated read. HAMCP-897 retired the last one, so no published
+# tool has this route.
 CORE_ROUTE_DELEGATED = "delegated"
 CORE_ROUTE_UNMAPPED = "unmapped"
 CORE_REQUIREMENT_UNMAPPED = "core_requirement_unmapped"

@@ -28,6 +28,12 @@ from support.core_gate import reconcile_through_gate
 from support.core_signed_reference_required import signed_reference_required
 
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 # HAMCP-730: ha_get_state is a retired delegated read (D10, 2.17); the
 # successful read uses ha_get_system_health, which stays delegated.

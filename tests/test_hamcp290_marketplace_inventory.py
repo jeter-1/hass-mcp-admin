@@ -50,13 +50,11 @@ from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_MARKETPLACE_PROFILES,
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
+from ha_mcp_engineering.ha_core_readmission.routes import (
     DELEGATED_CORE_REQUIREMENTS,
     F3_ENTRY_ADMISSION_PROFILES,
     PENDING_ADMISSION_TOOLS,
     RETIRED_DELEGATED_READ_TOOLS,
-    RETIRED_DELEGATED_READS,
     static_tool_requirements,
 )
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
@@ -154,6 +152,17 @@ def error_frame(command_id: int, code, message: str = "Unknown command.") -> str
 
 
 from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_2_21_LAST,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 class AdmissionCore:
@@ -277,8 +286,10 @@ class ContractTests(unittest.TestCase):
         # HAMCP-652 retired twelve more delegated reads (pinned exactly in
         # test_hamcp652_retired_delegated_reads); this test keeps the hacs row.
         self.assertEqual(RETIRED_DELEGATED_READ_TOOLS[0], RETIRED)
-        self.assertEqual(RETIRED_DELEGATED_READS, frozenset(RETIRED_DELEGATED_READ_TOOLS))
-        self.assertEqual(len(RETIRED_DELEGATED_READ_TOOLS), len(RETIRED_DELEGATED_READS))
+        # HAMCP-897: this module works with the set before the last retirement.
+        self.assertEqual(
+            RETIRED_DELEGATED_READS | RETIRED_2_21_LAST, frozenset(RETIRED_DELEGATED_READ_TOOLS))
+        self.assertEqual(len(RETIRED_DELEGATED_READ_TOOLS), len(set(RETIRED_DELEGATED_READ_TOOLS)))
         self.assertNotIn(RETIRED, ENGINEERING_STATIC_TOOL_NAMES)
         self.assertNotIn(RETIRED, DELEGATED_CORE_REQUIREMENTS)
         self.assertNotIn(RETIRED, TOOL_CAPABILITY_POLICY)

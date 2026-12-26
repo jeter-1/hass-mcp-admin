@@ -30,7 +30,7 @@ from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     CONDITIONAL_CORE_STATIC_TOOLS,
     CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
     CORE_INDEPENDENT_LOCAL_STATE,
@@ -42,7 +42,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_ROUTE_MAPPED,
     CORE_ROUTE_UNMAPPED,
     DELEGATED_CORE_REQUIREMENTS,
-    INTERNAL_ONLY_DELEGATED_READS,
     STATIC_TOOL_CORE_REQUIREMENTS,
     f3_requirements,
     static_tool_core_route,
@@ -65,6 +64,15 @@ from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _snapshot,
 )
 from tests.test_readonly_upstream_gateway import settings  # noqa: E402
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 MAPPED = "mapped"

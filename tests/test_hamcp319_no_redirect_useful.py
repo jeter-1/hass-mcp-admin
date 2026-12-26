@@ -63,6 +63,12 @@ from support.ha_mcp_redirect_peer import ALL_CANARIES, RedirectPeer  # noqa: E40
 import test_hamcp319_dashboard as dashboard_fixtures  # noqa: E402
 import test_hamcp319_no_redirect as part1  # noqa: E402
 import test_hamcp319_no_redirect_matrix as part2  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 # HAMCP-730: the delegated config reads are retired (D10); the useful delegated
 # read is the kept ha_get_system_health, with the synthetic HAMCP-129 reply.

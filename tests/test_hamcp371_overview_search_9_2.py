@@ -46,6 +46,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys  # noqa
 import test_hamcp371_platform_9_2 as platform_tests  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
 from tests.support.process_isolation import Guard, restore_after_class  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
 
 READS = replay.READS
 OVERVIEW, SEARCH, HEALTH = "ha_get_overview", "ha_search", "ha_get_system_health"
@@ -69,6 +70,7 @@ _BEFORE = None
 
 
 def setUpModule():
+    lift_last_retirements_for_module()
     global _BEFORE
     _BEFORE = Guard().capture()
     # HAMCP-730: ha_get_overview is retired in 2.17 (HAMCP-684); its projection

@@ -11,7 +11,6 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 
-from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.search import subcalls
@@ -33,7 +32,8 @@ def page_settings(settings):
 
 
 def is_internal_only(name):
-    return name in INTERNAL_ONLY_DELEGATED_READS
+    # Read at call time: HAMCP-897 retired the route; a gateway test lifts that.
+    return name in gateway_module.INTERNAL_ONLY_DELEGATED_READS
 
 
 async def execute_page(gateway, name="ha_search", arguments=None, *, bucket="helpers",

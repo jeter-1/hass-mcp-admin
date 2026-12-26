@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import re
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -208,13 +209,13 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
                 with application._startup_phase("f3_recovery"):
                     raise RuntimeError("hamcp350-synthetic-exception-text")
             with self.assertRaises(asyncio.CancelledError):
-                with application._startup_phase("first_reconcile"):
+                with application._startup_phase("listener_start"):
                     raise asyncio.CancelledError
         events = phase_events(logs.records)
         self.assertEqual(
             [(e["phase"], e["outcome"]) for e in events],
             [("store_load", "completed"), ("core_boot", "skipped"),
-             ("f3_recovery", "failed"), ("first_reconcile", "cancelled")],
+             ("f3_recovery", "failed"), ("listener_start", "cancelled")],
         )
         self.assertEqual(events[1]["detail"], "x")
         self.assertEqual(
@@ -226,7 +227,7 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(event["duration_ms"], 0)
         self.assertNotIn("hamcp350-synthetic-exception-text", repr(events))
 
-    async def test_listener_start_is_timed_and_signals_only_when_listening(self):
+    async def test_listener_start_is_timed_and_completes_only_when_listening(self):
         class Listener:
             should_exit = False
             started = False
@@ -235,29 +236,30 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
                 self.started = succeed
 
         for succeed, outcome in ((True, "completed"), (False, "failed")):
-            listener, started = Listener(), asyncio.Event()
+            listener = Listener()
             with self.capture() as logs:
-                self.assertTrue(application._observe_listener_start(listener, started))
+                application._observe_listener_start(listener)
                 await listener.startup()
             [event] = phase_events(logs.records)
             self.assertEqual((event["phase"], event["outcome"]), ("listener_start", outcome))
-            self.assertEqual(started.is_set(), succeed)
+            self.assertEqual(listener.started, succeed)
 
     async def test_listener_start_failure_is_logged_and_reraised(self):
         class Listener:
             async def startup(self, sockets=None):
                 raise OSError("bind failed")
 
-        listener, started = Listener(), asyncio.Event()
-        application._observe_listener_start(listener, started)
+        listener = Listener()
+        application._observe_listener_start(listener)
         with self.capture() as logs, self.assertRaises(OSError):
             await listener.startup()
         [event] = phase_events(logs.records)
         self.assertEqual(event["outcome"], "failed")
-        self.assertFalse(started.is_set())
 
     def test_listener_without_startup_is_not_observed(self):
-        self.assertFalse(application._observe_listener_start(object(), asyncio.Event()))
+        listener = SimpleNamespace(port=8100)
+        application._observe_listener_start(listener)
+        self.assertEqual(vars(listener), {"port": 8100})
 
     async def test_serve_logs_each_startup_phase_once_in_order(self):
         settings = Settings(
@@ -267,7 +269,6 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
             rate_limit_burst=25, destructive_services=frozenset(),
             ingress_port=8110,
         )
-        started_events = []
 
         class FakeConfig:
             def __init__(self, app, **kwargs):
@@ -287,10 +288,6 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
                 await self.startup()
                 await asyncio.sleep(0)
 
-        async def upstream(_gateway, *, listener_started=None):
-            started_events.append(listener_started)
-            await asyncio.Event().wait()
-
         gateway = MagicMock(spec=AuthenticatedMcpGateway)
         core = MagicMock(configured=True)
         core.reconcile_until_initialized = AsyncMock()
@@ -307,8 +304,6 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             application, "_run_f3_recovery_pass", new=AsyncMock()
         ), patch.object(
-            application, "_supervise_upstream_reconciliation", side_effect=upstream
-        ), patch.object(
             application.TRACE_SNAPSHOTS, "start_poller", return_value=None
         ), patch.object(
             application.GOVERNANCE, "start_historical_validation", return_value=None
@@ -322,9 +317,6 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
             [("store_load", "completed"), ("core_boot", "completed"),
              ("f3_recovery", "completed"), ("listener_start", "completed")],
         )
-        [started] = started_events
-        self.assertIsInstance(started, asyncio.Event)
-        self.assertTrue(started.is_set())
 
 
 def tearDownModule():

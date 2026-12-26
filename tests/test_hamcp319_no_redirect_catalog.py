@@ -57,10 +57,6 @@ from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
 from test_hamcp319_endpoint_selector import (  # noqa: E402
     LOOPBACK_ROWS,
@@ -75,6 +71,16 @@ from test_hamcp319_no_redirect import (  # noqa: E402
     _sinks,
     capture_all_logs,
 )
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 PAGE_SIZE = 30
 OPTIONAL_READER = "ha_config_get_yaml"

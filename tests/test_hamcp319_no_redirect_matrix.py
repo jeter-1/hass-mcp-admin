@@ -89,6 +89,12 @@ from support.ha_mcp_redirect_peer import (  # noqa: E402
     RedirectPeer,
     peer_configurations,
 )
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 CLIENTS = part1.CLIENTS
 DEADLINE_SECONDS = part1.DEADLINE_SECONDS
