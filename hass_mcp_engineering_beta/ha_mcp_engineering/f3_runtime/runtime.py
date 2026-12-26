@@ -362,6 +362,12 @@ _LASTING_HOLD_CAPABILITIES = frozenset(
         "set_installed_home_assistant_addon_options",
     }
 )
+# HAMCP-860 (A2.8): every add-on operation Engineering can send through
+# Supervisor. Closed: a new one must also be in the timed or the lasting set.
+_NATIVE_ADDON_CAPABILITIES = _LASTING_HOLD_CAPABILITIES | {
+    "restart_installed_home_assistant_addon",
+    "restart_engineering_addon_self",
+}
 # HAMCP-797: no rollback plan is ever built with these operations, so such a
 # child is not an undo even when its plan is gone. Closed: anything new is held.
 _NEVER_AN_UNDO_CAPABILITIES = frozenset(
@@ -10523,7 +10529,9 @@ class F3RuntimeIntegration:
                 except StopIteration as complete:
                     data["reconciliation"] = complete.value
                     break
-            pending, permanent = await self._downgrade_duties(data, fence)
+            pending, permanent, native_addons = await self._downgrade_duties(
+                data, fence
+            )
             await fence.verify_files()
             if parent_repository.generation != task_generation:
                 fence.superseded()
@@ -10552,6 +10560,10 @@ class F3RuntimeIntegration:
                 "checked_at": self.service.now().isoformat(),
                 "pending": pending,
                 "permanent_holds": permanent,
+                # HAMCP-860 (A2.8): the permanent holds of native add-on
+                # operations. An older version offers no release for them,
+                # so a downgrade needs ``drained`` and 0 here.
+                "native_addon_holds": native_addons,
             }
             return result
         except TaskHealthSnapshotSuperseded:
@@ -10570,17 +10582,20 @@ class F3RuntimeIntegration:
 
     async def _downgrade_duties(
         self, data: dict[str, Any], fence: HealthScanFence
-    ) -> tuple[dict[str, int], int]:
+    ) -> tuple[dict[str, int], int, int]:
         """HAMCP-797 (rule 4): every duty an older version could lose.
 
         Counted from the child records, the parents and the lock rows of this
         walk. An obligation file is never proof that nothing is owed; a file
         no open duty explains is counted itself. The second value counts
         children whose hold only an administrator ends: beta.24 keeps those.
+        The third is how many of them are native add-on operations; only a
+        dependency on the add-on that serves ha-mcp (``addon:<slug>``) says
+        that one was not native.
         """
 
         pending = dict.fromkeys(_DOWNGRADE_DUTIES, 0)
-        permanent = 0
+        permanent = native_addons = 0
         now = self.service.now()
         parents = data["parents"]
         for task in parents.values():
@@ -10612,9 +10627,16 @@ class F3RuntimeIntegration:
                 found = self._finished_child_duties(
                     declaration, record, runtime, own, data["lock_records"], now=now
                 )
-                permanent += (
-                    not found - {"audit_tail_undelivered"}
-                    and any(item.conflict_hold for item in own)
+                lasting = not found - {"audit_tail_undelivered"} and any(
+                    item.conflict_hold for item in own
+                )
+                permanent += lasting
+                native_addons += (
+                    lasting
+                    and declaration["capability_id"] in _NATIVE_ADDON_CAPABILITIES
+                    and not str(
+                        declaration.get("provider_dependency_key") or ""
+                    ).startswith("addon:")
                 )
             for kind in found:
                 pending[kind] += 1
@@ -10632,7 +10654,7 @@ class F3RuntimeIntegration:
                 pending["obligation_file"] += 1
                 continue
             pending["obligation_file"] += name not in explained
-        return pending, permanent
+        return pending, permanent, native_addons
 
     def _finished_child_duties(
         self,

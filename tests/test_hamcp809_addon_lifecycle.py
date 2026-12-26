@@ -163,7 +163,6 @@ def gateway(
     supervisor: FakeSupervisor | None,
     *,
     legacy: LegacyProvider | None = None,
-    upstream_host: str | None = UPSTREAM_HOST,
     self_identity: SupervisorSelfAddonIdentity | None = SELF,
     process_instance_id: str = "synthetic-hamcp809-process",
     runtime: dict | None = None,
@@ -189,7 +188,6 @@ def gateway(
             if supervisor is not None
             else None
         ),
-        upstream_addon_host=upstream_host,
     )
 
 
@@ -283,10 +281,10 @@ class NativeRestartPlanningTests(unittest.TestCase):
         self.assertEqual(caught.exception.category, "provider_unavailable")
 
 
-class UpstreamAddonStaysLegacyTests(unittest.TestCase):
-    """e8: the upstream ha-mcp add-on keeps today's class rules."""
+class UpstreamAddonIsAnOrdinaryTargetTests(unittest.TestCase):
+    """HAMCP-860: the add-on that serves ha-mcp has no route of its own."""
 
-    def test_new_plan_for_the_upstream_addon_uses_the_legacy_provider(self):
+    def test_a_new_plan_for_the_upstream_addon_is_native(self):
         supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
         legacy = LegacyProvider()
         evidence = run(
@@ -294,47 +292,20 @@ class UpstreamAddonStaysLegacyTests(unittest.TestCase):
                 "restart_addon", UPSTREAM_SLUG
             )
         )
-        self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
-        self.assertEqual(evidence["baseline"]["target_class"], "upstream_ha_mcp_addon")
-        self.assertIn(("get_addon", UPSTREAM_SLUG), legacy.calls)
-        self.assertEqual(supervisor.requests, [])
+        self.assertEqual(evidence["provider"], sa.provider_evidence("restart"))
+        self.assertEqual(evidence["baseline"]["target_class"], "other_addon")
+        self.assertEqual(legacy.calls, [])
 
-    def test_unrecognised_upstream_host_keeps_every_new_restart_legacy(self):
-        for host in ("192.0.2.10", "ha-mcp.example.invalid", "", "UPPER_case"):
-            with self.subTest(host=host):
-                supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-                legacy = LegacyProvider()
-                evidence = run(
-                    gateway(
-                        supervisor, legacy=legacy, upstream_host=host
-                    ).planning_evidence("restart_addon", "core_vlc")
-                )
-                self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
-                self.assertEqual(supervisor.requests, [])
-
-    def test_no_upstream_configured_plans_natively(self):
-        supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
+    def test_without_the_native_client_the_legacy_provider_plans_it(self):
+        legacy = LegacyProvider()
         evidence = run(
-            gateway(supervisor, upstream_host=None).planning_evidence(
+            gateway(None, legacy=legacy).planning_evidence(
                 "restart_addon", UPSTREAM_SLUG
             )
         )
-        self.assertEqual(evidence["provider"]["provider"], sa.PROVIDER_ID)
-
-    def test_native_plan_whose_target_is_now_the_upstream_addon_is_refused(self):
-        for host in (UPSTREAM_HOST, "192.0.2.10"):
-            with self.subTest(host=host):
-                supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
-                with self.assertRaises(LifecycleGatewayError) as caught:
-                    run(
-                        gateway(supervisor, upstream_host=host).planning_evidence(
-                            "restart_addon", UPSTREAM_SLUG, provider=sa.PROVIDER_ID
-                        )
-                    )
-                self.assertEqual(
-                    caught.exception.category, "upstream_addon_identity_unavailable"
-                )
-                self.assertEqual(supervisor.requests, [])
+        self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
+        self.assertEqual(evidence["baseline"]["target_class"], "upstream_ha_mcp_addon")
+        self.assertIn(("get_addon", UPSTREAM_SLUG), legacy.calls)
 
 
 class NativeRestartRefusalTests(unittest.TestCase):
@@ -483,17 +454,17 @@ class NativeRestartDispatchTests(unittest.TestCase):
                 self.assertTrue(caught.exception.dispatched)
                 self.assertEqual(len(supervisor.posts), 1)
 
-    def test_upstream_addon_is_never_dispatched_natively(self):
-        supervisor = FakeSupervisor({})
-        with self.assertRaises(LifecycleGatewayError) as caught:
-            run(
-                gateway(supervisor).dispatch_addon_restart(
-                    UPSTREAM_SLUG, before_dispatch=lambda: None,
-                    provider=sa.PROVIDER_ID,
-                )
+    def test_the_upstream_addon_is_sent_natively_once(self):
+        supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
+        run(
+            gateway(supervisor).dispatch_addon_restart(
+                UPSTREAM_SLUG, before_dispatch=lambda: None,
+                provider=sa.PROVIDER_ID,
             )
-        self.assertEqual(caught.exception.category, "upstream_addon_identity_unavailable")
-        self.assertEqual(supervisor.requests, [])
+        )
+        self.assertEqual(
+            supervisor.posts, [("/addons/{}/restart", (UPSTREAM_SLUG,))]
+        )
 
 
 class NativeRestartVerificationTests(unittest.TestCase):

@@ -276,7 +276,7 @@ class AddonOptionsCounterTests(
         await super().asyncSetUp()
         # HAMCP-809 (D123b): the write is not offered yet; its code is.
         offered = patch.object(
-            addon_options.service_module, "NATIVE_ADDON_WRITES_OFFERED", True
+            addon_options.service_module, "ADDON_ACTIONS_BEYOND_RESTART_OFFERED", True
         )
         offered.start()
         self.addCleanup(offered.stop)
