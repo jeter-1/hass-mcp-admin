@@ -67,6 +67,23 @@ def stop_the_pass(_code, error):
     raise error
 
 
+def raise_the_logged_error(*_args, **_kwargs):
+    raise  # the error that the pass is handling
+
+
+async def production_pass(trigger, *, strict, gap):
+    """One real pass. ``gap`` says that a test does something between F3 and
+    the older reconciler, in the place of a direct control. Since HAMCP-879 a
+    start runs the controls first, so only the periodic pass has that gap. It
+    logs an error where a strict pass raises it; here it is raised as well."""
+
+    if not (strict and gap):
+        await application._run_f3_recovery_pass(trigger, strict=strict)
+        return
+    with patch.object(application, "log_event", raise_the_logged_error):
+        await application._run_f3_recovery_pass(trigger, strict=False)
+
+
 class _ProductionSweep(recovery._WindowFixture):
     # Only the forced state of R220-01b turns this off.
     applied_is_checked = True
@@ -88,7 +105,7 @@ class _ProductionSweep(recovery._WindowFixture):
             HELPER_VALUE_OPERATIONS=absent,
             DEVICE_CONFIGURATION_OPERATIONS=absent,
         ):
-            await application._run_f3_recovery_pass(trigger, strict=strict)
+            await production_pass(trigger, strict=strict, gap=fan is not None)
 
     def kill_point(self):
         """Keep the files exactly as a killed process would leave them.

@@ -172,9 +172,16 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         if query["include_governance_context"]:
             plans, plan_coverage, read_ids = self._governance_read(query)
             coverage.append(plan_coverage)
-            coverage.append(_complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False))
+            # HAMCP-879: a failed read says nothing about any plan, and with
+            # governed changes off there is no service to ask.
+            read_failed = plan_coverage.completeness == "failed"
+            coverage.append(
+                _failed("change_verification", "engineering", "exact_verification", upstream=False)
+                if read_failed
+                else _complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False)
+            )
             payloads["governance_plans"] = plans
-            governance_service = self.governance.require()
+            governance_service = None if read_failed else self.governance.require()
             for plan in plans:
                 items.append(
                     self._plan_item(
@@ -187,7 +194,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     )
                 )
             found_ids = {plan.plan_id for plan in plans}
-            for plan_id in query["change_plan_ids"]:
+            for plan_id in () if read_failed else query["change_plan_ids"]:
                 # Withheld, unreadable and over-budget plans were not absent:
                 # the coverage row counts them under their own reasons.
                 if plan_id in found_ids or plan_id in read_ids:

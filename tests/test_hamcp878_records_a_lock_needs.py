@@ -562,13 +562,8 @@ class CleanUpAtTheStartTests(damaged._Served):
         self.assertTrue(list(self.root.rglob(f"{self.sent_plan}.json")))
 
     async def test_no_clean_up_after_the_restricted_mode_has_begun(self):
-        """Damage that the store finds while it is built stops the clean-up.
+        """Whatever finds the damage, an old ended change is still there."""
 
-        Damage that only the first pass finds comes after it, as before: an
-        old ended change that nothing needs is then gone already.
-        """
-
-        found_later = {"plan corrupt", "plan unreadable", "manifest gone"}
         await self.finished_and_sent(age_hours=2400)
         for name, (damage, _code, _record, changes) in (
             damaged.DamagedRecordStartTests.damages(self).items()
@@ -580,8 +575,7 @@ class CleanUpAtTheStartTests(damaged._Served):
 
                 async def probe():
                     self.assertIsNone(application.GOVERNANCE.service)
-                    left = self.ended()
-                    self.assertEqual(0 if name in found_later else 2, len(left))
+                    self.assertEqual(2, len(self.ended()))
                     with patch.object(
                         ChangeGovernanceService, "run_retention_cleanup"
                     ) as clean:

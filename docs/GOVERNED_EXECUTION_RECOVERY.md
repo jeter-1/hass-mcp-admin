@@ -44,10 +44,18 @@ In this mode:
 - New writes of all four direct controls are refused too. Recovery of a direct
   command that was already sent continues, and `get_execution_task` still
   answers for it.
-- Recovery of governed changes pauses. Nothing is sent, no lock is released and
-  no deadline is written. Clean-up of old records does not run.
+- Recovery of governed changes pauses. From the moment the mode opens, nothing
+  governed is sent, released or written, and clean-up of old records does not
+  run. Clean-up is the last step of a start that left governed changes on.
+- What the start did before it met the damage stays done. It may have marked an
+  interrupted plan as interrupted, released a hold whose release an
+  administrator had already decided, and removed plan records from before the
+  credential fix, so that no old secret stays on disk. None of this sends
+  anything.
 - The administrator's page that releases the hold of a direct control still
-  works. The pages for governed holds answer 503.
+  works. The pages for governed holds answer 503. One page is an exception: the
+  page of a single stored record (`/records/<kind>/<id>`) answers 404 and says
+  that no such record exists, although nobody could look.
 - `set_automation_trace_watch` and `capture_automation_baseline` still work.
   They write only on the server. Notifications of a watched trace are not sent
   in this mode.

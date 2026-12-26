@@ -336,9 +336,9 @@ class QuarantineRestorationTests(rc._ReviewCorrectionChecks, dev14.Configuration
             now=lambda: datetime(2026, 7, 23, 12, 0, tzinfo=timezone.utc),
             sensitive_values=(SECRET,),
         )
-        # HAMCP-878: the clean-up now follows as a step of its own, once F3 can
-        # say what is still needed. No service starts with a clean-up.
         self.assertEqual(order, ["restore", "recover"])
+        # HAMCP-879: the clean-up is a step of its own at the end of a start.
+        # Without F3 it removes nothing (HAMCP-878), so the store is asked.
         service.repository.cleanup(keep=frozenset())
         self.assertEqual(order, ["restore", "recover", "cleanup"])
 

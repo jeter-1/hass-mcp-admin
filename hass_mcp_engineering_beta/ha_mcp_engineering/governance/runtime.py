@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 from typing import Any
 import uuid
 from urllib.parse import urlsplit
@@ -259,7 +260,8 @@ def damaged_records(root: str | os.PathLike[str]) -> tuple[list[dict[str, Any]],
             state = path.lstat()
         except OSError:
             continue
-        size = state.st_size if path.is_file() else -1
+        # A link is never followed: only the file itself counts to the limits.
+        size = state.st_size if stat.S_ISREG(state.st_mode) else -1
         seen += 1
         read += max(size, 0)
         if (
@@ -573,7 +575,6 @@ class GovernanceRuntime:
                 core_runtime=core_runtime,
                 input_select_gateway=input_select_gateway,
             )
-            self.service.run_retention_cleanup()
             self.storage_error = None
         except Exception as exc:
             code = storage_refusal_code(exc)

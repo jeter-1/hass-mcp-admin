@@ -1878,12 +1878,11 @@ twice after a crash; it is never missing. An entry the log refused is counted in
 **Which old records are removed (HAMCP-878).** Each start removes ended plans
 and tasks older than 90 days, but not those that something still needs: a lock,
 a held lock, a step that is not finished, or an audit entry that is owed. They
-go at the first start after nothing needs them any more. So an administrator can
+go at the first start that finds nothing needing them any more. So an administrator can
 still recheck and release a held change after 90 days. If the start cannot read
 one of the lists that say what is needed, it removes nothing and logs
-`governance_retention_skipped`. With governed changes refused because of a
-damaged record, no clean-up runs either, unless it was already done when the
-damage was found.
+`governance_retention_skipped`. The clean-up is the last step of a start, and a
+start that leaves governed changes refused removes nothing.
 
 **When the plan or the task record is gone.** Earlier versions removed a plan
 after 90 days also while its lock was held, and damage can lose one. A sent
