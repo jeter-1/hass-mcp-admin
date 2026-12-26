@@ -440,9 +440,10 @@ class LeftAsStoredTests(_Finished):
             return answers[-1]
 
         stored = self.file(created).read_bytes()
+        task_id = self.task(created).task_id
         with patch.object(self.runtime, "_verified_task_with_other_plan", once):
             try:
-                self.runtime._correct_verified_plan(self.task(created).task_id)
+                self.runtime._correct_verified_plan(task_id)
             except Exception as exc:
                 self.fail(f"The start would stop here: {exc!r}")
         self.assertEqual(2, len(answers))
