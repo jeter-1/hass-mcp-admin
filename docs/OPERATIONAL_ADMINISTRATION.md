@@ -85,9 +85,15 @@ never a false pass. A busy logbook window therefore delays verification
 rather than weakening it. This was proven on one restart of a default
 install (Core 2026.12.0, `scripts/core_operational_local.py`).
 
-The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
-2.17 add-on build, and that provider is disclosed in plan and audit evidence.
-The lifecycle provider's only remaining operation is `restart_addon`.
+Since 2.21.0 the add-on restart is native too (HAMCP-860). A new plan for
+`restart_addon`, or for `restart_self_addon` when the target is Engineering
+itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
+ha-mcp address is configured. Verification reads the add-on from Supervisor:
+another add-on must be started again with unchanged identity and version after
+Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
+must show a new process (`process_identity`). A plan made by an older version
+keeps the ha-mcp provider it names, and the paragraphs below about the reviewed
+upstream add-on and its endpoint binding apply only to such a plan.
 
 Upgrade note: a plan written before this build that was never dispatched for
 reload, restart or backup carries ha-mcp provider evidence. It fails closed at
@@ -640,7 +646,13 @@ says so, and no other read returns the rest.
 - `operational_validation_failed` means validation or exact service
   availability blocked dispatch; approval is not consumed.
 - `operational_contract_mismatch` means reviewed provider evidence drifted
-  before dispatch; refresh evidence and create a new plan.
+  before dispatch; refresh evidence and create a new plan. An add-on restart
+  also ends here when Supervisor's answer does not identify the add-on
+  completely: it has no usable version (at most 64 characters), or its name is
+  missing or has 200 characters or more. Names are cut at 200 characters, so
+  one of that length cannot be told from a longer one. A new plan does not help
+  until the add-on reports a complete name and version. For Engineering's own
+  restart the same case is `self_addon_identity_unavailable`.
 - `addon_not_found` is a non-retryable expected domain outcome: the exact
   requested slug is not installed. No plan, approval, dispatch, or fallback
   occurred, and the last exact provider-health state remains available. Use the
@@ -658,7 +670,9 @@ says so, and no other read returns the rest.
   `transport_failure`; self-restart planning retains the established top-level
   operational error.
 - `operational_verification_pending` means the single dispatch is durable and
-  only reconciliation may continue.
+  only reconciliation may continue. A sent add-on restart also stays here while
+  the add-on's name or version cannot be read completely; it is never confirmed
+  or sent again from such an answer, and it ends in manual review.
 - `restart_evidence_window_expired` means no qualified Core outage was acquired
   within the immutable 180 seconds after the original dispatch. Reconciliation
   cannot reopen that plan, and a later unrelated outage is ineligible. If an

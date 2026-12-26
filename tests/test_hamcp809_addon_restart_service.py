@@ -315,21 +315,22 @@ class AddonHealthAttributionTests(_ServiceHarness):
         )
 
 
-class UpstreamAddonPlanStaysLegacyTests(_ServiceHarness):
-    """e8 end to end: the upstream ha-mcp add-on is never planned natively."""
+class UpstreamAddonPlanTests(_ServiceHarness):
+    """The add-on that serves ha-mcp: native now, an old plan as it was."""
 
-    async def test_new_plan_for_the_upstream_addon_applies_through_ha_mcp(self):
-        self.supervisor.addons[UPSTREAM_SLUG] = info(UPSTREAM_SLUG)
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
-        created = await service.create_addon_restart_plan(addon_slug=UPSTREAM_SLUG)
+    async def test_a_plan_from_before_keeps_its_class_and_goes_to_ha_mcp(self):
+        old = await self.started(gateway(None, legacy=self.legacy))
+        created = await old.create_addon_restart_plan(addon_slug=UPSTREAM_SLUG)
         persisted = self.repository.get(created["plan"]["plan_id"])
         self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
         self.assertEqual(
             persisted.operational.baseline["target_class"], "upstream_ha_mcp_addon"
         )
-        plan = await self.grant(service, created)
+        plan = await self.grant(old, created)
 
-        await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.supervisor.addons[UPSTREAM_SLUG] = info(UPSTREAM_SLUG)
+        new = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        await new.apply(plan["plan_id"], plan["plan_hash"])
 
         # The fake ha-mcp provider refuses after the send; the route is the
         # point.  The Supervisor saw no request at all, not even a read.

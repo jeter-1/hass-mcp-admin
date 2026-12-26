@@ -2085,7 +2085,7 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(record["access"], "proposal")
         self.assertEqual(record["error_code"], "addon_not_found")
         self.assertEqual(
-            record["parameters"], {"argument_fields": ["addon_slug"]}
+            record["parameters"], {"acknowledged": False, "action": "restart"}
         )
         self.assertEqual(
             record["analysis_summary"],
@@ -2146,7 +2146,7 @@ class BetaApplicationTests(unittest.TestCase):
             "self_addon_identity_unavailable",
         )
         self.assertEqual(
-            record["parameters"], {"argument_fields": ["addon_slug"]}
+            record["parameters"], {"acknowledged": False, "action": "restart"}
         )
         self.assertEqual(
             record["analysis_summary"],

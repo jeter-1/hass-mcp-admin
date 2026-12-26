@@ -175,6 +175,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "control_fan",
         "control_helper",
         "control_power",
+        "create_addon_restart_plan",  # HAMCP-860: Supervisor-only planning
         "delete_automation",
         "get_audit_log",
         "get_blueprint",

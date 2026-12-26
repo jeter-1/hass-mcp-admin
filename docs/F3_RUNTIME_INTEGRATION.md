@@ -43,7 +43,8 @@ provider call.
 | `create_backup_plan` | `create_full_backup` | reviewed `create_full_backup` | `create_full_home_assistant_backup` | backup exclusive; core and exact upstream add-on shared | one operational child |
 | `create_reload_plan` | `controlled_reload` | reviewed `dispatch_reload` | `reload_home_assistant_configuration_domain` | reload domain exclusive; core and exact upstream add-on shared | one operational child |
 | `create_config_entry_reload_plan` | `controlled_reload` (target type `reload_domain`, target id = the exact config entry id) | native `homeassistant.reload_config_entry` with exact `entry_id` (HAMCP-644, D22) | `reload_home_assistant_configuration_domain` | reload target exclusive; core shared | one operational child |
-| `create_addon_restart_plan` | `restart_addon` | reviewed `dispatch_addon_restart` | `restart_installed_home_assistant_addon` | add-on exclusive; core and exact upstream add-on shared | one operational child |
+| `create_addon_restart_plan` | `restart_addon` | native `dispatch_addon_restart` through Supervisor (HAMCP-860) | `restart_installed_home_assistant_addon` | add-on exclusive; core and the Supervisor provider label shared | one operational child |
+| `create_addon_restart_plan` for Engineering itself | `restart_self_addon` | native `dispatch_self_addon_restart` through Supervisor (HAMCP-860) | `restart_engineering_addon_self` | own add-on exclusive; core and the Supervisor provider label shared | one operational child |
 | `create_home_assistant_restart_plan` | `restart_home_assistant` | reviewed `dispatch_home_assistant_restart` | `restart_home_assistant_core` | core exclusive; exact upstream add-on shared | one operational child |
 | `rollback_change` | separately governed reverse update | same fixed configuration write only after separate approval/apply | corresponding update capability | same target/reload/core set as forward update | Option A; rollback request itself performs no write |
 

@@ -52,8 +52,8 @@ These apply to every row and are not repeated:
   is native since HAMCP-642 and needs no upstream admission: it reads
   `configuration.yaml` and follows `!include` targets and packages inside the
   configuration mount. The lifecycle and backup providers are admitted on 7.14.1 to 8.1.1; on 9.2.0
-  lifecycle is admitted and backup stays held (HAMCP-401; RCG-082, RCG-085,
-  RCG-091).
+  lifecycle is admitted and backup stays held (HAMCP-401; RCG-085). The add-on
+  restart is native since 2.21.0 and needs no upstream admission (HAMCP-860).
 
 ## Rows
 
@@ -317,25 +317,19 @@ These apply to every row and are not repeated:
 
 - **Data it must read:** the add-on inventory (`ha_get_app`, 8.4.1 and
   later) and its own add-on identity. Both exist.
-- **Write commands:** add-on restart through the lifecycle provider. It is
-  admitted on ha-mcp 7.14.1 to 8.1.1 and on 9.2.0, and held on 8.2.0 to
-  9.1.2. Each admitted release's reviewed contract row names its add-on
-  tools; 9.2.0 uses `ha_get_app` and `ha_manage_app` (HAMCP-401, RCG-082).
-  This is a Supervisor matter; it needs no Core signing.
+- **Write commands:** add-on restart, native through Supervisor since 2.21.0
+  (HAMCP-860). It needs no upstream admission and no Core signing.
 - **Readback:** add-on state after restart.
-- **Blockers:** Deferred by owner; reopened only by an explicit owner
-  decision.
+- **Blockers:** none in source. The owner reopened it with the 2.21.0 plan
+  (D171b).
 - **Effort:** M.
-- **Verdict:** **blocked** (owner deferral). Source admission and the owner
-  gate are separate: the provider is admitted on the releases above
-  (HAMCP-401), and the owner deferral still stands until an explicit owner
-  decision reopens it.
+- **Verdict:** **ready**; built in 2.21.0 unit A2. The live restart steps are
+  still to be run, each with the owner's own approval.
 
 ### HAMCP-156: capability-based compatibility policy for routine updates
 
 - **Data it must read:** none new. It changes how upstream tools are
-  admitted. That affects every held path: RCG-052, RCG-082,
-  RCG-085 and RCG-091.
+  admitted. That affects every held path: RCG-052 and RCG-085.
 - **Write commands:** none new.
 - **Readback:** not applicable.
 - **Blockers:** design discussion only. Josh has not authorized implementation
