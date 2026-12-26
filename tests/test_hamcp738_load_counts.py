@@ -108,11 +108,15 @@ PINS: dict[str, dict[str, int]] = {
     },
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
+    # HAMCP-883: once per start the recovery looks for a verified task whose
+    # plan was not saved: one read more of each F3 task, and of the plan of each
+    # verified one.
     "startup: runtime recovery and first pass": {
-        "plan_records_deserialized": 8,
-        "task_records_deserialized": 316,
-        "task_terminal_records_deserialized": 288,
-        "task_name_checks": 194,
+        "plan_records_deserialized": 72,
+        "plan_terminal_records_deserialized": 64,
+        "task_records_deserialized": 386,
+        "task_terminal_records_deserialized": 356,
+        "task_name_checks": 265,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
