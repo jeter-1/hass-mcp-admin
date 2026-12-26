@@ -10,6 +10,7 @@ nothing is removed.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -22,7 +23,9 @@ from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests import test_hamcp809_addon_restart_service as addon
+from tests import test_hamcp875_retention_start as retention
 from tests import test_hamcp879_damaged_record_start as damaged
+from tests.test_execution_tasks import timestamp
 from tests.test_hamcp797_beta24_holds import FIXTURES, _records
 
 from ha_mcp_engineering import application
@@ -32,9 +35,14 @@ from ha_mcp_engineering.f3.persistence import (
     ExecutionRecordCorrupt,
     ExecutionStorageError,
 )
+from ha_mcp_engineering.governance.models import PlanStatus
 from ha_mcp_engineering.governance.service import ChangeGovernanceService
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
-from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
+from ha_mcp_engineering.governance.task_models import ExecutionTaskState
+from ha_mcp_engineering.governance.task_storage import (
+    ExecutionTaskRepository,
+    ExecutionTaskStorageError,
+)
 
 ADMIN = "home_assistant_admin_ingress:fixture"
 RELEASED = "hold_released_after_verified_resolution"
@@ -239,6 +247,15 @@ class HeldUndoTests(_Undo):
                 gone = days > 90
                 self.assertEqual((not gone,) * 2, kept(self.service, self.plan_id))
 
+    async def test_a_task_whose_plan_is_already_gone_stays_too(self):
+        self.open(200)
+        self.start(clean=False)
+        plan_id = self.plan_id
+        next((self.root / "plans").rglob(f"{plan_id}.json")).unlink()
+        self.start()
+        self.assertEqual((False, True), kept(self.service, plan_id))
+        self.assertEqual(1, len(self.runtime.locks.records()))
+
 
 class NothingIsProvenTests(_Undo):
     async def test_a_list_that_cannot_be_read_removes_nothing(self):
@@ -403,6 +420,11 @@ class WhatKeepsAPlanTests(_Undo):
 
         still = patch.object(runtime, "_terminal_duties", duties(False))
         reasons = {
+            "an unfinished task": (patch.object(
+                self.service.task_repository, "get_for_plan",
+                lambda wanted: None if wanted != plan_id else SimpleNamespace(
+                    state=ExecutionTaskState.DISPATCHING, task_id="0" * 64)),
+                still),
             "a lock row": (patch.object(
                 runtime.locks, "records",
                 return_value=(SimpleNamespace(plan_id=plan_id, task_id="0" * 64),)),
@@ -461,6 +483,66 @@ class LaterStepTests(restored._LaterSteps):
         await self.sweep()
         self.service.run_retention_cleanup()
         self.assertEqual((False, False), kept(self.service, change["plan_id"]))
+
+
+class OldEndedPlansOnlyTests(restored._LaterSteps):
+    async def created(self):
+        return (await self.create_hvac_plan())["plan_id"]
+
+    async def ended(self):
+        plan_id = await self.created()
+        self.clock[0] += timedelta(days=2)
+        self.service.get_plan(plan_id)
+        self.assertEqual(
+            PlanStatus.EXPIRED, self.service.repository.get(plan_id).status)
+        return plan_id
+
+    async def test_an_open_plan_and_a_recent_one_stay(self):
+        old, open_ = await self.ended(), await self.created()
+        self.clock[0] += timedelta(days=200)
+        self.assertEqual(
+            frozenset({old}), self.service.repository.aged(self.clock[0]))
+        recent = await self.ended()
+        self.assertEqual(1, self.service.run_retention_cleanup())
+        self.assertIsNone(self.service.repository.get(old))
+        for plan_id in (open_, recent):
+            self.assertIsNotNone(self.service.repository.get(plan_id))
+
+
+class OldEndedTasksOnlyTests(retention.RetentionTokenTests):
+    """The same for the task store; its own tests stay where they are."""
+
+    def finished(self, seconds):
+        task = self.task()
+        self.writer.save(task)
+        with patch.object(retention, "timestamp", lambda _offset: timestamp(seconds)):
+            self.finish(task)
+        self.writer.save(task)
+        return task
+
+    def test_an_open_task_and_a_recent_one_stay(self):
+        recent = self.finished(2 * 86400)
+        store = ExecutionTaskRepository(self.root, retention_days=90)
+        self.assertEqual(
+            frozenset({self.aged.plan_id}), store.aged(retention.LATER))
+        self.assertEqual(1, store.cleanup(now=retention.LATER))
+        self.assertIsNone(store.get(self.aged.task_id))
+        for task in (self.open, recent):
+            self.assertIsNotNone(store.get(task.task_id))
+
+    def test_a_task_that_changed_before_its_removal_stays(self):
+        real = self.store._navigation_entry
+        with patch.object(
+            self.store, "_navigation_entry",
+            lambda task: dataclasses.replace(real(task), updated_at=timestamp(5)),
+        ):
+            self.assertEqual(0, self.store.cleanup(now=retention.LATER))
+        self.clean()
+
+
+for _name in dir(retention.RetentionTokenTests):
+    if _name.startswith("test_"):
+        setattr(OldEndedTasksOnlyTests, _name, None)
 
 
 class CleanUpAtTheStartTests(damaged._Served):

@@ -15,6 +15,7 @@ from tests import test_hamcp797_downgrade_inventory as downgrade
 from tests import test_hamcp797_release_audit as release_audit
 from tests import test_hamcp878_records_a_lock_needs as needed
 
+from ha_mcp_engineering.f3.locks import LockStorageError
 from ha_mcp_engineering.f3.persistence import ExecutionStorageError
 
 
@@ -73,8 +74,35 @@ class OwedReleaseEntryTests(downgrade._Inventory, needed._Undo):
 
     async def test_a_delivered_entry_is_never_counted(self):
         self.refuse = False
-        await self.released()
+        with patch.object(self.runtime, "_note_owed_release") as note:
+            await self.released()
+        note.assert_not_called()
         self.assertEqual(0, await self.owed())
+        await self.delivered()
+
+    async def test_nothing_owed_is_never_counted(self):
+        self.refuse = False
+        await self.released()
+        children = self.runtime.children
+        with patch.object(self.runtime, "_write_terminal_obligation") as write:
+            self.runtime._note_owed_release(
+                children.declaration(self.child_id), children.get(self.child_id))
+        write.assert_not_called()
+
+    async def test_an_unreadable_lock_list_does_not_fail_the_release(self):
+        failures = self.runtime._sweep_failures
+        note = self.runtime._note_owed_release
+
+        def unreadable(*arguments):
+            with patch.object(
+                self.runtime.locks, "records", side_effect=LockStorageError("synthetic")
+            ):
+                note(*arguments)
+
+        with patch.object(self.runtime, "_note_owed_release", unreadable):
+            await self.released()
+        self.assertEqual(failures + 1, self.runtime._sweep_failures)
+        await self.assert_pending("release_audit_owed")
         await self.delivered()
 
     async def test_the_decision_keeps_the_entry_when_the_count_cannot_be_stored(self):

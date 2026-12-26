@@ -20,7 +20,11 @@ from tests import test_hamcp797_timed_hold_each_operation as timed
 from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
 from ha_mcp_engineering.f3.locks import LockOwnershipError
 from ha_mcp_engineering.f3_configuration.locks import lock_set_hash
-from ha_mcp_engineering.f3_runtime.repository import declared_record_operation
+from ha_mcp_engineering.f3_runtime import repository
+from ha_mcp_engineering.f3_runtime.repository import (
+    UnrecordedLockAuthorityError,
+    declared_record_operation,
+)
 
 
 class _Stopped(timed._OneDay):
@@ -48,6 +52,72 @@ class _Stopped(timed._OneDay):
         self.assertTrue(record.terminal)
         self.assertIsNone(record.dispatch_intent)
         self.assertEqual(0, sends())
+
+
+class OnlyTheDeclaredRecordTests(_Stopped, timed.settlement._OperationalChild):
+    """The parts of the proof that a normal record always passes."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        plan = await self._grant(
+            await self.service.create_reload_plan(reload_target="automation"))
+        self.running = self.service.f3_runtime
+        with patch.object(
+            type(self.running.children), "record_locks",
+            side_effect=SimulatedProcessLoss("stop"),
+        ), self.assertRaises(SimulatedProcessLoss):
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.clock.advance(seconds=3 * 3600)
+        self.rows = self.running.locks.records()
+        self.assertTrue(self.rows)
+        (self.declaration,) = self.running.children.all_declarations()
+        self.child_id = self.declaration["child_id"]
+
+    async def refused_once(self):
+        with patch.object(
+            repository, "declared_record_operation", return_value="another"
+        ):
+            await self.running.recover_once("startup")
+
+    async def test_a_record_of_another_operation_keeps_its_rows(self):
+        await self.refused_once()
+        self.assertEqual(self.rows, self.running.locks.records())
+        await self.after(timedelta(hours=1))
+        self.assertEqual((), self.running.locks.records())
+
+    async def test_an_unknown_contract_is_never_settled(self):
+        await self.refused_once()
+        children = self.running.children
+        read, settled = children._raw_envelope, []
+
+        def settle(contract):
+            def envelope(child_id):
+                value = read(child_id)
+                value["declaration"]["plan_contract_version"] = contract
+                return value
+
+            with patch.object(children, "_raw_envelope", envelope):
+                children.settle_unrecorded_locks(
+                    self.child_id, now=self.service.now(),
+                    settle=lambda *_args: settled.append(contract) or 1)
+
+        with self.assertRaises(UnrecordedLockAuthorityError):
+            settle(4)
+        self.assertEqual([], settled)
+        settle(3)
+        self.assertEqual([3], settled)
+
+    async def test_an_unknown_contract_without_its_plan_stays_undetermined(self):
+        await self.refused_once()
+        record = self.running.children.get(self.child_id)
+        self.assertTrue(record.terminal)
+        for version, step in ((3, "release_unsent"), (4, "undetermined")):
+            with self.subTest(contract=version), patch.object(
+                self.running, "_proven_missing", return_value=frozenset({"plan"})
+            ):
+                self.assertEqual(step, self.running._unsent_lock_step(
+                    dict(self.declaration, plan_contract_version=version),
+                    record, self.rows))
 
 
 class LifecycleTests(_Stopped, timed.settlement._OperationalChild):
