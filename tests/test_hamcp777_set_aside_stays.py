@@ -186,7 +186,7 @@ class AddonOptionsTests(steps._SetAside, timed._Own):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         offered = patch.object(
-            addon_options.service_module, "NATIVE_ADDON_WRITES_OFFERED", True)
+            addon_options.service_module, "ADDON_ACTIONS_BEYOND_RESTART_OFFERED", True)
         offered.start()
         self.addCleanup(offered.stop)
         self.processes = 0
