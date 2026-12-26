@@ -278,7 +278,10 @@ class MatcherTests(Canary):
         middle = "a " + self.secret[3:14] + " b"
         self.assertEqual(SP.redact(middle), middle)
         SP.reset()
-        self.assertFalse(SP.configured())
+        # Outgoing text is screened for the generated shape even so
+        # (HAMCP-859); this canary is one character short of it.
+        self.assertTrue(SP.configured())
+        self.assertEqual((SP.fragments(), SP.fragment_count()), ((), 0))
         for text in encodings(self.secret).values():
             self.assertEqual(SP.redact(text), text)
         self.assertEqual(SP.mask_bytes(self.secret.encode()), self.secret.encode())
@@ -892,7 +895,7 @@ class GrammarContainmentTests(unittest.TestCase):
         for label, value, forbidden in cases:
             with self.subTest(case=label):
                 SP.configure(value)
-                self.assertTrue(SP.configured())
+                self.assertTrue(SP.fragments())
                 self.assertGreaterEqual(SP.fragment_count(), 1)
                 line = f"connect failed: All connection attempts failed for url '{value}' (retry 2)"
                 sentences = [line, quote(value, safe=""), json.dumps({"url": value}),
@@ -1014,7 +1017,7 @@ class GrammarContainmentTests(unittest.TestCase):
         broken = "http://[synthetic-" + secrets.token_hex(6) + "/" + canary()
         self.assertFalse(accepted(broken))
         SP.configure(broken)
-        self.assertTrue(SP.configured())
+        self.assertTrue(SP.fragments())
         self.assertEqual(SP.redact("x " + broken + " y"), "x " + TOKEN + " y")
         # And an accepted value always configures: the guard is never off.
         for _label, value, _forbidden in grammar_cases():
@@ -1336,7 +1339,7 @@ class SeparatorOnlySecretPathTests(unittest.TestCase):
                 encoded = [segment for segment in body.split("/")
                            if len(segment) >= SP.MIN_FRAGMENT and unquote(segment) != segment]
                 if encoded or not label.endswith("[path_only]"):
-                    self.assertTrue(SP.configured())
+                    self.assertTrue(SP.fragments())
                     self.assertNotEqual(SP.redact("retry " + value), "retry " + value)
                 for segment in encoded:
                     self.assertNotIn(segment, SP.redact("retry " + value))
@@ -1510,7 +1513,7 @@ class RouteOnlySecretPathTests(SeparatorOnlySecretPathTests):
                     continue
                 self.assertFalse(any("route words" in issue for issue in issues(value)))
                 SP.configure(value)
-                self.assertTrue(SP.configured())
+                self.assertTrue(SP.fragments())
                 self.assertNotEqual(SP.redact("retry " + value), "retry " + value)
                 for text in ("GET /mcp", "POST /sse 200", "GET /MCP", f"connect to {HOST}/mcp"):
                     self.assertEqual(SP.redact(text), text)
@@ -1561,7 +1564,7 @@ class RouteOnlySecretPathTests(SeparatorOnlySecretPathTests):
             with self.subTest(no_span=value):
                 self.assertTrue(accepted(value))
                 SP.configure(value)
-                self.assertTrue(SP.configured())
+                self.assertTrue(SP.fragments())
                 self.assertNotEqual(SP.redact("retry " + value), "retry " + value)
 
 
