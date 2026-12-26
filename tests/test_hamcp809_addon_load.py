@@ -7,8 +7,8 @@ large house holds 200, 120 started. Each guard of the A2 note's load rule:
 - stats read at most 32 started add-ons, at most 4 in flight, and name the
   rest in ``stats_withheld``;
 - the large house pages at 100 with an exact ``next_offset``;
-- ``include_options`` reads only the list, Engineering's own info and the one
-  named add-on's info.
+- the dormant options read (HAMCP-860 A1) reads only Engineering's own info
+  and the one named add-on's info.
 
 Every add-on, slug and value is synthetic.
 """
@@ -29,16 +29,7 @@ from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from tests.load_fixture import CI_HOUSE, HOUSE, LARGE_HOUSE_ADDONS, house_addons  # noqa: E402
 from tests.test_hamcp809_addon_options_gateway import options_record  # noqa: E402
 from tests.test_hamcp809_get_app_native import Supervisor, call, stats_body  # noqa: E402
-from tests.test_hamcp809_get_app_options import InventorySupervisor  # noqa: E402
-from tests.test_hamcp809_get_app_options import call as options_call  # noqa: E402
-
-
-def setUpModule():
-    # D124b: the native route's policy is out of 2.19; publish it again for
-    # these pins of the dormant code (HAMCP-860).
-    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
-
-    enable_dormant_native_get_app_for_module()
+from tests.test_hamcp809_get_app_options import InventorySupervisor, dormant_read  # noqa: E402
 
 
 def peak_stats():
@@ -102,7 +93,7 @@ class HouseInventoryTests(unittest.TestCase):
         self.assertEqual(reply["data"]["stats_withheld"], [])
         self.assertEqual(reply["metadata"]["completeness"], "complete")
 
-    def test_options_read_only_the_list_and_two_info_reads(self):
+    def test_the_options_read_makes_two_info_reads(self):
         records = {}
         for item in house_addons():
             record = options_record(item["slug"])
@@ -110,9 +101,9 @@ class HouseInventoryTests(unittest.TestCase):
             records[item["slug"]] = record
         supervisor = InventorySupervisor(records)
         target = house_addons()[7]["slug"]
-        _, data, _ = options_call({"slug": target, "include_options": True}, supervisor)
+        _, data, _ = dormant_read(supervisor, target)
         self.assertTrue(data["success"], data)
-        self.assertEqual(supervisor.routes, ["list", "self_info", "info"])
+        self.assertEqual(supervisor.routes, ["self_info", "info"])
         self.assertEqual(supervisor.requests[-1].values, (target,))
         self.assertEqual([app["slug"] for app in data["data"]["apps"]], [target])
 

@@ -38,17 +38,8 @@ from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.providers.models import ProviderCapability  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import addons  # noqa: E402
-from ha_mcp_engineering.tools.registry import ENGINEERING_STATIC_TOOL_NAMES, get_registered_server  # noqa: E402
 
 SECRET = "synthetic-hamcp809-option-secret"
-
-
-def setUpModule():
-    # D124b: the native route's policy is out of 2.19; publish it again for
-    # these pins of the dormant code (HAMCP-860).
-    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
-
-    enable_dormant_native_get_app_for_module()
 
 
 def ok(data) -> bytes:
@@ -165,7 +156,7 @@ class ArgumentBoundaryTests(unittest.TestCase):
     def test_audit_records_validated_values_or_names_only(self):
         self.assertEqual(
             addons.audit_parameters({"slug": "synthetic_001", "include_stats": True, "limit": 5}),
-            {"slug": "synthetic_001", "include_stats": True, "include_options": False,
+            {"slug": "synthetic_001", "include_stats": True,
              "offset": 0, "limit": 5, "provider": "engineering", "fallback": "none"},
         )
         refused = addons.audit_parameters({"slug": SECRET + " /", SECRET: 1})
@@ -497,12 +488,6 @@ class FailureTests(unittest.TestCase):
         })
 
 
-def sa_operations():
-    from ha_mcp_engineering.tools import governance
-
-    return governance.ADDON_ACTION_OPERATIONS
-
-
 class PolicyAndRouteTests(unittest.TestCase):
     def test_the_route_is_native_with_no_fallback(self):
         self.assertTrue(addons.addons_policy_allows_read())
@@ -515,19 +500,12 @@ class PolicyAndRouteTests(unittest.TestCase):
                           policy["fallback_policy"]),
                          ("installed_app_inventory_read_v1", "read", "none", "none"))
 
-    def test_every_description_names_the_opt_in_options_read(self):
-        # A2-R1-09: the dormant policy scope describes the include_options
-        # read and its limits; it never says options are never read.
-        from ha_mcp_engineering import capabilities
-
+    def test_the_policy_names_every_route_the_tool_reads(self):
         scope = provider_routing.ANALYTICAL_PROVIDER_POLICIES["ha_get_app"]["scope"]
-        self.assertNotIn("options never read", scope)
-        for part in ("include_options", "GET /addons/<slug>/info",
-                     "password-format and unclassified values are withheld"):
+        for part in ("GET /addons only", "GET /addons/<slug>/stats"):
             self.assertIn(part, scope)
-        # D124b: the catalog row and coverage matrix are the beta.23 delegated
-        # read in 2.19 (test_hamcp809_d124b_beta23_addons pins them).
-        self.assertNotIn("ha_get_app", capabilities.BETA_NATIVE_CAPABILITIES)
+        # HAMCP-860 A1: no options read, so no per-add-on info read either.
+        self.assertNotIn("/info", scope)
 
     def test_each_policy_condition_is_checked(self):
         from dataclasses import replace
@@ -557,31 +535,15 @@ class PolicyAndRouteTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"SUPERVISOR_TOKEN": "synthetic-token"}):
             self.assertEqual(client._transport.token_source(), "synthetic-token")
 
-    def test_the_delegated_route_is_not_retired_in_2_19(self):
-        # D124b: ha_get_app stays the beta.23 delegated read in 2.19.
-        from ha_mcp_engineering.ha_core_readmission import routes
 
-        self.assertNotIn("ha_get_app", routes.RETIRED_DELEGATED_READS)
-        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_get_app"],
-                         ("core.basic_websocket_read",))
-        self.assertNotIn("ha_get_app", routes.CORE_INDEPENDENT_STATIC_TOOLS)
+class SchemaPinTests(unittest.TestCase):
+    """Registration and the served surface: test_hamcp860_native_app_inventory."""
 
-
-class NotRegisteredTests(unittest.IsolatedAsyncioTestCase):
-    """D124b: the native tool is built but not served in 2.19 (HAMCP-860)."""
-
-    def test_the_reviewed_schema_is_pinned_while_dormant(self):
+    def test_the_reviewed_schema_is_pinned(self):
         digest = hashlib.sha256(
             json.dumps(addons.PUBLIC_SCHEMA, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         self.assertEqual(digest, addons.PUBLIC_SCHEMA_SHA256)
-
-    async def test_the_native_tool_is_not_registered(self):
-        self.assertNotIn("ha_get_app", ENGINEERING_STATIC_TOOL_NAMES)
-        tool = get_registered_server()._tool_manager.get_tool("ha_get_app")
-        self.assertIsNone(tool)
-        tools = {tool.name for tool in await get_registered_server().list_tools()}
-        self.assertNotIn("ha_get_app", tools)
 
 
 if __name__ == "__main__":

@@ -4830,7 +4830,7 @@
    "name": "Supervisor logs",
    "group": "Logs and traces",
    "completeness": "partial",
-   "completeness_reason": "Readable only through the host journal mount, bounded by incident-window limits; Supervisor-REST logs, info and stats are not reachable because Engineering holds hassio_role homeassistant.",
+   "completeness_reason": "Readable only through the host journal mount, bounded by incident-window limits; Supervisor-REST logs, info and stats are not read: the role is manager since 2.21.0 (HAMCP-860, D173b) and would admit them, but Engineering has no route for them.",
    "read_paths": [
     {
      "tool": "get_incident_logs",
@@ -4838,7 +4838,7 @@
      "purpose_binding": "incident_logs_policy_allows_read; HOST_MATCHES / SUPERVISOR_IDENTIFIER",
      "admission": "native",
      "completeness": "partial",
-     "detail": "Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (needs manager role).",
+     "detail": "Supervisor logs are read from the host journal mounted read-only via config journald: true, filtering SYSLOG_IDENTIFIER hassio_supervisor, through libsystemd ctypes. Source is reported unavailable with a reason if the mount is absent. Supervisor REST /supervisor/logs is NOT used (no reviewed reader purpose; the manager role from HAMCP-860 does not add one).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/incident_logs/host_journal.py",
@@ -4861,7 +4861,7 @@
      "id": "RCG-068",
      "missing": "Supervisor REST logs/info/stats (/supervisor/logs, /supervisor/info, /supervisor/stats)",
      "requirement_type": "owner_decision",
-     "requirement": "Requires raising hassio_role to manager (config.yaml) which also widens add-on, host and backup control surface; owner must decide, then add a read-only reader purpose with route allowlist.",
+     "requirement": "hassio_role is manager since HAMCP-860 (D173b, 2.21.0), which admits these routes; a read-only reader purpose with a route allowlist is still an owner decision.",
      "register": [],
      "refs": [
       {
@@ -4870,7 +4870,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/config.yaml",
-       "anchor": "hassio_role: homeassistant"
+       "anchor": "hassio_role: manager"
       }
      ]
     },
@@ -4995,12 +4995,12 @@
      "id": "RCG-072",
      "missing": "Supervisor host info/stats/services (/host/*)",
      "requirement_type": "owner_decision",
-     "requirement": "Needs manager role; owner decision.",
+     "requirement": "Admitted by the manager role since HAMCP-860 (D173b, 2.21.0); a reviewed read-only reader is still an owner decision.",
      "register": [],
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/config.yaml",
-       "anchor": "hassio_role: homeassistant"
+       "anchor": "hassio_role: manager"
       }
      ]
     }
@@ -5558,19 +5558,23 @@
    "read_paths": [
     {
      "tool": "ha_get_app",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-platform-apps-v1",
-     "admission": "upstream:ha_get_app 8.6.0 adapter platform-apps-v1",
+     "provider": "engineering (native Supervisor add-on client, GET /addons)",
+     "purpose_binding": "installed-app-inventory-read-v1; closed arguments slug, include_stats, offset, limit (1-100); the slug is filtered inside Engineering and never sent",
+     "admission": "native; Core-independent (supervisor_api_only, CORE_INDEPENDENT_STATIC_TOOLS); no upstream dispatch, no fallback; policy installed_app_inventory_read_v1; the delegated read is retired (HAMCP-860)",
      "completeness": "partial",
-     "detail": "Installed-app inventory (slug, name, version, state, installed, update_available, repository, description), cap 100. Renamed from ha_get_addon at 8.4.1.",
+     "detail": "One GET /addons per call and no per-add-on info call: slug, name, description, repository, state, installed, version (= installed_version), installed_version, latest_version, version_relation, and update_available only next to both versions. Options and every field outside the allowlist are withheld and named in fields_withheld (<=32 names plus an overflow count). offset/limit paging with next_offset; a page that exceeds the response bound is shortened and disclosed. include_stats reads GET /addons/<slug>/stats for at most 32 started add-ons on the page, at most 4 in flight (stats_withheld, stats_unavailable warnings). No store reload, so store_freshness is unknown.",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "APP = \"ha_get_app\""
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/addons.py",
+       "anchor": "NAME = \"ha_get_app\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/supervisor_addons.py",
+       "anchor": "async def list_addons"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "ha_get_app"
+       "anchor": "\"ha_get_app\": CoreIndependence("
       }
      ]
     },
@@ -5638,7 +5642,7 @@
      "id": "RCG-083",
      "missing": "Add-on options/config reads",
      "requirement_type": "owner_decision",
-     "requirement": "Options may carry secrets; owner decision plus redaction review.",
+     "requirement": "Options may carry secrets. The native read refuses an options request (HAMCP-860, 2.21.0); showing any value needs an owner decision plus redaction review.",
      "register": [],
      "refs": [
       {
@@ -5977,15 +5981,15 @@
    "read_paths": [
     {
      "tool": "ha_get_app",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "platform-apps-v1",
-     "admission": "upstream:ha_get_app 8.6.0 platform-apps-v1",
+     "provider": "engineering (native Supervisor add-on client, GET /addons)",
+     "purpose_binding": "installed-app-inventory-read-v1",
+     "admission": "native; supervisor_api_only; policy installed_app_inventory_read_v1 (HAMCP-860)",
      "completeness": "partial",
-     "detail": "update_available per add-on only.",
+     "detail": "Add-ons only: installed_version, latest_version, version_relation and update_available per add-on; latest_version is what Supervisor last saw (store_freshness unknown).",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "_APP ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/addons.py",
+       "anchor": "STORE_FRESHNESS ="
       }
      ]
     }
@@ -6049,7 +6053,7 @@
      ],
      "policy": "governed plan, exact-hash approval",
      "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart",
-     "detail": "Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the 2.17 add-on build.",
+     "detail": "Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the native add-on restart ships (HAMCP-860).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
@@ -6105,7 +6109,7 @@
      "id": "RCG-091",
      "missing": "Add-on restart at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart and reload are native)",
      "requirement_type": "upstream_admission",
-     "requirement": "Native add-on restart arrives with the 2.17 add-on build; until then it stays on ha-mcp.",
+     "requirement": "Native add-on restart is a separate 2.21.0 change (HAMCP-860); until then it stays on ha-mcp.",
      "register": [],
      "refs": [
       {
@@ -7267,7 +7271,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "71f2766887f65c7f1234db1a3e2667f520f89d41928ffb6afb602fe55de7adcc",
+   "fingerprint": "e49ec24425042e91168c8c16812b24e71e14d70832986f83a264e901d9b1dde2",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7445,6 +7449,7 @@
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
     "native:ha_config_get_yaml": "594ebb1d9ca70f61",
+    "native:ha_get_app": "d18420ecb72d6097",
     "native:ha_get_skill_guide": "1a18249c2100e15f",
     "native:ha_search": "52061db6706c973d",
     "native:handoff_generation": "01d8285c81515dd3",
@@ -7548,7 +7553,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "ef39a2ac5cbed4d38ece6f129e56914a31bac1dacdb612eb437dd88e841a3a3b",
+   "fingerprint": "4c20945551941e336feefb77c8780b4a6a857917256b0655292a5cf12122d911",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7579,6 +7584,7 @@
     "analytical_policy:get_todo_items": "5ff27da7e0ce428e",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
     "analytical_policy:ha_config_get_yaml": "ee28cca15a85efe8",
+    "analytical_policy:ha_get_app": "67d236fa2142048c",
     "analytical_policy:ha_get_skill_guide": "cf03be794ae0ba83",
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
@@ -7651,7 +7657,7 @@
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "0e27a5c438fb7608",
-    "provider_matrix:ha_get_app": "f0459fbff997adf2",
+    "provider_matrix:ha_get_app": "7c25426bdd3836d2",
     "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "103d13dc3595ba24",
@@ -7811,6 +7817,7 @@
     "tool_capability:get_trace_snapshot": "4d89a17bb1fec68b",
     "tool_capability:get_unregistered_entities": "de7bb70e9907028d",
     "tool_capability:ha_config_get_yaml": "f51fc2e30ae1c558",
+    "tool_capability:ha_get_app": "f51fc2e30ae1c558",
     "tool_capability:ha_get_skill_guide": "f51fc2e30ae1c558",
     "tool_capability:ha_search": "2257134eeb586355",
     "tool_capability:handoff_generation": "bae446938ecf8e89",

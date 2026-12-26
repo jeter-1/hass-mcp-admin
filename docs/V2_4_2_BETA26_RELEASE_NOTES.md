@@ -17,13 +17,33 @@ Per-release records: [release index](RELEASES.md).
 ## Current state
 
 The version is materialized on `release/2.21.0`, created from `main` at
-a1ccce95 (unit D0, HAMCP-896). No other item has landed yet. Nothing is published or
-deployed. Until the removal units land, this branch still uses ha-mcp as
-2.4.2-beta.25 does.
+a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
+Nothing is published or deployed. Until the removal units land, this branch
+still uses ha-mcp as 2.4.2-beta.25 does, except where an item below says
+otherwise.
 
 ## Items
 
-**Pending.** Each item is listed by its pull request once it lands.
+Each item is listed by its own pull request; the others are pending.
+
+### Native add-on list and statistics (unit A1: HAMCP-860 part, HAMCP-858, HAMCP-460)
+
+- **`ha_get_app` no longer uses ha-mcp.** Engineering asks Supervisor directly.
+  The list also works while Home Assistant Core is down. `include_stats` adds
+  CPU and memory use for at most 32 started add-ons on the page. The list is
+  paged: 50 add-ons by default, `next_offset` gives the next page.
+- **A larger permission.** The add-on's Supervisor role goes from
+  `homeassistant` to `manager`. Supervisor has no smaller role for these reads.
+  The role would also allow installing and removing add-ons, deleting backups
+  and changing host settings; Engineering's own code has no way to do those,
+  but Supervisor would not stop it. Home Assistant shows a lower security
+  rating for the add-on because of this role.
+- **Two add-ons hold that role for a time.** ha-mcp keeps its own `manager`
+  role until you uninstall it.
+- **Add-on options are not shown.** `include_options` is refused. It is planned
+  for a later release.
+- **Clearer failures.** When an add-on is not found, the reply names the
+  provider that was asked, instead of always naming ha-mcp.
 
 ## Known limitations
 

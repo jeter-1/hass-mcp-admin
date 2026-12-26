@@ -1,5 +1,25 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858)
+
+Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
+2.19.0 section below keeps its own release's wording.
+
+- **`ha_get_app` is native.** Its audit record names the provider `engineering`,
+  with fallback `none`. It holds the validated `slug`, `include_stats`, `offset`
+  and `limit`. A refused call holds `validation: rejected`, the names of the
+  known argument fields that were given, and `unknown_fields_present`; it never
+  holds a refused value or an unknown field's name.
+- **The reply** names `provider: engineering` and `data_providers:
+  ["direct_supervisor_addon_lifecycle"]`.
+- **Supervisor refusal.** HTTP 403 on the list is `permission_failure`, not an
+  empty list.
+- **`addon_not_found` in add-on restart planning and apply.** `source_coverage`
+  names the provider that was asked: `direct_supervisor_addon_lifecycle` or
+  `upstream_operational_lifecycle`, and `unknown` when the failure carries none.
+  `upstream_attempted` is `true` only when a request was made. Both values are
+  in memory only; no stored record has a new field.
+
 ## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
 
 Written against `release/2.19.0` at

@@ -60,7 +60,7 @@ async def test_engineering_core_log_reader(
     manifest = yaml.safe_load((repo / "hass_mcp_engineering_beta/config.yaml").read_text())
     validated = SCHEMA_APP_CONFIG(manifest)
     assert validated["hassio_api"] is True
-    assert validated["hassio_role"] == "homeassistant"
+    assert validated["hassio_role"] == "manager"
     install_app_example.persist["access_token"] = "synthetic-engineering-probe"
     install_app_example.data["hassio_api"] = mode != "missing_permission"
     install_app_example.data["hassio_role"] = (

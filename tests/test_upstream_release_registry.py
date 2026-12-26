@@ -1112,7 +1112,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
                 if entry.classification != "automatic_read"
             }
             & gateway._registered_names,
-            {"ha_get_app", "ha_get_system_health"},
+            {"ha_get_system_health"},  # HAMCP-860: ha_get_app is retired (native)
         )
         self.assertNotIn("ha_call_service", gateway._registered_names)
         self.assertNotIn("ha_set_entity", gateway._registered_names)
