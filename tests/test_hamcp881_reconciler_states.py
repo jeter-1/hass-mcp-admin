@@ -10,8 +10,14 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 import itertools
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta")
+)
 
 from ha_mcp_engineering.f3_runtime.runtime import F3_EXECUTION_AUTHORITY
 from ha_mcp_engineering.governance.models import PlanStatus
