@@ -2887,11 +2887,19 @@ behind that name is retired and there is no fallback to it.
   enters a template; one send boundary compares each request with the table.
   Tests hold the table to a literal list, and a source scan fails when another
   module uses the Supervisor address or token.
-- **What is reachable in this change.** Two of the 12 routes:
-  `GET /addons` once per call, and `GET /addons/<slug>/stats` on request for at
-  most 32 started add-ons of the returned page, at most 4 at once. No start,
-  stop, restart, update or options route has a caller that a tool can reach;
-  `NATIVE_ADDON_WRITES_OFFERED` stays `False`.
+- **What `ha_get_app` reaches.** Two of the 12 routes: `GET /addons` once per
+  call, and `GET /addons/<slug>/stats` on request for at most 32 started add-ons
+  of the returned page, at most 4 at once.
+- **What an add-on restart reaches.** Planning only reads: `GET /addons/self/info`
+  and `GET /addons/<slug>/info`. An approved plan that is applied sends one
+  `POST /addons/<slug>/restart`, or `POST /addons/self/restart` for Engineering
+  itself, once and never again. The configured ha-mcp address has no say in the
+  route, and there is no fallback to ha-mcp.
+- **What stays unreachable.** No new plan can start, stop or update an add-on or
+  change its options: `ADDON_ACTIONS_BEYOND_RESTART_OFFERED` is `False`, and
+  `create_addon_restart_plan` refuses `action` and every other argument it does
+  not offer before it makes a plan. That switch does not decide the restarts.
+  No released version could make such a plan, so none is stored.
 - **Add-on options are not served.** `include_options` is not in the schema. It
   is refused as `invalid_request` before any request, like any other unknown
   argument. The options reader stays in source without a caller, and refuses

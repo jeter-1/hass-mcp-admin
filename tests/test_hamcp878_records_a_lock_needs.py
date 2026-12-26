@@ -23,6 +23,7 @@ from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests import test_hamcp809_addon_restart_service as addon
+from tests import test_hamcp809_addon_state_service as addon_state
 from tests import test_hamcp875_retention_start as retention
 from tests import test_hamcp879_damaged_record_start as damaged
 from tests.test_execution_tasks import timestamp
@@ -79,6 +80,14 @@ def kept(service, plan_id):
 class _HeldRestart(timed._OneDay):
     """One sent restart, then a start 91 or 200 days later."""
 
+    # HAMCP-860 counts a lasting hold of a native add-on operation. A restart
+    # hold is a timed one, so it is counted as waiting instead.
+    waiting, native = 1, 0
+
+    async def counted(self, runtime):
+        found = (await runtime.async_health())["downgrade_inventory"]
+        return found["pending"]["timed_hold_waiting"], found["native_addon_holds"]
+
     async def held(self, service, plan, days):
         runtime = self.running = service.f3_runtime
         result = await service.apply(plan["plan_id"], plan["plan_hash"])
@@ -95,9 +104,11 @@ class _HeldRestart(timed._OneDay):
         runtime = service.f3_runtime
         self.assertEqual((True, True), kept(service, plan["plan_id"]))
         self.assertEqual(1, len(runtime.locks.records()))
+        self.assertEqual((self.waiting, self.native), await self.counted(runtime))
         self.verifies()
         self.assertEqual(RELEASED, await release(runtime, child_id))
         self.assertEqual((), runtime.locks.records())
+        self.assertEqual((0, 0), await self.counted(runtime))
         await runtime.recover_once("startup")
         self.assertEqual({}, dict(runtime._readiness_faults))
         self.assertEqual(sent, self.sends())
@@ -158,6 +169,47 @@ class HeldSelfRestartTests(_HeldRestart, timed._Own):
         service = await self.started(self.lifecycle())
         return service, await self.grant(
             service, await service.create_addon_restart_plan(addon_slug="self"))
+
+
+class _State(addon_state.F3AddonStateTests):
+    """Its harness only."""
+
+
+for _name in dir(_State):
+    if _name.startswith("test_"):
+        setattr(_State, _name, None)
+
+
+class HeldAddonStopTests(_HeldRestart, _State):
+    """A stop has a lasting hold: the count of A2 goes from 1 to 0."""
+
+    waiting, native = 0, 1
+
+    async def asyncSetUp(self):
+        # Not offered yet (HAMCP-809, D123b), but an older hold can exist.
+        switch = patch.object(
+            addon_state.service_module, "ADDON_ACTIONS_BEYOND_RESTART_OFFERED", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+        await super().asyncSetUp()
+
+    def sends(self):
+        return len(self.supervisor.posts)
+
+    def verifies(self):
+        self.supervisor.addons["core_vlc"] = {
+            **self.supervisor.addons["core_vlc"], "state": "stopped"}
+
+    async def start(self):
+        self.repository = ChangePlanRepository(Path(self.temp.name) / "plans")
+        service = self.service(self.lifecycle())
+        service.run_retention_cleanup()
+        return service
+
+    async def sent(self):
+        service, created = await self.planned("stop")
+        self.supervisor.moves = False
+        return service, await self.grant(service, created)
 
 
 class VerifiedButStoppedRestartTests(timed._OneDay, timed.settlement._OperationalChild):

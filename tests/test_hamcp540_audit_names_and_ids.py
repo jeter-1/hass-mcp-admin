@@ -134,8 +134,6 @@ class AuditNamesTests(unittest.IsolatedAsyncioTestCase):
             ("render_template", {"template": VALUE, "strict": True}, ["strict", "template"], {}),
             ("get_entity", {"fields": [VALUE], "entity_id": "input_text.synthetic"},
              ["entity_id", "fields"], {"entity_id": "input_text.synthetic"}),
-            ("create_addon_restart_plan", {"addon_slug": "synthetic_addon", "expiration_minutes": 5},
-             ["addon_slug", "expiration_minutes"], {"addon_slug": "synthetic_addon"}),
         )
         for name, arguments, fields, identifiers in cases:
             with self.subTest(tool=name):

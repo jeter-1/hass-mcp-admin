@@ -274,7 +274,7 @@ class World(Base):
     async def go(self, **arguments):
         result = await self.search(arguments)
         self.check_calls()
-        self.check_reply(result)
+        self.check_reply(result, projected="fields" in arguments)
         return result
 
     async def refused(self, reason, arguments):
@@ -302,10 +302,12 @@ class World(Base):
         for reads in self.reads:
             self.assertLessEqual(set(reads), set(c.READS))
 
-    def check_reply(self, result):
+    def check_reply(self, result, *, projected=False):
         self.assertIs(result["success"], True)
         self.assertIs(result["partial"], bool(result["partial_reasons"]))
-        self.assertEqual(result["count"], sum(len(result.get(bucket, ())) for bucket in BUCKETS))
+        shown = sum(len(result.get(bucket, ())) for bucket in BUCKETS)
+        # HAMCP-558: a projection hides buckets, so fewer rows than counted.
+        (self.assertGreaterEqual if projected else self.assertEqual)(result["count"], shown)
         self.assertLessEqual(set(result), ADMITTED | set(k.ENGINEERING_ADDED) | NATIVE_ONLY)
         for bucket in BUCKETS:
             for record in result.get(bucket, ()):
@@ -2022,11 +2024,24 @@ class ReplyTests(World):
     async def test_fields_projection(self):
         result = await self.go(query="light.kitchen", fields=["entities"])
         self.assertEqual(set(result) - reply.ALWAYS_KEPT, {"entities"})
-        self.assertEqual(result["count"], 1)
+        # HAMCP-558: the count covers every record on the page, shown or not.
+        self.assertEqual(result["count"], 4)
         self.assertEqual(result["config_total_matches"], 3)
         csv = await self.go(query="light.kitchen", fields="entities,scripts")
         self.assertEqual(set(csv) - reply.ALWAYS_KEPT, {"entities", "scripts"})
-        self.assertEqual(csv["count"], 2)
+        self.assertEqual(csv["count"], 4)
+
+    async def test_the_count_does_not_depend_on_fields(self):
+        """HAMCP-558: a projection hides buckets; it never changes the count."""
+
+        whole = await self.go(query="light.kitchen")
+        rows = sum(len(value) for key, value in whole.items() if key in (reply.ENTITY_BUCKET, *reply.CONFIG_BUCKETS))
+        self.assertEqual(whole["count"], rows)
+        for fields in (["entities"], ["scripts"], "entities,scripts", ["scenes"], []):
+            with self.subTest(fields=fields):
+                projected = await self.go(query="light.kitchen", fields=fields)
+                for key in ("count", "has_more", "next_offset"):
+                    self.assertEqual(projected[key], whole[key])
 
     async def test_the_response_budget_pages(self):
         self.values["states"].extend(st(f"sensor.s{i:03}", "1", f"Sensor number {i}") for i in range(200))

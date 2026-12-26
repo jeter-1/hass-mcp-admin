@@ -168,6 +168,7 @@ from .history_slices import registered_tool as history_slices_tool
 from .automation_runs import registered_tool as automation_run_counts_tool
 from .search import registered_tool as native_search_tool
 from .governance import (
+    registered_addon_restart_tool,
     registered_configuration_delete_tool,
     registered_dashboard_metadata_tool,
     registered_entity_availability_exposure_tool,
@@ -190,6 +191,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_core_log_history": core_log_to
                         registered_entity_availability_exposure_tool()
                     ),
                     "create_label_plan": registered_label_plan_tool(),
+                    "create_addon_restart_plan": registered_addon_restart_tool(),
                     "create_configuration_delete_plan": (
                         registered_configuration_delete_tool()
                     ),

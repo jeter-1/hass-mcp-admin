@@ -162,6 +162,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp797_window_recovery.py",  # HAMCP-797: f3 executor and record store
     "tests/test_hamcp848_lock_store_unreadable.py",  # HAMCP-848: f3 executor
     "tests/test_hamcp878_records_a_lock_needs.py",  # HAMCP-878: f3 lock and record store errors
+    "tests/test_hamcp860_native_addon_restart.py",  # HAMCP-860: f3 event bound and recovery claims
     "tests/test_hamcp879_damaged_record_start.py",  # HAMCP-879: f3 lock and record store errors
     "tests/test_hamcp880_unsent_lock_of_an_operation.py",  # HAMCP-880: f3 executor and locks
     "tests/test_hamcp777_set_aside_locks.py",  # HAMCP-777: locks of a set-aside change
