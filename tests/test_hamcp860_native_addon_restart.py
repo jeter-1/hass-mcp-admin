@@ -39,9 +39,16 @@ from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3.persistence import (  # noqa: E402
+    RECOVERY_CLAIM_BOUND,
+    consecutive_recovery_claims,
+)
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     LifecycleGatewayError,
+)
+from ha_mcp_engineering.governance.task_models import (  # noqa: E402
+    TERMINAL_TASK_STATES,
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -564,6 +571,45 @@ class RollbackTests(_HeldHarness):
             # The next target starts from an empty store.
             await self.asyncTearDown()
             await self.asyncSetUp()
+
+    async def test_a_sent_restart_whose_parent_has_ended(self):
+        runtime, plan, child = await self.sent(SLUG)
+        service = runtime.service
+        self.clock.advance(hours=1)
+        with mock.patch.object(
+            service, "_f3_owns_post_dispatch_reconciliation", return_value=False
+        ):
+            await service.reconcile_execution_tasks(trigger="periodic")
+        (task,) = service.task_repository.list()
+        self.assertIn(task.state, TERMINAL_TASK_STATES)
+        self.assertFalse(runtime.children.get(child).terminal)
+        answers = await self.both(plan, 0.1, 0.2, child=child)
+        # Only beta.25 settles it; beta.24 leaves it. Neither frees the lock.
+        self.assertEqual(answers["beta25"]["outcome"], "manual_review_required")
+        self.assertEqual(answers["beta25"]["rows"], [[f"addon:{SLUG}", True]])
+        self.assertEqual(answers["beta24"]["outcome"], "observing")
+        self.assertIn(f"addon:{SLUG}", dict(answers["beta24"]["rows"]))
+
+    async def test_a_sent_restart_near_the_recovery_bound(self):
+        runtime, plan, child = await self.sent(SLUG)
+        with mock.patch.object(
+            runtime.service.lifecycle_gateway, "verify_addon_restart",
+            side_effect=RuntimeError("synthetic read that never returned"),
+        ):
+            for _ in range(20):
+                claims = consecutive_recovery_claims(
+                    runtime.children.get(child).events)
+                if claims == RECOVERY_CLAIM_BOUND - 1:
+                    break
+                self.clock.advance(seconds=61)
+                await runtime.recover_once("startup")
+        self.assertEqual(claims, RECOVERY_CLAIM_BOUND - 1)
+        self.assertFalse(runtime.children.get(child).terminal)
+        for name, answer in (await self.both(plan, 1, 1.1, child=child)).items():
+            with self.subTest(version=name):
+                self.assertEqual(answer["outcome"], "manual_review_required")
+                self.assertEqual(answer["dispatch_count"], 1)
+                self.assertEqual(answer["rows"], [[f"addon:{SLUG}", True]])
 
     async def test_the_lasting_hold_of_a_plan_that_is_gone(self):
         runtime, declaration = await self.held()
