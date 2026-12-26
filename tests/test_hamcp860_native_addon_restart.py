@@ -39,8 +39,11 @@ from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.f3.models import MAX_EXECUTION_EVENTS  # noqa: E402
 from ha_mcp_engineering.f3.persistence import (  # noqa: E402
     RECOVERY_CLAIM_BOUND,
+    RECOVERY_DROPPED_CODE_PREFIX,
+    append_execution_event,
     consecutive_recovery_claims,
 )
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
@@ -608,6 +611,35 @@ class RollbackTests(_HeldHarness):
         for name, answer in (await self.both(plan, 1, 1.1, child=child)).items():
             with self.subTest(version=name):
                 self.assertEqual(answer["outcome"], "manual_review_required")
+                self.assertEqual(answer["dispatch_count"], 1)
+                self.assertEqual(answer["rows"], [[f"addon:{SLUG}", True]])
+
+    async def test_a_restart_whose_record_was_trimmed(self):
+        # This version settles below the size limit, so a full record needs
+        # its own event writer; its own recovery then trims and settles it.
+        runtime, plan, child = await self.sent(SLUG)
+        children = runtime.children
+        record = children.get(child)
+        while len(record.events) < MAX_EXECUTION_EVENTS:
+            append_execution_event(
+                record,
+                event_type=("recovery_claimed", "execution_claim_yielded")[
+                    len(record.events) % 2],
+                occurred_at=self.clock().isoformat(),
+                diagnostic_codes=("redispatch_prohibited",),
+            )
+        children._write_unlocked(record)
+        for _ in range(4):
+            self.clock.advance(seconds=125)
+            await runtime.recover_once("startup")
+        record = children.get(child)
+        self.assertTrue(record.terminal)
+        self.assertTrue(any(
+            code.startswith(RECOVERY_DROPPED_CODE_PREFIX)
+            for event in record.events for code in event["diagnostic_codes"]))
+        for name, answer in (await self.both(plan, 1, child=child)).items():
+            with self.subTest(version=name):
+                self.assertEqual(answer["outcome"], record.normalized_outcome)
                 self.assertEqual(answer["dispatch_count"], 1)
                 self.assertEqual(answer["rows"], [[f"addon:{SLUG}", True]])
 
