@@ -3,14 +3,12 @@
 H2 (beta.23 parity): Supervisor's add-on ``name``, ``description`` and
 ``repository`` are untrusted text. Every Supervisor-sourced field of the
 response passes ``sanitize_untrusted_data`` with Engineering's known secrets,
-with and without ``include_options``: a redaction makes the read partial,
+and so does the dormant options read (HAMCP-860 A1): a redaction makes the read partial,
 names the redaction in ``metadata.redaction`` and adds the gateway's
 redaction warning; a field the sanitizer cannot screen fails the read closed.
 
-H1 (D122b) is out of 2.19 (D124b): the native read is not served, so the
-gateway keeps the beta.23 delegated audit and does not import
-``tools.addons.audit_parameters``. The wiring returns with the native tool in
-2.20 (HAMCP-860).
+H1 (D122b): the gateway audits the native read with
+``tools.addons.audit_parameters``, wired in with the tool (HAMCP-860).
 
 Every add-on, slug, token and value is synthetic.
 """
@@ -38,15 +36,7 @@ from ha_mcp_engineering.tools import addons  # noqa: E402
 
 from tests.test_hamcp809_addon_options_gateway import SECRET, SLUG, options_record  # noqa: E402
 from tests.test_hamcp809_get_app_native import Supervisor, addon  # noqa: E402
-from tests.test_hamcp809_get_app_options import InventorySupervisor  # noqa: E402
-
-
-def setUpModule():
-    # D124b: the native route's policy is out of 2.19; publish it again for
-    # these pins of the dormant code (HAMCP-860).
-    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
-
-    enable_dormant_native_get_app_for_module()
+from tests.test_hamcp809_get_app_options import InventorySupervisor, dormant_read  # noqa: E402
 
 
 # Built at run time so no token-shaped literal sits in the repository.
@@ -112,9 +102,9 @@ class KnownSecret:
 
 
 class SupervisorTextSanitizedTests(unittest.TestCase):
-    """H2: name, description and repository, include_options False and True."""
+    """H2: name, description and repository, served and in the options read."""
 
-    def assertRedacted(self, reply, data, telemetry):
+    def assertScreened(self, reply, data):
         self.assertTrue(data["success"], data)
         for leak in LEAKS:
             with self.subTest(leak=leak):
@@ -123,6 +113,9 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
             with self.subTest(benign=benign):
                 self.assertIn(benign, reply)
         self.assertEqual(data["data"]["completeness"], "partial")
+
+    def assertRedacted(self, reply, data, telemetry):
+        self.assertScreened(reply, data)
         self.assertEqual(data["metadata"]["completeness"], "partial")
         self.assertEqual(telemetry.completeness, "partial")
         redaction = data["metadata"]["redaction"]
@@ -130,43 +123,44 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
         self.assertIn(addons.REDACTION_WARNING, data["warnings"])
 
     def test_credentials_in_listed_text_are_redacted_without_options(self):
-        for arguments in ({}, {"slug": "local_synthetic_player"},
-                          {"slug": "local_synthetic_player", "include_options": False}):
+        for arguments in ({}, {"slug": "local_synthetic_player"}):
             with self.subTest(arguments=arguments):
                 self.assertRedacted(*run_call(arguments, listing_supervisor(**CREDENTIAL_TEXT)))
 
     def test_credentials_in_listed_text_are_redacted_with_options(self):
         supervisor = options_supervisor(**CREDENTIAL_TEXT)
-        reply, data, telemetry = run_call({"slug": SLUG, "include_options": True}, supervisor)
-        self.assertRedacted(reply, data, telemetry)
+        reply, data, _ = dormant_read(supervisor)
+        self.assertScreened(reply, data)
+        self.assertGreaterEqual(data["redaction"]["redacted_field_count"], 3)
         self.assertNotIn(SECRET, reply)
         shown = {tuple(entry["path"]) for entry in data["data"]["apps"][0]["options"]["options_shown"]}
         self.assertIn(("log_level",), shown, "the classified options are still shown")
 
     def test_a_known_secret_in_each_text_field_is_redacted(self):
-        for include_options in (False, True):
+        for options_read in (False, True):
             for field in ("name", "description", "repository"):
                 fields = {field: f"Synthetic {field} {KNOWN} tail"}
-                with self.subTest(include_options=include_options, field=field), KnownSecret(KNOWN):
-                    if include_options:
-                        reply, data, _ = run_call({"slug": SLUG, "include_options": True},
-                                                  options_supervisor(**fields))
+                with self.subTest(options_read=options_read, field=field), KnownSecret(KNOWN):
+                    if options_read:
+                        reply, data, _ = dormant_read(options_supervisor(**fields))
+                        redaction = data["redaction"]
                     else:
                         reply, data, _ = run_call({}, listing_supervisor(**fields))
+                        redaction = data["metadata"].get("redaction")
                     self.assertTrue(data["success"], data)
                     self.assertNotIn(KNOWN, reply)
                     self.assertIn(f"Synthetic {field}", reply)
                     self.assertEqual(data["data"]["completeness"], "partial")
-                    self.assertIn("redaction", data["metadata"])
+                    self.assertIsNotNone(redaction)
 
     def test_a_credential_in_an_option_path_from_the_schema_is_redacted(self):
         supervisor = InventorySupervisor({SLUG: credential_option_record()})
-        reply, data, telemetry = run_call({"slug": SLUG, "include_options": True}, supervisor)
+        reply, data, telemetry = dormant_read(supervisor)
         self.assertTrue(data["success"], data)
         self.assertNotIn(OPTION_NAME, reply)
         self.assertNotIn(SECRET, reply)
         self.assertEqual(data["data"]["completeness"], "partial")
-        self.assertIn("redaction", data["metadata"])
+        self.assertIsNotNone(data["redaction"])
         audit = json.dumps(telemetry.audit_context)
         self.assertNotIn(OPTION_NAME, audit)
         self.assertIn('["log_level"]', audit)
@@ -180,8 +174,7 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
         record["schema"] = [*record["schema"], {"name": known, "type": "boolean"}]
         record["options"] = {**record["options"], known: False}
         with mock.patch.dict(addons.os.environ, {"SUPERVISOR_TOKEN": known}):
-            reply, data, telemetry = run_call({"slug": SLUG, "include_options": True},
-                                              InventorySupervisor({SLUG: record}))
+            reply, data, telemetry = dormant_read(InventorySupervisor({SLUG: record}))
         self.assertTrue(data["success"], data)
         self.assertNotIn(known, reply)
         audit = json.dumps(telemetry.audit_context)
@@ -210,18 +203,18 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
                                       truncated_field_count=0, failed_closed=False,
                                       marker_collision_count=0)
 
-        cases = [(sanitizer, arguments, supervisor)
-                 for sanitizer in (failed_closed, not_a_mapping)
-                 for arguments, supervisor in (({}, listing_supervisor(**CREDENTIAL_TEXT)),
-                                               ({"slug": SLUG, "include_options": True},
-                                                options_supervisor(**CREDENTIAL_TEXT)))]
-        for failed, arguments, supervisor in cases:
-            with self.subTest(sanitizer=failed.__name__, arguments=arguments):
+        cases = [(sanitizer, options_read) for sanitizer in (failed_closed, not_a_mapping)
+                 for options_read in (False, True)]
+        for failed, options_read in cases:
+            with self.subTest(sanitizer=failed.__name__, options_read=options_read):
                 with mock.patch.object(addons, "sanitize_untrusted_data", failed):
-                    reply, data, telemetry = run_call(arguments, supervisor)
+                    if options_read:
+                        reply, data, _ = dormant_read(options_supervisor(**CREDENTIAL_TEXT))
+                    else:
+                        reply, data, telemetry = run_call({}, listing_supervisor(**CREDENTIAL_TEXT))
+                        self.assertEqual(telemetry.error_code, addons.INVALID_RESPONSE)
                 self.assertFalse(data["success"])
                 self.assertEqual(data["error_code"], addons.INVALID_RESPONSE)
-                self.assertEqual(telemetry.error_code, addons.INVALID_RESPONSE)
                 self.assertNotIn("data", data)
                 for leak in LEAKS:
                     self.assertNotIn(leak, reply)
@@ -237,8 +230,8 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
             return real(value, **kwargs)
 
         with mock.patch.object(addons, "sanitize_untrusted_data", paths_fail):
-            reply, data, telemetry = run_call({"slug": SLUG, "include_options": True},
-                                              InventorySupervisor({SLUG: credential_option_record()}))
+            reply, data, telemetry = dormant_read(
+                InventorySupervisor({SLUG: credential_option_record()}))
         self.assertEqual(data["error_code"], addons.INVALID_RESPONSE)
         self.assertNotIn("addon_options_read", telemetry.audit_context)
         self.assertNotIn(OPTION_NAME, reply)
@@ -303,10 +296,7 @@ class NativeAuditSweepTests(unittest.TestCase):
                    for node in ast.parse(path.read_text(encoding="utf-8")).body)
         }
         self.assertIn("tools.addons", owners)
-        # D124b: the native ha_get_app is not served in 2.19, so the gateway
-        # does not wire its audit shape (HAMCP-860 re-adds it).
-        self.assertNotIn("tools.addons", imported)
-        self.assertEqual(owners - imported, {"tools.addons"})
+        self.assertEqual(owners - imported, set())
 
 
 def app_settings(audit_path: str) -> Settings:

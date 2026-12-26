@@ -6,6 +6,12 @@ deployment, a live Home Assistant access, a signing step or a release. The
 build was planned for release 2.17 and is now release 2.19.0 (HAMCP-809);
 quoted decisions below keep their original "2.17" wording.
 
+**Built so far (2.21.0, HAMCP-860 unit A1):** the inventory of section 5.2, list
+and statistics, as the native `ha_get_app` (the existing tool name was kept, not
+`get_app_inventory`), with `hassio_role: manager` as D50 chose (approved for the
+build by D173b). `include_options` (O2) is not offered; add-on options, start,
+stop and update are planned for 2.22.
+
 Base: `origin/release/2.16.0` `acb43b4f9040f4cc05e4423300d66733d8037851`
 (`origin/main` after #656).
 

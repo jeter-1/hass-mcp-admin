@@ -138,6 +138,10 @@ def setUpModule():
     # is still in source and stays pinned here (the B12 PR lists it).
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
+    # HAMCP-860: ha_get_app is retired in 2.21; row 26 still pins the
+    # gateway's platform-apps projection, kept for the legacy path (e8).
+    from support.retired_2_21 import lift_2_21_retirements_for_module
+    lift_2_21_retirements_for_module()
 
 class Transport(_GatewayTransport):
     def __init__(self, tools, version):

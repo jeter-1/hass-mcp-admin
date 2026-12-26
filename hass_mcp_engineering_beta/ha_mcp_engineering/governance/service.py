@@ -512,11 +512,11 @@ ADDON_PLAN_ACTIONS = {
     "update": ChangeOperation.UPDATE_ADDON,
     "set_addon_options": ChangeOperation.SET_ADDON_OPTIONS,
 }
-# HAMCP-809 (D123b): 2.19 ships the add-on read side only.  While this is
-# False, no native add-on write is offered: every action but ``restart`` is
-# refused before any request, and the runtime wires no native Supervisor
-# client, so a restart stays on the beta.23 ha-mcp provider.  The native
-# writes return with HAMCP-860.
+# HAMCP-809 (D123b): while this is False, no native add-on write is offered:
+# every action but ``restart`` is refused before any request, and the runtime
+# wires no native Supervisor client, so a restart stays on the ha-mcp
+# provider.  The native add-on list and stats read (HAMCP-860 A1) does not
+# depend on it.
 NATIVE_ADDON_WRITES_OFFERED = False
 # HAMCP-809 (A2 g, h; A1 O14): the closed password-check result, as the
 # sentence the plan and panel show. It is never reported as "not pwned".
@@ -6654,7 +6654,7 @@ class ChangeGovernanceService:
             detail = getattr(exc, "detail", None)
             # A planning refusal names its classified reason and stage; an
             # empty details object told the caller nothing (E022).
-            raise GovernanceError(
+            raise _asked_provider(GovernanceError(
                 code,
                 details={
                     **_operational_failure_details(
@@ -6667,7 +6667,7 @@ class ChangeGovernanceService:
                         else {}
                     ),
                 },
-            ) from None
+            ), exc) from None
         provider_evidence = evidence.get("provider")
         baseline = evidence.get("baseline")
         if not isinstance(provider_evidence, dict) or not isinstance(
@@ -13778,12 +13778,12 @@ class ChangeGovernanceService:
                     failure_category=exc.category,
                     failure_stage="pre_dispatch",
                 )
-                raise GovernanceError(
+                raise _asked_provider(GovernanceError(
                     code,
                     details=_operational_failure_details(
                         exc.category, dispatched=False
                     ),
-                ) from None
+                ), exc) from None
             fresh_provider = fresh.get("provider")
             fresh_baseline = fresh.get("baseline")
             if (
@@ -13953,12 +13953,12 @@ class ChangeGovernanceService:
                         failure_category=exc.category,
                         failure_stage="pre_dispatch",
                     )
-                    raise GovernanceError(
+                    raise _asked_provider(GovernanceError(
                         code,
                         details=_operational_failure_details(
                             exc.category, dispatched=False
                         ),
-                    ) from None
+                    ), exc) from None
                 operational.dispatch["provider_response_received"] = False
                 operational.dispatch["failure_category"] = exc.category
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
@@ -22868,6 +22868,21 @@ def _valid_version_acknowledgement(value: Any) -> bool:
             for field in ADDON_UPDATE_ACKNOWLEDGEMENT_FIELDS
         )
     )
+
+
+def _asked_provider(
+    error: GovernanceError, cause: BaseException
+) -> GovernanceError:
+    """Carry which provider failed to the reply's label (HAMCP-858).
+
+    In memory only, and never part of the public ``details``.
+    """
+
+    error.asked_provider = getattr(cause, "provider", None)
+    error.asked_provider_request_made = (
+        getattr(cause, "request_made", False) is True
+    )
+    return error
 
 
 def _operational_failure_details(
