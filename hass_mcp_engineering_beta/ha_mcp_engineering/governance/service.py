@@ -15163,7 +15163,12 @@ class ChangeGovernanceService:
                     PlanStatus.APPLIED,
                     PlanStatus.FAILED,
                     PlanStatus.VERIFICATION_FAILED,
-                }:
+                } and not (
+                    plan.status is PlanStatus.APPLIED
+                    and self.f3_runtime is not None
+                    and task.legacy_projection.get("execution_authority")
+                    == F3_EXECUTION_AUTHORITY
+                ):
                     self._project_task_after_apply(task, plan)
                     task = self._load_task(task.task_id)
                     if (
@@ -15188,6 +15193,10 @@ class ChangeGovernanceService:
                             plan,
                         )
                     manual_review += 1
+                    continue
+                if plan.status is PlanStatus.APPLIED:
+                    # HAMCP-881, HAMCP-886: F3 ends this task by its children.
+                    pending += 1
                     continue
                 if not self._task_is_dispatched(task):
                     if (
