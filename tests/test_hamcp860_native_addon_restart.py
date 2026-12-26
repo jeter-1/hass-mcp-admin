@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 import io
 import json
 import os
@@ -837,6 +837,96 @@ class NativeHoldCountTests(_HeldHarness):
         self.assertEqual(block["native_addon_holds"], 1)
 
 
+class MissingPlanHoldTests(_HeldHarness):
+    """The plan of a sent restart is gone: its outcome decides the hold."""
+
+    async def sent_and_lost(self, slug, outcome, *, settled=False):
+        """A sent restart with this outcome whose plan is then removed.
+
+        ``settled``: manual review and its hold are there before the plan goes.
+        """
+
+        lifecycle = self.lifecycle()
+        service = await self.f3(lifecycle)
+        runtime = service.f3_runtime
+        created = await service.create_addon_restart_plan(addon_slug=slug)
+        plan = await self.grant(service, created)
+        send = type(self.supervisor).__call__
+        verified = outcome == "succeeded_verified"
+
+        async def answer(supervisor, request):
+            reply = await send(supervisor, request)
+            if verified and request.method == "POST":  # Engineering is new
+                lifecycle.process_instance_id = "synthetic-next"
+            return reply
+
+        if verified:
+            # The lock is left behind, as after a crash before its release.
+            fault = mock.patch.object(runtime.locks, "release",
+                                      side_effect=lambda *_a, **_k: None)
+        else:
+            fault = mock.patch.object(
+                lifecycle, "verify_addon_restart",
+                side_effect=LifecycleGatewayError("addon_observation_unavailable"))
+        with fault, mock.patch.object(type(self.supervisor), "__call__", answer):
+            result = await service.apply(plan["plan_id"], plan["plan_hash"])
+            self.assertEqual(
+                result["task_state"], outcome if verified else "observing", result)
+            (item,) = runtime.children.declarations_for_task(result["task_id"])
+            child = item["child_id"]
+            if settled:
+                await self.at(service, child, 1)
+                self.assertEqual(
+                    runtime.children.get(child).normalized_outcome, outcome)
+        (path,) = (Path(self.temp.name) / "plans").rglob(f"{plan['plan_id']}.json")
+        path.unlink()
+        return service, child
+
+    async def at(self, service, child, hours):
+        """What the periodic passes have left ``hours`` after the send."""
+
+        runtime = service.f3_runtime
+        sent = datetime.fromisoformat(
+            runtime.children.get(child).dispatch_intent["committed_at"])
+        self.clock.advance(
+            seconds=(sent + timedelta(hours=hours) - self.clock()).total_seconds())
+        for _ in range(3):
+            # The order of the add-on's own pass: F3 first, then the tasks.
+            await runtime.recover_once("periodic")
+            await service.reconcile_execution_tasks(trigger="periodic")
+            self.clock.advance(seconds=301)
+        found = (await runtime.async_health())["downgrade_inventory"]
+        return {
+            "outcome": runtime.children.get(child).normalized_outcome,
+            "rows": [[row.key, row.conflict_hold]
+                     for row in runtime.locks.records() if row.task_id == child],
+            "waiting": found["pending"].get("timed_hold_waiting", 0),
+            "native": found["native_addon_holds"],
+        }
+
+    async def test_only_the_verified_restart_is_held_for_good(self):
+        for slug, key in ((SLUG, f"addon:{SLUG}"), ("self", f"addon:{SELF.slug}")):
+            for outcome, settled in (
+                ("manual_review_required", False),
+                ("manual_review_required", True),
+                ("succeeded_verified", False),
+            ):
+                with self.subTest(slug=slug, outcome=outcome, settled=settled):
+                    service, child = await self.sent_and_lost(
+                        slug, outcome, settled=settled)
+                    timed = outcome == "manual_review_required"
+                    held = {"outcome": outcome, "rows": [[key, True]],
+                            "waiting": int(timed), "native": int(not timed)}
+                    self.assertEqual(await self.at(service, child, 23), held)
+                    self.assertEqual(
+                        await self.at(service, child, 24.1),
+                        {**held, "rows": [], "waiting": 0} if timed else held)
+                    self.assertEqual(len(self.supervisor.posts), 1)
+                # The next case starts from an empty store.
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+
+
 def _available(commit) -> bool:
     try:
         return not subprocess.run(
@@ -956,6 +1046,36 @@ class RollbackTests(_HeldHarness):
                                      "manual_review_required")
                     self.assertEqual(early[name]["rows"], [[key, True]])
                     self.assertEqual(late[name]["dispatch_count"], 1)
+                    self.assertEqual(
+                        late[name]["rows"],
+                        [] if name == "beta25" else [[key, True]])
+            # The next target starts from an empty store.
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+
+    async def test_the_timed_hold_of_a_plan_that_is_gone(self):
+        for slug, key in ((SLUG, f"addon:{SLUG}"), ("self", f"addon:{SELF.slug}")):
+            runtime, plan, child = await self.sent(slug)
+            self.clock.advance(hours=1)
+            with mock.patch.object(
+                runtime.service.lifecycle_gateway, "verify_addon_restart",
+                side_effect=LifecycleGatewayError("addon_observation_unavailable"),
+            ):
+                await runtime.recover_once("periodic")
+            self.assertEqual(runtime.children.get(child).normalized_outcome,
+                             "manual_review_required")
+            (path,) = (Path(self.temp.name) / "plans").rglob(
+                f"{plan['plan_id']}.json")
+            path.unlink()
+            early = await self.both(plan, 0.1, 22, child=child)
+            late = await self.both(plan, 0.1, 22, 24, 24.1, child=child)
+            for name in self.sources:
+                with self.subTest(slug=slug, version=name):
+                    self.assertNotIn("status", late[name])  # it has no plan
+                    self.assertEqual(late[name]["outcome"],
+                                     "manual_review_required")
+                    self.assertEqual(late[name]["dispatch_count"], 1)
+                    self.assertEqual(early[name]["rows"], [[key, True]])
                     self.assertEqual(
                         late[name]["rows"],
                         [] if name == "beta25" else [[key, True]])
