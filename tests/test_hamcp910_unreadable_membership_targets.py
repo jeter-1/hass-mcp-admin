@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -26,7 +28,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
-from ha_mcp_engineering.dependency.models import TargetStep  # noqa: E402
+from ha_mcp_engineering.dependency.extraction import target_membership  # noqa: E402
+from ha_mcp_engineering.dependency.index import target_keys  # noqa: E402
+from ha_mcp_engineering.dependency.models import (  # noqa: E402
+    TargetReferences,
+    TargetStep,
+)
 from ha_mcp_engineering.governance.entity_metadata_disclosure import (  # noqa: E402
     KNOWN_COVERAGE_GAPS,
     build_consumer_disclosure,
@@ -140,6 +147,15 @@ def with_references(snapshot, **changes):
     return replace(
         snapshot, target_references=replace(snapshot.target_references, **changes)
     )
+
+
+def without_row(snapshot):
+    """The same scan, where the entity has no row in the entity registry."""
+
+    membership = snapshot.target_references.membership
+    return with_references(snapshot, membership=replace(membership, entities={
+        key: value for key, value in membership.entities.items() if key != TARGET
+    }))
 
 
 def disclose(change: dict, snapshot, **row) -> dict:
@@ -317,6 +333,10 @@ class DisclosureTests(unittest.TestCase):
              {"area_id": AREA}, LABEL_CHANGE, []),
             ("excluded by the label", {"area_id": AREA, "exclude": {"label_id": LABEL}},
              {"area_id": AREA}, LABEL_CHANGE, [found]),
+            # Home Assistant compares the id as written: this is another label.
+            ("another label excluded, in capitals",
+             {"area_id": AREA, "exclude": {"label_id": LABEL.upper()}},
+             {"area_id": AREA}, LABEL_CHANGE, []),
             ("excluded by either of two", {"area_id": AREA, "exclude": {"label_id": LABEL}},
              {"area_id": AREA}, both, [found]),
             ("excluded by the other of two",
@@ -438,12 +458,8 @@ class DisclosureTests(unittest.TestCase):
 
     def test_an_entity_without_a_registry_row_makes_an_area_change_undecidable(self):
         snapshot = scanned(call(target={"label_id": OTHER_LABEL}))
-        references = snapshot.target_references
-        self.assertIn(TARGET, references.membership.entities)
-        without = replace(references.membership, entities={
-            key: value for key, value in references.membership.entities.items() if key != TARGET
-        })
-        broken = with_references(snapshot, membership=without)
+        self.assertIn(TARGET, snapshot.target_references.membership.entities)
+        broken = without_row(snapshot)
         self.assert_possible(disclose(AREA_CHANGE, broken))
         self.assert_unaffected(disclose(LABEL_CHANGE, broken))
 
@@ -451,6 +467,109 @@ class DisclosureTests(unittest.TestCase):
         snapshot = scanned(call(target={"device_id": SYNTHETIC_DEVICE_ID}), failed=("area",))
         self.assertEqual(snapshot.target_references.registries["area"], "failed")
         self.assert_unaffected(disclose(AREA_CHANGE, snapshot))
+
+    def check(self, target, change, row, *, possible, failed=(), no_row=False):
+        snapshot = scanned(call(target=target), row=row, failed=failed)
+        if no_row:
+            snapshot = without_row(snapshot)
+        disclosure = disclose(change, snapshot, **row)
+        (self.assert_possible if possible else self.assert_unaffected)(disclosure)
+
+    def test_an_exclude_the_change_decides_counts_where_the_entity_has_no_row(self):
+        row = {"device_id": DEVICE}
+        for exclude, change in (
+            ({"area_id": AREA}, AREA_CHANGE), ({"floor_id": FLOOR}, AREA_CHANGE),
+            ({"label_id": AREA_LABEL}, AREA_CHANGE), ({"label_id": LABEL}, LABEL_CHANGE),
+            ({"label_id": TEMPLATE}, AREA_CHANGE), ({"label_id": TEMPLATE}, LABEL_CHANGE),
+            (5, LABEL_CHANGE),
+        ):
+            with self.subTest(exclude=exclude, change=change):
+                self.check({"device_id": DEVICE, "exclude": exclude}, change, row,
+                           possible=True, no_row=True)
+        # What the change cannot decide stays out.
+        for exclude, change in (
+            ({"entity_id": "lock.synthetic_door"}, AREA_CHANGE),
+            ({"label_id": OTHER_LABEL}, LABEL_CHANGE), ({"area_id": AREA}, LABEL_CHANGE),
+        ):
+            with self.subTest(exclude=exclude, change=change):
+                self.check({"device_id": DEVICE, "exclude": exclude}, change, row,
+                           possible=False, no_row=True)
+
+    def test_a_diagnostic_entity_without_a_row_whose_label_and_own_area_are_in_one_call(self):
+        # An area or a floor does not reach a diagnostic entity, its label does.
+        row = {"area_id": AREA, "entity_category": "diagnostic"}
+        for field, own in product(("target", "data"), ({"area_id": AREA}, {"floor_id": FLOOR})):
+            snapshot = scanned(call(**{field: {"label_id": LABEL, **own}}), row=row)
+            for known in (snapshot, without_row(snapshot)):
+                with self.subTest(field=field, own=own, row=known is snapshot):
+                    disclosure = disclose(LABEL_CHANGE, known, **row)
+                    self.assertEqual(
+                        [item["reference"] for item in disclosure["consumers"]],
+                        [f"label:{LABEL}"])
+                    self.assertNotIn("possible_consumer_count", disclosure)
+                    self.assertEqual(
+                        disclosure["strongest_physical_consequence"], "safety_critical")
+
+    def test_an_excluded_area_with_the_id_of_the_changed_label_decides_nothing(self):
+        for kind, counts in (("label_id", True), ("area_id", False), ("floor_id", False)):
+            with self.subTest(kind=kind):
+                self.check({"device_id": DEVICE, "exclude": {kind: LABEL}}, LABEL_CHANGE,
+                           {"device_id": DEVICE}, possible=counts, no_row=True)
+
+    def test_a_failed_label_registry_alone_makes_nothing_undecidable(self):
+        for target in ({"area_id": OTHER_AREA}, {"floor_id": OTHER_FLOOR},
+                       {"label_id": OTHER_LABEL}):
+            with self.subTest(target=target):
+                self.check(target, AREA_CHANGE, {}, possible=False, failed=("label",))
+
+    def test_a_row_without_a_device_proves_nothing_when_the_registry_was_not_read(self):
+        snapshot = scanned(call(target={"device_id": TEMPLATE, "exclude": {"area_id": AREA}}))
+        self.assertIn(TARGET, snapshot.target_references.membership.entities)
+        self.assert_unaffected(disclose(AREA_CHANGE, snapshot))
+        self.assert_possible(disclose(AREA_CHANGE, with_references(snapshot, registries={
+            **snapshot.target_references.registries, "entity": "failed"})))
+
+    def test_a_label_and_the_hidden_state_changed_with_a_failed_registry(self):
+        row, hidden = {"area_id": AREA}, {**LABEL_CHANGE, "hidden_by": "user"}
+        target = {"floor_id": FLOOR}
+        self.assertEqual(self.reached(target, row, hidden), [f"target_membership label:{LABEL}"])
+        self.check(target, hidden, row, possible=True, failed=("area",))
+        self.check(target, LABEL_CHANGE, row, possible=False, failed=("area",))
+
+    def test_a_templated_device_counts_when_the_rest_of_the_change_decides(self):
+        hidden = {**LABEL_CHANGE, "hidden_by": "user"}
+        row = {"device_id": DEVICE}
+        for exclude, change in (
+            ({"area_id": AREA}, AREA_CHANGE), ({"label_id": LABEL}, LABEL_CHANGE),
+            ({"label_id": TEMPLATE}, LABEL_CHANGE), ({}, hidden),
+        ):
+            target = {"device_id": TEMPLATE, **({"exclude": exclude} if exclude else {})}
+            with self.subTest(exclude=exclude, change=change):
+                self.check(target, change, row, possible=True)
+                # No device id reaches an entity that has no device ...
+                self.check(target, change, {}, possible=False)
+                # ... but without its row nobody knows that it has none.
+                self.check(target, change, {}, possible=True, no_row=True)
+        for exclude, change in (
+            ({}, LABEL_CHANGE), ({}, AREA_CHANGE), ({"label_id": OTHER_LABEL}, LABEL_CHANGE),
+            ({"entity_id": TARGET}, AREA_CHANGE),
+            # Hidden before and after.
+            ({}, {**LABEL_CHANGE, "hidden_by": "integration"}),
+        ):
+            hidden_row = {**row, "hidden_by": "user"} if "hidden_by" in change else row
+            with self.subTest(exclude=exclude, change=change):
+                self.check({"device_id": TEMPLATE, "exclude": exclude}, change, hidden_row,
+                           possible=False)
+
+    def test_a_templated_area_or_floor_and_an_exclude_of_the_changed_label(self):
+        for kind in ("area_id", "floor_id"):
+            for exclude, counts in (
+                ({"label_id": LABEL}, True), ({"label_id": TEMPLATE}, True), (5, True),
+                ({"label_id": OTHER_LABEL}, False), ({"area_id": AREA}, False),
+            ):
+                with self.subTest(kind=kind, exclude=exclude):
+                    self.check({kind: TEMPLATE, "exclude": exclude}, LABEL_CHANGE,
+                               {"area_id": AREA}, possible=counts)
 
     def test_registries_that_were_not_needed_are_no_failure(self):
         snapshot = scanned(call(target={"entity_id": "lock.synthetic_door"}))
@@ -571,6 +690,40 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(disclosure["possible_consumer_count"], 1)
         self.assertEqual(disclosure["strongest_physical_consequence"], "safety_critical")
 
+    def test_an_automation_that_is_listed_is_not_counted_again(self):
+        whole = call(data={"label_id": LABEL}, target=TEMPLATE)
+        both = call(target={"label_id": [LABEL, TEMPLATE]})
+        proven, unread = call(target={"label_id": LABEL}), call(target=TEMPLATE)
+        other = automation("synthetic_b", call("light.turn_on", target={"label_id": TEMPLATE}))
+        for actions, listed in (([whole], 0), ([both], 1), ([proven, unread], 1), ([unread], 0)):
+            for more, extra in (((), 0), ((other,), 1)):
+                with self.subTest(actions=actions, extra=extra):
+                    disclosure = disclose(LABEL_CHANGE, asyncio.run(scan(home(
+                        automation("synthetic_a", *actions), *more))))
+                    self.assertEqual(
+                        [item["source_id"] for item in disclosure["consumers"]],
+                        ["synthetic_a"] * listed)
+                    self.assertEqual(
+                        disclosure.get("possible_consumer_count"), (1 - listed + extra) or None)
+                    self.assertIn(GAP, disclosure["coverage_gaps"])
+                    self.assertEqual(
+                        disclosure["strongest_physical_consequence"], "safety_critical")
+
+    def test_a_consumer_of_another_kind_takes_nothing_from_the_count(self):
+        # A blueprint's own label use is listed under the automation's id; a
+        # template with the same id is something else.
+        snapshot = scanned(call(target=TEMPLATE))
+        for source_type, count in (("blueprint", None), ("automation", None), ("template", 1)):
+            with self.subTest(source_type=source_type):
+                disclosure = disclose(LABEL_CHANGE, replace(snapshot, obligations=[SimpleNamespace(
+                    context_provenance=("entity_set_producer:label_entities",),
+                    literal_selectors=(LABEL,), source_type=source_type,
+                    source_id="synthetic_unlock", source_entity_id=None, outcome="exact",
+                )]))
+                self.assertEqual(disclosure["consumer_count"], 1)
+                self.assertEqual(disclosure.get("possible_consumer_count"), count)
+                self.assertIn(GAP, disclosure["coverage_gaps"])
+
     def test_the_fingerprint_binds_the_gap_and_the_count(self):
         prints = [
             consumer_evidence_fingerprint(self.rated(*(["none"] * count))) for count in range(3)
@@ -578,18 +731,23 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(len(set(prints)), 3)
 
     def test_an_unrelated_automation_leaves_the_fingerprint_alone(self):
-        items = [automation("synthetic_a", call(target={"label_id": TEMPLATE}))]
-        before = asyncio.run(scan(home(*items)))
-        items.append(automation("synthetic_b", call(target={"area_id": OTHER_AREA})))
-        after = asyncio.run(scan(home(*items)))
-        self.assertNotEqual(
-            before.target_references.fingerprint, after.target_references.fingerprint)
-        for change in (LABEL_CHANGE, AREA_CHANGE):
-            with self.subTest(change=change):
-                self.assertEqual(*(
-                    consumer_evidence_fingerprint(disclose(change, snapshot))
-                    for snapshot in (before, after)
-                ))
+        # The entity has no device. A template alone needs no area registry;
+        # the new automation makes the scan read it.
+        for target in ({"label_id": TEMPLATE}, {"device_id": TEMPLATE}):
+            items = [automation("synthetic_a", call(target=target))]
+            before = asyncio.run(scan(home(*items)))
+            items.append(automation("synthetic_b", call(target={"area_id": OTHER_AREA})))
+            after = asyncio.run(scan(home(*items)))
+            self.assertNotEqual(
+                before.target_references.fingerprint, after.target_references.fingerprint)
+            self.assertEqual(before.target_references.registries["area"], "not_read")
+            self.assertEqual(after.target_references.registries["area"], "read")
+            for change in (LABEL_CHANGE, AREA_CHANGE, {**LABEL_CHANGE, "hidden_by": "user"}):
+                with self.subTest(target=target, change=change):
+                    self.assertEqual(*(
+                        consumer_evidence_fingerprint(disclose(change, snapshot))
+                        for snapshot in (before, after)
+                    ))
 
     def test_without_such_a_target_the_fingerprint_is_the_one_of_beta_25(self):
         # Literals written by the code before this change: a stored plan
@@ -617,6 +775,159 @@ BEFORE = {
     "entity_template": "9e481ae04b3b543c4ddb5b811224feaec5874046477e7a6b2e4e170f5c9d9853",
     "name": "75000fdaafe995c21bea0090678e9e8936bf7d7f753a053fd73be2fe22b190e0",
 }
+
+
+PARENT = "synthetic_door_hub"
+KINDS = ("device", "area", "floor", "label")
+IDS = {
+    "device": (DEVICE, PARENT),
+    "area": (AREA, OTHER_AREA),
+    "floor": (FLOOR, OTHER_FLOOR),
+    "label": (LABEL, OTHER_LABEL, AREA_LABEL),
+}
+EVERY_ID = tuple((kind, item) for kind in KINDS for item in IDS[kind])
+UNREAD_TARGET = ("target_templated", "data_templated", "malformed")
+UNREAD_EXCLUDE = ("exclude_templated", "exclude_malformed")
+
+
+class TableTests(unittest.TestCase):
+    """Every shape of a call against every kind of entity, change and failed read.
+
+    What is true comes from ``target_keys`` on the registry that was read in
+    full, with each value a template could have, and never from the conditions
+    of the rule under test. One value at a time is enough: a list reaches, or
+    excludes, what one of its values does.
+    """
+
+    #: The entity's own registry row, and its device's.
+    ROWS = {
+        "no area and no device": ({}, {}),
+        "an area": ({"area_id": AREA}, {}),
+        "a diagnostic entity with an area": (
+            {"area_id": AREA, "entity_category": "diagnostic"}, {}),
+        "the area of its device": ({"device_id": DEVICE}, {"area_id": AREA}),
+        "a labeled device below another": (
+            {"device_id": DEVICE, "labels": [OTHER_LABEL]},
+            {"parent_device_id": PARENT, "labels": [AREA_LABEL]}),
+        "a disabled entity of a device": (
+            {"device_id": DEVICE, "area_id": OTHER_AREA, "disabled_by": "user"}, {}),
+        "a hidden entity of a device": (
+            {"device_id": DEVICE, "area_id": AREA, "hidden_by": "user",
+             "labels": [LABEL]}, {}),
+    }
+    #: The fields after the change. ``None`` for the hidden state shows it.
+    CHANGES = (
+        {"labels": [LABEL]},
+        {"area_id": AREA},
+        {"area_id": None},
+        {"area_id": OTHER_AREA, "labels": [LABEL]},
+        {"labels": [AREA_LABEL], "hidden_by": "user"},
+        {"area_id": OTHER_AREA, "hidden_by": None},
+    )
+    #: What the scan holds when a registry was not read, or has no such row.
+    READS = {
+        "everything": ((), ()),
+        "no entity registry": (("entity",), ("entities",)),
+        "no device registry": (("device",), ("devices",)),
+        "no area registry": (("area",), ("areas",)),
+        "no row of the entity": ((), ("entities",)),
+    }
+
+    @staticmethod
+    def steps() -> list[TargetStep]:
+        literals = (
+            (), (("device", DEVICE),), (("area", AREA),), (("floor", FLOOR),), (("label", LABEL),),
+            (("label", LABEL), ("area", AREA)), (("label", AREA_LABEL), ("device", DEVICE)),
+        )
+        templates = ((), *((f"{kind}_templated",) for kind in KINDS), ("target_templated",))
+        excludes = (
+            ((), ()), ((("entity", TARGET.upper()),), ()), ((("device", DEVICE),), ()),
+            ((("area", AREA),), ()), ((("label", LABEL),), ()), ((("label", LABEL.upper()),), ()),
+            ((("label", OTHER_LABEL),), ("exclude_templated",)),
+        )
+        return [
+            TargetStep(
+                source_type="automation", source_id="synthetic_unlock",
+                source_entity_id="automation.synthetic_unlock", config_path="action[0]",
+                selections=selections, excludes=exclude, dynamic=(*templated, *unread),
+            )
+            for selections, templated, (exclude, unread) in product(literals, templates, excludes)
+            if selections or templated
+        ]
+
+    @staticmethod
+    def registry(entry: dict, device: dict):
+        return target_membership(
+            [entry],
+            [{"id": DEVICE, **device}, {"id": PARENT, "area_id": OTHER_AREA}],
+            AREAS, [{"floor_id": FLOOR}, {"floor_id": OTHER_FLOOR}], LABELS,
+        )
+
+    @staticmethod
+    def can_differ(step: TargetStep, sides: list[tuple[frozenset, frozenset]]) -> bool:
+        """Whether some value of the templates makes the change decide the call."""
+
+        anything = not set(UNREAD_TARGET).isdisjoint(step.dynamic)
+        selected = [(), *(
+            (item,) for item in EVERY_ID
+            if anything or f"{item[0]}_templated" in step.dynamic
+        )]
+        excluded = [()]
+        if anything or not set(UNREAD_EXCLUDE).isdisjoint(step.dynamic):
+            excluded += [(item,) for item in (*EVERY_ID, ("entity", TARGET))]
+        literal = {(kind, item.lower() if kind == "entity" else item)
+                   for kind, item in step.excludes}
+        for more, less in product(selected, excluded):
+            before, after = (
+                not reached.isdisjoint((*step.selections, *more))
+                and left_out.isdisjoint((*literal, *less))
+                for reached, left_out in sides
+            )
+            if before != after:
+                return True
+        return False
+
+    def test_no_call_that_the_change_can_decide_is_left_out(self):
+        steps = self.steps()
+        checked, wrong = 0, []
+        for (name, (row, device)), change in product(self.ROWS.items(), self.CHANGES):
+            current = registry_entry(TARGET, **row)
+            final = {**current, **change}
+            if all(current[field] == final[field] for field in ("labels", "area_id")):
+                continue
+            sides = []
+            for entry in (current, final):
+                full = self.registry(entry, device)
+                sides.append((target_keys(full, TARGET),
+                              target_keys(full, TARGET, exclude=True) | {("entity", TARGET)}))
+            truth = [self.can_differ(step, sides) for step in steps]
+            full = self.registry(current, device)
+            for reads, (unread, empty) in self.READS.items():
+                known = TargetReferences(
+                    registries={kind: "failed" if kind in unread else "read"
+                                for kind in ("entity", *KINDS)},
+                    membership=replace(full, **{field: {} for field in empty}),
+                )
+                for step, differs in zip(steps, truth):
+                    disclosure = build_consumer_disclosure(
+                        SimpleNamespace(target_references=replace(known, steps=(step,))),
+                        entity_id=TARGET, current=current, final=final,
+                        reference_definitions=DEFINITIONS,
+                    )
+                    proven = disclosure["consumer_count"] > 0
+                    possible = GAP in disclosure["coverage_gaps"]
+                    readable = reads == "everything" and not step.dynamic
+                    checked += 1
+                    if (
+                        (differs and not (proven or possible))
+                        or (proven and possible)
+                        or possible != (disclosure.get("possible_consumer_count") == 1)
+                        or (readable and (possible or proven != differs))
+                    ):
+                        wrong.append((name, change, reads, step.selections, step.dynamic,
+                                      step.excludes, differs, proven, possible))
+        self.assertEqual((len(wrong), wrong[:5]), (0, []), f"of {checked}")
+        self.assertGreater(checked, 45_000)
 
 
 class WholePlanTests(EntityMetadataServiceTestCase):
@@ -674,6 +985,35 @@ class WholePlanTests(EntityMetadataServiceTestCase):
                 with self.subTest(action=action, change=change):
                     created = await self.create(entity_id=TARGET, **change)
                     self.assertEqual(self.rating(created), expected)
+
+    async def test_each_family_the_change_decides_as_a_whole_plan(self):
+        device, area = {"device_id": DEVICE}, {"area_id": AREA}
+        unlabel = {"exclude": {"label_id": LABEL}}
+        for name, target, row, change, options in (
+            ("a literal exclude, and no row", {**device, "exclude": area}, device,
+             {"area_id": AREA}, {"no_row": True}),
+            ("hidden, and a failed registry", {"floor_id": FLOOR}, area,
+             {"add_labels": [LABEL], "hidden": True}, {"failed": ("area",)}),
+            ("a templated device and an exclude", {"device_id": TEMPLATE, **unlabel}, device,
+             {"add_labels": [LABEL]}, {}),
+            ("a templated area and an exclude", {"area_id": TEMPLATE, **unlabel}, area,
+             {"add_labels": [LABEL]}, {}),
+        ):
+            with self.subTest(name=name):
+                self.add_entity(TARGET, **row)
+                snapshot = await scan(home(
+                    automation("synthetic_unlock", call(target=target)),
+                    row=row, failed=options.get("failed", ())))
+                self.snapshot = without_row(snapshot) if options.get("no_row") else snapshot
+                created = await self.create(entity_id=TARGET, **change)
+                self.assertEqual(self.rating(created), self.HIGH)
+                disclosure = created["dry_run_results"]["entity_metadata"]["consumer_disclosure"]
+                self.assertEqual(disclosure["possible_consumer_count"], 1)
+                self.assertEqual(disclosure["consumer_count"], 0)
+                self.assertIn(GAP, disclosure["coverage_gaps"])
+                self.assertIn("safety_critical", await self.page(created))
+                await self.approve(created)
+                self.assertEqual((await self.apply(created))["status"], "applied")
 
     async def test_an_unreadable_target_is_disclosed_and_the_plan_still_applies(self):
         await self.automation(call(target={"label_id": TEMPLATE}))

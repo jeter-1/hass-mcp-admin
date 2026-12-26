@@ -360,17 +360,41 @@ snapshot identity and an evidence fingerprint into `baseline`, and reports:
 | Label added or removed | Ledger obligations with `context_provenance` `entity_set_producer:label_entities` whose `literal_selectors` contain the label id or name. These are resolved by `extraction.resolve_literal_label_obligations` (`extraction.py:1800`). Also automation action `effect_targets` tokens `…|label_id|<id>` (`governance/risk.py:536-551`). | The automations and blueprints that reference the label, each with an exact or opaque outcome and, where known, the action's service and physical consequence. |
 | Area changed (old and new area) | Obligations from `entity_set_producer:area_entities` with literal selectors, plus `effect_targets` tokens `…|area_id|<id>`. | The same, for both the old and the new area. |
 | Aliases or name changed | **No existing model.** Assist alias resolution is not indexed. | Coverage `unavailable` for Assist and voice. HA refreshes the default conversation agent's cache when `aliases`, `area_id` or `name` change (`conversation/default_agent.py:92-99`). This is disclosed. |
-| Any of the above | `SourceCoverageItem.completeness` per source type. | Scripts, scenes, groups, template entities and dashboards are reported as `unavailable` (`dependency/provider.py:893-902`). Trigger and condition `label_id`/`area_id` selectors, `data.area_id`, non-literal `label_entities`/`area_entities` arguments, `effect_projection_clipped` and `processing_limit_exceeded` are reported as **incomplete coverage**. They are never reported as "no consumers". |
+| Any of the above | `SourceCoverageItem.completeness` per source type. | Scripts, scenes, groups, template entities and dashboards are reported as `unavailable` (`dependency/provider.py:893-902`). Trigger and condition `label_id`/`area_id` selectors, non-literal `label_entities`/`area_entities` arguments, `effect_projection_clipped` and `processing_limit_exceeded` are reported as **incomplete coverage**. They are never reported as "no consumers". |
 
 HAMCP-910 adds the literal targets of the same scan (`target_references`) for
 the calls of automations. An automation is also a consumer when the change
 decides whether one of its calls reaches the entity: by a label or the floor of
 the old or the new area, by the area the entity takes from its device, or by an
-exclude block. An automation whose target cannot be read, because it is a
-template or a registry read failed, is counted in `possible_consumer_count`
-under the gap `unreadable_label_area_or_floor_action_target`. It is never
-listed as a consumer, but its physical consequence counts for the rating.
-Scripts, templates and dashboards are still not scanned.
+exclude block.
+
+Where a part of the call or of the registry could not be read, the automation is
+a possible consumer when both of these hold:
+
+- The change can matter to the call. A changed area matters when the call names,
+  or excludes, an area, a floor or a label. A changed label matters when the call
+  has a templated label or excludes that label. A hidden state changed in the same
+  plan matters to every device, area, floor or label target. A target or an
+  exclude block that cannot be read matters to every change.
+- What decides the call was not readable: the target is a template or not valid;
+  or the entity, device or area registry was not read, or has no row for the
+  entity; or the exclude block of a call that reaches the entity is a template or
+  not valid.
+
+A templated device counts by the same rule, but not for an entity whose row shows
+that it has no device.
+
+Possible consumers are never listed as consumers. They are named by the gap
+`unreadable_label_area_or_floor_action_target`, and their physical consequence
+counts for the rating. `possible_consumer_count` counts the automations among
+them that are not already listed as a consumer; it is left out when there are
+none. An entity without a registry row is taken as one that an area or a floor
+does not reach, so an automation that names the changed label beside the
+entity's own area or floor stands as a consumer, also where the area already
+reached the entity: too much is shown there, never too little.
+
+An exclude block on a call that names the entity itself, or every entity, is not
+seen by the scan. Scripts, templates and dashboards are still not scanned.
 
 Disclosure is decision support (ADR-022): it is shown on the approval page and
 in the plan projection. Only its fingerprint and the policy-relevant facts

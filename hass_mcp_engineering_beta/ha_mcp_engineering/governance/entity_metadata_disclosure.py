@@ -38,16 +38,13 @@ KNOWN_COVERAGE_GAPS = (
     "area_entities_not_resolved_to_members",
     "dashboards_scripts_and_templates_not_scanned",
 )
-# HAMCP-910: what a service call's target cannot show, by the kind of change it
-# may follow.  A label may stand on the entity or on its area, so a templated
-# label matters for both; an entity's label never changes its area.  A
-# templated device is no label or area target.
+# HAMCP-910: what a service call's target cannot show.
 UNREADABLE_TARGET_GAP = "unreadable_label_area_or_floor_action_target"
 TARGETS_NOT_READ_GAP = "action_targets_not_read"
-_UNREADABLE_FOR_ANY = frozenset(
-    {"target_templated", "data_templated", "malformed", "label_templated"}
-)
-_UNREADABLE_FOR_AREA = frozenset({"area_templated", "floor_templated"})
+_UNREADABLE_TARGETS = frozenset({"target_templated", "data_templated", "malformed"})
+_TARGET_KINDS = ("device", "area", "floor", "label")
+# What an entity reaches through its area: the area, its floor and its labels.
+_AREA_KINDS = frozenset({"area", "floor", "label"})
 _UNREADABLE_EXCLUDES = frozenset({"exclude_templated", "exclude_malformed"})
 ASSIST_COVERAGE_NOTE = (
     "Assist and voice addressing is not indexed. Home Assistant refreshes the "
@@ -115,8 +112,10 @@ def _reaching_steps(references: Any, entity_id: str, entry: dict[str, Any]) -> s
     from ..dependency.models import TargetEntityMember
 
     key = entity_id.lower()
+    # Without a row nobody knows whether an area or a floor reaches the entity,
+    # so neither may hide what its label decides.
     member = references.membership.entities.get(key) or TargetEntityMember(
-        device_id=None, area_id=None, labels=(), hidden=False, primary=True, disabled=False
+        device_id=None, area_id=None, labels=(), hidden=False, primary=False, disabled=False
     )
     membership = replace(
         references.membership,
@@ -140,6 +139,65 @@ def _reaching_steps(references: Any, entity_id: str, entry: dict[str, Any]) -> s
             for kind, item in step.excludes
         )
     }
+
+
+def _undecided_steps(
+    references: Any,
+    entity_id: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    changed: dict[str, dict[str, set[str]]],
+    reached: set[int],
+) -> set[int]:
+    """The steps the change may decide, where the snapshot cannot show it.
+
+    ``changed`` holds the changed labels and areas, ``reached`` the steps whose
+    literal target reaches the entity before or after the change.  A step
+    counts when the change can matter to its call and a part of the target, or
+    of the registry its target needs, was not readable.
+    """
+
+    row = references.membership.entities.get(entity_id.lower())
+    entity_read = references.registries.get("entity") == "read"
+    registry_unread = row is None or any(
+        references.registries.get(kind) != "read" for kind in ("entity", "device", "area")
+    )
+    no_device = entity_read and row is not None and row.device_id is None
+    hidden_changed = (before["hidden_by"] is None) != (after["hidden_by"] is None)
+    undecided: set[int] = set()
+    for index, step in enumerate(references.steps):
+        unread = not _UNREADABLE_TARGETS.isdisjoint(step.dynamic)
+        exclude_unread = not _UNREADABLE_EXCLUDES.isdisjoint(step.dynamic)
+        templated = {kind for kind in _TARGET_KINDS if f"{kind}_templated" in step.dynamic}
+        if no_device:
+            # A device id, whatever it is, does not reach this entity.
+            templated.discard("device")
+        kinds = templated | {kind for kind, _ in step.selections}
+        can_matter = (
+            unread
+            or exclude_unread
+            or (hidden_changed and bool(kinds))
+            or (
+                bool(changed["area"])
+                and not _AREA_KINDS.isdisjoint((*kinds, *(kind for kind, _ in step.excludes)))
+            )
+            or (
+                bool(changed["label"])
+                and (
+                    "label" in templated
+                    or any(kind == "label" and item in changed["label"]
+                           for kind, item in step.excludes)
+                )
+            )
+        )
+        if can_matter and (
+            unread
+            or templated
+            or (registry_unread and kinds)
+            or (exclude_unread and index in reached)
+        ):
+            undecided.add(index)
+    return undecided
 
 
 def build_consumer_disclosure(
@@ -261,23 +319,16 @@ def build_consumer_disclosure(
         old = _reaching_steps(targets, entity_id, before)
         new = _reaching_steps(targets, entity_id, after)
         area_changed = bool(references["area"])
-        unreadable = _UNREADABLE_FOR_ANY | (_UNREADABLE_FOR_AREA if area_changed else set())
-        undecided = area_changed and (
-            any(targets.registries.get(kind) != "read" for kind in ("entity", "device", "area"))
-            or entity_id.lower() not in targets.membership.entities
+        undecided = _undecided_steps(
+            targets, entity_id, before, after, references, old | new
         )
         for index, step in enumerate(targets.steps):
             if step.source_type != "automation" or step.origin != "automation":
                 continue
-            exclude_unread = not _UNREADABLE_EXCLUDES.isdisjoint(step.dynamic)
-            undecided_step = undecided and any(kind != "device" for kind, _ in step.selections)
-            if (
-                undecided_step
-                or not unreadable.isdisjoint(step.dynamic)
-                or (exclude_unread and (index in old or index in new))
-            ):
+            if index in undecided:
                 possible.add(step.source_id)
-            if undecided_step or exclude_unread or (index in old) == (index in new):
+                continue
+            if (index in old) == (index in new):
                 continue
             named = {item for kind, item in (*step.selections, *step.excludes) if kind == "label"}
             changed = [f"label:{label}" for label in references["label"] if label in named]
@@ -300,8 +351,14 @@ def build_consumer_disclosure(
                 )
     if possible:
         incomplete.add(UNREADABLE_TARGET_GAP)
+        # A blueprint's consumer carries the id of its automation.
+        shown = {
+            item["source_id"] for item in consumers.values()
+            if item["source_type"] in {"automation", "blueprint"}
+        }
         # Only when there is one: a stored plan without one stays current.
-        disclosure["possible_consumer_count"] = len(possible)
+        if possible - shown:
+            disclosure["possible_consumer_count"] = len(possible - shown)
     if getattr(snapshot, "automation_read_failures", ()):
         incomplete.add("automation_read_failures")
     if getattr(snapshot, "obligation_overflow_count", 0):
