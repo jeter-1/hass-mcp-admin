@@ -329,14 +329,17 @@ class QuarantineRestorationTests(rc._ReviewCorrectionChecks, dev14.Configuration
                 order.append("recover")
                 return super().recover_incomplete(timestamp)
 
-        ChangeGovernanceService(
+        service = ChangeGovernanceService(
             Recording(self.plans_root),
             self.gateway,
             AuditLogger(str(self.audit_path), "dev14-test-access-secret"),
             now=lambda: datetime(2026, 7, 23, 12, 0, tzinfo=timezone.utc),
             sensitive_values=(SECRET,),
         )
-        self.assertEqual(order, ["restore", "cleanup", "recover"])
+        self.assertEqual(order, ["restore", "recover"])
+        # HAMCP-879: the clean-up is a step of its own at the end of a start.
+        service.run_retention_cleanup()
+        self.assertEqual(order, ["restore", "recover", "cleanup"])
 
     async def test_beta27_move_failure_leaves_nothing_to_restore(self):
         # Accepted released behavior: beta.27 deletes a record whose
