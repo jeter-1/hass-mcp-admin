@@ -1,10 +1,11 @@
 """HAMCP-875: a start whose retention removes an aged task must succeed.
 
-Retention runs while the governance service is built. Removing a finished task
-moved the task store's directory token, the store never refreshed it, and the
-health build of the same start then saw a new generation and stopped with a
-storage error. Only the next start worked. The store may certify its own
-removal, but never a change that another writer made and it did not read.
+Retention ran while the governance service was built; since HAMCP-879 it is the
+last step of the start, before the server opens. Removing a finished task moved
+the task store's directory token, the store never refreshed it, and the health
+build of the same start then saw a new generation and stopped with a storage
+error. Only the next start worked. The store may certify its own removal, but
+never a change that another writer made and it did not read.
 """
 
 from __future__ import annotations
@@ -68,6 +69,10 @@ class RetentionStartTests(integration._OperationalActivationBase):
     async def test_the_start_that_removes_a_task_succeeds(self):
         removed = [await self.finished_task(), await self.finished_task()]
         service = self.start(retention_days=1)
+        service.run_retention_cleanup()
+        # The full build, as in the constructor: no other read comes first.
+        health = service._build_health_summary(include_provider_health=False)
+        self.assertEqual(0, health["execution_tasks"]["record_count"])
         for task_id in removed:
             self.assertIsNone(service.task_repository.get(task_id))
 
@@ -77,6 +82,8 @@ class RetentionStartTests(integration._OperationalActivationBase):
         self.clock.value = datetime.now(timezone.utc)
         task_id = await self.finished_task()
         service = self.start(retention_days=90)
+        service.run_retention_cleanup()
+        service.health_summary()
         self.assertIsNotNone(service.task_repository.get(task_id))
 
 

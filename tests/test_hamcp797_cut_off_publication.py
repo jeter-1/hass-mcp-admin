@@ -581,7 +581,8 @@ class CutOffOperationTests(writers._Parents):
             HELPER_VALUE_OPERATIONS=absent,
             DEVICE_CONFIGURATION_OPERATIONS=absent,
         ):
-            await application._run_f3_recovery_pass("periodic", strict=True)
+            await projection.production_pass(
+                "periodic", strict=True, gap=fan is not None)
         projection.assert_applied_means_done(self, self.service)
 
     async def case(self, create):
