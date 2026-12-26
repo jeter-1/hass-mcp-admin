@@ -12,7 +12,9 @@ characters, the last one of ``AQgw``. This module pins
   that a Home Assistant notification carries no plan text;
 - that text masked in a reply is refused when it is sent back in a write;
 - a stored plan that holds a generated path through its whole life;
-- the cost on hostile and large text.
+- the cost on hostile and large text;
+- that a cut of a long log line, or a configured value that shares characters
+  with a generated path, leaves no piece of the path.
 
 Every token is synthetic and assembled here. No live Home Assistant.
 """
@@ -48,6 +50,7 @@ from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering import secret_paths as SP  # noqa: E402
 from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
+from ha_mcp_engineering.configuration import parse_upstream_dashboard_endpoint  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noqa: E402
@@ -283,7 +286,7 @@ class ExitTests(Unconfigured):
                 self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(masked.decode())))
         everything = "".join(f"%{ord(char):02x}" for char in PATH).encode()
         self.assertEqual(SP.mask_bytes(everything), everything[:3] + b"*" * (len(everything) - 3))
-        for text in (PATH[:-1], PATH[:-1] + "x", "/" + PREFIX + TOKEN[:14], "/" + PREFIX + TOKEN[:13] + "A"):
+        for text in (LOWER, PATH[:-1], PATH[:-1] + "x", "/" + PREFIX + TOKEN[:14], "/" + PREFIX + TOKEN[:13] + "A"):
             with self.subTest(kept=len(text)):
                 self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
 
@@ -320,6 +323,233 @@ class ExitTests(Unconfigured):
             stream.write(line[4091 + offset:])
             self.assertEqual(sink.getvalue().count(M), 1, offset)
             self.assertNotIn(TOKEN[:8], sink.getvalue())
+
+
+class LongLineTests(Unconfigured):
+    """A line longer than ``MAX_PENDING`` is masked as the whole line is,
+    wherever the bound falls (Codex round 1 on PR #825, R1-01)."""
+
+    SLASHES = ("/", "%2F", "%252f", "\\/", "\\\\\\/", "\\u002f", "\\\\u002F")
+
+    class Small(SP.RedactingStream):
+        MAX_PENDING = 2 * SP._SHAPE_WINDOW
+
+    def shown(self, *pieces: str) -> str:
+        sink = io.StringIO()
+        stream = self.Small(sink)
+        for piece in pieces:
+            stream.write(piece)
+            self.assertLessEqual(len(stream._pending), stream.MAX_PENDING)
+        stream.drain()
+        return sink.getvalue()
+
+    def assert_same_at_every_split(self, target: str, count: int) -> None:
+        hold = self.Small.MAX_PENDING // 2
+        for held in range(hold - len(target) - 24, hold + 4):
+            # The first bound falls ``hold`` characters before the end of the
+            # first write, so inside, before or behind ``target``.
+            line = "x" * self.Small.MAX_PENDING + " " + target + "y" * held
+            whole = SP.redact_lines(line + " end\n")
+            self.assertEqual(whole.count(M), count)
+            self.assertEqual(self.shown(line, " end\n"), whole, held)
+            self.assertEqual(self.shown(line + " end\n"), whole, held)
+
+    def test_every_split_shows_what_the_whole_line_shows(self):
+        for slash in self.SLASHES:
+            for name, tail in {
+                "uppercase": SECRET + " ", "lowercase": LOWER + " ",
+                "cut": LOWER[:22] + "... ", "cut_uppercase": SECRET[:22] + "[truncated] ",
+            }.items():
+                with self.subTest(slash=slash, token=name):
+                    self.assert_same_at_every_split(slash + tail, 1)
+
+    def test_a_longer_word_is_kept_at_every_split(self):
+        # Never a cut path: the whole line shows what follows the characters.
+        self.assert_same_at_every_split("/" + PREFIX + TOKEN + "Longer ", 0)
+
+    def test_a_line_written_one_character_at_a_time(self):
+        for tail in (SECRET + " ", LOWER + " ", LOWER[:22] + "... "):
+            for before in range(0, 40, 3):
+                line = "x" * (self.Small.MAX_PENDING + before) + " /" + tail + "y" * 700 + "\n"
+                self.assertEqual(self.shown(*line), SP.redact_lines(line))
+
+    def test_paths_that_touch_do_not_empty_the_held_text(self):
+        # Every bound falls inside a path, and the last one is not whole yet.
+        chain = "/" + SECRET + "/" + LOWER
+        line = chain * (3 * self.Small.MAX_PENDING // len(chain)) + "\n"
+        for size in (1, 7, 611, len(line)):
+            pieces = [line[at:at + size] for at in range(0, len(line), size)]
+            self.assertEqual(self.shown(*pieces), SP.redact_lines(line), size)
+
+    def test_a_path_longer_than_the_bound_is_masked(self):
+        class Tiny(SP.RedactingStream):
+            MAX_PENDING = 24
+
+        for text, expected in ((PATH + " y", f"/{M} y"), ("/" + LOWER + "/mcp", f"/{M}/mcp")):
+            sink = io.StringIO()
+            stream = Tiny(sink)
+            stream.write(text)
+            self.assertLess(len(stream._pending), 12)
+            stream.write(" end\n")
+            self.assertEqual(sink.getvalue(), expected + " end\n")
+
+    def test_a_configured_value_beside_and_inside_a_path(self):
+        for custom in ("private_", LOWER[:18], "Synthetic-custom-859"):
+            SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
+            with self.subTest(configured=custom):
+                self.assert_same_at_every_split(f"/{LOWER} ", 1)
+                # Beside a second path that the value does not touch.
+                self.assert_same_at_every_split(f"/{LOWER} /{SECRET} /{LOWER} ", 3)
+        SP.configure("http://local-ha-mcp:9583/mcp?key=Synthetic-custom-859")
+        # Right behind the token: one marker or, with the bound between, two.
+        target = f"/{LOWER}Synthetic-custom-859 "
+        for held in range(self.Small.MAX_PENDING // 2 - len(target) - 4, self.Small.MAX_PENDING // 2 + 4):
+            line = "x" * self.Small.MAX_PENDING + " " + target + "y" * held
+            for shown in (self.shown(line, " end\n"), self.shown(line + " end\n")):
+                self.assertEqual(shown.replace(M + M, M), SP.redact_lines(line + " end\n"), held)
+
+
+    def test_the_streams_own_cut_is_evidence_on_both_sides(self):
+        # A piece of a configured value that is all of a written part.
+        class Tiny(SP.RedactingStream):
+            MAX_PENDING = 24
+
+        custom = "Synthetic-custom-859"
+        SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
+        for name, writes, want in (
+            ("before the cut", [custom[:13] + "x" * 12, "\n"], M + "x" * 12 + "\n"),
+            ("behind the cut", ["x" * 13 + custom[-12:], " " + "y" * 12, "\n"],
+             "x" * 13 + M + " " + "y" * 12 + "\n"),
+        ):
+            with self.subTest(name):
+                sink = io.StringIO()
+                stream = Tiny(sink)
+                for text in writes:
+                    stream.write(text)
+                self.assertEqual(sink.getvalue(), want)
+
+    def test_the_bound_moves_out_of_overlapping_matches(self):
+        for split, regions, place in (
+            (35, [(10, 30), (20, 40)], 10), (25, [(20, 40), (10, 30)], 10), (5, [(10, 30)], 5),
+            (30, [(10, 30)], 30), (10, [(10, 30)], 10), (5, [(0, 10), (5, 15), (12, 20)], 20),
+            (5, [(12, 20), (0, 40)], 40), (7, [], 7),
+            (5, [(0, 6), (6, 12)], 6),
+        ):
+            with self.subTest(split=split, regions=regions):
+                self.assertEqual(SP._clear(split, regions), place)
+
+
+class OverlapTests(Unconfigured):
+    """A configured value that shares characters with a generated path never
+    hides the rest of it from a later mask (R1-02)."""
+
+    # Each shares some characters with ``/homestead/private_<token>``, or none.
+    OVERLAPS = {
+        "prefix": "/" + PREFIX, "before_and_prefix": "/homestead/private", "start": "/" + SECRET[:18],
+        "inside": "/" + TOKEN[4:14], "end": "/" + TOKEN[-12:], "whole": PATH,
+        "around": "/homestead/" + SECRET,
+    }
+
+    def configure(self, path: str) -> None:
+        url = "http://local-ha-mcp:9583" + path + "/mcp"
+        self.assertIsNotNone(parse_upstream_dashboard_endpoint(url))
+        SP.configure(url)
+
+    def exits(self, text: str) -> dict[str, str]:
+        """``text`` as it leaves through every mask, alone and in turn."""
+
+        sink = io.StringIO()
+        stream = SP.RedactingStream(sink)
+        stream.write(text + "\n")
+        clean = S.sanitize_untrusted_data({"text": text}, max_string=4096).value["text"]
+        header, body = hamcp288.guard_response(text.encode(), json.dumps({"text": text}).encode())
+        return {
+            "tree": SP.redact_tree({"text": text})["text"],
+            "reply": json.loads(dump_json({"text": text}))["text"],
+            "sanitized_reply": json.loads(dump_json({"text": clean}))["text"],
+            "exact_then_tree": SP.redact_tree(SP.redact(text)),
+            "log": sink.getvalue(),
+            "header": header.decode(), "body": json.loads(body)["text"],
+        }
+
+    def test_no_piece_of_the_token_is_left(self):
+        text = "at http://local-ha-mcp:9583/homestead" + PATH + "/kept end"
+        pieces = [TOKEN[at:at + 4] for at in range(len(TOKEN) - 3)]
+        for name, path in self.OVERLAPS.items():
+            self.configure(path)
+            for exit_name, shown in self.exits(text).items():
+                with self.subTest(configured=name, exit=exit_name):
+                    self.assertFalse([piece for piece in pieces if piece in shown.replace(M, "")])
+                    self.assertTrue(shown.startswith("at http://local-ha-mcp:9583/"))
+                    self.assertTrue(shown.rstrip("\n").endswith("/kept end"))
+
+    def test_the_byte_mask_keeps_the_length_and_every_other_byte(self):
+        text = f"a {PATH} b /homestead{PATH}/x c /home/kept d".encode()
+        shape = b"*" * len(SECRET)
+        expected = text.replace(SECRET.encode(), shape)
+        for name, path in self.OVERLAPS.items():
+            self.configure(path)
+            with self.subTest(configured=name):
+                want = expected
+                if name in ("before_and_prefix", "around"):
+                    want = expected.replace(b"/homestead/" + shape, b"/" + b"*" * 10 + shape)
+                self.assertEqual(SP.mask_bytes(text), want)
+
+    def test_a_disjoint_value_is_masked_on_its_own(self):
+        custom = "Synthetic-custom-859"
+        self.configure("/" + custom)
+        text = f"/{custom}{PATH} /{custom} {PATH}"
+        for exit_name, shown in self.exits(text).items():
+            if exit_name in ("header", "body"):
+                one, two = "*" * len(custom), "*" * len(SECRET)
+            else:
+                one = two = M
+            with self.subTest(exit=exit_name):
+                self.assertEqual(shown.rstrip("\n"), f"/{one}/{two} /{one} /{two}")
+        self.assertEqual(SP.redact(text), f"/{M}{PATH} /{M} {PATH}")
+
+    def test_a_value_that_takes_only_the_slash_or_the_cut_mark(self):
+        # A lowercase or cut token is recognized by them, so they count.
+        for value, text in (("Synthetic859/", f"a=Synthetic859/{LOWER} "),
+                            ("...Synthetic859", f"at /{LOWER[:22]}...Synthetic859 and more")):
+            SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote(value))
+            with self.subTest(value=value):
+                self.assertIn(value, text)
+                shown = SP.redact_tree(SP.redact(text))
+                self.assertNotIn(LOWER[8:16], shown)
+                self.assertNotIn("Synthetic859", shown)
+
+    def test_a_value_right_behind_a_token_ends_it(self):
+        custom = "Synthetic_custom_859"
+        SP.configure("http://local-ha-mcp:9583/mcp?key=" + custom)
+        for path in (PATH, "/" + LOWER):
+            text = "at " + path + custom + " end"
+            token = path[len("/" + PREFIX):]
+            with self.subTest(path=path):
+                for name, shown in self.exits(text).items():
+                    self.assertNotIn(token, shown, name)
+                    self.assertNotIn(custom, shown, name)
+                self.assertNotIn(token, SP.redact(text))
+                want = f"at /{'*' * len(path[1:] + custom)} end"
+                self.assertEqual(SP.mask_bytes(text.encode()), want.encode())
+
+    def test_the_verdict_on_a_text_is_the_configured_value_alone(self):
+        self.configure("/Synthetic-custom-859")
+        self.assertFalse(SP.contains("at " + URL))
+        self.assertEqual(SP.redact("at " + URL), "at " + URL)
+        self.assertTrue(SP.contains("at /Synthetic-custom-859"))
+        # Values in front of a path that none of them touches.
+        text = "Synthetic-custom-859 " * 4 + "at " + URL
+        self.assertEqual(SP.redact(text), f"{M} " * 4 + "at " + URL)
+        # A value that only touches a path does not change what is stored of it.
+        SP.configure("http://local-ha-mcp:9583/mcp?key=.Synthetic859")
+        self.assertEqual(SP.redact(PATH + ".Synthetic859"), PATH + M)
+
+    def test_every_path_between_many_values_is_covered(self):
+        self.configure("/" + PREFIX)
+        text = f"{PREFIX} x {PATH} y " * 3 + PATH
+        self.assertEqual(SP.redact(text), f"{M} x /{M} y " * 3 + "/" + M)
+        self.assertEqual(SP.redact(f"{PREFIX} " * 4 + PATH), f"{M} " * 4 + "/" + M)
 
 
 class JournalTextTests(hamcp288.IncidentLogTests):
@@ -534,6 +764,43 @@ class CostTests(Unconfigured):
                 with self.subTest(text=name):
                     # Seconds would mean quadratic; one pass is milliseconds.
                     self.assertLess(self.timed(lambda: call(text)), 2.0)
+
+    def test_long_backslash_runs_without_a_path_cost_one_pass(self):
+        # R1-03. The prefix never matches, or only at the end; also with a
+        # value configured, whose own pattern reads the same run.
+        run = "\\" * 60_000
+        for url in (None, "http://local-ha-mcp:9583/Synthetic-custom-859/mcp", "http://local-ha-mcp:9583/%41%42C/mcp"):
+            SP.configure(url)
+            for name, text in {
+                "run": run, "run_then_path": run + PATH, "run_then_prefix": run + "u0070rivate",
+                "runs": ("\\" * 20_000 + "u00") * 3, "run_then_other": run + "u0071",
+            }.items():
+                for call in (SP._may_hold_shape, SP._shape_spans, SP.redact, SP.redact_tree, SP.redact_lines,
+                             lambda value: SP.redact_tree({"a": value, value: 1}),
+                             lambda value: SP.mask_bytes(value.encode())):
+                    with self.subTest(text=name, configured=url):
+                        self.assertLess(self.timed(lambda: call(text)), 1.0)
+
+        # A value that starts with a backslash.
+        SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote("\\Synthetic859"))
+        self.assertLess(self.timed(lambda: SP.mask_bytes(b"\\" * 4_000)), 1.0)
+
+    def test_a_long_run_before_a_path_hides_nothing(self):
+        run = "\\" * 5_000
+        escaped = "".join(f"u{ord(char):04x}" if at == 0 else f"\\u{ord(char):04x}"
+                          for at, char in enumerate(SECRET))
+        custom = "Synthetic-custom-859"
+        SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
+        for text in (run + escaped, run + PATH, run + "u0053" + custom[1:]):
+            shown = SP.redact_tree(text)
+            self.assertIn(M, shown)
+            self.assertLess(len(shown), len(run) + len(M) + 2)
+            self.assertNotIn(TOKEN[-6:], shown)
+
+    def test_a_configured_value_that_ends_with_a_backslash(self):
+        # Its match can end inside a run; the next one starts there.
+        SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote("Synthetic\\") + "&k2=" + quote("/Other-859"))
+        self.assertEqual(SP.redact("a Synthetic\\\\/Other-859 b"), f"a {M} b")
 
     def test_ordinary_text_is_not_searched(self):
         with patch.object(SP, "_SHAPE", None):

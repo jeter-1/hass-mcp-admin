@@ -208,21 +208,26 @@ def _sequence(text: str) -> str:
     return "".join(_char(char) for char in text)
 
 
+def _entered(text: str) -> str:
+    """``_sequence(text)``, its first character's backslash run entered only
+    at the start of the run: a search costs one pass over a long run."""
+
+    return _char(text[0]).replace(r"\\+", r"(?<!\\)\\+").replace(r"|\\{2,}", r"|(?<!\\)\\{2,}") + _sequence(text[1:])
+
+
 def _shape_source() -> str:
     """The generated path: an optional slash (group 1), then the public
     prefix and the token (group 2). A run of backslashes is entered only at
-    its start, so a long run costs one pass."""
+    its start (``_entered``)."""
 
-    first, rest = _PUBLIC_PREFIX[0], _PUBLIC_PREFIX[1:]
     slash = r"(/|(?<!\\)\\+/|%(?:25)*2[fF]|(?<!\\)\\+u002[fF])?"
-    start = f"(?:{first}|%(?:25)*{_hex(ord(first))}|(?<!\\\\){_unicode_escape(ord(first))})"
     token = f"(?:{_TOKEN_CHAR}){{{_SHAPE_CUT},{_SHAPE_LENGTH}}}(?!{_TOKEN_CHAR})"
-    return f"{slash}({start}{_sequence(rest)}({token}))"
+    return f"{slash}({_entered(_PUBLIC_PREFIX)}({token}))"
 
 
 _SHAPE = re.compile(_shape_source())
 _SHAPE_DATA = re.compile(_shape_source().encode("ascii"))
-_SHAPE_PREFIX = re.compile(_sequence(_PUBLIC_PREFIX))
+_SHAPE_PREFIX = re.compile(_entered(_PUBLIC_PREFIX))
 # What the stream guard holds back for a generated path in a long line,
 # counted as ``configure`` counts it for the configured one.
 _SHAPE_WINDOW = 20 * (len("/" + _PUBLIC_PREFIX) + _SHAPE_LENGTH) + _DECORATION_WINDOW
@@ -241,35 +246,48 @@ def _generated(token: str, slash: bool) -> bool:
     return slash and len(re.findall(r"[0-9][a-z]", token)) > 1
 
 
-def _shape_spans(value: str) -> list[tuple[int, int]]:
-    """The generated ha-mcp paths of ``value``, without their slash: a whole
-    token anywhere, or after a slash one cut at the end of a line or text or
-    at a cut mark."""
+def _whole_token(token: str, slash: bool) -> bool:
+    return len(token) == _SHAPE_LENGTH and token[-1] in _SHAPE_LAST and _generated(token, slash)
+
+
+def _shapes(value: str) -> list[tuple[int, int, int, int]]:
+    """The generated ha-mcp paths of ``value``: a whole token anywhere, or
+    after a slash one cut at the end of a line or text or at a cut mark.
+
+    Each as ``(first, start, stop, last)``. ``start`` to ``stop``, without
+    the slash, is what is replaced; ``first`` to ``last``, with the slash and
+    the edge behind a cut token, is what it is recognized by.
+    """
 
     if _PUBLIC_PREFIX not in value and "%" not in value and "\\" not in value:
         return []
     found = []
     for match in _SHAPE.finditer(value):
         token = _TOKEN_ESCAPE.sub(lambda item: chr(int(item[1], 16)), match[3])
-        slash = match[1] is not None
-        if len(token) == _SHAPE_LENGTH:
-            whole = token[-1] in _SHAPE_LAST
-        else:
-            whole = slash and _SHAPE_EDGE.match(value, match.end()) is not None
-        if whole and _generated(token, slash):
-            found.append(match.span(2))
+        slash, last = match[1] is not None, match.end()
+        if len(token) < _SHAPE_LENGTH:
+            edge = _SHAPE_EDGE.match(value, last) if slash else None
+            if edge is None or not _generated(token, slash):
+                continue
+            last = edge.end()
+        elif not _whole_token(token, slash):
+            continue
+        found.append((match.start(), *match.span(2), last))
     return found
 
 
-def _mask_shape(match: re.Match[bytes]) -> bytes:
-    token = _TOKEN_ESCAPE.sub(lambda item: chr(int(item[1], 16)), match[3].decode("ascii"))
-    if (
-        len(token) != _SHAPE_LENGTH
-        or token[-1] not in _SHAPE_LAST
-        or not _generated(token, match[1] is not None)
-    ):
-        return match[0]
-    return (match[1] or b"") + MASK_BYTE * len(match[2])
+def _ended_shapes(value: str, found: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
+    """The generated paths of ``value`` with ``found`` masked: a configured
+    value right behind a token hides where the token ends."""
+
+    masked = list(value)
+    for start, stop in found:
+        masked[start:stop] = "*" * (stop - start)
+    return _shapes("".join(masked)) if found else []
+
+
+def _shape_spans(value: str) -> list[tuple[int, int]]:
+    return [(start, stop) for _first, start, stop, _last in _shapes(value)]
 
 
 def _bases(parts: list[str]) -> list[list[str]]:
@@ -534,9 +552,13 @@ def configure(value: str | None) -> None:
             return
         # Longest first, so a whole fragment wins over a short whole path it
         # starts with (``/ABC/mcp`` over ``/ABC``).
+        # A match that ends with a backslash can end inside a run, and the
+        # next one then starts there.
+        anchors = (*fragments, *whole_paths)
+        form = _sequence if any(item.endswith("\\") for item in anchors) else _entered
         alternation = "|".join(
-            [_sequence(fragment) for fragment in fragments]
-            + [_sequence(path) + _WHOLE_PATH_END for path in whole_paths]
+            [form(fragment) for fragment in fragments]
+            + [form(path) + _WHOLE_PATH_END for path in whole_paths]
         )
         # The cut-edge rule applies to credential-position values only: a cut
         # host or route word is not a cut credential.
@@ -628,9 +650,11 @@ def spans(
     text before or after it (the stream guard bounding a long line), which
     is evidence of a cut at the first line's start or the last line's end.
 
-    The configured value only. The shared sanitizer and the checks of stored
-    records read this, and the generated shape must not change their verdict
-    on a record that exists (HAMCP-859); ``_outgoing`` adds the shape.
+    Only the configured value is found. The shared sanitizer and the checks
+    of stored records read this, and the generated shape must not change
+    their verdict on a record that exists (HAMCP-859); ``_outgoing`` adds the
+    shape. A span that overlaps a generated path covers it whole
+    (``_widened``): what is left of the path would not be recognized later.
     """
 
     state = _STATE
@@ -668,7 +692,23 @@ def spans(
                 or value[start:match.start(1)].strip(_FRAME)
             ):
                 found.append(match.span(1))
-    return _merge(found)
+    return _widened(value, _merge(found)) if found else []
+
+
+def _widened(value: str, found: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """``found`` (merged) with every generated path one of them overlaps, by
+    any character the path is recognized by, or ends."""
+
+    shapes = _shapes(value)
+    known = set(shapes)
+    whole = [shape[1:3] for shape in _ended_shapes(value, found) if shape not in known]
+    index = 0
+    for first, start, stop, last in shapes:
+        while index < len(found) and found[index][1] <= first:
+            index += 1
+        if index < len(found) and found[index][0] < last:
+            whole.append((start, stop))
+    return _merge(found + whole) if whole else found
 
 
 def _merge(found: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -721,14 +761,26 @@ def mask_bytes(value: bytes) -> bytes:
     """Same-length mask of every whole fragment and every whole generated
     path, so framing stays valid."""
 
-    if not value:
-        return value
     state = _STATE
+    masked = value
     if state.data is not None:
-        value = state.data.sub(lambda match: MASK_BYTE * len(match.group(0)), value)
-    if _PUBLIC_PREFIX.encode("ascii") in value or b"%" in value or b"\\" in value:
-        value = _SHAPE_DATA.sub(_mask_shape, value)
-    return value
+        masked = state.data.sub(lambda match: MASK_BYTE * len(match[0]), value)
+    if _PUBLIC_PREFIX.encode("ascii") not in value and b"%" not in value and b"\\" not in value:
+        return masked
+    # In ``value`` as it came, where no masked piece hides the rest of a path,
+    # and masked, where a configured value ends the token before it.
+    found = []
+    for text in (value,) if masked == value else (value, masked):
+        for match in _SHAPE_DATA.finditer(text):
+            token = _TOKEN_ESCAPE.sub(lambda item: chr(int(item[1], 16)), match[3].decode("ascii"))
+            if _whole_token(token, match[1] is not None):
+                found.append(match.span(2))
+    if not found:
+        return masked
+    output = bytearray(masked)
+    for start, stop in found:
+        output[start:stop] = MASK_BYTE * (stop - start)
+    return bytes(output)
 
 
 def redact_tree(value: Any) -> Any:
@@ -794,6 +846,22 @@ def is_withheld_addon_slug(slug: str | None) -> bool:
     return _STATE.endpoint_slug is not None and normalized == _STATE.endpoint_slug
 
 
+def _clear(split: int, regions: list[tuple[int, int]]) -> int:
+    """The last place up to ``split`` inside no region, or the first one
+    behind it when a region starts the text."""
+
+    place = split
+    for start, stop in sorted(regions, reverse=True):
+        if start < place < stop:
+            place = start
+    if place > 0:
+        return place
+    for start, stop in sorted(regions, key=lambda region: region[1]):
+        if start < split < stop:
+            split = stop
+    return split
+
+
 class RedactingStream(io.TextIOBase):
     """A text stream that redacts each complete line before writing it.
 
@@ -804,8 +872,9 @@ class RedactingStream(io.TextIOBase):
     whole. A line longer than ``MAX_PENDING`` is written in bounded pieces:
     the last ``tail_window`` characters (enough for any whole fragment in
     its recognized encodings) stay held, the split never falls inside a
-    matched fragment, and the stream remembers that it cut the line, so the
-    edge rule applies on both sides of its own cut.
+    matched fragment or a generated path and its slash, and the stream
+    remembers that it cut the line, so the edge rule applies on both sides of
+    its own cut.
     """
 
     MAX_PENDING = 64 * 1024
@@ -859,16 +928,15 @@ class RedactingStream(io.TextIOBase):
         text = self._pending
         state = _STATE
         hold = min(max(state.tail_window, _SHAPE_WINDOW), self.MAX_PENDING // 2)
-        split = len(text) - hold
         whole = [match.span() for match in state.text.finditer(text)] if state.text is not None else []
-        for start, stop in _merge(whole + _shape_spans(text)):
-            if start < split < stop:
-                split = start
-                break
-        if split <= 0:
-            split = len(text)
+        shapes = _shapes(text) + _ended_shapes(text, whole)
+        split = _clear(len(text) - hold, whole + [(first, stop) for first, _start, stop, _last in shapes])
         ready, self._pending = text[:split], text[split:]
-        self._target.write(redact_lines(ready, cut_before=self._cut, cut_after=bool(self._pending)))
+        found = spans(ready, per_line=True, cut_before=self._cut, cut_after=bool(self._pending))
+        # Generated paths as the whole text shows them: the part alone does
+        # not show what a token is followed by.
+        found = _merge(found + [(start, stop) for _first, start, stop, _last in shapes if stop <= split])
+        self._target.write(_replace(ready, found))
         self._cut = True
 
     def flush(self) -> None:
