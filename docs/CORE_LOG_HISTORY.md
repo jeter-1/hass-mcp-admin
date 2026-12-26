@@ -22,6 +22,11 @@ being told that Supervisor's role also permits Core restart, stop, and update.
 Deployment is a separate decision. The abandoned Core-proxy transport is not
 retained as a fallback.
 
+Since 2.21.0 the add-on's role is `manager` (HAMCP-860, D173b), for the native
+add-on list and statistics. The Core log read did not change and does not need
+it. The wider reach is described in
+[SECURITY.md](SECURITY.md#native-add-on-inventory-and-the-supervisor-manager-role-hamcp-860).
+
 Responsibilities: the bounded reader, schema, attribution, sanitization and
 failure semantics belong to Engineering; granting the role during installation
 belongs to deployment; choosing useful windows and stopping on repeated content

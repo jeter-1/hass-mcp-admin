@@ -521,7 +521,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         # 2026-11-08) and never exposed. HAMCP-501 W6 (G1, as relayed by the
         # architect): the delegated ha_search is internal-only, so 28 matched
         # reads expose 26.
-        self.assertEqual(len(tools), 3)  # HAMCP-652: the retired delegated reads leave 17 exposed; HAMCP-730 (D10, 2.17): 14 more retired (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration) leave 3
+        self.assertEqual(len(tools), 2)  # HAMCP-860: ha_get_app is native; HAMCP-652: the retired delegated reads leave 17 exposed; HAMCP-730 (D10, 2.17): 14 more retired (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration) leave 3
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)

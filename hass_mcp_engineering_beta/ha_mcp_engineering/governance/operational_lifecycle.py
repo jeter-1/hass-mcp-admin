@@ -47,6 +47,7 @@ from ..providers.supervisor_self import (
     SelfAddonIdentityError,
     SupervisorSelfAddonIdentity,
 )
+from ..request_context import current_telemetry
 from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from .config_validation import normalize_configuration_validation
 from .operational import BackupAdministrationGateway, OperationalGatewayError
@@ -185,6 +186,9 @@ class LifecycleGatewayError(RuntimeError):
 
     ``detail`` is a closed options refusal (code, a path O1 allows naming,
     a count, the password-check result); it never holds an option value.
+    ``provider`` names the provider that was asked and ``request_made`` says
+    whether a request reached it (HAMCP-858); both stay in memory and label
+    the failure reply only.
     """
 
     def __init__(
@@ -193,11 +197,46 @@ class LifecycleGatewayError(RuntimeError):
         *,
         dispatched: bool = False,
         detail: dict[str, Any] | None = None,
+        provider: str | None = None,
+        request_made: bool = False,
     ) -> None:
         super().__init__("The governed operational lifecycle request failed.")
         self.category = category
         self.dispatched = dispatched
         self.detail = detail
+        self.provider = provider
+        self.request_made = request_made
+
+
+def _supervisor_failure(
+    exc: SupervisorAddonError, category: str | None = None
+) -> LifecycleGatewayError:
+    """One native Supervisor failure, naming Supervisor's client."""
+
+    return LifecycleGatewayError(
+        exc.code if category is None else category,
+        dispatched=exc.dispatched,
+        provider=supervisor_addons.PROVIDER_ID,
+        request_made=exc.response_received or exc.dispatched,
+    )
+
+
+def _provider_failure(
+    exc: OperationalLifecycleProviderError | NativeOperationalError,
+) -> LifecycleGatewayError:
+    """One ha-mcp or Core provider failure; only ha-mcp's is named."""
+
+    if not isinstance(exc, OperationalLifecycleProviderError):
+        return LifecycleGatewayError(exc.category, dispatched=exc.dispatched)
+    telemetry = current_telemetry()
+    return LifecycleGatewayError(
+        exc.category,
+        dispatched=exc.dispatched,
+        provider=LEGACY_LIFECYCLE_PROVIDER_ID,
+        request_made=(
+            telemetry is not None and telemetry.upstream_request_count > 0
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -459,9 +498,7 @@ class OperationalLifecycleGateway:
             else:
                 raise LifecycleGatewayError("invalid_request")
         except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+            raise _provider_failure(exc) from None
         return {"provider": provider_evidence, "baseline": baseline}
 
     def _addon_restart_is_native(
@@ -576,9 +613,7 @@ class OperationalLifecycleGateway:
         try:
             info = await self.addons.addon_info(target)
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         if versions:
             return _native_update_record(info)
         return _native_record(info)
@@ -760,8 +795,8 @@ class OperationalLifecycleGateway:
         try:
             snapshot = await self.addons.options_snapshot(target)
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                _options_supervisor_code(exc.code)
+            raise _supervisor_failure(
+                exc, _options_supervisor_code(exc.code)
             ) from None
         addon = _native_record(snapshot)
         if addon["slug"] != target or _self_lookalike(addon, self_identity):
@@ -814,8 +849,8 @@ class OperationalLifecycleGateway:
             try:
                 allowed = await self.addons.options_role_allowed()
             except SupervisorAddonError as exc:
-                raise LifecycleGatewayError(
-                    _options_supervisor_code(exc.code)
+                raise _supervisor_failure(
+                    exc, _options_supervisor_code(exc.code)
                 ) from None
             if not allowed:
                 raise LifecycleGatewayError("capability_unavailable")
@@ -866,8 +901,8 @@ class OperationalLifecycleGateway:
                 target, planned.candidate, self_slug=self_identity.slug
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                _options_supervisor_code(exc.code)
+            raise _supervisor_failure(
+                exc, _options_supervisor_code(exc.code)
             ) from None
         password_check = addon_options.password_check_result(
             validation.pwned
@@ -971,9 +1006,7 @@ class OperationalLifecycleGateway:
                 target, before_dispatch=before_dispatch
             )
         except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+            raise _provider_failure(exc) from None
 
     async def dispatch_addon_restart(
         self,
@@ -997,9 +1030,7 @@ class OperationalLifecycleGateway:
                 slug, before_dispatch=before_dispatch
             )
         except OperationalLifecycleProviderError as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+            raise _provider_failure(exc) from None
 
     async def _native_addon_restart(
         self,
@@ -1047,9 +1078,7 @@ class OperationalLifecycleGateway:
                 before_dispatch=before_dispatch,
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         evidence = supervisor_addons.provider_evidence(action)
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
@@ -1278,8 +1307,8 @@ class OperationalLifecycleGateway:
             )
         except SupervisorAddonError as exc:
             if not exc.dispatched:
-                raise LifecycleGatewayError(
-                    _options_supervisor_code(exc.code)
+                raise _supervisor_failure(
+                    exc, _options_supervisor_code(exc.code)
                 ) from None
             return NativeAddonOptionsResult(
                 provider_evidence=evidence,
@@ -1384,9 +1413,7 @@ class OperationalLifecycleGateway:
                 before_dispatch=before_dispatch,
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         evidence = supervisor_addons.provider_evidence("self_restart")
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
@@ -1409,9 +1436,7 @@ class OperationalLifecycleGateway:
                 "restart_home_assistant"
             ).restart_home_assistant(before_dispatch=before_dispatch)
         except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+            raise _provider_failure(exc) from None
 
     async def verify_config_entry_reload(self, target: str) -> dict[str, Any]:
         validation = await self.configuration_validation()

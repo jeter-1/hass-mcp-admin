@@ -15,7 +15,6 @@ ends as ``failed_pre_dispatch``.
 from __future__ import annotations
 
 import asyncio
-import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -192,25 +191,20 @@ class CutOffPublicationTests(_CutOff):
         self.assertEqual(sends, len(self.ws.writes()))
 
     async def forced_applied(self, declaration, sends):
-        """R220-01b: a forced state that F3's own order does not reach.
+        """HAMCP-881, HAMCP-886: a plan that says ``applied`` too early.
 
-        F3 sets ``applied`` only after every child is ``succeeded_verified``
-        and the finished task is stored; ``assert_applied_means_done`` checks
-        that after every other full sweep. KNOWN LIMIT: here the older
-        reconciler may call the parent ``succeeded_verified`` before the child
-        is confirmed. That is not correct, and it is not asserted.
+        F3's own order does not reach this state. The older reconciler leaves
+        the task to F3, which ends it by what the child proves.
         """
 
-        self.seen = []
+        seen = []
         for _ in range(5):
             await self.sweep()
             task = self.parent(declaration)
             record = self.record(declaration)
-            self.seen.append((task.state.value, record.normalized_outcome))
-            self.assertNotEqual(projection.FALSE_END, task.state.value, self.seen)
-            self.assertIsNot(
-                False, task.verification_summary.get("provider_dispatch_occurred")
-            )
+            seen.append((task.state.value, record.normalized_outcome))
+            if not record.terminal:
+                self.assertNotIn(task.state, TERMINAL_TASK_STATES, seen)
             self.assertIs(
                 True,
                 self.runtime.dispatch_facts_for_task(task).provider_dispatch_occurred,
@@ -219,8 +213,54 @@ class CutOffPublicationTests(_CutOff):
             self.assertEqual(1, record.dispatch_count)
             self.assertEqual(sends, len(self.ws.writes()))
             self.clock[0] += window.timedelta(minutes=6)
-        if os.environ.get("HAMCP797_SHOW"):
-            print("FORCED", sends, self.seen)
+        self.assertEqual(
+            ("succeeded_verified", "succeeded_verified")
+            if sends
+            else ("failed_post_dispatch", "verification_mismatch"),
+            seen[-1],
+        )
+        self.assertEqual(
+            "applied" if sends else "failed",
+            self.service._load(task.plan_id).status.value,
+        )
+
+    async def test_an_early_applied_plan_still_ends_at_the_deadline(self):
+        """F3 never settles the child here; the task's own limit still holds."""
+
+        declaration = await self.sweep_with("send")
+        await self.sweep()
+        task = self.parent(declaration)
+        stored = self.service._load(task.plan_id)
+        stored.status = PlanStatus.APPLIED
+        self.service.repository.save(stored)
+        before = await self.service.reconcile_execution_tasks()
+        self.assertEqual((1, 0), (before["pending"], before["completed"]))
+        self.assertNotIn(self.parent(declaration).state, TERMINAL_TASK_STATES)
+        self.clock[0] += window.timedelta(hours=25)
+        after = await self.service.reconcile_execution_tasks()
+        self.assertEqual((1, 0), (after["manual_review_required"], after["completed"]))
+        ended = self.parent(declaration)
+        self.assertEqual("manual_review_required", ended.state.value)
+        self.assertEqual(
+            "maximum_post_dispatch_deadline_exceeded", ended.manual_review_reason
+        )
+        self.assertEqual("applied", self.service._load(task.plan_id).status.value)
+        # What a user sees: health and the task list both name it.
+        health = self.service.task_repository.health()
+        self.assertEqual(1, health["manual_review_count"])
+        self.assertEqual(1, len(self.ws.writes()))
+
+    async def test_an_early_applied_plan_with_an_unreadable_child_stays_open(self):
+        declaration = await self.sweep_with("send")
+        await self.sweep()
+        stored = self.service._load(self.parent(declaration).plan_id)
+        stored.status = PlanStatus.APPLIED
+        self.service.repository.save(stored)
+        for name in ("get", "declarations_for_task"):
+            with patch.object(self.runtime.children, name, side_effect=OSError("x")):
+                result = await self.service.reconcile_execution_tasks()
+            self.assertEqual((1, 0), (result["pending"], result["completed"]))
+            self.assertNotIn(self.parent(declaration).state, TERMINAL_TASK_STATES)
 
     async def unreadable(self, name, error):
         broken = patch.object(self.runtime.children, name, side_effect=error)
