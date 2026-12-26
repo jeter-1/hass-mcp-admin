@@ -33,8 +33,10 @@ this entry with its Evidence, release CI, catalog and rollback.
 - The audit record of that tool has a closed set of fields, on success and on
   refusal, and never holds a refused value (HAMCP-900).
 - `get_server_health` adds `native_addon_holds` to
-  `governance.f3.downgrade_inventory`. Going back to an older version now needs
-  `status: drained` and this count at 0; see `OBSERVABILITY.md` (HAMCP-857).
+  `governance.f3.downgrade_inventory` (HAMCP-857). The supported way back is
+  2.4.2-beta.25 only (owner decision D190b): it needs `status: drained`, this
+  count at 0 and no damaged or set-aside record. Otherwise restore the whole
+  add-on backup made before the update; see `OBSERVABILITY.md`.
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

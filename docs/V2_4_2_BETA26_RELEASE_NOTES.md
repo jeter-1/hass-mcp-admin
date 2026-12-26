@@ -86,13 +86,19 @@ strength of this document while this section is pending.
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+**Pending.** The final release pull request states the exact identity of the
+rollback target and whether rolling back is safe.
 
-One step is new in this release and comes before any rollback: read
-`governance.f3.downgrade_inventory` in the compact health and stop the add-on
-only while `status` is `drained` and `native_addon_holds` is 0.
+**The supported way back is 2.4.2-beta.25 only** (owner decision D190b), and only
+when all three are true:
+
+- `governance.f3.downgrade_inventory` in the compact health says
+  `status: drained`;
+- its `native_addon_holds` is 0;
+- no damaged or set-aside record exists.
+
+Otherwise restore the whole add-on backup made before the update. Make that
+backup before you update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
 downgrade", has the steps and what an older version does with a restart that was
-planned here. Which rollbacks are supported is the owner's decision and is still
-open (A2-4).
+planned here.

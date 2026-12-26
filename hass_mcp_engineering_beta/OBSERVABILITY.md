@@ -1911,18 +1911,26 @@ and it can block unrelated changes; it does not stop a start. One corrupt task
 record still stops every start (HAMCP-879): restore an add-on backup, never
 delete a record.
 
-**Before a downgrade to 2.4.2-beta.25 or 2.4.2-beta.24.** 2.4.2-beta.25 is the
-main target. 2.4.2-beta.24 does not know these files and loses what they stand
-for. Neither can check or release a native add-on operation, so wait until
-recovery has finished:
+**Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
+2.4.2-beta.26 supports going back to, and only when all three conditions of step
+4 are met. In every other case the way back is the whole add-on backup made
+before the update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
+follow the rollback section of its release notes. 2.4.2-beta.25 cannot check or
+release a native add-on operation, so wait until recovery has finished:
 
 1. Approve and apply nothing new.
 2. Call `get_server_health` with `detail="compact"` and read
    `governance.f3.downgrade_inventory`.
 3. If `native_addon_holds` is not 0, release here what can be released: an older
    version cannot do it.
-4. Stop the add-on while `status` is `drained` **and** `native_addon_holds` is
-   0. `pending` lists what is still open, per kind.
+4. Stop the add-on only while all three are true:
+   - `status` is `drained`; `pending` lists what is still open, per kind;
+   - `native_addon_holds` is 0;
+   - no damaged or set-aside record exists. Health does not count them all:
+     `governance.storage_corruption_count` counts the plan records found damaged
+     since the last start, and a damaged task record stops the next start
+     (HAMCP-879). If one was found at any time, or if you are not sure, use the
+     backup.
 
 | `pending` kind | What is still open | What ends it |
 |---|---|---|
@@ -1937,12 +1945,14 @@ A later change makes the answer stale (`checked_at` says when it was read). No
 answer, an error, an answer without the inventory and `not_checked` all mean
 "not drained": wait and ask again. `permanent_holds` counts complete holds that
 recovery never ends, also that of a verified change whose plan is gone (perhaps
-an undo). They do not block the downgrade, because both versions keep them,
+an undo). They do not block the downgrade, because 2.4.2-beta.25 keeps them,
 except those that `native_addon_holds` counts. An undetermined lock does block
 it.
 
-**Native add-on operations and an older version.** Neither version sends such an
-operation again.
+**Native add-on operations and an older version.** This table is what tests of
+the shipped code of both versions showed. It is not a promise for 2.4.2-beta.24:
+only the records of add-on restarts were tested with it. Neither version sends
+such an operation again.
 
 | Record of a native restart | 2.4.2-beta.25 | 2.4.2-beta.24 |
 |---|---|---|
@@ -1960,12 +1970,13 @@ operation again.
 - **A count that stays above 0.** `native_addon_holds` counts lasting holds
   only. The administrator's release needs the plan (HAMCP-878). While such a
   hold stays, governed restarts of that one add-on are refused with
-  `lock_conflict`, on every version. Whether a downgrade is supported then has
-  not been decided.
+  `lock_conflict`, on every version. A downgrade is not supported then: the way
+  back is the whole add-on backup made before the update.
 - **An older version restarts add-ons through ha-mcp again**, so it needs that
   add-on for it.
-- **2.4.2-beta.23 or older.** Not supported by a version switch once a native
-  add-on restart has been planned, not even when it has finished: these versions
-  do not know the restart of Engineering itself. The way back is the backup of
-  the add-on made before the update; it also brings back the old records.
-  No other older version was tested.
+- **2.4.2-beta.24.** Not supported directly; go to 2.4.2-beta.25 first. It does
+  not know the files in `terminal-obligations` and loses what they stand for.
+- **2.4.2-beta.23 or older.** Not supported. These versions do not know the
+  restart of Engineering itself, so they cannot read its record, not even when it
+  has finished. The way back is the whole add-on backup made before the update;
+  it also brings back the old records.

@@ -101,13 +101,14 @@ For the native add-on restart (unit A2) they include:
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+**Pending.** The final release pull request states the exact identity of the
+rollback target and whether rolling back is safe.
 
-Before any rollback, `governance.f3.downgrade_inventory` must show
-`status: drained` and `native_addon_holds` 0, in that order of work: approve and
-apply nothing new, release what can be released, then stop the add-on. The steps
-are in
+The supported way back is 2.4.2-beta.25 only (owner decision D190b). Before it,
+`governance.f3.downgrade_inventory` must show `status: drained` and
+`native_addon_holds` 0, and no damaged or set-aside record may exist. The order
+of work: approve and apply nothing new, release what can be released, then stop
+the add-on. Otherwise the way back is the whole add-on backup made before the
+update. Whoever needs 2.4.2-beta.24 goes to 2.4.2-beta.25 first. The steps are in
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
-downgrade". They are checked before this release is offered to the owner. Which
-rollbacks are supported is the owner's decision (A2-4), still open.
+downgrade". They are checked before this release is offered to the owner.
