@@ -565,6 +565,9 @@ class InverseCollectionTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     await asyncio.wait_for(paused.wait(), 30)
                     expected = runtime.health()
+                    # HAMCP-873: the summary moves this one key into its
+                    # per-operation counters.
+                    expected.pop('dispatch_operation_counts')
                     calls = list(fixture.gateway.calls)
                     parents = fixture.service.task_repository
                     with patch.object(parents, 'get', wraps=parents.get) as read:

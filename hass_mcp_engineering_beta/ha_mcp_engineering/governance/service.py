@@ -20760,6 +20760,7 @@ class ChangeGovernanceService:
         if self.f3_runtime is not None:
             summary["f3"] = (self.f3_runtime.health() if collected_f3 is None else collected_f3)
             f3_outcomes = summary["f3"].get("dispatch_outcome_counts")
+            f3_operations = summary["f3"].pop("dispatch_operation_counts", None)
             if isinstance(f3_outcomes, dict):
                 execution["dispatch_outcome_counts"] = {
                     key: int(value) + int(f3_outcomes.get(key, 0))
@@ -20786,6 +20787,22 @@ class ChangeGovernanceService:
         )
 
         operational = summary["operational_administration"]
+        # HAMCP-873: the cached counters hold plans applied before F3 only; a
+        # plan has its dispatch facts in one of the two places, never both.
+        if self.f3_runtime is not None and isinstance(f3_operations, dict):
+            for operation, row in operational["operations"].items():
+                for counter, count in f3_operations.get(operation, {}).items():
+                    row[counter] += count
+            operational["backup_applies_attempted"] += f3_operations.get(
+                ChangeOperation.CREATE_FULL_BACKUP.value, {}
+            ).get("dispatch_attempts", 0)
+        operational["counter_sources"]["dispatch"] = (
+            "legacy_plans_only"
+            if self.f3_runtime is None
+            else "legacy_plans_and_f3_tasks"
+            if isinstance(f3_operations, dict)
+            else "legacy_plans_only_f3_unavailable"
+        )
         operational["active_operational_applies"] = sum(
             lock.locked()
             for target, lock in self._target_locks.items()

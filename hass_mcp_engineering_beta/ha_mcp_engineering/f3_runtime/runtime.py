@@ -10676,7 +10676,8 @@ class F3RuntimeIntegration:
         )
         reconciliation = (self.reconciliation_items() if collected is None
                           else collected["reconciliation"])
-        dispatch_outcomes = self._dispatch_outcome_counts(collected)
+        dispatch_counts = self._dispatch_outcome_counts(collected)
+        dispatch_outcomes, dispatch_operations = dispatch_counts or (None, None)
         pending_reconciliation = bool(reconciliation)
         manual_recovery = any(item["lock_recovery"]["requires_manual_intervention"]
                               for item in reconciliation)
@@ -10718,6 +10719,9 @@ class F3RuntimeIntegration:
             "manual_review_count": child["manual_review_count"],
             "manual_review_count_basis": "f3_materialized_children",
             "dispatch_outcome_counts": dispatch_outcomes,
+            # HAMCP-873: the governance summary moves these into its
+            # per-operation counters.
+            "dispatch_operation_counts": dispatch_operations,
             "dispatch_outcome_count_basis": (
                 "f3_parent_aggregate_phase" if dispatch_outcomes is not None
                 else "unavailable_task_storage_error"
@@ -10887,8 +10891,12 @@ class F3RuntimeIntegration:
                 names.add(self.children.terminal_obligation_name(child_id))
         return len(names)
 
-    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
+    def _dispatch_outcome_counts(
+        self, collected=None
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]]] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
+
+        HAMCP-873: the per-operation counts come from the same pass.
 
         HAMCP-814 (ruling e2): ``None`` when the task store could not be read
         as indexed; health then discloses the counts as unavailable instead
@@ -10908,21 +10916,29 @@ class F3RuntimeIntegration:
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-            facts = [self.dispatch_facts_for_task(task) for task in parents]
+            facts = [
+                (task, self.dispatch_facts_for_task(task)) for task in parents
+            ]
         else:
             facts = [
-                self.dispatch_facts_for_task(
+                (
                     task,
-                    declarations=collected["manifests"]
-                    .get(task.task_id, {})
-                    .get("declarations", ()),
-                    records=collected["records"],
+                    self.dispatch_facts_for_task(
+                        task,
+                        declarations=collected["manifests"]
+                        .get(task.task_id, {})
+                        .get("declarations", ()),
+                        records=collected["records"],
+                    ),
                 )
                 for task in collected["parents"].values()
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-        return dispatch_projection.outcome_counts(facts)
+        return (
+            dispatch_projection.outcome_counts(item for _, item in facts),
+            dispatch_projection.operation_counts(facts),
+        )
 
     @staticmethod
     def _is_terminal_zero_dispatch_parent(task: Any) -> bool:

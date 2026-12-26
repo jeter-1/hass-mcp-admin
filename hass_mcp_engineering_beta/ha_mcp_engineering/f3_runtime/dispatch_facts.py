@@ -894,3 +894,42 @@ def outcome_counts(facts: Iterable[DispatchFacts]) -> dict[str, int]:
         if key is not None:
             counts[key] += 1
     return counts
+
+
+# HAMCP-873: the per-operation health counters for F3 parents, under the names
+# the governance summary already uses for plans applied before F3.
+OPERATION_COUNT_KEYS: tuple[str, ...] = (
+    "dispatch_attempts",
+    "dispatch_successes",
+    "pre_dispatch_failures",
+    "post_dispatch_failures",
+)
+_FAILED_PARENT_STATES = frozenset({"failed_pre_dispatch", "failed_post_dispatch"})
+
+
+def operation_counts(
+    parents: Iterable[tuple[Any, DispatchFacts]],
+) -> dict[str, dict[str, int]]:
+    """Dispatch counts per operation, each F3 parent counted at most once a key.
+
+    An attempt is a parent that sent, or may have sent, its change (the older
+    counter is written with the intent, so it means the same). A success is a
+    recorded provider response that was not a refusal. A failure is a parent
+    that ended failed; whether anything may have been sent decides which one.
+    """
+
+    counts: dict[str, dict[str, int]] = {}
+    for task, facts in parents:
+        row = counts.setdefault(
+            str(task.operation), {key: 0 for key in OPERATION_COUNT_KEYS}
+        )
+        sent = facts.provider_dispatch_occurred
+        row["dispatch_attempts"] += int(sent)
+        row["dispatch_successes"] += int(
+            facts.dispatch_phase == PHASE_SENT_RESPONSE_RECEIVED
+        )
+        if task.state in _FAILED_PARENT_STATES and not facts.already_present:
+            row[
+                "post_dispatch_failures" if sent else "pre_dispatch_failures"
+            ] += 1
+    return counts
