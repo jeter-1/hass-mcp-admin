@@ -205,7 +205,8 @@ class NamedReadTests(unittest.TestCase):
                 self.assertNotIn("retrieval_note", marker)
 
     def test_a_section_the_answer_never_had_is_not_named(self):
-        reply = bound(envelope({"governance": {f"part_{index:03d}": "p" * 90 for index in range(200)}}), 2_000)
+        many = {f"part_{index:03d}": "p" * 90 for index in range(200)}
+        reply = bound(envelope({"small": 1, "other": "o" * 20_000, "governance": many}), 4_000)
         self.assertNotIn("governance", reply["data"])
         self.assertEqual(entries(reply), [])
         self.assertIn(NOTE, reply["response_completeness"]["retrieval_note"])
