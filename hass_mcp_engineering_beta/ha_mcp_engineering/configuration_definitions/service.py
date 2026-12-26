@@ -271,11 +271,18 @@ class ConfigurationDefinitionsService:
         packages, packages_failure = await self._yaml(reader, "homeassistant.packages", authority)
         core, core_failure, homeassistant_read = None, None, False
         if packages is not None and not packages["found"]:
-            # Only the node type and whether a ``packages`` key exists are
-            # used; nothing else from ``homeassistant`` is kept or returned.
+            # Only the node type, whether a ``packages`` key exists and whether
+            # a key is a reference are used; nothing else from
+            # ``homeassistant`` is kept or returned.
             core, core_failure = await self._yaml(reader, "homeassistant", authority)
             homeassistant_read = True
         package_state = packages_status(packages, packages_failure, core, core_failure)
+        if core is not None and (
+                _unresolved(core["value"])
+                or type(core["value"]) is dict and any(map(_reference_key, core["value"]))):
+            # HAMCP-872: the node, or one of its keys, is a reference that can
+            # hold the packages.
+            package_state = "unreadable"
         packages_read = package_state == "present" and _packages_read(packages)
         del core, packages
         self._source(sources, "configuration_yaml:homeassistant.packages",
