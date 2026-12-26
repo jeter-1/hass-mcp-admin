@@ -17,9 +17,12 @@ import threading
 from typing import Callable
 
 from .storage import (
+    NOTHING_SET_ASIDE,
     PlanRecordEvidence,
+    SetAsideRecords,
     TerminalRecordMemo,
     _read_record_text,
+    move_to_quarantine,
     quarantine_listing,
 )
 from .task_models import (
@@ -90,13 +93,20 @@ class ExecutionTaskRepository:
         *,
         retention_days: int = 90,
         fault_hook: Callable[[str], None] | None = None,
+        set_aside: SetAsideRecords = NOTHING_SET_ASIDE,
     ):
         self.governance_root = Path(root)
         self.root = self.governance_root / TASK_NAMESPACE
         self.quarantine = self.root / "quarantine"
         self.transaction_path = self.root / ".transaction.lock"
         self.retention_days = retention_days
-        self.corruption_count = 0
+        self._set_aside = set_aside
+        # HAMCP-777: the (plan, task) of every record this process could not
+        # use, or None for a file name that says neither. Only a new start
+        # forgets one.
+        self._unusable: set[tuple[str, str] | None] = set()
+        self._unmoved: set[str] = set()
+        self.corruption_count = len(set_aside.bad_tasks)
         # HAMCP-097: bumped by every quarantine; see ChangePlanRepository.
         self.quarantine_generation = 0
         self.quarantine_outcomes = {"moved": 0, "removed": 0, "failed": 0}
@@ -289,8 +299,43 @@ class ExecutionTaskRepository:
             self.generation += 1
             self.index_update_count += 1
 
+    @property
+    def set_aside(self) -> SetAsideRecords:
+        return self._set_aside
+
+    def unusable_records(self) -> tuple[tuple[str, str] | None, ...]:
+        """HAMCP-777: (plan, task) of records not usable since the start.
+
+        ``None`` stands for a file whose name says neither.
+        """
+
+        with self._lock:
+            return tuple(sorted(
+                self._unusable, key=lambda item: item or ("", "")
+            ))
+
+    def _note_unusable(self, path: Path) -> None:
+        plan_id, _, task_id = path.stem.partition(".")
+        known = PLAN_ID.fullmatch(plan_id) and TASK_ID.fullmatch(task_id)
+        self._unusable.add((plan_id, task_id) if known else None)
+
+    def _left_out(self, name: str) -> bool:
+        return name.partition(".")[0] in self._set_aside.plan_ids
+
+    def _refuse_set_aside(self, *, plan_id: str = "", task_id: str = "") -> None:
+        if (
+            plan_id in self._set_aside.plan_ids
+            or task_id in self._set_aside.task_ids
+        ):
+            raise ExecutionTaskStorageError(
+                "Execution-task record is set aside"
+            )
+
     def _record_paths(self) -> list[Path]:
-        return sorted(self.root.glob("*.json"))
+        return [
+            path for path in sorted(self.root.glob("*.json"))
+            if not self._left_out(path.name)
+        ]
 
     def _directory_token(self) -> tuple[int, int]:
         try:
@@ -314,6 +359,7 @@ class ExecutionTaskRepository:
                 return {
                     entry.name for entry in entries
                     if entry.name.endswith(".json")
+                    and not self._left_out(entry.name)
                 }
         except OSError as exc:
             raise ExecutionTaskStorageError(
@@ -386,7 +432,8 @@ class ExecutionTaskRepository:
             for path in paths:
                 stamp = self._record_stamp(path)
                 try:
-                    task = self._load(path)
+                    # Another identity than the name's still owns its plan.
+                    task = self._load(path, own_identity=False)
                 except ExecutionTaskStorageError:
                     continue
                 if task is None:
@@ -482,7 +529,9 @@ class ExecutionTaskRepository:
             task_ids: list[str] = []
             for path in self._record_paths():
                 try:
-                    task = self._load(path, quarantine_corrupt=False)
+                    task = self._load(
+                        path, quarantine_corrupt=False, own_identity=False
+                    )
                 except ExecutionTaskStorageError:
                     continue
                 if (
@@ -588,7 +637,7 @@ class ExecutionTaskRepository:
     ) -> ExecutionTask | None:
         self.rehydration_attempts += 1
         try:
-            task = self._load(path)
+            task = self._load(path, own_identity=False)
         except ExecutionTaskStorageError:
             return None
         if task is not None and (
@@ -639,7 +688,8 @@ class ExecutionTaskRepository:
             self.rehydration_attempts += 1
             try:
                 task = self._load(
-                    self._path(entry.task_id, plan_id=entry.plan_id)
+                    self._path(entry.task_id, plan_id=entry.plan_id),
+                    own_identity=False,
                 )
             except ExecutionTaskStorageError as exc:
                 if isinstance(exc.__cause__, OSError):
@@ -733,6 +783,8 @@ class ExecutionTaskRepository:
             raise ExecutionTaskStorageError(
                 "Execution-task identifier is ambiguous"
             )
+        if matches:
+            self._refuse_set_aside(plan_id=matches[0].name.partition(".")[0])
         return (
             matches[0]
             if matches
@@ -751,6 +803,7 @@ class ExecutionTaskRepository:
             raise ExecutionTaskStorageError(
                 "Execution-task materialization is invalid"
             ) from exc
+        self._refuse_set_aside(plan_id=task.plan_id, task_id=task.task_id)
         path = self._path(task.task_id, plan_id=task.plan_id)
         temporary = path.with_suffix(
             f".tmp-{os.getpid()}-{threading.get_ident()}"
@@ -907,6 +960,7 @@ class ExecutionTaskRepository:
     def get(self, task_id: str) -> ExecutionTask | None:
         if not TASK_ID.fullmatch(task_id):
             return None
+        self._refuse_set_aside(task_id=task_id)
         with self._lock:
             self._ensure_navigation_index()
             self.rehydration_attempts += 1
@@ -940,8 +994,13 @@ class ExecutionTaskRepository:
         """
         if not TASK_ID.fullmatch(task_id):
             return None
+        self._refuse_set_aside(task_id=task_id)
         with self._lock:
-            task = self._load(self._path(task_id), quarantine_corrupt=False)
+            task = self._load(
+                self._path(task_id),
+                quarantine_corrupt=False,
+                own_identity=False,
+            )
             if task is None and any(
                 self.quarantine.glob(f"*.{task_id}.*.corrupt")
             ):
@@ -964,6 +1023,7 @@ class ExecutionTaskRepository:
 
         if not PLAN_ID.fullmatch(plan_id):
             return None
+        self._refuse_set_aside(plan_id=plan_id)
         with self._lock:
             if any(self.quarantine.glob(f"{plan_id}.*.corrupt")):
                 raise ExecutionTaskStorageError(
@@ -976,7 +1036,9 @@ class ExecutionTaskRepository:
                 raise ExecutionTaskStorageError(
                     "Execution-task plan ownership is ambiguous"
                 )
-            task = self._load(paths[0], quarantine_corrupt=False)
+            task = self._load(
+                paths[0], quarantine_corrupt=False, own_identity=False
+            )
             if (
                 task is None
                 or task.plan_id != plan_id
@@ -1016,6 +1078,7 @@ class ExecutionTaskRepository:
     def get_for_plan(self, plan_id: str) -> ExecutionTask | None:
         if not PLAN_ID.fullmatch(plan_id):
             return None
+        self._refuse_set_aside(plan_id=plan_id)
         with self._lock:
             self._ensure_navigation_index()
             task_id = self._task_by_plan.get(plan_id)
@@ -1087,7 +1150,16 @@ class ExecutionTaskRepository:
         before_quarantine: Callable[[], None] | None = None,
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
+        own_identity: bool = True,
     ) -> ExecutionTask | None:
+        """Read one record file.
+
+        HAMCP-777: a record that holds another identity than its file name is
+        noted and refused, and the file stays as found (HAMCP-814).
+        ``own_identity=False`` is for a reader that refuses it itself,
+        indexes what the record owns or only shows it as stored.
+        """
+
         try:
             if evidence is None:
                 text, observed = path.read_text(encoding="utf-8"), None
@@ -1103,6 +1175,12 @@ class ExecutionTaskRepository:
             value = json.loads(text)
             task = ExecutionTask.from_dict(value)
             self.records_deserialized += 1
+            if path.name != f"{task.plan_id}.{task.task_id}.json":
+                self._note_unusable(path)
+                if own_identity:
+                    raise ExecutionTaskStorageError(
+                        "Execution-task record identity is not its file name"
+                    )
             terminal = task.state in TERMINAL_TASK_STATES
             if terminal:
                 self.terminal_records_deserialized += 1
@@ -1116,10 +1194,12 @@ class ExecutionTaskRepository:
         except FileNotFoundError:
             return None
         except OSError as exc:
+            self._note_unusable(path)
             raise ExecutionTaskStorageError(
                 "Execution-task record read failed"
             ) from exc
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            self._note_unusable(path)
             if before_quarantine is not None:
                 before_quarantine()
             if quarantine_corrupt:
@@ -1130,7 +1210,7 @@ class ExecutionTaskRepository:
 
     def _list_unlocked(self) -> list[ExecutionTask]:
         tasks: list[ExecutionTask] = []
-        for path in sorted(self.root.glob("*.json")):
+        for path in self._record_paths():
             try:
                 task = self._load(path)
             except ExecutionTaskStorageError:
@@ -1187,7 +1267,10 @@ class ExecutionTaskRepository:
             for entry in entries:
                 await asyncio.sleep(0)
                 check()
-                if not entry.name.endswith(".json"):
+                if (
+                    not entry.name.endswith(".json")
+                    or self._left_out(entry.name)
+                ):
                     continue
                 path = Path(entry.path)
                 watch(path)
@@ -1195,7 +1278,7 @@ class ExecutionTaskRepository:
                 with self._lock:
                     task = self._load(
                         path, before_quarantine=check, evidence=evidence,
-                        reuse_terminal=reuse_terminal,
+                        reuse_terminal=reuse_terminal, own_identity=False,
                     )
                 check()
                 if task is None:
@@ -1231,30 +1314,25 @@ class ExecutionTaskRepository:
         return sorted(tasks, key=lambda task: task.created_at, reverse=True)
 
     def _quarantine(self, path: Path) -> None:
-        self.corruption_count += 1
+        """Move a record away; one that cannot be moved stays (HAMCP-777)."""
+
+        self._note_unusable(path)
+        if path.stem not in self._unmoved:
+            self.corruption_count += 1
         self.quarantine_generation += 1
         parts = path.stem.split(".")
         if len(parts) == 2:
             self._remove_entry(parts[1])
             self.generation += 1
             self.index_invalidation_count += 1
-        try:
-            destination = self.quarantine / (
-                f"{path.stem}.{int(datetime.now().timestamp())}.corrupt"
-            )
-            os.replace(path, destination)
-        except OSError:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                # Already gone: this call wrote nothing.
-                return
-            except OSError:
-                self.quarantine_outcomes["failed"] += 1
-                return
-            self.quarantine_outcomes["removed"] += 1
+        outcome = move_to_quarantine(path, self.quarantine)
+        if outcome == "failed":
+            self._unmoved.add(path.stem)
         else:
-            self.quarantine_outcomes["moved"] += 1
+            self._unmoved.discard(path.stem)
+        # ``None``: already gone, this call wrote nothing.
+        if outcome is not None:
+            self.quarantine_outcomes[outcome] += 1
 
     def aged(self, now: datetime) -> frozenset[str]:
         """The plan ids of the ended records older than the retention period."""

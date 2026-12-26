@@ -10248,6 +10248,32 @@ class F3RuntimeIntegration:
             except StopIteration as complete:
                 return complete.value
 
+    def _readable_parent(self, task_id: str) -> Any | None:
+        """The parent task, or None when its record is gone or unusable.
+
+        HAMCP-829: one bad task record must not take the whole list away.
+        Nothing is concluded from None: the item stays in the list.
+        """
+
+        try:
+            return self.service.task_repository.get(task_id)
+        except ExecutionTaskStorageError:
+            return None
+
+    def _undo_may_hold(self, child_id: str, *, health_data: Any) -> bool:
+        """Whether an ended step may keep its rows for an undo.
+
+        HAMCP-829: it may when its plan or task cannot be used. This only
+        keeps the step in the list; no release is decided here.
+        """
+
+        try:
+            return self._inverse_context_or_missing(
+                child_id, health_data=health_data
+            ) != (None, frozenset())
+        except (GovernanceError, ExecutionTaskStorageError):
+            return True
+
     def _reconciliation_steps(self, health_data=None):
         items = []
         lock_records = (self.locks.records() if health_data is None
@@ -10272,7 +10298,7 @@ class F3RuntimeIntegration:
                       else health_data["records"][child_id])
             runtime = (self.children.runtime(child_id) if health_data is None
                        else health_data["envelopes"][child_id]["runtime"])
-            parent = (self.service.task_repository.get(declaration["public_task_id"])
+            parent = (self._readable_parent(declaration["public_task_id"])
                       if health_data is None else health_data["parents"][declaration["public_task_id"]])
             cleanup_pending = self._orphan_cleanup_pending(
                 parent=parent,
@@ -10292,9 +10318,9 @@ class F3RuntimeIntegration:
                 != TERMINAL_PARENT_CLEANUP_PENDING
                 # HAMCP-797: also a child whose plan or task is gone.
                 and not (declaration["child_id"] in lock_task_ids
-                         and self._inverse_context_or_missing(
+                         and self._undo_may_hold(
                              declaration["child_id"], health_data=health_data
-                         ) != (None, frozenset()))
+                         ))
             ):
                 continue
             if record is None and parent is not None:
@@ -10325,7 +10351,7 @@ class F3RuntimeIntegration:
                         projected := self._orphaned_child_state(
                             parent, record
                         )
-                        if parent is not None
+                        if parent is not None or record is not None
                         else ("not_started", None)
                     )[0],
                     "normalized_outcome": projected[1],

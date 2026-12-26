@@ -820,7 +820,8 @@ class HistoricalValidationTests(
                 self.assert_no_sensitive_text(report, [path])
                 path.unlink()
 
-    async def test_fallback_removal_is_reported_as_a_completed_write(self):
+    async def test_a_record_that_cannot_be_moved_is_never_removed(self):
+        # HAMCP-777: it used to be deleted when only the move failed.
         await self.history()
         for kind in ("plans", "tasks"):
             with self.subTest(kind=kind):
@@ -828,21 +829,24 @@ class HistoricalValidationTests(
                 repository = (self.service.task_repository if kind == "tasks"
                               else self.service.repository)
                 (path,) = self.corrupt_records(1, tasks=kind == "tasks")
+                before = self.store_bytes()
                 with _DeniedQuarantine(move={path}):
                     await self.service.start_historical_validation()
-                self.assertFalse(path.exists())
+                self.assertTrue(path.exists())
+                self.assertEqual(self.store_bytes(), before)
                 self.assertFalse(list(repository.quarantine.glob("*.corrupt")))
-                report = (await self.service.async_health_summary())["historical_validation"]
-                self.assertEqual(report["writes"], "corrupt_record_quarantine")
-                self.assertEqual(report["failed_writes"], "none")
+                report = self.service._historical_validation_health()
+                self.assertEqual(report["writes"], "none")
+                self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
                 self.assertEqual(report["lifecycle_writes"], "none")
-                removed = {"plans": 0, "tasks": 0, kind: 1}
+                failed = {"plans": 0, "tasks": 0, kind: 1}
                 zero = {"plans": 0, "tasks": 0}
-                self.assertEqual(report["quarantined_records"], removed)
-                self.assertEqual(report["quarantine_failures"], zero)
+                self.assertEqual(report["quarantined_records"], zero)
+                self.assertEqual(report["quarantine_failures"], failed)
                 self.assertEqual(report["quarantine_outcomes"],
-                                 {"moved": zero, "removed": removed, "failed": zero})
+                                 {"moved": zero, "removed": zero, "failed": failed})
                 self.assert_no_sensitive_text(report, [path])
+                path.unlink()
 
     async def test_mixed_quarantine_outcomes_are_counted_exactly(self):
         await self.history()
@@ -851,7 +855,8 @@ class HistoricalValidationTests(
         tasks = self.corrupt_records(3, tasks=True)
         for path in plans + tasks:
             path.rename(path.with_suffix(".held"))
-        # Plans: two moved, one removed, one failed. Tasks: one of each.
+        # Plans: two moved, two failed. Tasks: one moved, two failed. A failed
+        # move leaves the record, removable or not (HAMCP-777).
         denied = _DeniedQuarantine(move={plans[2], plans[3], tasks[1], tasks[2]},
                                    remove={plans[3], tasks[2]})
         controlled = _ControlledValidation()
@@ -866,20 +871,20 @@ class HistoricalValidationTests(
             self.service.task_repository.list()
             controlled.release.set()
             await asyncio.gather(job, return_exceptions=True)
-        self.assertEqual([path.exists() for path in plans], [False, False, False, True])
-        self.assertEqual([path.exists() for path in tasks], [False, False, True])
+        self.assertEqual([path.exists() for path in plans], [False, False, True, True])
+        self.assertEqual([path.exists() for path in tasks], [False, True, True])
         self.assertEqual(len(list(self.service.repository.quarantine.glob("*.corrupt"))), 2)
         self.assertEqual(len(list(self.service.task_repository.quarantine.glob("*.corrupt"))), 1)
         report = self.service._historical_validation_health()
         self.assertEqual(report["writes"], "corrupt_record_quarantine")
         self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
         self.assertEqual(report["lifecycle_writes"], "none")
-        self.assertEqual(report["quarantined_records"], {"plans": 3, "tasks": 2})
-        self.assertEqual(report["quarantine_failures"], {"plans": 1, "tasks": 1})
+        self.assertEqual(report["quarantined_records"], {"plans": 2, "tasks": 1})
+        self.assertEqual(report["quarantine_failures"], {"plans": 2, "tasks": 2})
         self.assertEqual(report["quarantine_outcomes"], {
             "moved": {"plans": 2, "tasks": 1},
-            "removed": {"plans": 1, "tasks": 1},
-            "failed": {"plans": 1, "tasks": 1},
+            "removed": {"plans": 0, "tasks": 0},
+            "failed": {"plans": 2, "tasks": 2},
         })
         self.assert_no_sensitive_text(report, plans + tasks)
 
