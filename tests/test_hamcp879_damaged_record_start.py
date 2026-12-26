@@ -127,7 +127,9 @@ def direct_writes():
 def free_port(used=set()):  # noqa: B006 - one process-wide list, on purpose
     while True:
         with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
+            # The server listens on every address, so a port that is free on
+            # the loopback address alone may still be taken.
+            probe.bind(("0.0.0.0", 0))
             port = probe.getsockname()[1]
         if port not in used:
             used.add(port)
@@ -844,9 +846,16 @@ class RestrictedModeTests(_Served):
 
         async def probe():
             section = "operational_administration"
-            answer = await self.tool("get_server_health", {"section": section})
+            answer = await self.tool("get_server_health", {"detail": section})
             self.assertIs(True, answer["success"], answer)
-            governance = answer["data"]["governance"]
+            data = answer["data"]
+            self.assertEqual(section, data["section"])
+            self.assertIs(True, data["available"])
+            self.assertEqual(
+                {"section", "available", "governance",
+                 "full_detail_available"}, set(data))
+            governance = data["governance"]
+            self.assertEqual({"status", section}, set(governance))
             self.assertEqual("unavailable", governance["status"])
             full = (await self.health())["governance"]
             self.assertEqual(full[section], governance[section])
@@ -1297,6 +1306,8 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
     """The pass itself, with stand-ins for the four direct controls."""
 
     def setUp(self):
+        # A server that ran before in this process stopped the shared workers.
+        BULK_EXECUTOR.start()
         self.calls = []
         for number, runtime in enumerate(DIRECT):
             async def recover(number=number):
