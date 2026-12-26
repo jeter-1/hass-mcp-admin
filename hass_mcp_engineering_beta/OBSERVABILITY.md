@@ -1,5 +1,30 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.21.0 ha-mcp is retired in health and at start (HAMCP-897, HAMCP-675, HAMCP-731)
+
+Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
+`delegated_tools` or the first ha-mcp reconcile describe versions until
+2.4.2-beta.25.
+
+- **Health.** `upstream_dashboard`, `upstream_read_gateway` and
+  `delegated_tools` are each exactly `{"status": "retired"}`, and
+  `provider_routing.standard_ha_mcp_delegation` is `retired`. `server_info` has
+  the same value for its `upstream_read_gateway` and `delegated_tools`. This is
+  not a failure and raises no warning. It is the same whether or not an ha-mcp
+  address is set. The keys stay for readers of the old ones; a later release
+  removes them.
+- **`check_ha=true`** checks Home Assistant Core only. It no longer asks ha-mcp.
+- **Start.** The start makes no ha-mcp reconcile and does not wait for one, so
+  `/ready` never reports `initial_reconciliation_pending` for ha-mcp. The events
+  `startup_phase_timing` with phase `first_reconcile` and
+  `initial_reconciliation_deadline_elapsed` no longer occur.
+- **Runtime record in a restart plan.** `delegated_tool_count` and
+  `fallback_count` are always 0, and `upstream_version`, `upstream_protocol`,
+  `upstream_catalog_fingerprint` and `upstream_admission_status` are `null`.
+- **Still possible until HAMCP-898.** Applying, recovering or reading back a plan
+  that was stored earlier with ha-mcp as its provider contacts ha-mcp, and its
+  records name `upstream_operational_lifecycle`.
+
 ## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858, HAMCP-857)
 
 Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
@@ -352,14 +377,14 @@ All fields below are computed at runtime. No stored watch key changes.
 
 ## 2.6.0 build startup readiness, phase timing and log timestamps (HAMCP-350)
 
-- **Bounded startup wait.** With ha-mcp configured, authenticated MCP traffic
+- **Bounded startup wait (until 2.20).** With ha-mcp configured, authenticated MCP traffic
   waits at most 20 seconds after the MCP listener starts for the first ha-mcp
   reconcile ([`ADR-006`](../docs/architecture/ADR-006-CONTRACT-LEVEL-UPSTREAM-COMPATIBILITY.md),
   Recovery and reprobe cadence). `/ready` adds two booleans:
   `initial_reconciliation_deadline_elapsed` and `accepting_mcp_requests`.
   `ready` and `status` keep their meaning: HTTP 503 with
   `status=initial_reconciliation_pending` until the first reconcile returns.
-- **Delegated tool status.** `server_info` and `get_server_health` add
+- **Delegated tool status (until 2.20).** `server_info` and `get_server_health` add
   `delegated_tools`: `configured`, `admitted`, `admitted_tool_count`,
   `reconciliation_status` and `notice`. While ha-mcp is configured but no
   delegated tool is admitted, `notice` is fixed text saying that only
@@ -921,6 +946,9 @@ write, screenshot, preference operation, or fallback is introduced.
 
 ## RC2dev9 upstream admission health
 
+> Until 2.4.2-beta.25. Since 2.21.0 this block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
+
 `get_server_health.upstream_dashboard` adds bounded contract-family admission
 evidence: `admission_status`, `admission_source`, `contract_family`, attestation
 ID, observed/attested versions, attested source/image identity, normalized input,
@@ -939,6 +967,9 @@ capabilities remain only dashboard inventory and exact configuration evidence;
 writes, screenshots and preferences remain false.
 
 ## RC3A dashboard-provider observability
+
+> Until 2.4.2-beta.25. Since 2.21.0 this block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
 
 `get_server_health.upstream_dashboard` reports configured/credential state,
 reachability, capability status, sanitized live upstream identity, MCP protocol,
@@ -1376,7 +1407,7 @@ envelope containing safe operational data:
 - redaction and configuration-validation state;
 - tool-call, retry, and timeout counts.
 - safe provider-routing counters and `standard_ha_mcp_delegation`, which is
-  `available` only while delegated ha-mcp reads are admitted (HAMCP-414).
+  always `retired` since 2.21.0 (HAMCP-897).
 
 It never returns the secret, tokens, headers, cookies, complete MCP endpoint
 paths, private request payloads, or raw audit/log records.
@@ -1389,7 +1420,7 @@ excluded from every pending approval and Ingress counter. The projection is
 read-only and does not rewrite the persisted record. Pre-F2 plans without a
 policy snapshot intentionally retain their legacy status-based actionability.
 
-The delegation diagnostic reflects current reality: Beta 12 verifies the Home Assistant
+Until 2.20 the delegation diagnostic worked as follows. Beta 12 verifies the Home Assistant
 MCP endpoint but does not configure or call it because Assist lacks exact mappings for
 the approved administrative reads. It must not be interpreted as a Home Assistant API
 connectivity failure. Provider failures and partial coverage remain visible; the five
@@ -1676,6 +1707,9 @@ operational provider failure after successful recovery.
 
 ## 2.8.0 delegated-read health truthfulness
 
+> Until 2.4.2-beta.25. Since 2.21.0 the field is `retired` and the block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
+
 `provider_routing.standard_ha_mcp_delegation` follows the current delegated
 ha-mcp read admission (HAMCP-414). It is `available` while at least one
 delegated read is admitted and `unavailable` otherwise. Before 2.8.0 it was
@@ -1714,9 +1748,8 @@ included, counts two Core requests (the list, then the config); a YAML-mode
 dashboard counts one (the list) and reads its file. The dependency index always
 names the default dashboard `lovelace`, because Core does not list it.
 
-`get_server_health.upstream_dashboard` still describes the delegated provider,
-which the governed dashboard update path uses until HAMCP-641; the three read
-tools do not depend on it. Public error codes keep
+`get_server_health.upstream_dashboard` described the delegated provider until
+2.20 and is `retired` since 2.21.0; the three read tools never depended on it. Public error codes keep
 their `upstream_dashboard_*` names; the prefix is a legacy family name and
 does not mean the failure came from an upstream provider. A Core frame over the
 4 MiB (4,194,304-byte) websocket bound is Engineering's own refusal, reported

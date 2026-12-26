@@ -1,5 +1,33 @@
 # Beta provider security boundaries
 
+## No tool is delegated to ha-mcp (HAMCP-897)
+
+Since 2.21.0 Engineering opens no connection to ha-mcp when it starts, for its
+health or in any tool. Sections below that describe the ha-mcp read gateway, the
+delegated reads, the delegated dashboard provider, their admission or the wait
+at start describe versions until 2.4.2-beta.25.
+
+- **Retired.** The last two delegated reads, `ha_get_blueprint` and
+  `ha_get_system_health`, and the internal route `ha_search` used for sub-call
+  pages (G1 and G2). `get_blueprint`, `get_system_health` and `ha_search` read
+  Home Assistant Core themselves. No delegated name has a Core requirement any
+  more, so the table of them is empty.
+- **No fallback.** A retired name is not listed, and a call to it is refused
+  before anything is sent. When a native read fails, nothing asks ha-mcp instead.
+- **The address does not matter.** Whether `upstream_dashboard_mcp_url` is set
+  changes neither the start, the health nor the tool list. Its value is still
+  treated as a secret and is never shown.
+- **The one exception, until HAMCP-898.** A plan or task that was stored earlier
+  with ha-mcp as its provider still reaches ha-mcp when it is applied, recovered
+  or read back. No new plan names ha-mcp. An old plan that restarts the ha-mcp
+  add-on itself can no longer be confirmed that way, because the evidence came
+  from the retired gateway: not yet sent, it is refused; already sent, it ends in
+  manual review with the timed hold of 24 hours.
+- **ha-mcp visibility.** The hidden set kept by ha-mcp has no effect on any
+  Engineering read, because none passes through ha-mcp.
+- **How it is held.** `tests/test_hamcp897_no_ha_mcp_call.py` blocks every way to
+  open an ha-mcp session and runs the start, health and every tool.
+
 ## Source-only Alarmo inspection
 
 The [inspector](INTEGRATION_INSPECTION.md) adds one separately gated read route.
@@ -31,6 +59,9 @@ incomplete restart evidence fail closed. No direct Home Assistant or alternate
 provider fallback is attempted.
 
 ## Dev15 contract-level upstream compatibility
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 [ADR-006](architecture/ADR-006-CONTRACT-LEVEL-UPSTREAM-COMPATIBILITY.md)
 supersedes the exact-version and shared all-or-nothing admission portions of
@@ -139,6 +170,9 @@ and F3 request-readiness 503 checks run before this gate and are unchanged.
 
 ## RC2dev13 reviewed read-gateway recovery
 
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
+
 This section records the RC2dev13 recovery design; ADR-006 supersedes its exact
 version and single-cadence rules. The generic `upstream_read_gateway` is
 separate from the unavailable legacy
@@ -156,6 +190,9 @@ is bounded and secret-free. Stateless clients must re-list or reconnect after
 recovery; no tool-list change notification is claimed.
 
 ## RC2dev9 signed upstream admission
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 RC2dev9 supersedes the single-version wording below with a signed exact-release
 contract-family gate. The optional compatibility registry is a signed data
@@ -176,6 +213,9 @@ public-key value, cache path or raw exception. See
 [`UPSTREAM_TRUST_REGISTRY.md`](UPSTREAM_TRUST_REGISTRY.md).
 
 ## RC2dev10 upstream dashboard boundary
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 `upstream_dashboard` is separate from the unavailable generic
 `standard_ha_mcp` gateway. It accepts one password-style, operator-configured
@@ -1531,10 +1571,11 @@ path. Native search is the last bullet below.
   (`search/core_contracts.py`); it reads no automation, script or scene
   configuration (S1, pinned by the AST test
   `test_no_configuration_body_read_is_reachable`).
-  - **Internal-only delegated route (G1).** The delegated `ha_search` is in
+  - **Internal-only delegated route (G1), until 2.20.** Retired in 2.21.0
+    (HAMCP-897). The delegated `ha_search` was in
     `INTERNAL_ONLY_DELEGATED_READ_TOOLS` (`ha_core_readmission/routes.py`):
-    it is never listed or aliased (no `ha_mcp__ha_search`) and is never a
-    direct read. It serves only the fixed automation, script, scene and
+    it was never listed or aliased (no `ha_mcp__ha_search`) and was never a
+    direct read. It served only the fixed automation, script, scene and
     flow-helper sub-call pages, with exact page arguments at a
     ladder size (150, 30, 6, 1), under its own Core requirement
     `core.delegated_device_effective_area`, fail-closed (G2). No fallback
@@ -2012,7 +2053,7 @@ unchanged).
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
-which stays (sheet B8). It adds the one WebSocket subscription in the
+which stayed until 2.21.0 (sheet B8; HAMCP-675). It adds the one WebSocket subscription in the
 client (sheet B4: "bounded subscription in the WebSocket client, with a
 security section"). It adds no permission, add-on option, Supervisor call,
 upstream route, fallback or write path.
