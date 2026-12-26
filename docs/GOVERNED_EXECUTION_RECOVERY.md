@@ -99,7 +99,14 @@ cannot yet know what happened. Recovery then reads the step records:
   stop and has not ended. Right before that the plan says `applying` again, so
   nothing is sent while the stored plan says failed. A plan that failed for any
   other reason sends nothing.
-- If the approval ended in between, the rest is not sent.
+- The locks of the stopped process run out after two minutes. With the pause
+  between two tries of recovery, the first step goes out within about three and
+  a half minutes after the start. Then each pass sends one step, every 30
+  seconds. An approval near its end can run out part way.
+- If the approval ends, or a step is refused or fails, the rest is not sent. The
+  plan then needs a manual review. Its steps say `applied_verified`, `failed` or
+  `pending`, and the task lists the completed ones. The locks are given up when
+  the outcome of every sent step is known.
 - A verified step gives up its own locks before the next step of the same
   change starts. An undo is left to the normal recovery of locks.
 - When every step was verified but the stop came before the plan was saved, the

@@ -227,6 +227,99 @@ class NotSentTests(_Interrupted):
                 self.assertEqual(step, len(self.sent()))
 
 
+class PartDoneTests(_Interrupted):
+    """After a stop the change ends part way: the records say how far it got."""
+
+    IDS = ("create_target_helper", "update_comfort_script", "update_comfort_automation")
+
+    async def steps(self, sent):
+        """One pass every 30 seconds until so many steps went out."""
+
+        started = self.clock[0]
+        for number in range(12):
+            await self.sweep("periodic" if number else "startup")
+            if len(self.sent()) == sent:
+                return (self.clock[0] - started).total_seconds()
+            self.clock[0] += 30 * SECOND
+        self.fail("the steps did not go out")
+
+    async def assert_part_done(self, done, sent=None):
+        for _ in range(4):
+            self.clock[0] += 30 * SECOND
+            await self.sweep()
+        self.assertEqual(done if sent is None else sent, len(self.sent()))
+        said = ["applied_verified"] * done + ["failed", "pending"]
+        plan, task = self.plan(self.created), self.task(self.created)
+        self.assertEqual(said[:3], [each.execution_status for each in plan.operations])
+        self.assertEqual("verification_failed", plan.status.value)
+        self.assertEqual("manual_review_required", plan.execution_outcome)
+        self.assertIsNone(plan.failure_information)
+        self.assertEqual("manual_review_required", task.state.value)
+        shown = self.service.get_plan(self.created["plan_id"])
+        self.assertTrue(shown["dispatch_may_have_occurred"])
+        for summary in (
+            task.verification_summary,
+            shown["execution_task"]["verification_summary"],
+        ):
+            self.assertEqual(
+                list(self.IDS[:done]), summary["completed_operation_ids"]
+            )
+            outcomes = [each["normalized_outcome"] for each in summary["children"]]
+            self.assertEqual(["succeeded_verified"] * done, outcomes[:done])
+            self.assertNotIn("succeeded_verified", outcomes[done:])
+        for text in (str(plan.to_dict()), str(task.to_dict()), str(shown)):
+            self.assertNotIn("not_applied", text)
+            self.assertNotIn("not resumed", text)
+        self.assert_nothing_left()
+
+    async def test_the_approval_ends_or_a_step_is_refused(self):
+        for done in (1, 2):
+            for late in (False, True):
+                for refused in (False, True):
+                    with self.subTest(done=done, late=late, refused=refused):
+                        await self.fresh()
+                        # Late: these steps were done before the stop.
+                        await self.stopped_before(done if late else 0)
+                        if not late:
+                            await self.steps(done)
+                        if refused:
+                            self.edit(self.SCRIPT if done == 1 else self.AUTOMATION)
+                        else:
+                            end = self.plan(self.created).approval.approval_expires_at
+                            self.clock[0] = datetime.fromisoformat(end)
+                        await self.assert_part_done(done)
+
+    async def test_the_middle_step_fails(self):
+        for sent in (1, 2):
+            with self.subTest(sent=sent):
+                await self.fresh()
+                await self.stopped_before(0)
+                write = self.gateway.write
+
+                async def failing(area, key, name, config):
+                    if (key, name) != self.SCRIPT:
+                        return await write(area, key, name, config)
+                    if sent == 1:
+                        raise RuntimeError("synthetic")
+                    answer = await write(area, key, name, config)
+                    self.edit(self.SCRIPT)
+                    return answer
+
+                self.gateway.write = failing
+                await self.steps(sent)
+                await self.assert_part_done(1, sent)
+
+    async def test_how_long_the_rest_takes(self):
+        """The old locks have to run out first, then one step goes in each pass."""
+
+        for step, seconds in ((0, 270), (1, 240), (2, 210)):
+            with self.subTest(step=step):
+                await self.fresh()
+                await self.stopped_before(step)
+                self.assertEqual(seconds, await self.steps(3))
+                self.assert_complete(self.created)
+
+
 class LeftoverLockTests(_Interrupted):
     """The process dies after a step was verified, before it gave up its locks."""
 
