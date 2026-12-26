@@ -483,6 +483,52 @@ Output telemetry is limited to `redaction_applied`, a redacted-field count, uniq
 bounded category names, and fail-closed state. It contains no original value or
 one-to-one identifier.
 
+## Generated ha-mcp path in outgoing text (HAMCP-859)
+
+ha-mcp makes its own private path when none is set: `/private_` and 22 token
+characters. Whoever can reach the app's port with that path can use the app's
+Home Assistant authority. Engineering now recognizes the path by its shape and
+replaces it with `[REDACTED:token]`, also when no upstream URL is configured.
+
+Where it applies, exact value and shape together:
+
+- every tool reply and error, in values and mapping keys, before the size bound;
+- the process log;
+- every HTTP response, the approval page included, as a last screen. There the
+  path is replaced by asterisks of the same length, so the framing stays valid.
+
+A Home Assistant notification carries fixed text and never plan content, so
+nothing is masked in one. The shared sanitizer, the plan store and the checks
+of stored records keep to the exact configured value, so a record that exists
+is read, approved, applied and rolled back as before. Files on disk keep their
+text.
+
+The rule: the public prefix, then 22 characters of `A-Z a-z 0-9 _ -`, the last
+one of `A Q g w`, not followed by another such character, and an uppercase
+letter in the token. Without an uppercase letter (about 9 in a million tokens)
+a slash must stand before the path and digits must be mixed into the letters.
+Percent-encoded and JSON-escaped spellings count. After a slash, a path cut off
+at the end of a line or text, or at a cut mark, is masked from 12 token
+characters on. A lowercase name such as `private_office_lamp_2` is not masked:
+without an uppercase letter, a digit must stand directly before a letter at
+least twice (`1a2b`).
+
+Limits:
+
+- A custom path is recognized only when Engineering is configured with it.
+- Not recognized: a piece without the beginning of the path, a cut piece of
+  fewer than 12 characters or without its slash, a token changed to lowercase,
+  and a token directly followed by `-` or `_`. In an HTTP response's last
+  screen, cut pieces are not masked at all; the reply was masked before.
+- A mixed-case name of the same shape can be masked.
+- A reply can hold the marker while its `redaction_applied` is false. That
+  field reports the shared sanitizer, not this screen.
+- Two generated paths used as keys of one mapping become one key.
+- `config_hash` is withheld (`redacted`) for a body whose reply masks a path.
+- A masked configuration sent back in a write is refused, because it holds the
+  marker. A new plan that holds a generated path itself is not refused: it is
+  stored, and the approver sees it masked.
+
 ## Beta 13 reliability correlation boundary
 
 Reliability configuration, trace details, System Log records, friendly names, and
