@@ -8,12 +8,13 @@ operating system: when the folder is opened, or after the first names.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 import errno
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ from ha_mcp_engineering.f3_runtime.repository import (
     ChildExecutionRepository,
     ExecutionStorageError,
 )
+from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
 
 OPENING, MIDDLE, GONE = "at opening", "in the middle", "folder gone"
 
@@ -152,6 +154,40 @@ class UnfinishedStepTests(_Listing, restored._LaterSteps):
 
     async def test_a_step_in_no_list_when_only_the_step_files_fail_in_the_middle(self):
         await self.stays(MIDDLE, good=1, listed=False)
+
+
+class StepWithoutARecordTests(_Listing, restored._LaterSteps):
+    """A lock row names a step that has no record; the task record is missing."""
+
+    async def test_the_plan_of_the_named_step_stays(self):
+        change = await self.cut_off()
+        plan_id = change["plan_id"]
+        self.clock[0] += timedelta(hours=30)
+        await self.recover()
+        children = self.runtime.children
+        step = next(
+            item["child_id"] for item in children.all_declarations()
+            if children.get(item["child_id"]) is None)
+        self.assertEqual((), self.runtime.locks.records())
+        changed.drop_task(self.service, plan_id)
+        self.clock[0] += timedelta(days=200)
+        self.assertIn(plan_id, self.service.repository.aged(self.clock[0]))
+        # The row says another plan than the step does: only the step can keep it.
+        row = SimpleNamespace(
+            task_id=step, plan_id="f" * len(plan_id), key="k", generation=1,
+            conflict_hold=False)
+        tasks = self.service.task_repository
+        unreadable = patch.object(
+            tasks, "plan_task_for_inspection",
+            side_effect=ExecutionTaskStorageError("cannot be read"))
+        with patch.object(self.runtime.locks, "records", return_value=(row,)):
+            for name, reading in (("read", nullcontext()), ("unread", unreadable)):
+                with self.subTest(name), reading:
+                    self.service.run_retention_cleanup()
+                    self.assertEqual(
+                        (True, False), needed.kept(self.service, plan_id))
+        self.service.run_retention_cleanup()
+        self.assertEqual((False, False), needed.kept(self.service, plan_id))
 
 
 class NothingIsProvenTests(_Listing, changed._Ended):

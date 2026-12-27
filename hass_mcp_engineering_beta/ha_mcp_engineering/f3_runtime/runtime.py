@@ -4028,6 +4028,10 @@ class F3RuntimeIntegration:
 
     def _child_still_needs_plan(self, declaration: dict[str, Any], rows: Any) -> bool:
         child_id = declaration["child_id"]
+        if any(row.task_id == child_id for row in rows):
+            # Whatever plan the row names. What else is owed for such a row
+            # hangs on reads of the plan and the task, and those can fail.
+            return True
         record, runtime = self.children.record_and_runtime(child_id)
         now = self.service.now()
         return bool(
@@ -4039,8 +4043,7 @@ class F3RuntimeIntegration:
             ).open
             # Whatever the inventory still counts for a finished step.
             or record is not None and self._finished_child_duties(
-                declaration, record, runtime,
-                [row for row in rows if row.task_id == child_id], rows, now=now,
+                declaration, record, runtime, [], rows, now=now,
             )
         )
 
