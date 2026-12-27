@@ -19,7 +19,9 @@ sys.path.insert(0, str(BETA))
 sys.path.insert(0, str(TESTS))
 
 from ha_mcp_engineering.signed_registry.journal import (  # noqa: E402
+    MAX_CACHE_BYTES,
     MAX_DENIAL_JOURNALS,
+    PENDING_SCHEMA_VERSION,
     REGISTRY_URL,
     ReleaseRegistryOperationalError,
     SignedReleaseRegistry,
@@ -1234,6 +1236,143 @@ class OperationalSignedRegistryTests(
                     active_version,
                 )
             )
+
+    async def test_missing_release_is_fetched_again_only_after_the_interval(self):
+        signer = RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID)
+        version = "8.2.1"
+        entry = reviewed_entry(
+            entry_id="ha-mcp-v8.2.1-synthetic", version=version
+        )
+        first = signer.raw(sequence=1, entries=[], revocations=[])
+        second = signer.raw(
+            sequence=2,
+            previous_registry_sha256=(
+                RegistryEnvelope.from_bytes(first).content_digest
+            ),
+            generated_at=NOW + timedelta(seconds=1),
+            expires_at=NOW + timedelta(days=1),
+            entries=[entry],
+            revocations=[],
+        )
+        empty = signer.journal_raw(envelopes=[first])
+        responses = [empty, signer.journal_raw(envelopes=[first, second])]
+
+        async def fetcher(_url, _maximum):
+            return responses.pop(0)
+
+        interval = (
+            "ha_mcp_engineering.signed_registry.journal."
+            "MISSING_RELEASE_REFRESH_INTERVAL_SECONDS"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            registry = SignedReleaseRegistry(
+                enabled=True,
+                public_key=signer.public_key_base64,
+                cache_path=Path(directory) / "cache.json",
+                fetcher=fetcher,
+                now=lambda: NOW,
+            )
+
+            async def ask():
+                return await registry.refresh_for_missing_release(
+                    server_name="ha-mcp", version=version
+                )
+
+            with patch(interval, 3600.0):
+                self.assertTrue(await ask())
+                self.assertFalse(await ask())
+                self.assertEqual(len(responses), 1)
+            with patch(interval, 0.0):
+                self.assertTrue(await ask())
+            self.assertEqual(responses, [])
+            self.assertIsNotNone(
+                registry.authority().entry_for("ha-mcp", version)
+            )
+
+    async def test_restart_accepts_only_the_exact_pending_residue(self):
+        signer = RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID)
+        version = "8.2.1"
+        entry = reviewed_entry(
+            entry_id="ha-mcp-v8.2.1-synthetic", version=version
+        )
+        stale = signer.raw(
+            sequence=1,
+            entries=[],
+            revocations=[
+                revocation(entry_id=entry["entry_id"], version=version)
+            ],
+        )
+
+        def follower(sequence, previous, entries):
+            return signer.raw(
+                sequence=sequence,
+                previous_registry_sha256=previous,
+                generated_at=NOW + timedelta(seconds=sequence),
+                expires_at=NOW + timedelta(days=1),
+                entries=entries,
+                revocations=[],
+            )
+
+        stale_digest = RegistryEnvelope.from_bytes(stale).content_digest
+        committed = follower(2, stale_digest, [entry])
+        equal_conflict = follower(2, stale_digest, [])
+        disconnected = follower(3, "sha256:" + "f" * 64, [entry])
+
+        def pending_document(envelope, *retained):
+            return canonical_json(
+                {
+                    "schema_version": PENDING_SCHEMA_VERSION,
+                    "candidate_journal": json.loads(
+                        signer.journal_raw(envelopes=[envelope])
+                    ),
+                    "retained_denial_journals": [
+                        json.loads(signer.journal_raw(envelopes=[item]))
+                        for item in retained
+                    ],
+                }
+            )
+
+        cases = {
+            "exact": (pending_document(committed), False),
+            "malformed": (b"not-json", True),
+            "oversized": (b"x" * (MAX_CACHE_BYTES + 1), True),
+            "lower_revocation": (pending_document(stale), True),
+            "equal_conflict": (pending_document(equal_conflict), True),
+            "disconnected": (pending_document(disconnected), True),
+            "uncommitted_retained_denial": (
+                pending_document(committed, stale),
+                True,
+            ),
+        }
+
+        async def fetcher(_url, _maximum):
+            return signer.journal_raw(envelopes=[committed])
+
+        for label, (payload, denied) in cases.items():
+            with (
+                self.subTest(label=label),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                cache = Path(directory) / "cache.json"
+                writer = SignedReleaseRegistry(
+                    enabled=True,
+                    public_key=signer.public_key_base64,
+                    cache_path=cache,
+                    fetcher=fetcher,
+                    now=lambda: NOW,
+                )
+                self.assertTrue(await writer.refresh())
+                cache.with_name(cache.name + ".pending").write_bytes(payload)
+                authority = SignedReleaseRegistry(
+                    enabled=True,
+                    public_key=signer.public_key_base64,
+                    cache_path=cache,
+                    now=lambda: NOW,
+                ).authority()
+                self.assertEqual(authority.surface_denied, denied)
+                self.assertEqual(
+                    authority.positive_authority_current, not denied
+                )
 
     async def test_marker_failure_boundaries_retire_positive_cache_first(self):
         signer = RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID)
