@@ -38,9 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.clients.upstream_read import McpReadResult  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     DELEGATED_CORE_REQUIREMENTS,
-    RETIRED_DELEGATED_READS,
     delegated_requirements,
 )
 from ha_mcp_engineering.ha_mcp_readmission.models import (  # noqa: E402
@@ -168,6 +167,15 @@ def yaml_response(path="recorder"):
 
 
 from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+from support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 class RaceTransport(signed._GatewayTransport):

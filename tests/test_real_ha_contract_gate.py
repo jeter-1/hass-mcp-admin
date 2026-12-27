@@ -1619,8 +1619,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
         # HAMCP-652: the count is derived from the reviewed policy of the release
-        # under test (9.2.0: 27 reads - 1 internal-only - 23 retired = 3; 9 retired
-        # in 2.16, HAMCP-652, and 14 in 2.17, HAMCP-730), never
+        # under test (9.2.0: 27 reads - 0 internal-only - 27 retired = 0; 9 retired
+        # in 2.16, HAMCP-652, 14 in 2.17, HAMCP-730, and 4 in 2.21), never
         # from a literal or a hard-coded exclusion list.
         self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
         self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)

@@ -552,12 +552,12 @@ class NoDelegatedDispatch(unittest.TestCase):
         read.assert_called_once_with(("synthetic-secret",))
         self.assertIn("options_reader=runtime.options_reader()", source("tools/search.py"))
 
-    def test_the_route_stays_internal_only_and_refuses_without_a_page_capture(self):
-        # ``ha_search`` stays admitted until HAMCP-652; removing it from the
-        # internal-only set would publish it as a public alias.
+    def test_the_upstream_search_route_is_retired(self):
+        # HAMCP-897: no gateway, internal or public, may dispatch it again.
         from ha_mcp_engineering.ha_core_readmission import routes
-        self.assertIn("ha_search", routes.INTERNAL_ONLY_DELEGATED_READ_TOOLS)
-        self.assertIn("search_page is None", source("providers/upstream_read_gateway.py"))
+        self.assertIn("ha_search", routes.RETIRED_DELEGATED_READ_TOOLS)
+        self.assertNotIn("ha_search", routes.INTERNAL_ONLY_DELEGATED_READ_TOOLS)
+        self.assertNotIn("ha_search", routes.DELEGATED_CORE_REQUIREMENTS)
 
 
 if __name__ == "__main__":

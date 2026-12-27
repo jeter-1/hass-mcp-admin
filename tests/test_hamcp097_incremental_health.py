@@ -1534,9 +1534,6 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
         async def recovery(trigger, *, strict=False):
             events.append(f"recovery:{trigger}:{strict}")
 
-        async def upstream(_gateway, *, listener_started=None):
-            await asyncio.Event().wait()
-
         class FakeConfig:
             def __init__(self, app, **kwargs):
                 self.port = kwargs["port"]
@@ -1560,8 +1557,6 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
             application, "create_approval_application", return_value=object()
         ), patch.object(
             application, "_run_f3_recovery_pass", side_effect=recovery
-        ), patch.object(
-            application, "_supervise_upstream_reconciliation", side_effect=upstream
         ), patch.object(
             application.TRACE_SNAPSHOTS, "start_poller", return_value=None
         ), patch.object(

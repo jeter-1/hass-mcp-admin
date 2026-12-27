@@ -40,6 +40,12 @@ from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.search import reply, subcalls  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 LADDER = subcalls.PAGE_SIZE_LADDER

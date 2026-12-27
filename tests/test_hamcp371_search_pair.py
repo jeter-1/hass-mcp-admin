@@ -57,6 +57,12 @@ from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
 import test_hamcp319_no_redirect_useful as useful  # noqa: E402
 import test_hamcp371_admission_core as core  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 SR = ROOT / "docs/evidence/hamcp371/sr"
 PAIR_FILE = SR / "d6-search-pair-9.2.0.json"
@@ -93,7 +99,7 @@ def catalog(variant=None, search=None):
 
 
 def _search_content():
-    for call, record in replay.public_calls("B/9.2.0"):
+    for call, record in replay.public_calls("B/9.2.0", also=("ha_search",)):
         if call["public_tool"] == SEARCH:
             return record["exchange"]["response"]["result"]["structuredContent"]
     raise AssertionError("no recorded 9.2.0 ha_search payload")

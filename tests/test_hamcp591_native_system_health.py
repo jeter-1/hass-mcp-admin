@@ -43,7 +43,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READ_TOOLS, STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
@@ -722,11 +722,12 @@ class RegistrationTests(unittest.TestCase):
             with self.subTest(change=label), patch.object(routing, "routing_for_tool", return_value=decision):
                 self.assertFalse(routing.native_list_policy_allows_read(HEALTH.name))
 
-    def test_the_delegated_twin_stays(self):
-        # B8: ha_get_system_health stays routed.
-        self.assertEqual(twin.HEALTH, "ha_get_system_health")
-        self.assertTrue(any(row["tool"] == "ha_get_system_health" for row in capabilities.CAPABILITY_PROVIDER_MATRIX))
-        self.assertIn("ha_get_system_health", twin.PUBLIC_SCHEMAS)
+    def test_the_delegated_twin_is_retired(self):
+        # HAMCP-897: get_system_health is the one read of the system health.
+        rows = [row["tool"] for row in capabilities.CAPABILITY_PROVIDER_MATRIX]
+        self.assertNotIn(twin.HEALTH, rows)
+        self.assertIn(HEALTH.name, rows)
+        self.assertIn(twin.HEALTH, RETIRED_DELEGATED_READ_TOOLS)
 
 
 class CoreRowTests(unittest.TestCase):

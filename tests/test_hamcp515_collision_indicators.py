@@ -30,6 +30,7 @@ from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
 from tests.support.process_isolation import Guard  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
 
 VERSION = "9.2.0"
 RENAMED = "ha_get_blueprint"
@@ -41,6 +42,7 @@ _BEFORE = None
 
 
 def setUpModule():
+    lift_last_retirements_for_module()
     global _BEFORE
     _BEFORE = Guard().capture()
 

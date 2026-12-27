@@ -16,6 +16,7 @@ Exercises ``scripts/exact_image_admission_91_runners.py`` and the lane job in
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import io
 import json
@@ -26,6 +27,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import yaml
@@ -90,12 +92,16 @@ def produced_cases(step: dict, configuration: str) -> list[str]:
     return produced
 
 
-def health(version: str = LANE_VERSION, **view) -> dict:
+RETIRED_BLOCKS = {name: {"status": "retired"} for name in
+                  ("upstream_dashboard", "upstream_read_gateway", "delegated_tools")}
+
+
+def health(version: str = LANE_VERSION, **blocks) -> dict:
     return {"success": True, "operation": "get_server_health",
-            "data": {"server": {"version": version}, "upstream_read_gateway": view}}
+            "data": {"server": {"version": version}, **json.loads(json.dumps(RETIRED_BLOCKS)), **blocks}}
 
 
-# The reviewed 9.2.0 capture the runtime's strict-full fingerprint is bound to,
+# The reviewed 9.2.0 capture,
 # and the five optional filesystem descriptors as the 9.2.0 image advertises
 # them with the toggle enabled (HAMCP-371 S8 standalone fs-on capture).
 REVIEWED_91 = runners.load_reviewed_91_capture()
@@ -103,65 +109,12 @@ OPTIONAL_91 = [tool for tool in json.loads((ROOT / "docs" / "evidence" / "hamcp3
                                             / "out" / "standalone-9.2.0-fs-on" / "capture.json")
                                            .read_text(encoding="utf-8"))["tools"]
                if tool["name"] in runners.OPTIONAL_NAMES]
-AUTOMATIC_READS = 27
-# HAMCP-501 W6: matched but not exposed; the runner reads them from source.
-INTERNAL = runners.internal_only_delegated_reads()
-# HAMCP-652 (D74): retired delegated reads, read from source by the runner. On
-# the 9.2.0 catalog ha_get_hacs_info is not an automatic read and the YAML
-# reader is the optional reader, so the matched, core-withheld ones are the
-# policy read routes among them. The public health view reports counts only
-# (core_withheld_tools is always []), so the fixtures carry no rows.
-RETIRED = runners.retired_delegated_reads()
-RETIRED_MATCHED = sorted(runners.retired_matched_reads(RETIRED))
-# 27 policy reads - 1 internal-only - 9 retired = 17 exposed; 9 withheld.
-EXPOSED = AUTOMATIC_READS - len(INTERNAL) - len(RETIRED_MATCHED)
-
-
 def peer_tools_91() -> list:
     return json.loads(json.dumps(REVIEWED_91[:40] + OPTIONAL_91 + REVIEWED_91[40:]))
 
 
-def strict_91_view(**overrides) -> dict:
-    view = {
-        "initialized": True, "admission_status": "admitted_exact", "version_status": "reviewed_exact",
-        "observed_identity_status": "accepted", "observed_upstream_server_version": "9.2.0",
-        "selected_compatibility_entry_id": "ha-mcp-v9.2.0-reviewed",
-        "reviewed_strict_full_contract_fingerprint": runners.canonical_fingerprint({"tools": REVIEWED_91}),
-        "observed_strict_full_contract_fingerprint": runners.canonical_fingerprint({"tools": peer_tools_91()}),
-        "catalog_admission_mode": "reviewed_per_tool_contract_subset",
-        "catalog_comparison_status": "exact", "runtime_contract_mismatch_count": 0,
-        "output_contract_mismatch_count": 0, "schema_mismatch_count": 0,
-        "schema_mismatched_automatic_read_count": 0, "description_semantics_mismatch_count": 0,
-        "annotation_mismatch_count": 0, "reviewed_tool_accounting_valid": True,
-        "reviewed_automatic_read_count": AUTOMATIC_READS,
-        "policy_classifications": {"automatic_read": AUTOMATIC_READS, "persistent_write": 32},
-        "exact_matched_automatic_read_count": AUTOMATIC_READS, "accounted_automatic_read_count": AUTOMATIC_READS,
-        "automatic_read_accounting_valid": True, "admission_complete": True,
-        "quarantined_automatic_read_count": 0, "quarantine_reason_counts": {},
-        "missing_reviewed_read_count": 0, "missing_automatic_read_count": 0,
-        "unreviewed_tool_count": 0, "unreviewed_observed_tool_count": 0, "catalog_diff_field_counts": {},
-        "optional_tools": {runners.YAML_READER: runners.YAML_READER_RETIRED_STATE,
-                           **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}},
-        "optional_sibling_drift": [], "optional_reviewed_accounting_valid": True,
-        "writes_allowed": False, "direct_ha_fallback_allowed": False, "stock_catalog_match_is_informational": True,
-        "reviewed_accounted_tool_count": 77, "reviewed_policy_entry_count": 77, "upstream_advertised_tool_count": 82,
-        "dynamically_exposed_count": EXPOSED, "core_withheld_read_count": len(RETIRED_MATCHED),
-        "core_withheld_tools": [],
-        "observed_protocol_version": PROTOCOL,
-    }
-    view.update(overrides)
-    return view
-
-
-def served_probe(version: str = "9.2.0") -> dict:
-    return {"success": True, "metadata": {"provider": "upstream_read_gateway", "upstream_version": version,
-                                          "upstream_dispatch_occurred": True}}
-
-
 def refused_probe() -> dict:
-    return {"success": False, "error_code": "upstream_unavailable",
-            "details": {"failure_category": runners.CATALOG_MODE_UNADMITTED},
-            "metadata": {"upstream_dispatch_occurred": False}}
+    return {"mcp_is_error": True, "refused_undispatched": True}
 
 
 FIXTURE = {"rest_reads": 10, "websocket_reads": 4, "http_mutations": 0, "websocket_mutations": 0}
@@ -172,44 +125,21 @@ def health_case(expect: str, **overrides):
     arguments = dict(
         configured_url=STRICT if lanes.case_form(configuration, name) == "strict_full" else LEGACY,
         engineering_version=LANE_VERSION, container_image=runners.LANE_ENGINEERING_IMAGE,
-        tool_names=[], probe=refused_probe(), fixture_before=dict(FIXTURE), fixture_after=dict(FIXTURE),
-        peer_requests=[],
+        tool_names=sorted(runners.NATIVE_OWNERS), probe=refused_probe(), fixture_before=dict(FIXTURE),
+        fixture_after=dict(FIXTURE), health_before=health(), health_after=health(),
+        peer_requests=0, peer_control=3,
     )
     if expect == "admitted_strict_91":
-        arguments.update(health_before=health(**strict_91_view()), health_after=health(**strict_91_view()),
-                         tool_names=[runners.PROBE_TOOL, *sorted(INTERNAL)], probe=served_probe(),
-                         peer_requests=None,
-                         peer_tools=peer_tools_91(), reviewed_tools=REVIEWED_91)
-    elif expect == "catalog_mode_unadmitted_at_startup":
-        view = {"initialized": False, "admission_status": "pending_discovery", "dynamically_exposed_count": 0,
-                "observed_upstream_server_version": None, "discovery_attempt_count": 2,
-                "last_discovery_failure_category": runners.CATALOG_MODE_UNADMITTED,
-                "operator_remediation": "set the value ending in /catalog/full"}
-        arguments.update(health_before=health(**view), health_after=health(**view),
-                         peer_requests=[(runners.PEER_SECRET_PATH, 200)] * 3)
+        arguments.update(peer_tools=peer_tools_91(), reviewed_tools=REVIEWED_91)
     arguments.update(overrides)
     return runners.evaluate_health_case(expect, **arguments)
 
 
-def gateway_source(version: str, optional: str | None) -> dict:
-    source = {"result": "PASS", "upstream_version": version, "dynamic_tool_count": EXPOSED,
-              "observed_catalog_fingerprint": "f" * 64}
-    if optional == "retired_reader":
-        source.update(observed_optional_tools=list(runners.OPTIONAL_NAMES), optional_exposed_tools=[])
-    elif optional == "absent":
-        source.update(observed_optional_tools=[], optional_exposed_tools=[])
-    return source
-
-
-def gateway_health(version: str, optional: str | None, engineering: str = LANE_VERSION) -> dict:
-    view = {"admission_status": "admitted_exact", "observed_upstream_server_version": version,
-            "selected_compatibility_entry_id": f"ha-mcp-v{version}-reviewed", "observed_protocol_version": PROTOCOL}
-    if optional == "retired_reader":
-        view["optional_tools"] = {runners.YAML_READER: runners.YAML_READER_RETIRED_STATE,
-                                  **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}}
-    elif optional == "absent":
-        view["optional_tools"] = {name: "optional_absent" for name in runners.OPTIONAL_NAMES}
-    return health(engineering, **view)
+def gateway_source(version: str, optional: str, **overrides) -> dict:
+    return {"result": "PASS", "upstream_version": version, "dynamic_tool_count": 0,
+            "observed_catalog_fingerprint": "f" * 64, "optional_exposed_tools": [],
+            "observed_optional_tools": list(runners.OPTIONAL_NAMES) if optional == "on_wire" else [],
+            "peer_requests_during_engineering": 0, "peer_request_control": 5, **overrides}
 
 
 def gateway_case(configuration: str, name: str, **overrides):
@@ -220,7 +150,7 @@ def gateway_case(configuration: str, name: str, **overrides):
         configured_url=STRICT if form == "strict_full" else LEGACY,
         upstream_endpoint=PEER_STRICT if form == "strict_full" else PEER_LEGACY,
         engineering_version=LANE_VERSION, container_image=runners.LANE_ENGINEERING_IMAGE,
-        health=gateway_health(version, optional),
+        health=health(),
     )
     arguments.update(overrides)
     return runners.evaluate_gateway_case(configuration, name, **arguments)
@@ -412,70 +342,120 @@ class HealthCaseTests(unittest.TestCase):
             with self.subTest(expect=expect):
                 self.assertEqual(health_case(expect)[:2], ("passed", ""))
 
-    def test_strict_admission_records_one_protocol_and_both_fingerprints(self) -> None:
+    def test_the_strict_case_records_the_peer_catalog_and_the_silent_peer(self) -> None:
         _, _, observed = health_case("admitted_strict_91")
-        self.assertEqual(observed["negotiated_protocol"], PROTOCOL)
-        self.assertEqual(observed["reviewed_strict_full_contract_fingerprint"],
-                         strict_91_view()["reviewed_strict_full_contract_fingerprint"])
-        self.assertEqual(observed["observed_strict_full_contract_fingerprint"],
-                         strict_91_view()["observed_strict_full_contract_fingerprint"])
-        self.assertNotEqual(observed["reviewed_strict_full_contract_fingerprint"],
-                            observed["observed_strict_full_contract_fingerprint"])
         self.assertEqual(observed["peer_catalog"]["advertised"], 82)
         self.assertEqual(observed["peer_catalog"]["reviewed_exact"], 77)
         self.assertEqual(observed["peer_catalog"]["optional_on_wire"], sorted(runners.OPTIONAL_NAMES))
+        self.assertEqual((observed["peer_requests"], observed["peer_control"]), (0, 3))
+        # The manifest accepts one protocol for the lane; Engineering negotiates none here.
+        self.assertNotIn("negotiated_protocol", observed)
 
-    def test_strict_admission_negatives(self) -> None:
-        negatives = {
-            "admission_not_exact": dict(admission_status="pending_discovery"),
-            "observed_version_not_91": dict(observed_upstream_server_version="8.5.0"),
-            "selected_entry_not_91": dict(selected_compatibility_entry_id="ha-mcp-v8.5.0-reviewed"),
-            "catalog_comparison_not_exact": dict(catalog_comparison_status="drift"),
-            "contract_mismatch_observed": dict(runtime_contract_mismatch_count=1),
-            "reviewed_strict_full_contract_fingerprint_missing": dict(reviewed_strict_full_contract_fingerprint=None),
-            "no_delegated_reads_exposed": dict(dynamically_exposed_count=0),
-            "protocol_not_observed": dict(observed_protocol_version=""),
-        }
-        for category, changes in negatives.items():
-            with self.subTest(category=category):
-                status, reason, _ = health_case("admitted_strict_91", health_after=health(**strict_91_view(**changes)))
-                self.assertEqual((status, reason), ("failed", category))
-        self.assertEqual(health_case("admitted_strict_91", probe=served_probe("8.5.0"))[:2],
-                         ("failed", "probe_not_served_by_91"))
-        self.assertEqual(health_case("admitted_strict_91", tool_names=[])[:2], ("failed", "probe_tool_not_listed"))
-        # HAMCP-501 W6: the internal-only read's name is Engineering's native tool.
-        self.assertEqual(health_case("admitted_strict_91", tool_names=[runners.PROBE_TOOL])[:2],
-                         ("failed", "native_owner_not_listed"))
-        self.assertEqual(health_case("admitted_strict_91", probe=None)[:2], ("failed", "probe_read_not_useful"))
-        # HAMCP-652: a retired delegated read is never listed under its ha_mcp__ alias. Its
-        # plain name is the same-named native tool where one exists, so it is not refused here.
-        base = [runners.PROBE_TOOL, *sorted(INTERNAL)]
-        for name in (*RETIRED_MATCHED, runners.YAML_READER):
-            with self.subTest(retired=name):
-                self.assertEqual(health_case("admitted_strict_91", tool_names=[*base, name])[:2], ("passed", ""))
-                self.assertEqual(health_case("admitted_strict_91",
-                                             tool_names=[*base, f"{runners.ALIAS_PREFIX}{name}"])[:2],
-                                 ("failed", "retired_read_listed"))
+    def test_each_expectation_fails_on_any_sign_of_ha_mcp(self) -> None:
+        native = sorted(runners.NATIVE_OWNERS)
+        negatives = [
+            ("delegated_alias_listed", dict(tool_names=[*native, "ha_mcp__ha_get_state"])),
+            ("delegated_read_listed", dict(tool_names=[*native, "ha_get_blueprint"])),
+            ("native_owner_not_listed", dict(tool_names=[])),
+            ("tool_names_unreadable", dict(tool_names=None)),
+            ("probe_not_observed", dict(probe=None)),
+            ("delegated_read_not_refused", dict(probe={"mcp_is_error": False, "refused_undispatched": False})),
+            ("delegated_read_not_refused", dict(probe={"mcp_is_error": True, "refused_undispatched": False})),
+            ("fixture_not_observed", dict(fixture_before=None)),
+            ("fixture_not_observed", dict(fixture_after=None)),
+            ("fixture_mutation_observed", dict(fixture_after={**FIXTURE, "websocket_mutations": 1})),
+            ("fixture_mutation_observed", dict(fixture_after={**FIXTURE, "http_mutations": 1})),
+            ("peer_request_from_engineering", dict(peer_requests=1)),
+            ("peer_request_from_engineering", dict(peer_requests=-1)),
+            ("peer_requests_not_observed", dict(peer_requests=None)),
+            ("peer_requests_not_observed", dict(peer_requests=False)),
+            ("peer_log_control_missing", dict(peer_control=0)),
+            ("peer_log_control_missing", dict(peer_control=None)),
+            ("peer_log_control_missing", dict(peer_control=True)),
+            ("health_missing", dict(health_before=None)),
+            ("health_not_successful", dict(health_after={**health(), "success": False})),
+            ("engineering_version_mismatch", dict(health_after=health("2.4.2-beta.1"))),
+        ]
+        for name in native:
+            negatives.append(("native_owner_not_listed", dict(tool_names=[n for n in native if n != name])))
+        for block in RETIRED_BLOCKS:
+            for value in ({"status": "unavailable"}, {"status": "retired", "exposed_tools": []}, "retired", None):
+                for when in ("health_before", "health_after"):
+                    # health_problem itself needs a gateway block that is an object.
+                    reason = ("health_data_missing" if block == "upstream_read_gateway" and not isinstance(value, dict)
+                              else f"health_{block}_not_retired")
+                    negatives.append((reason, {when: health(**{block: value})}))
+        for expect in runners.EXPECTATIONS:
+            for reason, overrides in negatives:
+                with self.subTest(expect=expect, reason=reason, overrides=overrides):
+                    self.assertEqual(health_case(expect, **overrides)[:2], ("failed", reason))
 
-    def test_legacy_refusal_negatives(self) -> None:
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup",
-                                     peer_requests=[(runners.PEER_SECRET_PATH, 200), (runners.PEER_SECRET_PATH, 202)])[:2],
-                         ("failed", "peer_session_established"))
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup",
-                                     peer_requests=[(runners.PEER_SECRET_PATH, 200)] * 4)[:2],
-                         ("failed", "peer_requests_exceed_refused_sessions"))
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup", peer_requests=None)[:2],
-                         ("failed", "peer_requests_not_observed"))
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup",
-                                     tool_names=[runners.PROBE_TOOL])[:2],
-                         ("failed", "refused_form_listed_delegated_read"))
-        # HAMCP-437: the peer-change refusal retired with side_by_side; the startup refusal keeps
-        # its served-read and fixture-mutation guards.
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup", probe=served_probe())[:2],
-                         ("failed", "refused_form_served_a_read"))
-        self.assertEqual(health_case("catalog_mode_unadmitted_at_startup",
-                                     fixture_after={**FIXTURE, "websocket_mutations": 1})[:2],
-                         ("failed", "fixture_mutation_observed"))
+    def test_the_native_owners_are_real(self) -> None:
+        # The real server, in memory: the lane's constants cannot drift from it.
+        engineering = str(ROOT / "hass_mcp_engineering_beta")
+        if engineering not in sys.path:
+            sys.path.insert(0, engineering)
+        from ha_mcp_engineering.tools import ENGINEERING_STATIC_TOOL_NAMES
+        from ha_mcp_engineering.tools.compatibility import mcp as server
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        async def listed():
+            async with create_connected_server_and_client_session(server._mcp_server) as session:
+                return [tool.name for tool in (await session.list_tools()).tools]
+
+        names = asyncio.run(listed())
+        self.assertIsNone(runners.listed_names_problem(names))
+        self.assertEqual(set(names), set(ENGINEERING_STATIC_TOOL_NAMES))
+
+
+class RefusalTests(unittest.TestCase):
+    """What the lane accepts as "that tool is gone" is what the real gateway answers, and nothing weaker."""
+
+    @staticmethod
+    def gateway_answer(name: str):
+        from mcp.types import CallToolResult
+
+        from tests.test_hamcp164_core_gate_fail_closed import RecordingCore, call, gateway_for, tool_result
+
+        gateway, _app = gateway_for(RecordingCore())
+        return CallToolResult.model_validate(tool_result(asyncio.run(call(gateway, name))))
+
+    def test_the_real_gateway_refuses_a_former_read_and_a_name_it_never_had(self) -> None:
+        for name, reason in ((runners.PROBE_TOOL, "upstream_not_admitted"),
+                             ("ha_mcp__ha_search", "upstream_not_admitted"),
+                             ("ha_write_file", "core_requirement_unmapped"),
+                             ("ha_call_service", "core_requirement_unmapped")):
+            with self.subTest(name=name):
+                answer = self.gateway_answer(name)
+                self.assertTrue(runners.refused_undispatched(answer, name))
+                self.assertEqual(runners.decoded_content(answer)["details"]["reason"], reason)
+        self.assertEqual(runners.probe_evidence(self.gateway_answer(runners.PROBE_TOOL)), refused_probe())
+
+    def test_anything_weaker_is_not_a_refusal(self) -> None:
+        name = runners.PROBE_TOOL
+        good = runners.decoded_content(self.gateway_answer(name))
+
+        def answer(value, is_error=True):
+            text = value if isinstance(value, str) else json.dumps(value)
+            return SimpleNamespace(isError=is_error, content=[SimpleNamespace(text=text)])
+
+        self.assertTrue(runners.refused_undispatched(answer(good), name))
+        weaker = [answer(good, False), answer(good, None), answer(f"Unknown tool: {name}"), answer("[]"), None,
+                  answer({**good, "success": True}), answer({**good, "success": None}),
+                  answer({**good, "operation": "ha_get_state"}), answer({**good, "details": None}),
+                  answer({**good, "error": "CoreRequirementUnmapped"}), answer({**good, "error": ["x"]}),
+                  # Delegated reads admitted: the opposite of retired.
+                  answer({**good, "error": "DelegatedToolNotAdmitted",
+                          "details": {**good["details"], "reason": "delegated_tool_not_admitted"}}),
+                  answer({**good, "details": {**good["details"], "reason": "core_authority_missing"}})]
+        for key, nothing in runners.NOTHING_SENT.items():
+            for other in (True, 1, None, 0 if nothing is False else False):
+                weaker.append(answer({**good, "details": {**good["details"], key: other}}))
+            weaker.append(answer({**good, "details": {k: v for k, v in good["details"].items() if k != key}}))
+        for index, value in enumerate(weaker):
+            with self.subTest(index=index):
+                self.assertFalse(runners.refused_undispatched(value, name))
+                self.assertFalse(runners.probe_evidence(value)["refused_undispatched"])
 
 
 class GatewayCaseTests(unittest.TestCase):
@@ -484,32 +464,38 @@ class GatewayCaseTests(unittest.TestCase):
             with self.subTest(case=name):
                 status, reason, observed = gateway_case(configuration, name)
                 self.assertEqual((status, reason), ("passed", ""))
-                self.assertEqual(observed["negotiated_protocol"], PROTOCOL)
+                self.assertEqual(observed["peer_requests_during_engineering"], 0)
 
     def test_gateway_negatives(self) -> None:
         name = ("91_only", "91_parity_read_gateway_acceptance")
         self.assertEqual(gateway_case(*name, source=None)[:2], ("failed", "acceptance_result_missing"))
-        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "retired_reader"), "result": "FAIL"})[:2],
+        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "on_wire"), "result": "FAIL"})[:2],
                          ("failed", "acceptance_result_not_pass"))
         self.assertEqual(gateway_case(*name, health=None)[:2], ("failed", "health_missing"))
         self.assertEqual(gateway_case(*name, source=gateway_source("9.2.0", "absent"))[:2],
                          ("failed", "filesystem_tools_not_on_wire"))
         self.assertEqual(gateway_case("91_only", "91_filesystem_disabled_variant",
-                                      source=gateway_source("9.2.0", "retired_reader"))[:2],
+                                      source=gateway_source("9.2.0", "on_wire"))[:2],
                          ("failed", "filesystem_disabled_tools_on_wire"))
-        # HAMCP-652: the retired YAML reader is on the wire but never exposed, and its
-        # state is the retired one; an exposed or admitted reader fails the case.
-        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "retired_reader"),
-                                                     "optional_exposed_tools": [runners.YAML_READER]})[:2],
-                         ("failed", "yaml_reader_exposed_though_retired"))
-        for state in ("admitted", "optional_absent", "quarantined:descriptor_mismatch"):
-            with self.subTest(reader_state=state):
-                health_view = gateway_health("9.2.0", "retired_reader")
-                health_view["data"]["upstream_read_gateway"]["optional_tools"][runners.YAML_READER] = state
-                self.assertEqual(gateway_case(*name, health=health_view)[:2],
-                                 ("failed", "yaml_reader_state_not_retired"))
-        self.assertEqual(gateway_case(*name, health=gateway_health("8.5.0", "retired_reader"))[:2],
-                         ("failed", "health_version_mismatch"))
+        source = gateway_source("9.2.0", "on_wire")
+        for reason, change in (
+            ("delegated_read_exposed", dict(optional_exposed_tools=[runners.YAML_READER])),
+            ("delegated_read_exposed", dict(dynamic_tool_count=1)),
+            ("delegated_read_exposed", dict(dynamic_tool_count=None)),
+            ("optional_accounting_missing", dict(observed_optional_tools=None)),
+            ("optional_accounting_missing", dict(optional_exposed_tools=None)),
+            ("acceptance_version_mismatch", dict(upstream_version="8.5.0")),
+            ("peer_request_from_engineering", dict(peer_requests_during_engineering=1)),
+            ("peer_requests_not_observed", dict(peer_requests_during_engineering=None)),
+            ("peer_log_control_missing", dict(peer_request_control=0)),
+            ("peer_log_control_missing", dict(peer_request_control=None)),
+        ):
+            with self.subTest(reason=reason, change=change):
+                self.assertEqual(gateway_case(*name, source={**source, **change})[:2], ("failed", reason))
+        for block in RETIRED_BLOCKS:
+            with self.subTest(block=block):
+                self.assertEqual(gateway_case(*name, health=health(**{block: {"status": "admitted_exact"}}))[:2],
+                                 ("failed", f"health_{block}_not_retired"))
         status, reason, _ = runners.evaluate_gateway_case(
             "85_only", "unlisted_case", source={}, configured_url=LEGACY, upstream_endpoint=PEER_LEGACY,
             engineering_version=LANE_VERSION, container_image=None, health=None)
@@ -648,10 +634,8 @@ class NonExecutionTests(unittest.TestCase):
 class StrictCatalogExactnessTests(unittest.TestCase):
     """Josh, 2026-11-07 (ruling 3): every tool exact on every field, exact set, no duplicates."""
 
-    def strict(self, peer=None, **view):
-        tools = peer if peer is not None else peer_tools_91()
-        return health_case("admitted_strict_91", peer_tools=tools,
-                           health_after=health(**strict_91_view(**view)))[:2]
+    def strict(self, peer=None):
+        return health_case("admitted_strict_91", peer_tools=peer if peer is not None else peer_tools_91())[:2]
 
     def test_reviewed_capture_is_the_exact_9_1_contract(self) -> None:
         self.assertEqual(len(REVIEWED_91), 77)
@@ -715,16 +699,13 @@ class StrictCatalogExactnessTests(unittest.TestCase):
                 peer.append(json.loads(json.dumps(next(tool for tool in peer if tool["name"] == name))))
                 self.assertEqual(self.strict(peer), ("failed", "peer_catalog_duplicate_tool"))
 
-    def test_wire_order_is_not_bound_but_the_observation_is(self) -> None:
+    def test_wire_order_is_not_bound(self) -> None:
         # D1 (#407 correction round): the comparison is an order-insensitive
         # exact set; the optional tools may sit anywhere in the wire order.
         peer = peer_tools_91()
         moved = [tool for tool in peer if tool["name"] in runners.OPTIONAL_NAMES]
         peer = [tool for tool in peer if tool["name"] not in runners.OPTIONAL_NAMES] + moved
-        self.assertEqual(self.strict(peer, observed_strict_full_contract_fingerprint=runners.canonical_fingerprint(
-            {"tools": peer})), ("passed", ""))
-        self.assertEqual(self.strict(observed_strict_full_contract_fingerprint="8" * 64),
-                         ("failed", "peer_catalog_not_engineering_observation"))
+        self.assertEqual(self.strict(peer), ("passed", ""))
 
     def test_unreadable_or_unobserved_catalog_fails(self) -> None:
         self.assertEqual(health_case("admitted_strict_91", peer_tools=None)[:2], ("failed", "peer_catalog_unobserved"))
@@ -732,162 +713,6 @@ class StrictCatalogExactnessTests(unittest.TestCase):
                          ("failed", "reviewed_capture_missing"))
         self.assertEqual(self.strict([{"name": 1}]), ("failed", "peer_catalog_unreadable"))
         self.assertEqual(self.strict({"tools": []}), ("failed", "peer_catalog_unreadable"))
-
-    def test_runtime_completeness_fields_are_required(self) -> None:
-        negatives = {
-            "contract_mismatch_observed": [dict(schema_mismatch_count=1), dict(description_semantics_mismatch_count=1),
-                                           dict(annotation_mismatch_count=1), dict(output_contract_mismatch_count=1),
-                                           dict(schema_mismatched_automatic_read_count=1)],
-            "automatic_reads_not_all_exact": [dict(exact_matched_automatic_read_count=26),
-                                              dict(accounted_automatic_read_count=26),
-                                              dict(automatic_read_accounting_valid=False),
-                                              dict(admission_complete=False), dict(reviewed_automatic_read_count=0),
-                                              dict(policy_classifications={"automatic_read": 26})],
-            "automatic_read_quarantined": [dict(quarantined_automatic_read_count=1),
-                                           dict(quarantine_reason_counts={"catalog_order_mismatch": 27})],
-            "reviewed_tool_missing": [dict(missing_reviewed_read_count=1), dict(missing_automatic_read_count=1)],
-            "unreviewed_tool_observed": [dict(unreviewed_tool_count=1), dict(unreviewed_observed_tool_count=1)],
-            "catalog_diff_observed": [dict(catalog_diff_field_counts={"/tool_descriptor_count": 1})],
-            "optional_tools_not_reviewed_exact": [
-                dict(optional_sibling_drift=[["ha_write_file", "descriptor"]]),
-                dict(optional_reviewed_accounting_valid=False),
-                dict(optional_tools={runners.YAML_READER: "quarantined:descriptor_mismatch",
-                                     **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}}),
-                dict(optional_tools={runners.YAML_READER: "admitted", "ha_write_file": "admitted"}),
-                # HAMCP-652: the reader is retired, so an admitted reader is a failure too.
-                dict(optional_tools={runners.YAML_READER: "admitted",
-                                     **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}})],
-            "gateway_safety_flags_unexpected": [dict(writes_allowed=True), dict(direct_ha_fallback_allowed=True),
-                                                dict(stock_catalog_match_is_informational=False)],
-            "catalog_size_not_reviewed": [dict(upstream_advertised_tool_count=83), dict(reviewed_accounted_tool_count=76),
-                                          dict(reviewed_policy_entry_count=78)],
-            # HAMCP-501 W6 and HAMCP-652: EXPOSED + 1 is one more read exposed (an internal-only
-            # or retired read); EXPOSED - 1 is one fewer; the withheld count is the retired matched count.
-            "no_delegated_reads_exposed": [dict(dynamically_exposed_count=EXPOSED + 1),
-                                           dict(dynamically_exposed_count=EXPOSED - 1),
-                                           dict(dynamically_exposed_count=AUTOMATIC_READS - len(INTERNAL)),
-                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) + 1),
-                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) - 1),
-                                           dict(core_withheld_read_count=0)],
-        }
-        for category, changes in negatives.items():
-            for change in changes:
-                with self.subTest(category=category, change=change):
-                    self.assertEqual(self.strict(**change), ("failed", category))
-
-    def test_internal_only_reads_come_from_engineering_source(self) -> None:
-        # HAMCP-501 W6: the runner's parse equals the Engineering import.
-        engineering = str(ROOT / "hass_mcp_engineering_beta")
-        if engineering not in sys.path:
-            sys.path.insert(0, engineering)
-        from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
-
-        self.assertEqual(INTERNAL, INTERNAL_ONLY_DELEGATED_READS)
-        self.assertIn("ha_search", INTERNAL)
-
-    def test_retired_matched_reads_resolve_with_only_the_scripts_directory_on_the_path(self) -> None:
-        # HAMCP-652: the lane starts with a clean sys.path (scripts directory only), so the
-        # runner must find the Engineering package itself. In-process tests put the beta
-        # directory on sys.path first and cannot see a wrong path; a fresh interpreter can.
-        program = (
-            "import sys; sys.path.insert(0, sys.argv[1]);"
-            "assert not any(p.endswith('hass_mcp_engineering_beta') for p in sys.path), sys.path;"
-            "import exact_image_admission_91_runners as r;"
-            "print('\\n'.join(sorted(r.retired_matched_reads(r.retired_delegated_reads()))))"
-        )
-        done = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT / "scripts")],
-                              capture_output=True, text=True, cwd=str(ROOT / "docs"), timeout=120, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        # The 24 are the registry's 9.2.0 read routes, minus the internal-only route (ha_search),
-        # intersected with the 26 retired names (11 in 2.16, HAMCP-652, 14 in 2.17,
-        # HAMCP-730, and ha_get_app in 2.21, HAMCP-860). ha_config_get_yaml (an optional reader) and ha_get_hacs_info
-        # (unsupported) are retired but are not read routes. Written out on purpose, not
-        # computed in-process, so a wrong derivation cannot agree with itself.
-        self.assertEqual(done.stdout.split(), [
-            "ha_config_get_automation", "ha_config_get_calendar_events",
-            "ha_config_get_category", "ha_config_get_label", "ha_config_get_scene",
-            "ha_config_get_script", "ha_config_list_dashboard_resources",
-            "ha_config_list_groups", "ha_config_list_helpers", "ha_eval_template",
-            "ha_get_app", "ha_get_automation_traces", "ha_get_device", "ha_get_entity",
-            "ha_get_entity_exposure", "ha_get_history", "ha_get_integration", "ha_get_overview",
-            "ha_get_skill_guide", "ha_get_state",
-            "ha_get_todo", "ha_get_zone", "ha_list_floors_areas", "ha_list_services",
-        ])
-
-    def test_retired_reads_come_from_engineering_source(self) -> None:
-        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 27
-        # names: 11 in 2.16, ha_get_operation_status (HAMCP-690, held, not matched), 14 in
-        # 2.17 (HAMCP-730) and ha_get_app in 2.21 (HAMCP-860).
-        engineering = str(ROOT / "hass_mcp_engineering_beta")
-        if engineering not in sys.path:
-            sys.path.insert(0, engineering)
-        from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
-
-        self.assertEqual(RETIRED, RETIRED_DELEGATED_READS)
-        self.assertEqual(len(RETIRED), 27)
-        self.assertEqual(len(RETIRED_MATCHED), 24)
-        self.assertEqual(
-            set(RETIRED) - set(RETIRED_MATCHED),
-            {runners.YAML_READER, "ha_get_hacs_info", "ha_get_operation_status"},
-        )
-        self.assertEqual(EXPOSED, 2)  # HAMCP-860: ha_get_app retired in 2.21
-        self.assertIn(runners.YAML_READER, RETIRED)
-
-    def test_retired_reads_source_fails_closed(self) -> None:
-        name = runners.RETIRED_NAME
-        bad = {
-            "absent": "OTHER = ('ha_get_zone',)\n",
-            "twice": f"{name} = ('ha_get_zone',)\n{name} = ('ha_get_history',)\n",
-            "list": f"{name} = ['ha_get_zone']\n",
-            "empty_name": f"{name} = ('',)\n",
-            "not_a_name": f"{name} = (7,)\n",
-            "duplicate": f"{name} = ('ha_get_zone', 'ha_get_zone')\n",
-            "computed": f"{name} = tuple(['ha_get_zone'])\n",
-            "syntax": f"{name} = (\n",
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "routes.py"
-            with self.subTest(case="missing"):
-                with self.assertRaisesRegex(runners.LaneFailure, "retired_reads_unreadable"):
-                    runners.retired_delegated_reads(path)
-            for case, text in bad.items():
-                path.write_text(text, encoding="utf-8")
-                with self.subTest(case=case):
-                    with self.assertRaisesRegex(runners.LaneFailure, "retired_reads_unreadable"):
-                        runners.retired_delegated_reads(path)
-            path.write_text(f"{name}: tuple[str, ...] = ('ha_get_zone', 'ha_get_history')\n", encoding="utf-8")
-            self.assertEqual(runners.retired_delegated_reads(path), frozenset({"ha_get_zone", "ha_get_history"}))
-
-    def test_internal_only_reads_source_fails_closed(self) -> None:
-        name = runners.INTERNAL_ONLY_NAME
-        bad = {
-            "absent": "OTHER = ('ha_search',)\n",
-            "twice": f"{name} = ('ha_search',)\n{name} = ('ha_get_state',)\n",
-            "list": f"{name} = ['ha_search']\n",
-            "empty_name": f"{name} = ('',)\n",
-            "not_a_name": f"{name} = (7,)\n",
-            "duplicate": f"{name} = ('ha_search', 'ha_search')\n",
-            "computed": f"{name} = tuple(['ha_search'])\n",
-            "syntax": f"{name} = (\n",
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "routes.py"
-            with self.subTest(case="missing"):
-                with self.assertRaisesRegex(runners.LaneFailure, "internal_only_reads_unreadable"):
-                    runners.internal_only_delegated_reads(path)
-            for case, text in bad.items():
-                with self.subTest(case=case):
-                    path.write_text(text, encoding="utf-8")
-                    with self.assertRaisesRegex(runners.LaneFailure, "internal_only_reads_unreadable"):
-                        runners.internal_only_delegated_reads(path)
-            path.write_text(f"{name}: tuple[str, ...] = ('ha_search',)\n", encoding="utf-8")
-            self.assertEqual(runners.internal_only_delegated_reads(path), frozenset({"ha_search"}))
-
-    def test_strict_admission_fails_closed_on_unreadable_internal_only_source(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.object(runners, "ROUTES_SOURCE", Path(directory) / "routes.py"):
-                self.assertEqual(health_case("admitted_strict_91")[:2],
-                                 ("failed", "internal_only_reads_unreadable"))
 
     def test_load_reviewed_capture_fails_closed(self) -> None:
         capture = json.loads(runners.REVIEWED_91_CAPTURE.read_text(encoding="utf-8"))
@@ -905,42 +730,13 @@ class StrictCatalogExactnessTests(unittest.TestCase):
                     with self.assertRaisesRegex(runners.LaneFailure, category):
                         runners.load_reviewed_91_capture(path)
 
-    def test_health_runner_lists_the_peer_only_for_strict_admission(self) -> None:
-        async def session(_endpoint, *, probe):
-            return (health(**strict_91_view()), [runners.PROBE_TOOL, *sorted(INTERNAL)],
-                    served_probe() if probe else None)
-
-        listed = []
-
-        async def catalog(endpoint):
-            listed.append(endpoint)
-            return peer_tools_91()
-
-        def args(directory, **overrides):
-            values = dict(configuration="91_only", case="91_strict_admission_positive", expect="admitted_strict_91",
-                          engineering_endpoint="http://127.0.0.1:18100/x/mcp", configured_url=STRICT,
-                          expected_engineering_version=LANE_VERSION,
-                          engineering_container="engineering-admission-91-strict",
-                          fixture_stats_url=None, peer_container=None, mark=None, wait_seconds=0,
-                          upstream_endpoint=PEER_STRICT, output=str(Path(directory) / "case.json"))
-            values.update(overrides)
-            return argparse.Namespace(**values)
-
-        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
-                mock.patch.object(runners, "container_image", return_value=runners.LANE_ENGINEERING_IMAGE), \
-                mock.patch.object(runners, "snapshot", return_value={}):
-            self.assertEqual(runners.command_health_case(args(directory), session=session, catalog=catalog), 0)
-            self.assertEqual(listed, [PEER_STRICT])
-            for overrides, reason in ((dict(upstream_endpoint=None), "peer_endpoint_missing"),
-                                      (dict(upstream_endpoint=PEER_LEGACY), "endpoint_form_mismatch"),
-                                      (dict(upstream_endpoint=STRICT.replace("abcdef12-ha-mcp", "example.com")),
-                                       "endpoint_not_loopback_peer")):
-                with self.subTest(reason=reason):
-                    self.assertEqual(runners.command_health_case(args(directory, **overrides), session=session,
-                                                                 catalog=catalog), 1)
-                    value = json.loads(Path(args(directory).output).read_text())
-                    self.assertEqual((value["status"], value["reason"]), ("failed", reason))
-            self.assertEqual(listed, [PEER_STRICT])
+    def test_workflow_marks_the_peer_log_before_the_legacy_container_starts(self) -> None:
+        steps = [step.get("run", "") for step in workflow_job()["steps"]]
+        run = next(run for run in steps if "--expect catalog_mode_unadmitted_at_startup" in run)
+        text = "\n".join(steps)
+        self.assertIn("--peer-container exact-admission-upstream", run)
+        self.assertRegex(run, r"--mark \S+")
+        self.assertLess(text.index(" mark "), text.index("--name engineering-admission-91-legacy"))
 
     def test_workflow_lists_the_strict_peer_with_the_filesystem_tools_enabled(self) -> None:
         steps = workflow_job()["steps"]
@@ -957,9 +753,8 @@ class StrictCatalogExactnessTests(unittest.TestCase):
 class StrictCatalogOrderInsensitiveTests(unittest.TestCase):
     """D1: the catalog is an exact, order-insensitive set; fingerprints are diagnostic, never a gate."""
 
-    def strict(self, peer, **view):
-        view.setdefault("observed_strict_full_contract_fingerprint", runners.canonical_fingerprint({"tools": peer}))
-        return health_case("admitted_strict_91", peer_tools=peer, health_after=health(**strict_91_view(**view)))
+    def strict(self, peer):
+        return health_case("admitted_strict_91", peer_tools=peer)
 
     def test_reordered_identical_catalog_passes(self) -> None:
         peer = peer_tools_91()
@@ -987,19 +782,107 @@ class StrictCatalogOrderInsensitiveTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(self.strict(peer)[:2], ("failed", reason))
 
-    def test_runner_observation_must_still_be_the_engineering_observation(self) -> None:
+    def test_the_wire_fingerprint_is_recorded_not_gated(self) -> None:
         peer = list(reversed(peer_tools_91()))
-        stale = runners.canonical_fingerprint({"tools": peer_tools_91()})
-        self.assertEqual(self.strict(peer, observed_strict_full_contract_fingerprint=stale)[:2],
-                         ("failed", "peer_catalog_not_engineering_observation"))
-
-    def test_reviewed_fingerprint_is_recorded_not_gated(self) -> None:
-        status, reason, observed = self.strict(peer_tools_91(), reviewed_strict_full_contract_fingerprint="5" * 64)
+        status, reason, observed = self.strict(peer)
         self.assertEqual((status, reason), ("passed", ""))
-        self.assertEqual(observed["reviewed_strict_full_contract_fingerprint"], "5" * 64)
-        self.assertIs(observed["peer_catalog"]["reviewed_capture_fingerprint_matches_runtime"], False)
-        _, _, observed = self.strict(peer_tools_91())
-        self.assertIs(observed["peer_catalog"]["reviewed_capture_fingerprint_matches_runtime"], True)
+        self.assertEqual(observed["peer_catalog"]["wire_fingerprint"], runners.canonical_fingerprint({"tools": peer}))
+
+
+PEER_LINE = 'INFO:     127.0.0.1:40000 - "POST /synthetic-upstream-secret/mcp HTTP/1.1" 200 OK\n'
+
+
+class HealthRunnerWindowTests(unittest.TestCase):
+    """The runner counts the peer's own log from before Engineering started, and proves the log is read."""
+
+    def run_case(self, expect="admitted_strict_91", *, engineering=0, listing=3, mark=None, started=True, **overrides):
+        configuration, name = runners.EXPECTATIONS[expect]
+        strict = lanes.case_form(configuration, name) == "strict_full"
+        self.calls = calls = []
+        log = {"lines": 0}
+
+        async def session(_endpoint, *, probe):
+            calls.append("probe" if probe else "health")
+            log["lines"] += engineering
+            return health(), sorted(runners.NATIVE_OWNERS), refused_probe() if probe else None
+
+        async def catalog(endpoint):
+            calls.append(("catalog", endpoint))
+            log["lines"] += listing
+            return peer_tools_91()
+
+        def docker(command, **_kwargs):
+            calls.append(tuple(command[1:]))
+            if command[1] == "inspect":
+                text = "2026-01-02T03:04:05.123456789Z\n" if started else "unknown\n"
+            else:
+                # Without --since the log also holds what came before the window.
+                text = PEER_LINE * (log["lines"] + (0 if "--since" in command else 7))
+            return subprocess.CompletedProcess(command, 0, text, "")
+
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            output = Path(directory) / "case.json"
+            if mark is not None:
+                (Path(directory) / "mark.json").write_text(json.dumps(mark))
+            values = dict(configuration=configuration, case=name, expect=expect,
+                          engineering_endpoint="http://127.0.0.1:18100/x/mcp",
+                          configured_url=STRICT if strict else LEGACY,
+                          expected_engineering_version=LANE_VERSION,
+                          engineering_container="engineering-admission-91-strict",
+                          fixture_stats_url="http://127.0.0.1:18123/stats", peer_container=None,
+                          mark=str(Path(directory) / "mark.json") if mark is not None else None, wait_seconds=0,
+                          upstream_endpoint=PEER_STRICT if strict else None, output=str(output))
+            values.update(overrides)
+            with mock.patch.object(runners, "container_image", return_value=runners.LANE_ENGINEERING_IMAGE), \
+                    mock.patch.object(runners, "http_json", return_value={}), \
+                    mock.patch.object(runners, "fixture_totals", side_effect=lambda _value: dict(FIXTURE)), \
+                    mock.patch.object(runners.subprocess, "run", side_effect=docker):
+                code = runners.command_health_case(argparse.Namespace(**values), session=session, catalog=catalog)
+            value = json.loads(output.read_text())
+        self.assertEqual(code, 0 if value["status"] == "passed" else 1)
+        return value["status"], value.get("reason", "")
+
+    def test_the_strict_window_opens_at_the_container_start_and_the_peer_is_listed_after_it(self) -> None:
+        self.assertEqual(self.run_case(), ("passed", ""))
+        since = ("logs", "--since", "2026-01-02T03:04:05.123456789Z", "exact-admission-upstream")
+        self.assertEqual([call for call in self.calls if call != "health"][-4:],
+                         ["probe", since, ("catalog", PEER_STRICT), since])
+
+    def test_a_request_from_engineering_or_a_log_that_shows_nothing_fails_the_strict_case(self) -> None:
+        self.assertEqual(self.run_case(engineering=1), ("failed", "peer_request_from_engineering"))
+        self.assertEqual(self.run_case(listing=0), ("failed", "peer_log_control_missing"))
+        self.assertEqual(self.run_case(started=False), ("failed", "engineering_start_time_unreadable"))
+
+    def test_the_legacy_window_opens_at_the_mark(self) -> None:
+        legacy = "catalog_mode_unadmitted_at_startup"
+        mark = {"fixture": dict(FIXTURE), "peer_requests": 7}
+        container = dict(peer_container="exact-admission-upstream")
+        self.assertEqual(self.run_case(legacy, mark=mark, **container), ("passed", ""))
+        self.assertFalse([call for call in self.calls if call[0] in ("catalog", "inspect")])
+        self.assertEqual(self.run_case(legacy, mark=mark, engineering=1, **container),
+                         ("failed", "peer_request_from_engineering"))
+        self.assertEqual(self.run_case(legacy, mark={"fixture": dict(FIXTURE)}, **container),
+                         ("failed", "peer_log_control_missing"))
+        self.assertEqual(self.run_case(legacy, mark={"peer_requests": 7}, **container),
+                         ("failed", "fixture_not_observed"))
+        # The peer restarted without its log: a count below the mark is not silence.
+        self.assertEqual(self.run_case(legacy, mark={**mark, "peer_requests": 9}, **container),
+                         ("failed", "peer_request_from_engineering"))
+        self.assertEqual(self.run_case(legacy, mark=mark, upstream_endpoint=PEER_STRICT, **container),
+                         ("failed", "peer_catalog_outside_strict_admission"))
+
+    def test_the_strict_case_lists_only_the_exact_lane_peer(self) -> None:
+        for endpoint, reason in ((None, "peer_endpoint_missing"), (PEER_LEGACY, "endpoint_form_mismatch"),
+                                 (STRICT.replace("abcdef12-ha-mcp", "example.com"), "endpoint_not_loopback_peer")):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.run_case(upstream_endpoint=endpoint), ("failed", reason))
+                self.assertFalse([call for call in self.calls if call[0] == "catalog"])
+
+    def test_the_runner_waits_a_bounded_quiet_time_inside_the_window(self) -> None:
+        with mock.patch.object(runners.time, "sleep") as sleep:
+            self.assertEqual(self.run_case(wait_seconds=90.0), ("passed", ""))
+        sleep.assert_called_once_with(runners.QUIET_SECONDS)
+        self.assertGreaterEqual(runners.QUIET_SECONDS, 10)
 
 
 if __name__ == "__main__":

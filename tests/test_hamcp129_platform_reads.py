@@ -20,10 +20,8 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from ha_mcp_engineering.capabilities import build_capability_catalog  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     DELEGATED_CORE_REQUIREMENTS,
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
     delegated_requirements,
 )
 from ha_mcp_engineering.ha_mcp_readmission import ha_mcp as readmission  # noqa: E402
@@ -49,6 +47,7 @@ def setUpModule():
     # HAMCP-730: ha_get_integration is retired in 2.17 (HAMCP-685/669); its
     # projection code is still in source and stays pinned here (the B12 PR
     # lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module({"ha_get_integration"})
     # HAMCP-860: ha_get_app is retired in 2.21 (native Supervisor read); its
@@ -1471,17 +1470,11 @@ class CatalogMetadataTests(unittest.TestCase):
         # HAMCP-860: the ha_get_app row is the native read's.
         self.assertEqual(rows[APP]["selected_provider"], "engineering")
         self.assertEqual(rows[APP]["trust_mode"], "reviewed_native_read")
-        for tool in (HEALTH,):
-            with self.subTest(tool=tool):
-                row = rows[tool]
-                self.assertEqual(row["selected_provider"], "upstream_platform_reads")
-                self.assertEqual(row["fallback_policy"], "none")
-                self.assertEqual(row["direct_ha_coverage"], "not_used")
-                self.assertEqual(row["trust_mode"], "reviewed_argument_constrained")
-                tokens = {
-                    token for token, (bound, *_rest) in platform.ADAPTER_BINDINGS.items() if bound == tool}
-                self.assertEqual(set(row["trust_profile"].split(", ")), tokens)
-        self.assertIn("unattested", rows[HEALTH]["core_applicability"])
+        # HAMCP-897: nor has the retired ha_get_system_health; get_system_health
+        # is the native read. No row selects an ha-mcp platform read any more.
+        self.assertNotIn(HEALTH, rows)
+        self.assertEqual(rows["get_system_health"]["selected_provider"], "engineering")
+        self.assertNotIn("upstream_platform_reads", {row["selected_provider"] for row in rows.values()})
 
     def test_core_routes_cover_every_new_read(self):
         self.assertEqual(delegated_requirements(HEALTH), ("core.basic_websocket_read", "core.basic_rest_read"))
@@ -1519,6 +1512,11 @@ class CatalogMetadataTests(unittest.TestCase):
 
 import tests.test_core_update_continuity as core_continuity  # noqa: E402
 from core_registry_fixtures import core_entry  # noqa: E402
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 from support.retired_2_21 import FORMER_CORE_REQUIREMENTS as FORMER_2_21_CORE_REQUIREMENTS  # noqa: E402
 
 

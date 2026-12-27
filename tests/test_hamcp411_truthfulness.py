@@ -622,17 +622,17 @@ class DelegationHealthTests(unittest.TestCase):
         snapshot = HealthRegistry().snapshot({"status": "not_checked"})
         return snapshot["provider_routing"]["standard_ha_mcp_delegation"]
 
-    def test_follows_current_delegated_read_admission(self):
-        replace_dynamic_upstream_capabilities(
-            (), {"configured": True, "dynamically_exposed_count": 3}
-        )
-        self.assertEqual(self.delegation(), "available")
-        replace_dynamic_upstream_capabilities(
-            (), {"configured": True, "dynamically_exposed_count": 0}
-        )
-        self.assertEqual(self.delegation(), "unavailable")
-        replace_dynamic_upstream_capabilities((), {"configured": False})
-        self.assertEqual(self.delegation(), "unavailable")
+    def test_delegation_is_retired_whatever_the_gateway_summary_says(self):
+        # HAMCP-897: ha-mcp is no longer used, so its state is never a fault.
+        for summary in (
+            {"configured": True, "dynamically_exposed_count": 3},
+            {"configured": True, "dynamically_exposed_count": 0},
+            {"configured": False},
+            {},
+        ):
+            with self.subTest(summary=summary):
+                replace_dynamic_upstream_capabilities((), summary)
+                self.assertEqual(self.delegation(), "retired")
 
 
 class StaleObservationTests(unittest.IsolatedAsyncioTestCase):

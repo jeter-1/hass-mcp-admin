@@ -308,10 +308,6 @@ class _Served(writers._Parents):
             await writer.drain()
             writer.close()
 
-        async def upstream(gateway, **_kwargs):
-            gateway.mark_initial_catalog_reconciled()
-            await asyncio.Event().wait()
-
         async def forever(*_args, **_kwargs):
             await asyncio.Event().wait()
 
@@ -337,9 +333,6 @@ class _Served(writers._Parents):
                 application, "create_ingress_web_application",
                 lambda *args, **kwargs: make(
                     *args, **{**kwargs, "allowed_peers": ("127.0.0.1",)}),
-            ),
-            patch.object(
-                application, "_supervise_upstream_reconciliation", side_effect=upstream
             ),
             patch.object(core, "reconcile_until_initialized", AsyncMock()),
             patch.object(core, "supervise", side_effect=forever),

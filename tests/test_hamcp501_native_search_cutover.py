@@ -51,6 +51,12 @@ from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 SUBCALL_REQUIREMENT = "core.delegated_device_effective_area"
@@ -727,8 +733,9 @@ class ContractTests(unittest.TestCase):
         # no automation configuration authority.
         self.assertEqual(len(c.CORE_REQUIREMENTS), 4)
         self.assertNotIn("core.automation_configuration_read", c.CORE_REQUIREMENTS)
-        self.assertEqual(routes.INTERNAL_ONLY_DELEGATED_READS, frozenset({"ha_search"}))
-        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_search"], (SUBCALL_REQUIREMENT,))
+        # HAMCP-897: the internal ha-mcp search route is retired.
+        self.assertEqual(routes.INTERNAL_ONLY_DELEGATED_READS, frozenset())
+        self.assertIn("ha_search", routes.RETIRED_DELEGATED_READS)
         self.assertIn("ha_search", routes.DEVICE_DEPENDENT_DELEGATED_TOOLS)
         self.assertIsNone(routes.static_tool_target("ha_search", {"query": "kitchen"}))
 

@@ -1,6 +1,5 @@
-"""HAMCP-640: the exact-image read-gateway acceptance expects the upstream
-skill guide under its ``ha_mcp__`` alias, and proves the plain name is served
-natively from the pinned shipped library."""
+"""HAMCP-640: the exact-image acceptance proves that ``ha_get_skill_guide`` is
+served natively from the pinned shipped library."""
 
 from __future__ import annotations
 
@@ -52,33 +51,6 @@ def problem(reply: dict) -> str | None:
     return acceptance.native_skill_guide_problem(
         reply, skill=SKILL, file=FILE, library=LIBRARY
     )
-
-
-class AutomaticWireNameTests(unittest.TestCase):
-    def test_a_read_a_native_tool_owns_is_expected_under_the_alias(self):
-        self.assertEqual(
-            acceptance.automatic_wire_names(
-                {"ha_get_skill_guide", "ha_get_state"},
-                {"ha_get_skill_guide", "get_server_health"},
-            ),
-            {
-                "ha_get_skill_guide": "ha_mcp__ha_get_skill_guide",
-                "ha_get_state": "ha_get_state",
-            },
-        )
-
-    def test_with_no_native_twin_every_read_keeps_its_name(self):
-        self.assertEqual(
-            acceptance.automatic_wire_names({"ha_get_state"}, {"get_server_health"}),
-            {"ha_get_state": "ha_get_state"},
-        )
-
-    def test_the_current_native_set_owns_the_skill_guide_name(self):
-        base = {tool.name for tool in acceptance.registered_tools(
-            acceptance.get_registered_server()).values()}
-        self.assertIn("ha_get_skill_guide", base)
-        wire = acceptance.automatic_wire_names({"ha_get_skill_guide"}, base)
-        self.assertEqual(wire["ha_get_skill_guide"], "ha_mcp__ha_get_skill_guide")
 
 
 class NativeServingTests(unittest.TestCase):

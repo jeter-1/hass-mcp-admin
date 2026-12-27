@@ -928,13 +928,13 @@ class ToolParityTests(unittest.TestCase):
             {"native": 8, "transitional": 14, "deprecated": 3},
         )
         provider_matrix = section("provider_matrix")
-        self.assertEqual(len(provider_matrix), 62)  # HAMCP-735: - retired ha_get_integration; + HAMCP-621 list_themes; + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-640: + ha_get_skill_guide
+        self.assertEqual(len(provider_matrix), 61)  # HAMCP-897: - ha_get_system_health, the last upstream_platform_reads row; HAMCP-735: - retired ha_get_integration; + HAMCP-621 list_themes; + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-640: + ha_get_skill_guide
         self.assertEqual(
             {item["selected_provider"] for item in provider_matrix},
             {"direct_ha_api", "supervisor_core_logs", "supervisor_incident_logs", "engineering", "upstream_typed_fan", "upstream_typed_power",
              "upstream_typed_helper_value",  # + HAMCP-311
-             "direct_home_assistant_device_configuration",  # + HAMCP-297
-             "upstream_platform_reads"},  # HAMCP-642: ha_config_get_yaml was the last ha_mcp_delegated row; HAMCP-640: no row selects upstream_dashboard any more
+             "direct_home_assistant_device_configuration"},  # + HAMCP-297
+            # HAMCP-642: ha_config_get_yaml was the last ha_mcp_delegated row; HAMCP-640: no row selects upstream_dashboard any more
         )
         # HAMCP-668: grown past one reply, the matrix pages and the same
         # reader recovers every row, in order.
