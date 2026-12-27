@@ -14,6 +14,7 @@ mode again: the next start decides.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import dataclasses
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -22,6 +23,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import signal
 import socket
 import tempfile
 import time
@@ -30,6 +32,8 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
+
+import uvicorn
 
 from tests import test_beta34_historical_policy_projection as beta34
 from tests import test_hamcp192_observing_fix as _observing
@@ -170,6 +174,28 @@ def _unreadable(path):
     path.mkdir()
 
 
+@contextmanager
+def signal_handlers_kept():
+    """Put the process's own signal handlers back at the end.
+
+    Each of the two listeners installs its handlers and restores the ones it
+    found. When the first one ends first, the second restores the handler of a
+    server that has ended, and the next event stream in this process takes
+    that for a shutdown and cuts its answer off.
+    """
+
+    from sse_starlette.sse import AppStatus
+
+    kept = {number: signal.getsignal(number)
+            for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in kept.items():
+            signal.signal(number, handler)
+        AppStatus.should_exit = False
+
+
 class _Served(writers._Parents):
     CORE_GRANTS = ("route_status", "acquire", "consume", "revalidate", "release",
                    "finish")
@@ -303,6 +329,7 @@ class _Served(writers._Parents):
             setattr(core, name, getattr(admitting, name))
         self.verdict = AdministratorVerdict.ADMINISTRATOR
         with (
+            signal_handlers_kept(),
             # Several starts share this process: the stream watcher of an
             # earlier start must not take its ended server for this one.
             patch.object(sse, "_get_uvicorn_server", lambda: None),
@@ -393,6 +420,32 @@ class _Served(writers._Parents):
 
     async def health(self):
         return (await self.tool("get_server_health"))["data"]
+
+
+class SignalHandlersTests(unittest.TestCase):
+    def test_a_start_leaves_no_ended_server_behind(self):
+        """The listeners end in the order that leaves a handler behind."""
+
+        from sse_starlette import sse
+
+        def two_listeners_end():
+            servers = [uvicorn.Server(uvicorn.Config(lambda: None))
+                       for _ in range(2)]
+            captured = [server.capture_signals() for server in servers]
+            for capture in captured:
+                capture.__enter__()
+            for server, capture in zip(servers, captured):
+                server.should_exit = True
+                capture.__exit__(None, None, None)
+            return servers[0]
+
+        before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+        with signal_handlers_kept():
+            first = two_listeners_end()
+            self.assertIs(first, sse._get_uvicorn_server())
+        self.assertIsNone(sse._get_uvicorn_server())
+        self.assertEqual(
+            before, (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
 
 
 class DamagedRecordStartTests(_Served):
