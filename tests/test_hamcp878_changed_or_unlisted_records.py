@@ -393,7 +393,7 @@ class PlanNamedByAnUndoTests(governed_rollback.RollbackTests):
         self.assertIn(
             plan_id, self.service.task_repository.aged(self.service.now()))
         self.assertEqual(
-            frozenset(), self.runtime.plans_still_needed(frozenset({plan_id})))
+            frozenset(), needed.still_needed(self.service, plan_id))
         self.service.run_retention_cleanup()
         self.assertEqual((True, True), needed.kept(self.service, plan_id))
         self.service.now = lambda: began + timedelta(days=152)
@@ -645,7 +645,7 @@ class EveryDutyOfTheInventoryTests(_Inventory):
                     plan_id = declaration["plan_id"]
                     if task_missing:
                         drop_task(self.service, plan_id)
-                    answer = self.runtime.plans_still_needed(frozenset({plan_id}))
+                    answer = needed.still_needed(self.service, plan_id)
                     # A file nobody can read may be any plan's: no plan goes.
                     self.assertEqual(
                         None if kind == "obligation_file" else {plan_id}, answer)

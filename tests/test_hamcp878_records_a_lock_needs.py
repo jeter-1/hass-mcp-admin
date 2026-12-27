@@ -68,6 +68,14 @@ async def release(runtime, child_id):
     return result["status"]
 
 
+def still_needed(service, *plan_ids):
+    """What the clean-up asks, with the task files these plans have now."""
+
+    return service.f3_runtime.plans_still_needed({
+        plan_id: service.task_repository.files_of_plan(plan_id)
+        for plan_id in plan_ids})
+
+
 def kept(service, plan_id):
     """Whether the plan and its task are still stored."""
 
@@ -457,6 +465,7 @@ class WhatKeepsAPlanTests(_Undo):
         runtime, children = self.runtime, self.runtime.children
         child_id, plan_id = self.fixture["child_id"], self.plan_id
         read, step = children.record_and_runtime, runtime._terminal_duties
+        task = self.service.task_repository.get_for_plan
 
         def unfinished(wanted):
             found, state = read(wanted)
@@ -478,8 +487,9 @@ class WhatKeepsAPlanTests(_Undo):
         reasons = {
             "an unfinished task": (patch.object(
                 self.service.task_repository, "get_for_plan",
-                lambda wanted: None if wanted != plan_id else SimpleNamespace(
-                    state=ExecutionTaskState.DISPATCHING, task_id="0" * 64)),
+                lambda wanted: task(wanted) if wanted != plan_id else SimpleNamespace(
+                    state=ExecutionTaskState.DISPATCHING,
+                    task_id=task(wanted).task_id)),
                 still),
             "a lock row": (patch.object(
                 runtime.locks, "records",
@@ -499,20 +509,20 @@ class WhatKeepsAPlanTests(_Undo):
                 hold_release_authority={"tokens": []})), still),
             "an open duty": (patch.object(runtime, "_terminal_duties", duties(True)),),
         }
-        aged = frozenset(self.service.repository.aged(self.clock[0]))
+        aged = tuple(self.service.repository.aged(self.clock[0]))
         self.assertIn(plan_id, aged)
         for name, patches in reasons.items():
             with self.subTest(name):
                 for item in patches:
                     item.start()
                 try:
-                    needed = runtime.plans_still_needed(aged)
+                    needed = still_needed(self.service, *aged)
                 finally:
                     for item in patches:
                         item.stop()
                 self.assertEqual({plan_id}, set(needed))
         with still:
-            self.assertEqual(frozenset(), runtime.plans_still_needed(aged))
+            self.assertEqual(frozenset(), still_needed(self.service, *aged))
 
     async def test_nothing_is_read_when_nothing_is_old(self):
         await self.ended(days=1)

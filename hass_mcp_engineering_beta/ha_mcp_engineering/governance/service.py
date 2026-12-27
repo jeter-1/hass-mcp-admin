@@ -15092,16 +15092,15 @@ class ChangeGovernanceService:
 
         now, tasks = self.now(), self.task_repository
         plans, ended_tasks = self.repository.aged(now), tasks.aged(now)
-        aged = frozenset(plans) | frozenset(ended_tasks)
-        if not aged:
-            return 0
-        files = {
+        files = ended_tasks | {
             plan_id: ended_tasks.get(plan_id) or tasks.files_of_plan(plan_id)
             for plan_id in plans
         }
+        if not files:
+            return 0
         keep = (
             None if self.f3_runtime is None
-            else self.f3_runtime.plans_still_needed(aged)
+            else self.f3_runtime.plans_still_needed(files)
         )
         if keep is None:
             log_event(
@@ -15110,7 +15109,7 @@ class ChangeGovernanceService:
                 "governance_retention_skipped",
                 "Aged records were kept: a list that says what still needs "
                 "them cannot be read.",
-                context={"aged_plans": len(aged)},
+                context={"aged_plans": len(files)},
             )
             return 0
         try:

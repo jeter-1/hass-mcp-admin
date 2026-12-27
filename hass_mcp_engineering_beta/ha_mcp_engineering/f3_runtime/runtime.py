@@ -3970,18 +3970,28 @@ class F3RuntimeIntegration:
             "next_eligible_at": (now + timedelta(seconds=wait)).isoformat(),
         }
 
-    def plans_still_needed(self, plan_ids: frozenset[str]) -> frozenset[str] | None:
+    def plans_still_needed(
+        self, files: dict[str, tuple[Any, ...] | None]
+    ) -> frozenset[str] | None:
         """HAMCP-878: those of these aged plans that something still names.
 
         A lock row, an owed entry, an unfinished step or a hold names its plan.
         A step is asked for its plan itself: its task's record may be missing,
         and a stored step may be in no list of steps. None when one of these
         lists cannot be read: then nothing is proven.
+
+        ``files`` holds what ``files_of_plan`` answered for each of the plans.
+        A plan is judged by the task read here only when that is the one task
+        file there: "no task" from a listing that failed is not "no task".
         """
 
+        plan_ids, tasks = frozenset(files), self.service.task_repository
         try:
+            aside = tasks.quarantined_plan_prefixes()
+            if aside is None:
+                return None
             rows = self.locks.records()
-            needed = {row.plan_id for row in rows}
+            needed = {row.plan_id for row in rows} | aside
             for name in self.children.terminal_obligation_names():
                 declaration = self.children.terminal_obligation_child(name)
                 if declaration is None:
@@ -3989,14 +3999,19 @@ class F3RuntimeIntegration:
                 needed.add(declaration["plan_id"])
             for plan_id in plan_ids - needed:
                 try:
-                    task = self.service.task_repository.get_for_plan(plan_id)
+                    task = tasks.get_for_plan(plan_id)
                 except ExecutionTaskStorageError:
                     # Its own task is set aside or unreadable: no proof.
                     needed.add(plan_id)
                     continue
-                if task is not None and task.state not in TERMINAL_TASK_STATES:
+                seen = [] if task is None else [f"{plan_id}.{task.task_id}.json"]
+                if (
+                    files[plan_id] is None
+                    or [path.name for path, _ in files[plan_id]] != seen
+                    or task is not None and task.state not in TERMINAL_TASK_STATES
+                ):
                     needed.add(plan_id)
-            declared = self.children.all_declarations()
+            declared = self.children.all_declarations(strict=True)
             for declaration in (
                 *declared, *self.children.undeclared_children(declared)
             ):
