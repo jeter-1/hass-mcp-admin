@@ -279,6 +279,31 @@ class ShortPathTests(ReplyCase):
         reply = json.loads(dump_json({"/ABC": "first", "/%41%42%43": "second"}))
         self.assertEqual(reply, MARKER)
 
+    def test_two_keys_alike_only_under_the_earlier_mask_are_not_merged(self) -> None:
+        self.configure("%41%42%43")
+        secret_set.configure(("12345678", "45678;ab"))
+        first, second = "/ABC;ab", "12345678;ab"
+        self.assertLess(len(first), secret_set.MIN_LENGTH)
+        # The two read differently now. The earlier mask made one key of them.
+        self.assertEqual(shown([first, second]), [MARKER + ";ab", MARKER])
+        self.assertEqual(shown({first: "first", second: "second"}), MARKER)
+        self.assertEqual(json.loads(dump_json({first: "first", second: "second"})), MARKER)
+
+    def test_a_secret_of_exactly_the_shortest_length_is_hidden(self) -> None:
+        text = "Ab3dEf6h"
+        self.assertEqual(len(text), secret_set.MIN_LENGTH)
+        # The second one has the shortest length only without its space.
+        for secret in (text, "Ab3d Ef6h"):
+            secret_set.configure((secret,))
+            with self.subTest(secret=secret, read="shown"):
+                self.assertEqual(shown(text), MARKER)
+            with self.subTest(secret=secret, read="page"):
+                self.assertEqual(approval_web._shown(text), MARKER)
+            with self.subTest(secret=secret, read="a value is hidden"):
+                self.assertTrue(approval_web._hides_a_value({"state": "value", "value": text}))
+            with self.subTest(secret=secret, read="reply"):
+                self.assertEqual(json.loads(dump_json({"x": text})), {"x": MARKER})
+
     def test_the_approval_page_hides_it_and_says_so(self) -> None:
         empty = {"state": "absent"}
         for encoded, text in self.SHORT_PATHS.items():

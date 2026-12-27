@@ -335,7 +335,10 @@ class _TypedPages:
         client = self.panel()
         path = f"/typed/{self.kind}/{request.task_id}/release"
         _page, form = await self.show(client, request.task_id)
-        with patch.object(self.service, "release_hold") as asked:
+        # The real one behind it: a page that is taken wrongly gets its answer.
+        with patch.object(
+            self.service, "release_hold", wraps=self.service.release_hold,
+        ) as asked:
             refused = await client.post(path, data=form, headers=OTHER)
         self.assertEqual(refused.status_code, 400)
         asked.assert_not_called()

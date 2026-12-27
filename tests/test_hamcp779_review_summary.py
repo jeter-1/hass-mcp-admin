@@ -227,10 +227,15 @@ class PathTests(unittest.TestCase):
         return text, hidden
 
     def test_a_secret_with_a_slash_or_a_tilde_is_hidden_in_its_key(self):
-        for part in ("secret~1part", "secret~0part"):
+        for part, *secrets in (
+            ("secret~1part", "secret/part", "secret~part"),
+            ("secret~0part", "secret/part", "secret~part"),
+            # ``~01`` is a ``~`` and a 1: the slash has to be read first.
+            ("secret~01part", "secret~1part"),
+        ):
             with self.subTest(part=part):
                 self.assertEqual(
-                    self.shown("/views/0/cards/0/" + part, "secret/part", "secret~part"),
+                    self.shown("/views/0/cards/0/" + part, *secrets),
                     ("/views/0/cards/0/[REDACTED:token]", True),
                 )
 
