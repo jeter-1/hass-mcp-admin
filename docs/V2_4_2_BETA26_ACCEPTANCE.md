@@ -46,9 +46,9 @@ purpose needs, after its file list has been checked (D171b).
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | in review |
 | K1 | Core binding | A newer Core release, only if one is out | not needed so far |
-| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | in review |
-| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part) | Native add-on restart and self restart | planned; not landed |
-| H1 | HAMCP-731, HAMCP-675 | Stop contacting ha-mcp | planned; not landed |
+| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
+| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | in review |
+| H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | in review |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | planned; not landed |
 | H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
@@ -88,7 +88,36 @@ release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
 one at a time. **Pending.** Unit N1 names each read and each live step.
 
+For the native add-on restart (unit A2) they include:
+
+- **Read.** `get_server_health` with `detail="compact"`:
+  `governance.f3.downgrade_inventory` has `native_addon_holds`, and it is 0.
+- **Live step, own approval.** Restart one add-on that nothing depends on. The
+  plan names `direct_supervisor_addon_lifecycle`; the add-on's own log shows one
+  restart; the task ends as verified.
+- **Live step, own approval.** Restart Engineering itself. The task is verified
+  after the start, with a new process identity.
+- **After each step** the inventory is `drained` and `native_addon_holds` is 0.
+
+For the end of ha-mcp calls (unit H1) they include:
+
+- **Read.** The client's tool list has no `ha_get_blueprint` and no
+  `ha_get_system_health`; `get_blueprint` and `get_system_health` answer.
+- **Read.** `get_server_health`: `upstream_dashboard`, `upstream_read_gateway`
+  and `delegated_tools` are each `{"status": "retired"}`.
+- **Read.** `ha_search` for an automation, a script and a scene answers, and
+  its reply names no ha-mcp provider.
+
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+**Pending.** The final release pull request states the exact identity of the
+rollback target and whether rolling back is safe.
+
+The supported way back is 2.4.2-beta.25 only (owner decision D190b). Before it,
+`governance.f3.downgrade_inventory` must show `status: drained` and
+`native_addon_holds` 0, and no damaged or set-aside record may exist. The order
+of work: approve and apply nothing new, release what can be released, then stop
+the add-on. Otherwise the way back is the whole add-on backup made before the
+update. Whoever needs 2.4.2-beta.24 goes to 2.4.2-beta.25 first. The steps are in
+[`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
+downgrade". They are checked before this release is offered to the owner.

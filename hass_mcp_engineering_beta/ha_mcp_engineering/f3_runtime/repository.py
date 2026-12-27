@@ -41,7 +41,7 @@ from ..f3.persistence import (
     trimmed_events,
 )
 from ..governance.task_models import ExecutionTask
-from ..governance.task_storage import ExecutionTaskRepository
+from ..governance.task_storage import ExecutionTaskRepository, listed_names
 from ..logging_config import get_logger, log_event
 
 
@@ -304,6 +304,20 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     "F3 execution namespace exceeds its reviewed bound"
                 )
         return tuple(sorted(values))
+
+    def _listed_paths(self, pattern: str, limit: int) -> tuple[Path, ...]:
+        """HAMCP-878: as above, but a listing that fails is an error.
+
+        ``glob`` answers "no files" then. Asked inside a transaction, which
+        turns the ``OSError`` into an ``ExecutionStorageError``.
+        """
+
+        names = listed_names(self.root, pattern)
+        if len(names) > limit:
+            raise ExecutionStorageError(
+                "F3 execution namespace exceeds its reviewed bound"
+            )
+        return tuple(self.root / name for name in names)
 
     @contextmanager
     def _exclusive_transaction(self):
@@ -991,12 +1005,18 @@ class ChildExecutionRepository(DurableExecutionRepository):
         manifest = self.manifest_for_task(public_task_id)
         return () if manifest is None else tuple(dict(item) for item in manifest["declarations"])
 
-    def all_declarations(self) -> tuple[dict[str, Any], ...]:
-        """Return every authority declaration, including pre-claim children."""
+    def all_declarations(
+        self, *, strict: bool = False
+    ) -> tuple[dict[str, Any], ...]:
+        """Return every authority declaration, including pre-claim children.
 
+        ``strict``: a folder that cannot be listed is an error (HAMCP-878).
+        """
+
+        listed = self._listed_paths if strict else self._bounded_paths
         with self._exclusive_transaction():
             values: list[dict[str, Any]] = []
-            for path in self._bounded_paths(
+            for path in listed(
                 "*.manifest.json", MAX_F3_PUBLIC_TASKS
             ):
                 public_task_id = path.name.removesuffix(".manifest.json")
@@ -1011,6 +1031,28 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     ),
                 )
             )
+
+    def undeclared_children(
+        self, declarations: tuple[dict[str, Any], ...]
+    ) -> tuple[dict[str, Any], ...]:
+        """HAMCP-878: the declarations in child files that these do not name.
+
+        The names are compared; only a file that is left over is opened. A
+        folder that cannot be listed is an error.
+        """
+
+        named = {self._record_name(item["child_id"]) for item in declarations}
+        with self._exclusive_transaction():
+            found = []
+            for path in self._listed_paths(
+                "*.child.json", MAX_F3_CHILD_EXECUTIONS
+            ):
+                if path.name not in named:
+                    envelope = self._envelope_at(path)
+                    if envelope is None:
+                        raise ExecutionRecordCorrupt("child record is missing")
+                    found.append(dict(envelope["declaration"]))
+            return tuple(found)
 
     @staticmethod
     def _validate_recovery_cursor(
@@ -1712,6 +1754,17 @@ class ChildExecutionRepository(DurableExecutionRepository):
             if envelope is None:
                 raise ExecutionRecordCorrupt("child record is missing")
             return dict(envelope["runtime"])
+
+    def record_and_runtime(
+        self, child_id: str
+    ) -> tuple[ExecutionRecord | None, dict[str, Any]]:
+        """HAMCP-878: ``get`` and ``runtime`` of one child from one read."""
+
+        with self._exclusive_transaction():
+            envelope = self._raw_envelope(child_id)
+            if envelope is None:
+                raise ExecutionRecordCorrupt("child record is missing")
+            return self._record_from_envelope(envelope), dict(envelope["runtime"])
 
     async def collect_health(self, fence: Any) -> dict[str, Any]:
         """Read each bounded envelope/manifest once; no lock spans a yield."""

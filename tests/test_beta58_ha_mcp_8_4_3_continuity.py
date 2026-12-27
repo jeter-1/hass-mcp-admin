@@ -47,10 +47,6 @@ from ha_mcp_engineering.f3_dashboard.provider import (  # noqa: E402
     SETTER_PROFILE_ID,
     provider_contract_hash,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
     REGISTRY_URL,
     SignedReleaseRegistry,
@@ -82,6 +78,16 @@ from test_ha_mcp_production_readmission import (  # noqa: E402
     _settings,
     _signed_entry_for,
 )
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 # The frozen 8.2.0 policy's read routes: the shipped 9.2.0 reads without the

@@ -25,10 +25,7 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    DELEGATED_CORE_REQUIREMENTS,
-    RETIRED_DELEGATED_READS,
-)
+from ha_mcp_engineering.ha_core_readmission.routes import DELEGATED_CORE_REQUIREMENTS
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     APP_ACTION_TOOL,
     APP_READ_TOOL,
@@ -49,6 +46,15 @@ from test_upstream_release_registry import (  # noqa: E402
     captured_tools,
     server_with_native_tools,
 )
+from tests.support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 RETIRED = frozenset({

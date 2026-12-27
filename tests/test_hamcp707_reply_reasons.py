@@ -48,8 +48,14 @@ from tests import test_beta58_ha_mcp_8_4_3_continuity as b58  # noqa: E402
 from tests import test_hamcp666_analysis_page_cursor as hamcp666  # noqa: E402
 from tests.test_hamcp666_analysis_page_cursor import dependency_service, impact_service  # noqa: E402
 from test_hamcp591_native_system_health import HealthBase  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module  # noqa: E402
 
 G = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+
+
+def setUpModule():
+    # HAMCP-897: this module checks the gateway class itself, which stays until H2.
+    lift_last_retirements_for_module()
 
 
 class PageClampReason(unittest.IsolatedAsyncioTestCase):

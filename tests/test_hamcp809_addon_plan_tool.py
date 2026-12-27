@@ -1,13 +1,13 @@
-"""HAMCP-809 (D123b, D124b): the ``create_addon_restart_plan`` tool in 2.19.
+"""HAMCP-809 (D123b, D124b), after HAMCP-860 A2: ``create_addon_restart_plan``.
 
-2.19 ships the beta.23 add-on surface. The served tool keeps the beta.23
-description, inputs and defaults exactly:
+The served tool keeps the beta.23 description, inputs and defaults:
 
 - the served schema: exactly ``addon_slug`` and ``expiration_minutes``, no
-  ``action`` and no item definitions, the beta.23 description;
-- an ``action`` or write input the schema does not offer never reaches the
-  service, so every call plans the beta.23 ``restart_addon`` and no write;
-- the dormant item types for HAMCP-860 stay strict.
+  ``action`` and no item definitions, the beta.23 description, and nothing
+  else accepted (``additionalProperties: false``);
+- an ``action`` or write input the schema does not offer is refused before the
+  service, so no other plan is made in its place;
+- the dormant item types stay strict.
 
 Every slug and value is synthetic.
 """
@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -48,7 +48,7 @@ def served_tool():
 
 def service():
     planned = Mock()
-    planned.create_addon_restart_plan = Mock(return_value={"plan_id": "synthetic"})
+    planned.create_addon_restart_plan = AsyncMock(return_value={"plan_id": "synthetic"})
     return planned
 
 
@@ -67,11 +67,12 @@ def run(arguments, planned):
 
 
 class ServedSchemaTests(unittest.TestCase):
-    def test_the_schema_is_the_beta23_restart_schema(self):
+    def test_the_schema_is_the_beta23_schema_closed(self):
         schema = served_tool().parameters
         self.assertEqual(set(schema["properties"]), {"addon_slug", "expiration_minutes"})
         self.assertEqual(schema["required"], ["addon_slug"])
         self.assertNotIn("$defs", schema)
+        self.assertIs(schema["additionalProperties"], False)
         self.assertEqual(
             governance_tools.IDENTIFIER_INPUTS[NAME], ("addon_slug",)
         )
@@ -95,17 +96,46 @@ class PassThroughTests(unittest.TestCase):
         self.assertEqual(reply["metadata"]["operation"], "restart_addon")
         self.assertEqual(reply["metadata"]["resource_type"], "addon")
 
-    def test_no_action_or_write_input_reaches_the_service(self):
-        # Inputs the schema does not offer never reach the planner, so the
-        # service plans its default restart and never a write.
+    def test_noting_the_plan_id_never_fails_a_plan_that_was_made(self):
+        for created, noted in (
+            ({"plan": {"plan_id": "synthetic"}}, {"addon_restart_plan_id": "synthetic"}),
+            ({"plan": {"plan_id": 7}}, {}),
+            ({"plan": ["plan_id"]}, {}),
+            (["plan"], {}),
+        ):
+            with self.subTest(created=created):
+                planned = service()
+                planned.create_addon_restart_plan.return_value = created
+                telemetry, token = begin_request()
+                try:
+                    with patch.object(
+                        governance_tools.GOVERNANCE, "require", return_value=planned
+                    ):
+                        reply = asyncio.run(served_tool().run({"addon_slug": SLUG}))
+                        self.assertEqual(telemetry.audit_context, noted)
+                        with patch.object(
+                            governance_tools, "current_telemetry", return_value=None
+                        ):
+                            unnoted = asyncio.run(served_tool().run({"addon_slug": SLUG}))
+                finally:
+                    end_request(token)
+                for text in (reply, unnoted):
+                    self.assertTrue(json.loads(text)["success"], text)
+
+    def test_an_action_or_write_input_is_refused_before_the_service(self):
         for arguments in (
             *({"action": action} for action in WRITE_ACTIONS),
+            {"action": "restart"},
             {"action": "update", "acknowledge_version_relation": ACK},
             {"action": "set_addon_options", "changes": [CHANGE]},
         ):
             with self.subTest(arguments=arguments):
-                _, kwargs = self.call(arguments)
-                self.assertEqual(kwargs, {"addon_slug": SLUG, "expiration_minutes": 120})
+                planned = service()
+                result, calls = run({"addon_slug": SLUG, **arguments}, planned)
+                self.assertEqual(calls, [])
+                reply = json.loads(result)
+                self.assertIs(reply["success"], False)
+                self.assertEqual(reply["error_code"], "invalid_request")
 
 
 class DormantItemTypeTests(unittest.TestCase):

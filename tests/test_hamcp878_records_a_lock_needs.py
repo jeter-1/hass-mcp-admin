@@ -23,6 +23,7 @@ from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests import test_hamcp809_addon_restart_service as addon
+from tests import test_hamcp809_addon_state_service as addon_state
 from tests import test_hamcp875_retention_start as retention
 from tests import test_hamcp879_damaged_record_start as damaged
 from tests.test_execution_tasks import timestamp
@@ -67,6 +68,14 @@ async def release(runtime, child_id):
     return result["status"]
 
 
+def still_needed(service, *plan_ids):
+    """What the clean-up asks, with the task files these plans have now."""
+
+    return service.f3_runtime.plans_still_needed({
+        plan_id: service.task_repository.files_of_plan(plan_id)
+        for plan_id in plan_ids})
+
+
 def kept(service, plan_id):
     """Whether the plan and its task are still stored."""
 
@@ -78,6 +87,14 @@ def kept(service, plan_id):
 
 class _HeldRestart(timed._OneDay):
     """One sent restart, then a start 91 or 200 days later."""
+
+    # HAMCP-860 counts a lasting hold of a native add-on operation. A restart
+    # hold is a timed one, so it is counted as waiting instead.
+    waiting, native = 1, 0
+
+    async def counted(self, runtime):
+        found = (await runtime.async_health())["downgrade_inventory"]
+        return found["pending"]["timed_hold_waiting"], found["native_addon_holds"]
 
     async def held(self, service, plan, days):
         runtime = self.running = service.f3_runtime
@@ -95,9 +112,11 @@ class _HeldRestart(timed._OneDay):
         runtime = service.f3_runtime
         self.assertEqual((True, True), kept(service, plan["plan_id"]))
         self.assertEqual(1, len(runtime.locks.records()))
+        self.assertEqual((self.waiting, self.native), await self.counted(runtime))
         self.verifies()
         self.assertEqual(RELEASED, await release(runtime, child_id))
         self.assertEqual((), runtime.locks.records())
+        self.assertEqual((0, 0), await self.counted(runtime))
         await runtime.recover_once("startup")
         self.assertEqual({}, dict(runtime._readiness_faults))
         self.assertEqual(sent, self.sends())
@@ -158,6 +177,47 @@ class HeldSelfRestartTests(_HeldRestart, timed._Own):
         service = await self.started(self.lifecycle())
         return service, await self.grant(
             service, await service.create_addon_restart_plan(addon_slug="self"))
+
+
+class _State(addon_state.F3AddonStateTests):
+    """Its harness only."""
+
+
+for _name in dir(_State):
+    if _name.startswith("test_"):
+        setattr(_State, _name, None)
+
+
+class HeldAddonStopTests(_HeldRestart, _State):
+    """A stop has a lasting hold: the count of A2 goes from 1 to 0."""
+
+    waiting, native = 0, 1
+
+    async def asyncSetUp(self):
+        # Not offered yet (HAMCP-809, D123b), but an older hold can exist.
+        switch = patch.object(
+            addon_state.service_module, "ADDON_ACTIONS_BEYOND_RESTART_OFFERED", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+        await super().asyncSetUp()
+
+    def sends(self):
+        return len(self.supervisor.posts)
+
+    def verifies(self):
+        self.supervisor.addons["core_vlc"] = {
+            **self.supervisor.addons["core_vlc"], "state": "stopped"}
+
+    async def start(self):
+        self.repository = ChangePlanRepository(Path(self.temp.name) / "plans")
+        service = self.service(self.lifecycle())
+        service.run_retention_cleanup()
+        return service
+
+    async def sent(self):
+        service, created = await self.planned("stop")
+        self.supervisor.moves = False
+        return service, await self.grant(service, created)
 
 
 class VerifiedButStoppedRestartTests(timed._OneDay, timed.settlement._OperationalChild):
@@ -263,10 +323,12 @@ class NothingIsProvenTests(_Undo):
             "lock rows": ("locks", "records", LockStorageError("x")),
             "owed entries": (
                 "children", "terminal_obligation_names", ExecutionStorageError("x")),
-            "the steps of a task": (
-                "children", "declarations_for_task", ExecutionRecordCorrupt("x")),
-            "the record of a step": ("children", "get", ExecutionRecordCorrupt("x")),
-            "the state of a step": ("children", "runtime", ExecutionRecordCorrupt("x")),
+            "the list of steps": (
+                "children", "all_declarations", ExecutionRecordCorrupt("x")),
+            "the steps in no list": (
+                "children", "undeclared_children", ExecutionRecordCorrupt("x")),
+            "a stored step": (
+                "children", "record_and_runtime", ExecutionRecordCorrupt("x")),
         }
         await self.ended()
         before = self.records()
@@ -402,19 +464,22 @@ class WhatKeepsAPlanTests(_Undo):
         await self.ended()
         runtime, children = self.runtime, self.runtime.children
         child_id, plan_id = self.fixture["child_id"], self.plan_id
-        get, stored, step = children.get, children.runtime, runtime._terminal_duties
+        read, step = children.record_and_runtime, runtime._terminal_duties
+        task = self.service.task_repository.get_for_plan
 
-        def record(wanted):
-            found = get(wanted)
-            return SimpleNamespace(terminal=False) if wanted == child_id else found
+        def unfinished(wanted):
+            found, state = read(wanted)
+            return (SimpleNamespace(terminal=False) if wanted == child_id else found), state
 
         def state(**changes):
-            return lambda wanted: {
-                **stored(wanted), **(changes if wanted == child_id else {})}
+            def changed(wanted):
+                found, stored = read(wanted)
+                return found, {**stored, **(changes if wanted == child_id else {})}
+            return changed
 
         def duties(open_):
             return lambda declaration, *args, **kwargs: (
-                SimpleNamespace(open=open_)
+                SimpleNamespace(open=open_, lock_step=None)
                 if declaration["child_id"] == child_id
                 else step(declaration, *args, **kwargs))
 
@@ -422,8 +487,9 @@ class WhatKeepsAPlanTests(_Undo):
         reasons = {
             "an unfinished task": (patch.object(
                 self.service.task_repository, "get_for_plan",
-                lambda wanted: None if wanted != plan_id else SimpleNamespace(
-                    state=ExecutionTaskState.DISPATCHING, task_id="0" * 64)),
+                lambda wanted: task(wanted) if wanted != plan_id else SimpleNamespace(
+                    state=ExecutionTaskState.DISPATCHING,
+                    task_id=task(wanted).task_id)),
                 still),
             "a lock row": (patch.object(
                 runtime.locks, "records",
@@ -435,27 +501,28 @@ class WhatKeepsAPlanTests(_Undo):
                 patch.object(children, "terminal_obligation_child",
                              return_value={"plan_id": plan_id}),
                 still),
-            "an unfinished step": (patch.object(children, "get", record), still),
-            "a hold": (patch.object(children, "runtime", state(
+            "an unfinished step": (patch.object(
+                children, "record_and_runtime", unfinished), still),
+            "a hold": (patch.object(children, "record_and_runtime", state(
                 selective_hold_tokens=[{"key": "k"}])), still),
-            "a decided release": (patch.object(children, "runtime", state(
+            "a decided release": (patch.object(children, "record_and_runtime", state(
                 hold_release_authority={"tokens": []})), still),
             "an open duty": (patch.object(runtime, "_terminal_duties", duties(True)),),
         }
-        aged = self.service.repository.aged(self.clock[0])
+        aged = tuple(self.service.repository.aged(self.clock[0]))
         self.assertIn(plan_id, aged)
         for name, patches in reasons.items():
             with self.subTest(name):
                 for item in patches:
                     item.start()
                 try:
-                    needed = runtime.plans_still_needed(aged)
+                    needed = still_needed(self.service, *aged)
                 finally:
                     for item in patches:
                         item.stop()
                 self.assertEqual({plan_id}, set(needed))
         with still:
-            self.assertEqual(frozenset(), runtime.plans_still_needed(aged))
+            self.assertEqual(frozenset(), still_needed(self.service, *aged))
 
     async def test_nothing_is_read_when_nothing_is_old(self):
         await self.ended(days=1)
@@ -501,7 +568,7 @@ class OldEndedPlansOnlyTests(restored._LaterSteps):
         old, open_ = await self.ended(), await self.created()
         self.clock[0] += timedelta(days=200)
         self.assertEqual(
-            frozenset({old}), self.service.repository.aged(self.clock[0]))
+            {old}, set(self.service.repository.aged(self.clock[0])))
         recent = await self.ended()
         self.assertEqual(1, self.service.run_retention_cleanup())
         self.assertIsNone(self.service.repository.get(old))
@@ -524,7 +591,7 @@ class OldEndedTasksOnlyTests(retention.RetentionTokenTests):
         recent = self.finished(2 * 86400)
         store = ExecutionTaskRepository(self.root, retention_days=90)
         self.assertEqual(
-            frozenset({self.aged.plan_id}), store.aged(retention.LATER))
+            {self.aged.plan_id}, set(store.aged(retention.LATER)))
         self.assertEqual(1, store.cleanup(now=retention.LATER))
         self.assertIsNone(store.get(self.aged.task_id))
         for task in (self.open, recent):

@@ -512,12 +512,11 @@ ADDON_PLAN_ACTIONS = {
     "update": ChangeOperation.UPDATE_ADDON,
     "set_addon_options": ChangeOperation.SET_ADDON_OPTIONS,
 }
-# HAMCP-809 (D123b): while this is False, no native add-on write is offered:
-# every action but ``restart`` is refused before any request, and the runtime
-# wires no native Supervisor client, so a restart stays on the ha-mcp
-# provider.  The native add-on list and stats read (HAMCP-860 A1) does not
-# depend on it.
-NATIVE_ADDON_WRITES_OFFERED = False
+# HAMCP-860 (2.21.0 A2): the two add-on restarts are native and have no flag.
+# While this is False, the other four actions (start, stop, update and
+# set_addon_options) are refused before any request.  It never decides a
+# restart, so no single switch turns on both groups.
+ADDON_ACTIONS_BEYOND_RESTART_OFFERED = False
 # HAMCP-809 (A2 g, h; A1 O14): the closed password-check result, as the
 # sentence the plan and panel show. It is never reported as "not pwned".
 ADDON_OPTIONS_PASSWORD_RESULT_TEXT = {
@@ -6463,8 +6462,11 @@ class ChangeGovernanceService:
         if (
             not isinstance(action, str)
             or action not in ADDON_PLAN_ACTIONS
-            # D123b: only the restart is offered in 2.19.
-            or (action != "restart" and not NATIVE_ADDON_WRITES_OFFERED)
+            # HAMCP-860: only the restart is offered.
+            or (
+                action != "restart"
+                and not ADDON_ACTIONS_BEYOND_RESTART_OFFERED
+            )
             or (action == "update")
             != (acknowledge_version_relation is not None)
             or (action == "set_addon_options") != (changes is not None)
@@ -6565,8 +6567,8 @@ class ChangeGovernanceService:
             target_id=addon_slug,
             title=f"Restart installed add-on {addon_slug}"[:160],
             description=(
-                "Restart one exact installed add-on through the reviewed "
-                "restart-only provider contract."
+                "Restart one exact installed add-on through the "
+                "Supervisor add-on client."
             ),
             expiration_minutes=expiration_minutes,
             caller_context=caller_context,
@@ -15083,16 +15085,22 @@ class ChangeGovernanceService:
         The start calls this once, as the last step of a start that ended well.
 
         HAMCP-878: what a lock, a hold, an unfinished step or an owed audit
-        entry still names stays. Only F3 can say that.
+        entry still names stays. Only F3 can say that, from the task it reads:
+        a plan goes only while its task's file is still that one, and a task
+        goes only when its plan is gone, with no copy left in quarantine.
         """
 
-        now = self.now()
-        aged = self.repository.aged(now) | self.task_repository.aged(now)
-        if not aged:
+        now, tasks = self.now(), self.task_repository
+        plans, ended_tasks = self.repository.aged(now), tasks.aged(now)
+        files = ended_tasks | {
+            plan_id: ended_tasks.get(plan_id) or tasks.files_of_plan(plan_id)
+            for plan_id in plans
+        }
+        if not files:
             return 0
         keep = (
             None if self.f3_runtime is None
-            else self.f3_runtime.plans_still_needed(aged)
+            else self.f3_runtime.plans_still_needed(files)
         )
         if keep is None:
             log_event(
@@ -15101,11 +15109,16 @@ class ChangeGovernanceService:
                 "governance_retention_skipped",
                 "Aged records were kept: a list that says what still needs "
                 "them cannot be read.",
-                context={"aged_plans": len(aged)},
+                context={"aged_plans": len(files)},
             )
             return 0
         try:
-            removed = self.repository.cleanup(now=now, keep=keep)
+            removed = self.repository.cleanup(
+                keep=keep,
+                aged=plans,
+                unchanged=lambda plan_id: files[plan_id] is not None
+                and tasks.files_of_plan(plan_id) == files[plan_id],
+            )
         finally:
             # Health and the plan list name plans from these two; the store's
             # own counters already make the health totals count again.
@@ -15113,7 +15126,14 @@ class ChangeGovernanceService:
                 self._projection_failure_index)
             self._historical_policy_projection_index = self._still_stored(
                 self._historical_policy_projection_index)
-        return removed + self.task_repository.cleanup(now=now, keep=keep)
+        stored = frozenset(self._still_stored(ended_tasks))
+        # A plan in quarantine is not gone: a later start may put it back.
+        copies = self.repository.quarantine_listing()
+        if copies is None:
+            return removed
+        aside = {name.split("/")[-1].split(".")[0] for name in copies}
+        return removed + tasks.cleanup(
+            keep=keep | stored | aside, aged=ended_tasks)
 
     def _still_stored(self, index: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -20321,9 +20341,11 @@ class ChangeGovernanceService:
                 self._health_incremental_record(incremental)
                 phase_started = time.monotonic()
                 f3 = None
+                f3_operations: dict[str, dict[str, int]] = {}
                 if self.f3_runtime is not None:
                     f3 = await self.f3_runtime.async_health(
-                        tasks=tasks, plans={plan.plan_id: plan for plan in plans}, fence=fence)
+                        tasks=tasks, plans={plan.plan_id: plan for plan in plans}, fence=fence,
+                        operation_counts=f3_operations)
                 else:
                     await fence.verify_files()
                 # D1h checkpoint (e): after the last await before the overlay.
@@ -20340,7 +20362,8 @@ class ChangeGovernanceService:
                     cache_rebuilt=True,
                     home_assistant_status=home_assistant_status,
                     home_assistant_websocket_status=home_assistant_websocket_status,
-                    phase_elapsed_ms=phases, collected_f3=f3, validated=True,
+                    phase_elapsed_ms=phases, collected_f3=f3,
+                    f3_operations=f3_operations, validated=True,
                 )
                 fence.check()
                 self._require_health_generations(plan_generation, task_generation)
@@ -20776,6 +20799,7 @@ class ChangeGovernanceService:
         home_assistant_websocket_status: str | None,
         phase_elapsed_ms: dict[str, float] | None = None,
         collected_f3: dict[str, Any] | None = None,
+        f3_operations: dict[str, dict[str, int]] | None = None,
         validated: bool = False,
     ) -> dict[str, Any]:
         overlay_started = time.monotonic()
@@ -20810,7 +20834,10 @@ class ChangeGovernanceService:
         )
         summary["historical_validation"] = self._historical_validation_health()
         if self.f3_runtime is not None:
-            summary["f3"] = (self.f3_runtime.health() if collected_f3 is None else collected_f3)
+            if collected_f3 is None:
+                f3_operations = {}
+                collected_f3 = self.f3_runtime.health(operation_counts=f3_operations)
+            summary["f3"] = collected_f3
             f3_outcomes = summary["f3"].get("dispatch_outcome_counts")
             if isinstance(f3_outcomes, dict):
                 execution["dispatch_outcome_counts"] = {
@@ -20838,6 +20865,22 @@ class ChangeGovernanceService:
         )
 
         operational = summary["operational_administration"]
+        # HAMCP-873: the cached counters hold plans applied before F3 only; a
+        # plan has its dispatch facts in one of the two places, never both.
+        if self.f3_runtime is not None and isinstance(f3_outcomes, dict):
+            for operation, row in operational["operations"].items():
+                for counter, count in f3_operations.get(operation, {}).items():
+                    row[counter] += count
+            operational["backup_applies_attempted"] += f3_operations.get(
+                ChangeOperation.CREATE_FULL_BACKUP.value, {}
+            ).get("dispatch_attempts", 0)
+        operational["counter_sources"]["dispatch"] = (
+            "legacy_plans_only"
+            if self.f3_runtime is None
+            else "legacy_plans_and_f3_tasks"
+            if isinstance(f3_outcomes, dict)
+            else "legacy_plans_only_f3_unavailable"
+        )
         operational["active_operational_applies"] = sum(
             lock.locked()
             for target, lock in self._target_locks.items()

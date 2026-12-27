@@ -63,9 +63,13 @@ import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
+from tests.support.retired_2_21 import FORMER_LAST_CORE_REQUIREMENTS  # noqa: E402
 from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
-from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    DELEGATED_CORE_REQUIREMENTS,
+    static_tool_requirements,
+)
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
@@ -675,6 +679,9 @@ def blueprint_get_answer():
     return answer
 
 
+UPSTREAM_NAMES = {"ha_get_blueprint": "ha_manage_blueprints"}
+
+
 def lift_retirement(test, name):
     """Publish one retired delegated read again, for this test only.
 
@@ -685,7 +692,11 @@ def lift_retirement(test, name):
     """
     test.assertIn(name, gw.RETIRED_DELEGATED_READS)
     test.enterContext(patch.object(gw, "RETIRED_DELEGATED_READS",
-                                   gw.RETIRED_DELEGATED_READS - {name}))
+                                   gw.RETIRED_DELEGATED_READS - {name, UPSTREAM_NAMES.get(name, name)}))
+    # HAMCP-897: the last four reads also need their Core requirement back.
+    if name in FORMER_LAST_CORE_REQUIREMENTS:
+        test.enterContext(patch.dict(
+            DELEGATED_CORE_REQUIREMENTS, {name: FORMER_LAST_CORE_REQUIREMENTS[name]}))
 
 
 class DelegatedBase(cfg._Base, Checks):
@@ -1162,6 +1173,8 @@ def blueprint_core(listed):
 
 class A6BlueprintTests(DelegatedBase):
     """``ha_get_blueprint`` against ``list_blueprints`` and ``get_blueprint``."""
+
+    RETIRED_READ = "ha_get_blueprint"  # HAMCP-897
 
     LISTED = bp._receipts()["B"][1]
 

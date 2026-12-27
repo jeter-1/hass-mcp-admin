@@ -1,9 +1,10 @@
-"""HAMCP-809 (D124b), after HAMCP-860 A1: the add-on tools that are served.
+"""HAMCP-809 (D124b), after HAMCP-860 A1 and A2: the add-on tools served.
 
-2.19 shipped the beta.23 add-on surface. A1 (release 2.21.0) serves the native
-``ha_get_app`` (test_hamcp860_native_app_inventory pins it) and changes nothing
-else, so the restart plan tool still equals beta.23 exactly and no other add-on
-tool is served.
+2.19 shipped the beta.23 add-on surface. In release 2.21.0 A1 serves the native
+``ha_get_app`` (test_hamcp860_native_app_inventory pins it), and A2 makes the
+restart native. The restart plan tool differs from beta.23 in two things only:
+its catalog rows name the Supervisor provider, and its schema refuses an
+argument that is not offered. No other add-on tool is served.
 """
 
 from __future__ import annotations
@@ -30,9 +31,17 @@ BETA23_RESTART_TOOL_SHA256 = (
 )
 
 
+def beta23(row) -> dict:
+    """``row`` with the native provider of A2 put back to the beta.23 one."""
+
+    if row.get("provider") == "direct_supervisor_addon_lifecycle":
+        return {**row, "provider": "upstream_operational_lifecycle"}
+    return row
+
+
 def restart_rows_digest() -> str:
     rows = [
-        [table_name, row]
+        [table_name, beta23(row)]
         for table_name in (
             "BETA_NATIVE_CAPABILITIES", "CAPABILITIES", "CAPABILITY_PROVIDER_MATRIX"
         )
@@ -49,14 +58,24 @@ def served_tools():
 
 
 class ServedAddonToolTests(unittest.TestCase):
-    def test_the_restart_catalog_rows_equal_beta23(self):
+    def test_the_restart_catalog_rows_change_only_the_provider(self):
+        self.assertEqual(
+            {
+                row["provider"]
+                for row in capabilities.BETA_NATIVE_CAPABILITIES
+                if row["tool"] == RESTART_TOOL
+            },
+            {"direct_supervisor_addon_lifecycle"},
+        )
         self.assertEqual(restart_rows_digest(), BETA23_RESTART_ROWS_SHA256)
 
-    def test_the_served_restart_tool_equals_beta23(self):
+    def test_the_served_restart_tool_changes_only_by_being_closed(self):
         tool = served_tools().get_tool(RESTART_TOOL)
+        parameters = dict(tool.parameters)
+        self.assertIs(parameters.pop("additionalProperties"), False)
         digest = hashlib.sha256(
             json.dumps(
-                {"d": tool.description, "p": tool.parameters}, sort_keys=True
+                {"d": tool.description, "p": parameters}, sort_keys=True
             ).encode()
         ).hexdigest()
         self.assertEqual(digest, BETA23_RESTART_TOOL_SHA256)

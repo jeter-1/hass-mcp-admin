@@ -43,7 +43,9 @@ class RetiredMatrixRows(unittest.TestCase):
         self.assertEqual(
             RETIRED_WITH_NATIVE,
             # HAMCP-860: ha_get_app retired in 2.21 and served natively.
-            frozenset({"ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app"}),
+            # HAMCP-897: so is ha_search.
+            frozenset({"ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app",
+                       "ha_search"}),
         )
 
     def test_matrix_has_no_retired_delegated_row(self):

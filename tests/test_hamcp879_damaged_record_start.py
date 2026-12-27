@@ -14,6 +14,7 @@ mode again: the next start decides.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import dataclasses
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -22,6 +23,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import signal
 import socket
 import tempfile
 import time
@@ -31,6 +33,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
 
+import uvicorn
+
 from tests import test_beta34_historical_policy_projection as beta34
 from tests import test_hamcp192_observing_fix as _observing
 from tests import test_hamcp297_device_configuration as devices
@@ -38,6 +42,7 @@ from tests import test_hamcp797_parent_writers as writers
 from tests import test_hamcp797_release_audit as releases
 from tests import test_hamcp797_start_mismatch as mismatch
 from tests import test_hamcp797_unpromoted_hold as unpromoted
+from tests import test_hamcp809_addon_lifecycle as addons
 from tests import test_typed_helper_value as helpers
 from tests import test_typed_power as power
 from tests.hamcp069b_fixtures import AdmittingCore
@@ -75,6 +80,7 @@ from ha_mcp_engineering.governance.storage import (
     ChangePlanStorageError,
 )
 from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
+from ha_mcp_engineering.ha_core_readmission.routes import CoreLeaseDecision
 
 STARTS = 3
 BACKUP_RULE = (
@@ -99,7 +105,7 @@ GOVERNED_WRITES = (
     ("create_backup_plan", {}),
     ("approve_change_plan",
      {"plan_id": "a" * 32, "expected_plan_hash": "b" * 64}),
-    ("apply_change_plan", {"plan_id": "a" * 32, "plan_hash": "b" * 64}),
+    ("apply_change_plan", {"plan_id": "a" * 32, "expected_plan_hash": "b" * 64}),
     ("rollback_change", {"plan_id": "a" * 32}),
     ("cancel_execution_task", {"task_id": "a" * 32}),
 )
@@ -139,6 +145,10 @@ class _Core(AdmittingCore):
     def acquire(self, requirements, *, target=None, **_kwargs):
         return SimpleNamespace(requirements=tuple(requirements))
 
+    def acquire_f3_decision(self, prepared, plan_created_at=None):
+        return CoreLeaseDecision(
+            authority=self.acquire_f3(prepared), refusal=None)
+
 
 def _files(root):
     return {
@@ -162,7 +172,32 @@ def _unreadable(path):
     path.mkdir()
 
 
+@contextmanager
+def signal_handlers_kept():
+    """Put the process's own signal handlers back at the end.
+
+    Each of the two listeners installs its handlers and restores the ones it
+    found. When the first one ends first, the second restores the handler of a
+    server that has ended, and the next event stream in this process takes
+    that for a shutdown and cuts its answer off.
+    """
+
+    from sse_starlette.sse import AppStatus
+
+    kept = {number: signal.getsignal(number)
+            for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in kept.items():
+            signal.signal(number, handler)
+        AppStatus.should_exit = False
+
+
 class _Served(writers._Parents):
+    CORE_GRANTS = ("route_status", "acquire", "consume", "revalidate", "release",
+                   "finish")
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.addCleanup(BULK_EXECUTOR.start)
@@ -261,10 +296,6 @@ class _Served(writers._Parents):
             await writer.drain()
             writer.close()
 
-        async def upstream(gateway, **_kwargs):
-            gateway.mark_initial_catalog_reconciled()
-            await asyncio.Event().wait()
-
         async def forever(*_args, **_kwargs):
             await asyncio.Event().wait()
 
@@ -276,13 +307,13 @@ class _Served(writers._Parents):
         application.get_registered_server()._session_manager = None
         core, admitting = application.CORE_READMISSION, _Core()
         make = application.create_ingress_web_application
-        grants = ("route_status", "acquire", "consume", "revalidate", "release",
-                  "finish")
+        grants = self.CORE_GRANTS
         peer = await asyncio.start_server(home_assistant, "127.0.0.1", self.ha_port)
         for name in grants:
             setattr(core, name, getattr(admitting, name))
         self.verdict = AdministratorVerdict.ADMINISTRATOR
         with (
+            signal_handlers_kept(),
             # Several starts share this process: the stream watcher of an
             # earlier start must not take its ended server for this one.
             patch.object(sse, "_get_uvicorn_server", lambda: None),
@@ -290,9 +321,6 @@ class _Served(writers._Parents):
                 application, "create_ingress_web_application",
                 lambda *args, **kwargs: make(
                     *args, **{**kwargs, "allowed_peers": ("127.0.0.1",)}),
-            ),
-            patch.object(
-                application, "_supervise_upstream_reconciliation", side_effect=upstream
             ),
             patch.object(core, "reconcile_until_initialized", AsyncMock()),
             patch.object(core, "supervise", side_effect=forever),
@@ -373,6 +401,32 @@ class _Served(writers._Parents):
 
     async def health(self):
         return (await self.tool("get_server_health"))["data"]
+
+
+class SignalHandlersTests(unittest.TestCase):
+    def test_a_start_leaves_no_ended_server_behind(self):
+        """The listeners end in the order that leaves a handler behind."""
+
+        from sse_starlette import sse
+
+        def two_listeners_end():
+            servers = [uvicorn.Server(uvicorn.Config(lambda: None))
+                       for _ in range(2)]
+            captured = [server.capture_signals() for server in servers]
+            for capture in captured:
+                capture.__enter__()
+            for server, capture in zip(servers, captured):
+                server.should_exit = True
+                capture.__exit__(None, None, None)
+            return servers[0]
+
+        before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+        with signal_handlers_kept():
+            first = two_listeners_end()
+            self.assertIs(first, sse._get_uvicorn_server())
+        self.assertIsNone(sse._get_uvicorn_server())
+        self.assertEqual(
+            before, (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
 
 
 class DamagedRecordStartTests(_Served):
@@ -816,6 +870,20 @@ class RestrictedModeTests(_Served):
 
         await self.served(probe)
 
+    async def test_the_health_section_says_that_it_is_unavailable(self):
+        """HAMCP-893: the section read alone has the same state as in full."""
+
+        async def probe():
+            section = "operational_administration"
+            answer = await self.tool("get_server_health", {"section": section})
+            self.assertIs(True, answer["success"], answer)
+            governance = answer["data"]["governance"]
+            self.assertEqual("unavailable", governance["status"])
+            full = (await self.health())["governance"]
+            self.assertEqual(full[section], governance[section])
+
+        await self.served(probe)
+
     async def test_compact_health_names_the_state_too(self):
         async def probe():
             answer = await self.tool("get_server_health", {"detail": "compact"})
@@ -878,6 +946,92 @@ class RestrictedModeTests(_Served):
             self.assertEqual(_files(self.good), _files(self.root))
 
         await self.served(probe)
+
+
+class AddonRestartTests(_Served):
+    """HAMCP-860 sends an add-on restart through Supervisor. While governed
+    changes are off, neither a new nor an approved one reaches it."""
+
+    SLUGS = ("core_vlc", "self")
+    # Also what is asked for right before a send.
+    CORE_GRANTS = (*_Served.CORE_GRANTS, "reconcile_once", "acquire_f3",
+                   "acquire_f3_decision")
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.supervisor = addons.self_supervisor()
+        for item in (
+            patch.object(governance_runtime.supervisor_addons,
+                         "SupervisorRestTransport", lambda **_: self.supervisor),
+            patch.object(
+                governance_runtime.SupervisorSelfAddonIdentityResolver, "resolve",
+                AsyncMock(return_value=addons.SELF)),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+        # A finished change, so that a lock store exists.
+        plan = await self._grant(await self.reload())
+        await self.service.apply(plan["plan_id"], plan["plan_hash"])
+
+    async def approved(self, slugs=SLUGS):
+        plans = []
+        for slug in slugs:
+            answer = await self.tool(
+                "create_addon_restart_plan", {"addon_slug": slug})
+            self.assertIs(True, answer["success"], answer)
+            with patch.object(self, "service", application.GOVERNANCE.require()):
+                plan = await self._grant(answer["data"])
+            plans.append((plan["plan_id"], plan["plan_hash"]))
+        return plans
+
+    async def test_no_restart_is_sent_until_the_store_is_repaired(self):
+        plans = await self.served(self.approved)
+        self.assertEqual([], self.supervisor.posts)
+        state = _one(self.root, "state.json")
+        stored = state.read_bytes()
+
+        async def refused():
+            before = _files(self.root)
+            for slug, (plan_id, plan_hash) in zip(self.SLUGS, plans, strict=True):
+                for name, arguments in (
+                    ("create_addon_restart_plan", {"addon_slug": slug}),
+                    ("apply_change_plan",
+                     {"plan_id": plan_id, "expected_plan_hash": plan_hash}),
+                ):
+                    with self.subTest(slug=slug, write=name):
+                        answer = await self.tool(name, arguments)
+                        self.assertIs(False, answer["success"])
+                        self.assertEqual(TASK, answer["error_code"])
+            self.assertEqual(before, _files(self.root))
+
+        async def apply(plan):
+            plan_id, plan_hash = plan
+            answer = await self.tool(
+                "apply_change_plan",
+                {"plan_id": plan_id, "expected_plan_hash": plan_hash})
+            return answer["data"]["task_state"]
+
+        async def sent():
+            other, itself = plans
+            self.assertEqual("succeeded_verified", await apply(other))
+            self.assertEqual([other_post], self.supervisor.posts)
+            # A plan to restart Engineering itself ends with the process.
+            self.assertEqual("failed_pre_dispatch", await apply(itself))
+            self.assertEqual([other_post], self.supervisor.posts)
+            (itself,) = await self.approved(("self",))
+            await apply(itself)
+
+        other_post = ("/addons/{}/restart", ("core_vlc",))
+        _corrupt(state)
+        self.supervisor.requests.clear()
+        await self.served(refused)
+        # Not even a read of the add-on.
+        self.assertEqual([], self.supervisor.requests)
+        self.assertEqual([], self.ha_requests)
+        state.write_bytes(stored)
+        await self.served(sent)
+        self.assertEqual(
+            [other_post, ("/addons/self/restart", ())], self.supervisor.posts)
 
 
 class ApprovalPagesInNormalOperationTests(unittest.TestCase):

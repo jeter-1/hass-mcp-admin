@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.clients.rest import ExpectedHttpStatus  # noqa: E402
+from ha_mcp_engineering.dependency.models import TargetReferences  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError,
     HomeAssistantApiError,
@@ -161,7 +162,11 @@ class SyntheticRegistryRest:
 
 
 def dependency_snapshot(*, profiles: tuple = (), obligations: tuple = ()) -> Any:
-    """A synthetic dependency snapshot with the attributes disclosure reads."""
+    """A synthetic dependency snapshot with the attributes disclosure reads.
+
+    ``target_references`` is read and empty; the disclosure of real target
+    references is tested in ``test_hamcp910_unreadable_membership_targets``.
+    """
 
     return SimpleNamespace(
         obligations=tuple(obligations),
@@ -169,6 +174,7 @@ def dependency_snapshot(*, profiles: tuple = (), obligations: tuple = ()) -> Any
         coverage=(),
         automation_read_failures=(),
         obligation_overflow_count=0,
+        target_references=TargetReferences(),
     )
 
 

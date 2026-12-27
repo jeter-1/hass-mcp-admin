@@ -24,10 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from ha_mcp_engineering.ha_core_readmission import (  # noqa: E402
     CORE_2026_9_1_AUTHORITY,
     CORE_2026_9_AUTHORITY,
@@ -109,6 +105,16 @@ from tests.test_readonly_upstream_gateway import (  # noqa: E402
     FakeTransport,
     settings,
 )
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 AUTHORITY_FIXTURE = ROOT / "tests" / "fixtures" / "ha_core_2026_9_authority.json"
@@ -3242,8 +3248,8 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         # already marks it unsupported, so 27 stay and 87 + 27 = 114 (HAMCP-134, HAMCP-297, HAMCP-231, HAMCP-476).
         # HAMCP-501 W6 (G1): the delegated ha_search is internal-only and the
         # native ha_search is static, so 88 + 26 = 114 (89 + 26 = 115 with HAMCP-519; 90 + 26 = 116 with HAMCP-547 get_statistics; 91 + 26 = 117 with get_state_runs; 92 + 26 = 118 with HAMCP-445 list_scenes; 95 + 26 = 121 with HAMCP-591 list_labels, list_categories, list_groups; 96 + 26 = 122 with list_helpers; 98 + 26 = 124 with list_dashboard_resources, get_assistant_exposure; 100 + 26 = 126 with list_zones, list_todo_lists; 101 + 26 = 127 with get_system_health).
-        self.assertEqual(counts["expected_delegated_reads"], 2)  # HAMCP-860: - ha_get_app (native; the connector total holds, 116 + 2); HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17)
-        self.assertEqual(counts["expected_connector_total"], 118)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
+        self.assertEqual(counts["expected_delegated_reads"], 0)  # HAMCP-897: the last delegated reads are retired; HAMCP-860: - ha_get_app (native; the connector total holds, 116 + 2); HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17)
+        self.assertEqual(counts["expected_connector_total"], 116)  # HAMCP-897: static tools only; HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
 
     async def test_missing_dashboard_evidence_withholds_no_kept_delegated_read(self):
         evidence = [
@@ -3706,7 +3712,6 @@ class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
                 "core.configuration_validation",
                 "core.state_service_discovery",
             ),
-            "create_addon_restart_plan": ("core.basic_websocket_read",),
             "create_home_assistant_restart_plan": (
                 "core.basic_rest_read",
                 "core.configuration_validation",

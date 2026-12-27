@@ -75,7 +75,7 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
         # total and in the busiest callback; retained history may not add
         # loop work that the zero operation counts below do not see. At
         # histories 0 and 1,023 the same comparison runs once over every
-        # loaded package module (serial, reconciled), so history-proportional
+        # loaded package module (serial), so history-proportional
         # work outside READINESS_MODULES fails as well.
         modules = tuple(importlib.import_module(name) for name in READINESS_MODULES)
         baseline, package = {}, {}
@@ -83,7 +83,7 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.fixture._populate_terminal_history(task_count=count, declarations_per_task=1)
             if count in (0, 1023):
                 with self.subTest(history=count, modules='package'):
-                    gateway, app = application_gateway(self.runtime, reconciled=True)
+                    gateway, app = application_gateway(self.runtime)
                     observation, counts, worker = await self._observe(
                         gateway, package_modules(), concurrent=False)
                     self.assertEqual(counts, {name: 0 for name in counts})
@@ -95,22 +95,21 @@ class ReadinessHistoryTests(unittest.IsolatedAsyncioTestCase):
                                       'loop_work': package[count]}), flush=True)
                     self.assertEqual(package[count], package[0])
             with self.subTest(history=count, modules='readiness'):
-                for reconciled in (True, False):
-                    gateway, app = application_gateway(self.runtime, reconciled=reconciled)
-                    for concurrent in (False, True):
-                        observation, counts, worker = await self._observe(
-                            gateway, modules, concurrent=concurrent)
-                        print(json.dumps({
-                            'phase': 'routine_readiness', 'history': count,
-                            'catalog_reconciled': reconciled, 'concurrent': concurrent,
-                            'operations': counts, **observation,
-                        }), flush=True)
-                        self.assertEqual(counts, {name: 0 for name in counts})
-                        worker.assert_not_called()
-                        self.assertEqual(set(observation['http_statuses']), {200 if reconciled else 503})
-                        expected = baseline.setdefault((reconciled, concurrent), observation['loop_work'])
-                        self.assertEqual(observation['loop_work'], expected)
-                    self.assertEqual(app.calls, 40 if reconciled else 0)
+                gateway, app = application_gateway(self.runtime)
+                for concurrent in (False, True):
+                    observation, counts, worker = await self._observe(
+                        gateway, modules, concurrent=concurrent)
+                    print(json.dumps({
+                        'phase': 'routine_readiness', 'history': count,
+                        'concurrent': concurrent,
+                        'operations': counts, **observation,
+                    }), flush=True)
+                    self.assertEqual(counts, {name: 0 for name in counts})
+                    worker.assert_not_called()
+                    self.assertEqual(set(observation['http_statuses']), {200})
+                    expected = baseline.setdefault(concurrent, observation['loop_work'])
+                    self.assertEqual(observation['loop_work'], expected)
+                self.assertEqual(app.calls, 40)
                 self.assertFalse(any(call[0] == 'write' for call in self.fixture.gateway.calls))
 
     async def _observe(self, gateway, modules, *, concurrent):

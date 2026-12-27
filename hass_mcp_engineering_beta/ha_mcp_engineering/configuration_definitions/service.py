@@ -18,7 +18,7 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..observability import METRICS
-from ..recorder_settings.projection import _is_reference, gateway_envelope, packages_status
+from ..recorder_settings.projection import _is_marker, _is_reference, gateway_envelope, packages_status
 from ..request_context import current_caller_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
 from ..search.yaml_redaction import _REFERENCE_LIKE
@@ -27,7 +27,7 @@ from . import credentials, diagnosis
 from .matching import Matcher
 from .naming import SLUGIFY_PIN
 from .projection import Definitions, paths_for
-from .schemas import CORE_PIN
+from .schemas import CORE_PIN, TEMPLATE_PLATFORMS
 
 MAX_ENTRY_ENTITIES = 20
 # Projection fields read by matching and diagnosis, never rendered.
@@ -255,8 +255,12 @@ class ConfigurationDefinitionsService:
         yaml_gaps: list[str] = []
         for path in paths_for(entity_ids, integrations):
             envelope, failure = await self._yaml(reader, path, authority)
+            hidden = False
+            if envelope is not None and envelope["found"]:
+                value, hidden = _readable(path, envelope["value"])
+                envelope = {**envelope, "value": value}
             envelopes[path] = envelope
-            complete = envelope is not None and envelope["completeness"] == "complete"
+            complete = envelope is not None and envelope["completeness"] == "complete" and not hidden
             yaml_complete &= complete
             self._source(sources, f"configuration_yaml:{path}",
                          "unavailable" if envelope is None else "complete" if complete else "partial",
@@ -267,11 +271,18 @@ class ConfigurationDefinitionsService:
         packages, packages_failure = await self._yaml(reader, "homeassistant.packages", authority)
         core, core_failure, homeassistant_read = None, None, False
         if packages is not None and not packages["found"]:
-            # Only the node type and whether a ``packages`` key exists are
-            # used; nothing else from ``homeassistant`` is kept or returned.
+            # Only the node type, whether a ``packages`` key exists and whether
+            # a key is a reference are used; nothing else from
+            # ``homeassistant`` is kept or returned.
             core, core_failure = await self._yaml(reader, "homeassistant", authority)
             homeassistant_read = True
         package_state = packages_status(packages, packages_failure, core, core_failure)
+        if core is not None and (
+                _unresolved(core["value"])
+                or type(core["value"]) is dict and any(map(_reference_key, core["value"]))):
+            # HAMCP-872: the node, or one of its keys, is a reference that can
+            # hold the packages.
+            package_state = "unreadable"
         packages_read = package_state == "present" and _packages_read(packages)
         del core, packages
         self._source(sources, "configuration_yaml:homeassistant.packages",
@@ -285,9 +296,8 @@ class ConfigurationDefinitionsService:
         # and r2).
         package_gap = None if package_state == "absent" else "packages_not_determined"
         if package_state == "present":
-            package_gap = "definitions_in_packages_not_read" if not packages_read or any(
-                envelope is None or envelope["completeness"] != "complete"
-                for envelope in envelopes.values()) else None
+            # ``yaml_gaps`` holds exactly the paths not read in full here.
+            package_gap = "definitions_in_packages_not_read" if not packages_read or yaml_gaps else None
         if package_gap:
             yaml_complete = False
             omit(package_gap)
@@ -561,23 +571,102 @@ class ConfigurationDefinitionsService:
                 return sanitized.value
 
 
+def _unresolved(value: Any) -> bool:
+    """Whether a node is a reference or a reader marker instead of its value."""
+
+    return _is_reference(value) or _is_marker(value) or (
+        type(value) is str and _REFERENCE_LIKE.match(value) is not None)
+
+
+def _reference_key(key: Any) -> bool:
+    return type(key) is str and _REFERENCE_LIKE.match(key) is not None
+
+
+def _readable(path: str, value: Any) -> tuple[Any, bool]:
+    """``value`` without the definitions behind a reference, and whether there were any (HAMCP-872).
+
+    Core resolves ``!secret`` and ``!env_var``, in a mapping key too, before
+    it reads a definition path; the reader shows the reference. A reference
+    is no absence, and the collector would read its mapping as a definition.
+    So each unresolved node in a place the collector takes a definition from
+    becomes null, which it counts and never reads: the root, its entries, a
+    template block's platforms and a trend platform's sensors. Null, not
+    removed: a definition is named by its place. An entry is read only when
+    each of its keys is known: the hidden one can be its name, its unique ID
+    or its entities. A reference as a field's value hides no definition; the
+    collector withholds it.
+    """
+
+    hidden = False
+
+    def shown(node: Any) -> Any:
+        nonlocal hidden
+        if _unresolved(node) or type(node) is dict and any(map(_reference_key, node)):
+            hidden = True
+            return None
+        return node
+
+    def each(node: Any, change: Callable[[Any], Any] = shown) -> Any:
+        return [change(item) for item in node] if type(node) is list else change(node)
+
+    def keyed(node: Any) -> Any:
+        nonlocal hidden
+        if type(node) is not dict or _unresolved(node):
+            return shown(node)
+        kept: dict[Any, Any] = {}
+        for key, item in node.items():
+            hidden |= _reference_key(key)
+            # A null entry is counted; its key is neither read nor shown.
+            kept[key] = None if _reference_key(key) else shown(item)
+        return kept
+
+    def block(node: Any) -> Any:
+        node = shown(node)
+        if type(node) is not dict:
+            return node
+        return {key: each(item) if key in TEMPLATE_PLATFORMS else item for key, item in node.items()}
+
+    def platform_entry(node: Any) -> Any:
+        nonlocal hidden
+        node = shown(node)
+        if type(node) is not dict:
+            return node
+        trend = node.get("platform") == "trend"
+        if _unresolved(node.get("platform")) or trend and _unresolved(node.get("sensors")):
+            hidden = True
+            return None
+        if trend and type(node.get("sensors")) is dict:
+            return {**node, "sensors": keyed(node["sensors"])}
+        return node
+
+    if path in {"group", "utility_meter"}:
+        value = keyed(value)
+    elif path == "template":
+        value = each(value, block)
+    elif path in {"sensor", "binary_sensor"}:
+        value = each(value, platform_entry)
+    else:
+        value = each(value)
+    return value, hidden
+
+
 def _packages_read(packages: dict) -> bool:
     """Whether every package was read as a mapping the reader could merge.
 
     Core resolves ``!secret`` and ``!env_var`` before it merges packages; the
     reader does not, so a packages node, a package or a package key behind a
     reference, a reader marker or an unread include (null) can hold a
-    definition no definition path shows. A node behind a reference holds a
-    name, not a package mapping, and the reader skips a key behind one without
-    marking the read partial. An empty read shows no package that was read;
-    a complete empty node is absent and never reaches here. Only the node's
-    shape is read; no name is kept.
+    definition no definition path shows, and so can a domain key in a package.
+    A node behind a reference holds a name, not a package mapping, and the
+    reader skips a key behind one without marking the read partial. An empty
+    read shows no package that was read; a complete empty node is absent and
+    never reaches here. Only the node's shape is read; no name is kept.
     """
 
     value = packages["value"]
     return type(value) is dict and bool(value) and all(
-        type(key) is str and not _REFERENCE_LIKE.match(key)
-        and type(item) is dict and not _is_reference(item) for key, item in value.items())
+        type(key) is str and not _reference_key(key) and type(item) is dict and not _is_reference(item)
+        and not any(map(_reference_key, item)) for key, item in value.items())
 
 
 def _overflow(rows: list, sanitized_rows: Any, excess: int) -> int:

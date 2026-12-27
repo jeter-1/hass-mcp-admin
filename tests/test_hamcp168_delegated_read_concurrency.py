@@ -34,6 +34,12 @@ from tests.test_readonly_upstream_gateway import (
     policy_entry,
     registered_tools,
 )
+from tests.support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 _BURST = 5
 # Safety bound only; every assertion is event-driven. Matches the hold

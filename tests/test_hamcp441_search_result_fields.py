@@ -46,6 +46,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
 from tests.support.process_isolation import Guard, restore_after_class  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module  # noqa: E402
 
 SEARCH = "ha_search"
 ENRICHMENT_SOURCE = (
@@ -92,6 +93,8 @@ _BEFORE = None
 def setUpModule():
     global _BEFORE
     _BEFORE = Guard().capture()
+    # HAMCP-897: the receipts replay through the gateway class, which stays until H2.
+    lift_last_retirements_for_module()
 
 
 def tearDownModule():

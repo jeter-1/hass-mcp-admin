@@ -1,8 +1,13 @@
-"""Exact reviewed ha-mcp image acceptance for the read-only gateway.
+"""Exact-image acceptance: Engineering serves its own tools and never uses ha-mcp.
 
-This script is intentionally transport-level.  CI starts the reviewed image,
-the current Engineering image, and the synthetic read-only HA fixture before
-invoking it.
+This script is intentionally transport-level.  CI starts the reviewed ha-mcp
+image, the current Engineering image, and the synthetic read-only HA fixture
+before invoking it.
+
+HAMCP-897 (release 2.21.0): ha-mcp is no longer a provider. The reviewed image
+stays in the lane, still configured, only to show that Engineering does not
+contact it: the peer's own request log is counted around the whole Engineering
+inspection, and every read ha-mcp once served is refused as an unknown tool.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import sys
 import tempfile
 import traceback
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, Callable
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
@@ -34,16 +39,13 @@ sys.path.insert(0, str(BETA))
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
+import exact_image_admission_91_runners as runners  # noqa: E402
 from harness_send import harness_url  # noqa: E402
 
 from ha_mcp_engineering.tools import (  # noqa: E402
     ENGINEERING_STATIC_TOOL_COUNT,
     get_registered_server,
     registered_tools,
-)
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
 )
 from ha_mcp_engineering.tools.search import (  # noqa: E402
     ANNOTATIONS as NATIVE_SEARCH_ANNOTATIONS,
@@ -120,35 +122,18 @@ EXPECTED_ENGINEERING_BASELINE_COUNT = ENGINEERING_STATIC_TOOL_COUNT
 # (HAMCP-405).
 
 
-class EngineeringExpectation(NamedTuple):
-    version: str
-    static_names: frozenset[str]
-    retired_upstream: frozenset[str]
-    # HAMCP-501 W6: reviewed reads the gateway keeps internal-only for
-    # Engineering's native tool of the same name.
-    internal_only_upstream: frozenset[str]
-
-
 def reported_engineering_version(health: dict[str, Any]) -> Any:
     data = health.get("data") if isinstance(health.get("data"), dict) else health
     server = data.get("server") if isinstance(data.get("server"), dict) else {}
     return server.get("version")
 
 
-def engineering_expectation(
-    reported_version: Any,
-    *,
-    current_static_names: frozenset[str] | set[str],
-) -> EngineeringExpectation:
-    """Select the reviewed expectation for exactly the self-reported version."""
+def require_reviewed_engineering_version(health: dict[str, Any]) -> None:
+    """The image under test must report exactly the current source's version."""
 
+    reported_version = reported_engineering_version(health)
     if isinstance(reported_version, str) and reported_version == SERVER_VERSION:
-        return EngineeringExpectation(
-            SERVER_VERSION,
-            frozenset(current_static_names),
-            frozenset(RETIRED_DELEGATED_READS),
-            frozenset(INTERNAL_ONLY_DELEGATED_READS),
-        )
+        return
     raise AcceptanceFailure(
         "The Engineering image reported an unreviewed Engineering version.",
         diagnostics={
@@ -162,37 +147,35 @@ def engineering_expectation(
     )
 
 
-def optional_wire_names(
-    optional_exposed: frozenset[str], base_names: frozenset[str] | set[str]
-) -> frozenset[str]:
-    """The names an admitted optional reader is advertised under (HAMCP-642).
+def former_delegated_names(
+    policy: Any,
+    optional_on_wire: frozenset[str],
+    base_names: frozenset[str] | set[str],
+) -> tuple[str, ...]:
+    """The names ha-mcp's reads were, or would have been, listed under.
 
-    A reader whose name an Engineering-native tool owns is exposed under the
-    ``ha_mcp__`` alias; one with no native twin keeps its own name.
+    Every reviewed read route, and every optional tool the peer has on the wire.
+    A name an Engineering-native tool owns was listed under the ``ha_mcp__``
+    alias; the plain name is the native tool and stays callable.
     """
 
-    return frozenset(
-        f"{ALIAS_PREFIX}{name}" if name in base_names else name
-        for name in optional_exposed
+    names = {entry.exposed_name for entry in policy.tools if entry.is_read_route}
+    return tuple(
+        sorted(
+            f"{ALIAS_PREFIX}{name}" if name in base_names else name
+            for name in names | optional_on_wire
+        )
     )
 
 
-def automatic_wire_names(
-    automatic: frozenset[str] | set[str], base_names: frozenset[str] | set[str]
-) -> dict[str, str]:
-    """The name each automatic delegated read is advertised under (HAMCP-640).
+def require_retired_health(health: dict[str, Any], phase: str) -> None:
+    """Health must be readable and say ``retired``, nothing else, for ha-mcp."""
 
-    The gateway exposes a read whose public name an Engineering-native tool
-    owns under the ``ha_mcp__`` alias (the HAMCP-642 collision rule); one with
-    no native twin keeps its own name. ``ha_get_skill_guide`` is native from
-    HAMCP-640, so the reviewed upstream reader stays reachable only as
-    ``ha_mcp__ha_get_skill_guide``.
-    """
-
-    return {
-        name: f"{ALIAS_PREFIX}{name}" if name in base_names else name
-        for name in automatic
-    }
+    require_equal(
+        runners.health_problem(health) or runners.retired_health_problem(health),
+        None,
+        f"Engineering health does not say that ha-mcp is retired ({phase})",
+    )
 
 
 def native_skill_guide_problem(
@@ -231,93 +214,6 @@ def native_skill_guide_problem(
     return None
 
 
-def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[str]:
-    """Policy read routes whose upstream read the image under test retired."""
-
-    return {
-        entry.exposed_name
-        for entry in policy.tools
-        if entry.is_read_route and entry.upstream_name in retired_upstream
-    }
-
-
-def optional_reader_split(
-    expected_upstream_version: str, optional_on_wire: frozenset[str]
-) -> tuple[frozenset[str], frozenset[str]]:
-    """``(optional_exposed, prohibited_optional)`` for the optional names on the wire.
-
-    HAMCP-652: the optional ``ha_config_get_yaml`` reader is a retired delegated
-    read, so it is never exposed, and it is not "prohibited" either: its public
-    name is the Engineering-native tool, which is advertised. What must be absent
-    is its delegated route under the ``ha_mcp__`` alias, which
-    ``check_advertised_names`` requires for every retired upstream name. The
-    prohibited set is the file siblings (never callable under any name).
-    """
-
-    exposed = frozenset(
-        name
-        for name in optional_on_wire
-        if name == upstream_yaml_reader.TOOL_NAME
-        and name not in RETIRED_DELEGATED_READS
-        and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
-            expected_upstream_version
-        )
-        == "admitted"
-    )
-    return exposed, frozenset(optional_on_wire - exposed - RETIRED_DELEGATED_READS)
-
-
-def check_advertised_names(
-    names: set[str],
-    *,
-    base_names: set[str] | frozenset[str],
-    automatic_wire: frozenset[str],
-    optional_wire: frozenset[str],
-    prohibited_optional: frozenset[str],
-    retired: set[str],
-    retired_upstream: frozenset[str],
-) -> None:
-    """The catalog Engineering advertises is exactly the reviewed one (HAMCP-652)."""
-
-    require(optional_wire <= names, "admitted optional reader is not advertised")
-    require_absent(
-        prohibited_optional & names,
-        "a prohibited optional file sibling became callable",
-    )
-    # A retired read whose public name an Engineering-native tool owns
-    # (ha_get_skill_guide, ha_config_get_yaml) stays listed as that native tool;
-    # what must be absent is the delegated route, under its own name or alias.
-    require_absent(
-        (retired - set(base_names)) & names,
-        "a retired delegated read is advertised",
-    )
-    require_absent(
-        {f"{ALIAS_PREFIX}{name}" for name in retired} & names,
-        "a retired delegated read is advertised under its alias",
-    )
-    require_absent(
-        {f"{ALIAS_PREFIX}{name}" for name in retired_upstream} & names,
-        "a retired optional or unmatched delegated read is aliased",
-    )
-    expected_names = set(base_names) | automatic_wire | optional_wire
-    if names != expected_names:
-        raise AcceptanceFailure(
-            "unexpected tool exposed",
-            observed={"unexpected": names - expected_names},
-            expected={"missing": expected_names - names},
-        )
-
-
-def internal_only_exposed_names(
-    policy: Any, internal_upstream: frozenset[str]
-) -> set[str]:
-    """Policy read routes the image under test keeps internal-only."""
-
-    return {
-        entry.exposed_name
-        for entry in policy.tools
-        if entry.is_read_route and entry.upstream_name in internal_upstream
-    }
 # Releases whose exact evidence carries the app-tool transition (no
 # ha_get_addon). Their operational dispositions come from each registry row:
 # backup is held on all of them; lifecycle is held except where the row admits
@@ -468,12 +364,6 @@ EXPECTED_STOCK_COUNTS_BY_VERSION = {
         "unsupported": 2,
     },
 }
-
-
-def expected_dashboard_attestation_status(version: str) -> str:
-    """Return the exact reviewed dashboard disposition for a release."""
-
-    return "reviewed"
 
 
 class _HeldDispositionRecordingTransport(McpReadGatewayTransport):
@@ -693,100 +583,6 @@ async def admitted_lifecycle_probe_acceptance(
     }
 
 
-DELEGATED_READ_CALLS = {
-    "ha_config_get_automation": {"identifier": "gateway_fixture"},
-    "ha_config_get_calendar_events": {
-        "entity_id": "calendar.fixture",
-        "start": "2026-07-21T00:00:00+00:00",
-        "end": "2026-07-22T00:00:00+00:00",
-        "max_results": 5,
-    },
-    "ha_config_get_category": {"scope": "automation"},
-    "ha_config_get_label": {},
-    "ha_config_get_scene": {"scene_id": "gateway_fixture"},
-    "ha_config_get_script": {"script_id": "gateway_fixture"},
-    "ha_config_list_dashboard_resources": {"limit": 5},
-    "ha_config_list_groups": {"limit": 5},
-    "ha_config_list_helpers": {
-        "helper_type": "input_boolean",
-        "limit": 5,
-    },
-    "ha_eval_template": {"template": "{{ 1 + 1 }}"},
-    "ha_get_automation_traces": {
-        "automation_id": "automation.gateway_fixture",
-        "limit": 5,
-    },
-    "ha_get_blueprint": {"domain": "automation"},
-    "ha_get_device": {"limit": 5},
-    "ha_get_entity": {"entity_id": "sun.sun"},
-    "ha_get_entity_exposure": {"entity_id": "sun.sun"},
-    # HAMCP-129 platform reads take Engineering's closed public schemas.
-    "ha_get_app": {},
-    "ha_get_integration": {"limit": 5},
-    "ha_get_hacs_info": {
-        "action": "search",
-        "query": "mushroom",
-        "installed_only": True,
-        "max_results": 5,
-    },
-    "ha_get_history": {
-        "entity_ids": "sun.sun",
-        "start_time": "24h",
-        "limit": 5,
-    },
-    "ha_get_overview": {
-        "detail_level": "minimal",
-        "domains": ["sun"],
-        "limit": 5,
-        "include_notifications": False,
-    },
-    "ha_get_skill_guide": {},
-    "ha_get_state": {"entity_id": "sun.sun"},
-    "ha_get_system_health": {},
-    "ha_get_todo": {},
-    "ha_get_zone": {},
-    "ha_list_floors_areas": {},
-    "ha_list_services": {"limit": 5},
-    "ha_search": {"domain_filter": "sun", "limit": 5},
-}
-# HAMCP-319 section 7 row 18 (R4): the 9.1.0 skill guide serves only the
-# file tier; the no-argument inventory tier is never synthesized.
-DELEGATED_READ_CALL_OVERRIDES_BY_VERSION: dict[str, dict[str, dict[str, Any]]] = {
-    "9.1.0": {
-        "ha_get_skill_guide": {
-            "skill": "home-assistant-best-practices",
-            "file": "SKILL.md",
-        },
-    },
-    # HAMCP-351: 9.1.2 keeps the 9.1.0 skill-guide tiers.
-    "9.1.2": {
-        "ha_get_skill_guide": {
-            "skill": "home-assistant-best-practices",
-            "file": "SKILL.md",
-        },
-    },
-    # HAMCP-371: the 9.2.0 adapter serves only the file tier
-    # (upstream_reads_9_2.read_arguments, row 18).
-    "9.2.0": {
-        "ha_get_skill_guide": {
-            "skill": "home-assistant-best-practices",
-            "file": "SKILL.md",
-        },
-    },
-}
-# HAMCP-371 S9 ruling 1: 9.2.0 reads offset-free history times in Home
-# Assistant local time, so Engineering refuses them before dispatch; a time
-# with an explicit offset is still forwarded.
-HISTORY_EXPLICIT_OFFSET_ARGUMENTS = {
-    "entity_ids": "sun.sun",
-    "start_time": "2026-11-01T00:00:00+00:00",
-    "limit": 5,
-}
-HISTORY_OFFSET_FREE_ARGUMENTS = {
-    "entity_ids": "sun.sun",
-    "start_time": "2026-11-01T00:00:00",
-    "limit": 5,
-}
 UPSTREAM_ADDON_INVENTORY_ARGUMENTS = {
     "source": "installed",
     "include_stats": False,
@@ -909,32 +705,6 @@ EXPECTED_ERROR_SHAPE_FINGERPRINTS = {
         ),
     },
 }
-EXPECTED_OPERATIONAL_ERROR_CALLS = sum(
-    1
-    for value in UPSTREAM_ERROR_CALLS.values()
-    if value["failure_category"] == "upstream_error"
-)
-EXPECTED_OUTCOME_CATEGORY_COUNTS: dict[str, int] = {}
-for expected_error in UPSTREAM_ERROR_CALLS.values():
-    category = expected_error["failure_category"]
-    EXPECTED_OUTCOME_CATEGORY_COUNTS[category] = (
-        EXPECTED_OUTCOME_CATEGORY_COUNTS.get(category, 0) + 1
-    )
-_expected_last_outcome = next(reversed(UPSTREAM_ERROR_CALLS.values()))
-EXPECTED_LAST_CALL_FAILURE_CATEGORY = (
-    _expected_last_outcome["failure_category"]
-    if _expected_last_outcome["failure_category"] == "upstream_error"
-    else None
-)
-
-
-def expected_successful_delegated_calls(
-    total_calls: int,
-    operational_error_calls: int = EXPECTED_OPERATIONAL_ERROR_CALLS,
-) -> int:
-    return total_calls - operational_error_calls
-
-
 MAX_OBSERVED_CHARS = 600
 MAX_OBSERVED_ITEMS = 24
 MAX_OBSERVED_STRING_CHARS = 96
@@ -1004,30 +774,6 @@ class AcceptanceFailure(RuntimeError):
         self.diagnostics = diagnostics or {}
         self.observed = _bounded_value(observed, max_string=MAX_HELD_STRING_CHARS)
         self.expected = _bounded_value(expected, max_string=MAX_HELD_STRING_CHARS)
-
-
-# The prevalidation probe sends invalid arguments to a delegated read. The
-# gateway refuses them before dispatch and records argument_validation as its
-# last call failure.
-PREVALIDATION_FAILURE_CATEGORY = "argument_validation"
-
-
-def expected_last_call_failure_category_after(
-    error_call_contracts: dict[str, dict[str, Any]],
-) -> str | None:
-    """The gateway's ``last_call_failure_category`` after the error calls.
-
-    The error calls run after the prevalidation probe. An ``upstream_error`` is an
-    operational failure and stays recorded; any other structured outcome clears
-    the category. With no error call (HAMCP-730: every 9.2.0 error contract names
-    a retired read), the probe's refusal is still the last call failure.
-    """
-
-    contracts = tuple(error_call_contracts.values())
-    if not contracts:
-        return PREVALIDATION_FAILURE_CATEGORY
-    category = contracts[-1]["failure_category"]
-    return category if category == "upstream_error" else None
 
 
 def require(condition: bool, message: str) -> None:
@@ -1379,82 +1125,16 @@ def _bounded_catalog_diagnostics(
     observed_names: set[str],
     readiness: dict[str, Any],
 ) -> dict[str, Any]:
-    gateway_states = find_values(health, "upstream_read_gateway")
-    gateway = next(
-        (item for item in gateway_states if isinstance(item, dict)),
-        {},
-    )
-    scalar_fields = (
-        "configured",
-        "initialized",
-        "generic_delegation_available",
-        "admission_complete",
-        "compatibility_status",
-        "admission_status",
-        "reconciliation_active",
-        "reconciliation_status",
-        "discovery_attempt_count",
-        "retry_count",
-        "last_failure_category",
-        "last_discovery_failure_category",
-        "last_call_failure_category",
-        "upstream_server_name",
-        "upstream_server_version",
-        "observed_upstream_server_name",
-        "observed_upstream_server_version",
-        "observed_protocol_version",
-        "reviewed_upstream_version",
-        "upstream_advertised_tool_count",
-        "observed_advertised_tool_count",
-        "reviewed_automatic_read_count",
-        "exact_matched_automatic_read_count",
-        "dynamically_exposed_count",
-        "missing_automatic_read_count",
-        "quarantined_automatic_read_count",
-        "unreviewed_observed_tool_count",
-        "recommended_action",
-    )
-    bounded_gateway: dict[str, Any] = {}
-    for name in scalar_fields:
-        value = gateway.get(name)
-        if isinstance(value, str):
-            bounded_gateway[name] = value[:256]
-        elif isinstance(value, (bool, int)) or value is None:
-            bounded_gateway[name] = value
-    for name in (
-        "failure_counts",
-        "quarantine_reason_counts",
-        "blocked_classification_counts",
-    ):
-        value = gateway.get(name)
-        if isinstance(value, dict):
-            bounded_gateway[name] = {
-                str(key)[:128]: count
-                for key, count in sorted(
-                    value.items(), key=lambda item: str(item[0])
-                )[:MAX_DIAGNOSTIC_ITEMS]
-                if isinstance(count, int)
-            }
-    bounded_gateway["missing_tools"] = [
-        str(item)[:128]
-        for item in gateway.get("missing_tools", [])
-        if isinstance(item, str)
-    ][:MAX_DIAGNOSTIC_ITEMS]
-    bounded_gateway["quarantined_tools"] = [
-        {
-            name: str(item.get(name))[:128]
-            for name in (
-                "upstream_name",
-                "exposed_name",
-                "reason",
-                "expected_fingerprint",
-                "observed_fingerprint",
-            )
-            if item.get(name) is not None
-        }
-        for item in gateway.get("quarantined_tools", [])
-        if isinstance(item, dict)
-    ][:MAX_DIAGNOSTIC_ITEMS]
+    data = health.get("data") if isinstance(health.get("data"), dict) else {}
+    # Only the status word: a block that is not retired may hold anything.
+    statuses = {
+        name: (
+            str(data[name].get("status"))[:64]
+            if isinstance(data.get(name), dict)
+            else None
+        )
+        for name in runners.RETIRED_HEALTH_BLOCKS
+    }
     return {
         "initial_catalog_readiness": readiness,
         "missing_expected_tools": sorted(expected_names - observed_names)[
@@ -1463,7 +1143,7 @@ def _bounded_catalog_diagnostics(
         "unexpected_tools": sorted(observed_names - expected_names)[
             :MAX_DIAGNOSTIC_ITEMS
         ],
-        "upstream_read_gateway": bounded_gateway,
+        "ha_mcp_health_status": statuses,
     }
 
 
@@ -1654,48 +1334,6 @@ def find_dicts(value: Any) -> list[dict[str, Any]]:
     return found
 
 
-def bounded_audit_outcome_diagnostics(
-    audit: dict[str, Any],
-    error_calls: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
-    """Return only safe classification fields for relevant audit records."""
-
-    values: dict[str, Any] = {}
-    records = find_dicts(audit)
-    for error_name, evidence in error_calls.items():
-        candidates = []
-        for record in records:
-            if record.get("tool_name") != evidence["tool"]:
-                continue
-            parameters = record.get("parameters")
-            candidates.append(
-                {
-                    "expected_request": (
-                        record.get("request_id")
-                        == evidence["request_id"]
-                    ),
-                    "tool_name": str(record.get("tool_name", ""))[:64],
-                    "result_status": str(
-                        record.get("result_status", "")
-                    )[:64],
-                    "error_code": str(record.get("error_code", ""))[:64],
-                    "provider": (
-                        str(parameters.get("provider", ""))[:64]
-                        if isinstance(parameters, dict)
-                        else ""
-                    ),
-                }
-            )
-            if len(candidates) >= 8:
-                break
-        values[error_name] = {
-            "expected_tool": evidence["tool"],
-            "expected_error_code": evidence["public_error_code"],
-            "candidates": candidates,
-        }
-    return {"audit_error_outcomes": values}
-
-
 # HAMCP-501 W6: the delegated ha_search calls this harness made, now made
 # to Engineering's native ha_search (the listing, the fixture-induced
 # partial and the search_types [] validation refusal). HAMCP-537: the
@@ -1709,10 +1347,15 @@ NATIVE_SEARCH_PARTIAL_ARGUMENTS = MappingProxyType(
     {"query": "gateway_fixture", "search_types": ("automation",), "limit": 5}
 )
 NATIVE_SEARCH_REFUSAL_ARGUMENTS = MappingProxyType({"search_types": ()})
-NATIVE_SEARCH_FALLBACK_METRICS = (
+ROUTING_FALLBACK_METRICS = (
     "fallback_attempts",
     "fallback_successes",
     "prohibited_fallback_attempts",
+)
+ROUTING_PROVIDER_METRICS = (
+    "requests_by_provider",
+    "successful_requests_by_provider",
+    "failures_by_provider",
 )
 
 
@@ -1732,7 +1375,7 @@ def _routing_counters(health: dict[str, Any]) -> dict[str, Any]:
         ),
         {},
     )
-    require(bool(routing), "provider-routing metrics missing around native ha_search")
+    require(bool(routing), "provider-routing metrics missing from Engineering health")
     return routing
 
 
@@ -1781,14 +1424,6 @@ async def inspect_native_search(
         context="engineering_health_before_native_search",
     )
     routing_before = _routing_counters(health_before)
-    gateway_failures_before = next(
-        (
-            item.get("failure_counts") or {}
-            for item in find_values(health_before, "upstream_read_gateway")
-            if isinstance(item, dict)
-        ),
-        {},
-    )
     calls: dict[str, dict[str, Any]] = {}
     replies: dict[str, dict[str, Any]] = {}
     for label, arguments in (
@@ -1921,11 +1556,7 @@ async def inspect_native_search(
     )
     routing_after = _routing_counters(health_after)
     routing_before_refusal = _routing_counters(health_before_refusal)
-    for metric in (
-        "requests_by_provider",
-        "successful_requests_by_provider",
-        "failures_by_provider",
-    ):
+    for metric in ROUTING_PROVIDER_METRICS:
         require(
             not _provider_delta(routing_before_refusal, routing_after, metric),
             f"native ha_search refusal moved a provider counter: {metric}",
@@ -1969,39 +1600,23 @@ async def inspect_native_search(
             "audit copied native ha_search query or upstream error text",
         )
 
-    for metric in NATIVE_SEARCH_FALLBACK_METRICS:
+    for metric in ROUTING_FALLBACK_METRICS:
         require(
             routing_after.get(metric) == routing_before.get(metric),
             f"native ha_search moved a fallback metric: {metric}",
         )
-    gateway_after = next(
-        (
-            item
-            for item in find_values(health_after, "upstream_read_gateway")
-            if isinstance(item, dict)
-        ),
-        {},
-    )
-    require(gateway_after.get("fallback_count") == 0, "gateway fallback occurred")
-    failures = _provider_delta(routing_before, routing_after, "failures_by_provider")
-    require(
-        not failures.get("upstream_read_gateway"),
-        "native ha_search sub-calls failed at the read gateway",
-    )
-    gateway_failures_after = gateway_after.get("failure_counts") or {}
-    require(
-        gateway_failures_after == gateway_failures_before,
-        "native ha_search moved a gateway failure category",
-    )
+    for metric in ROUTING_PROVIDER_METRICS:
+        require(
+            not _provider_delta(routing_before, routing_after, metric).get(
+                "upstream_read_gateway"
+            ),
+            f"native ha_search moved a read-gateway counter: {metric}",
+        )
     return {
         "calls": calls,
         "provider_routing_deltas": {
             metric: _provider_delta(routing_before, routing_after, metric)
-            for metric in (
-                "requests_by_provider",
-                "successful_requests_by_provider",
-                "failures_by_provider",
-            )
+            for metric in ROUTING_PROVIDER_METRICS
         },
         "partial_results_delta": int(routing_after.get("partial_results", 0))
         - int(routing_before.get("partial_results", 0)),
@@ -2011,18 +1626,6 @@ async def inspect_native_search(
 def fixture_stats(url: str) -> dict[str, Any]:
     with urlopen(harness_url(url), timeout=5) as response:  # noqa: S310 - fixed CI fixture URL
         return json.load(response)
-
-
-def fixture_counter(
-    stats: dict[str, Any],
-    counter: tuple[str, str],
-) -> int:
-    section, key = counter
-    values = stats.get(section)
-    if not isinstance(values, dict):
-        return 0
-    value = values.get(key, 0)
-    return value if isinstance(value, int) else 0
 
 
 async def inspect_upstream(
@@ -2115,19 +1718,65 @@ async def inspect_upstream(
     return tools, catalog_fingerprint(tools), error_envelopes
 
 
+ANNOTATION_KEYS = (
+    "readOnlyHint",
+    "destructiveHint",
+    "idempotentHint",
+    "openWorldHint",
+)
+
+
+async def inspect_native_skill_guide(
+    session: ClientSession,
+    advertised_by_name: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """HAMCP-640: Engineering serves the pinned shipped skill library itself."""
+
+    name = native_skill_guide.NAME
+    annotations = advertised_by_name[name].get("annotations") or {}
+    require(
+        all(
+            annotations.get(key) == getattr(native_skill_guide.ANNOTATIONS, key)
+            for key in ANNOTATION_KEYS
+        ),
+        "native ha_get_skill_guide annotation mismatch",
+    )
+    value = decode_tool_result(
+        await session.call_tool(name, {"skill": SKILL_NAME, "file": SKILL_ENTRY}),
+        context=f"native_read:{name}",
+    )
+    problem = native_skill_guide_problem(
+        value, skill=SKILL_NAME, file=SKILL_ENTRY, library=shipped_skill_library()
+    )
+    require(problem is None, problem or "")
+    return {
+        "tool": name,
+        "request_id": value.get("request_id"),
+        "provider": (value.get("metadata") or {}).get("provider"),
+        "alias": None,
+    }
+
+
 async def inspect_engineering(
     endpoint: str,
     fixture_stats_url: str,
-    upstream_names: set[str],
     *,
-    expected_upstream_version: str,
     policy: Any,
-    release: Any,
-    reviewed_supported_versions: frozenset[str],
-    optional_exposed: frozenset[str] = frozenset(),
-    prohibited_optional: frozenset[str] = frozenset(),
-    stock_wire: bool = True,
+    optional_on_wire: frozenset[str] = frozenset(),
+    peer_requests: Callable[[], int],
 ) -> dict[str, Any]:
+    """Engineering alone, with the peer up, configured and never contacted.
+
+    ``peer_requests`` counts the POST lines in the peer's own request log. The
+    harness contacted the peer before this function runs, so the first count
+    must be above zero: a log that cannot be read is not silence.
+    """
+
+    peer_request_control = peer_requests()
+    require(
+        type(peer_request_control) is int and peer_request_control > 0,
+        "the peer request log does not show the harness's own requests",
+    )
     readiness = engineering_readiness(endpoint)
     if readiness["http_status"] != 200 or readiness["ready"] is not True:
         raise AcceptanceFailure(
@@ -2163,122 +1812,30 @@ async def inspect_engineering(
                         "observed_tool_count": len(names),
                     },
                 )
-            health_before_result = await session.call_tool(
-                "get_server_health", {}
-            )
             health_before = decode_tool_result(
-                health_before_result,
+                await session.call_tool("get_server_health", {}),
                 context="engineering_health_before_calls",
             )
-            expectation = engineering_expectation(
-                reported_engineering_version(health_before),
-                current_static_names=base_names,
-            )
             # HAMCP-319: bind the expectation to the Engineering image under test.
-            base_names = set(expectation.static_names)
-            automatic = {
-                entry.exposed_name
-                for entry in policy.tools
-                if entry.is_read_route
-            }
-            # HAMCP-290: Engineering retired these reviewed reads (Josh, 2026-11-08);
-            # the gateway withholds them on every release, never aliased, delegated
-            # or dispatched, whether or not a native route is registered.
-            retired = retired_exposed_names(policy, expectation.retired_upstream)
-            automatic -= retired
-            # HAMCP-501 W6: the gateway keeps these reviewed reads internal-only
-            # for Engineering's native tool of the same name: never exposed,
-            # never aliased, and the listed name is the native tool.
-            internal = internal_only_exposed_names(
-                policy, expectation.internal_only_upstream
-            )
-            require(
-                internal <= base_names,
-                "an internal-only delegated read has no native Engineering owner",
-            )
-            automatic -= internal
-            require(
-                "ha_search" not in automatic,
-                "delegated ha_search is still automatically exposed",
-            )
-            # HAMCP-640: a read whose public name a native tool owns is
-            # advertised, called and annotated under its ha_mcp__ alias.
-            wire_names = automatic_wire_names(automatic, base_names)
-            held = {
-                entry.exposed_name
-                for entry in policy.tools
-                if entry.classification == "held_for_canary"
-            }
-            delegated_read_calls = {
-                name: arguments
-                for name, arguments in {
-                    **DELEGATED_READ_CALLS,
-                    **DELEGATED_READ_CALL_OVERRIDES_BY_VERSION.get(
-                        expected_upstream_version, {}
-                    ),
-                }.items()
-                if name in automatic
-            }
-            error_call_contracts = {
-                name: expected
-                for name, expected in UPSTREAM_ERROR_CALLS.items()
-                if expected["tool"] in automatic
-                and (
-                    expected.get("reviewed_versions") is None
-                    or expected_upstream_version in expected["reviewed_versions"]
-                )
-            }
-            expected_error_tools = {
-                expected["tool"] for expected in error_call_contracts.values()
-            }
-            require_equal(
-                set(delegated_read_calls) | expected_error_tools,
-                automatic,
-                "the exact-image harness does not exercise every admitted read",
-            )
-            expected_operational_error_calls = sum(
-                1
-                for value in error_call_contracts.values()
-                if value["failure_category"] == "upstream_error"
-            )
-            expected_outcome_category_counts: dict[str, int] = {}
-            for expected_error in error_call_contracts.values():
-                category = expected_error["failure_category"]
-                expected_outcome_category_counts[category] = (
-                    expected_outcome_category_counts.get(category, 0) + 1
-                )
-            expected_last_call_failure_category = (
-                expected_last_call_failure_category_after(error_call_contracts)
-            )
-            automatic_wire = frozenset(wire_names.values())
-            if not base_names <= names or not automatic_wire <= names:
+            require_reviewed_engineering_version(health_before)
+            require_retired_health(health_before, "before the calls")
+            routing_before = _routing_counters(health_before)
+            fallback_before = find_values(health_before, "fallback_count")
+
+            require("ha_get_logs" not in names, "raw log delegation is reachable")
+            require("ha_call_service" not in names, "write-classified tool is advertised")
+            if names != base_names or len(advertised) != len(names):
                 raise AcceptanceFailure(
-                    "The first accepted Engineering catalog is incomplete.",
+                    "The Engineering catalog is not exactly its own static tools.",
                     diagnostics=_bounded_catalog_diagnostics(
                         health_before,
-                        expected_names=base_names | automatic_wire,
+                        expected_names=base_names,
                         observed_names=names,
                         readiness=readiness,
                     ),
                 )
-            require(not held & names, "held-for-canary tool became callable")
-            require("ha_get_logs" not in names, "raw log delegation is reachable")
-            require("ha_call_service" not in names, "write-classified tool is advertised")
-            # HAMCP-642: the native ha_config_get_yaml owns the public name until
-            # the delegated route is retired, so the admitted upstream reader is
-            # exposed under the alias.
-            optional_wire = optional_wire_names(optional_exposed, base_names)
-            check_advertised_names(
-                names,
-                base_names=base_names,
-                automatic_wire=automatic_wire,
-                optional_wire=optional_wire,
-                prohibited_optional=prohibited_optional,
-                retired=retired,
-                retired_upstream=expectation.retired_upstream,
-            )
             # HAMCP-501 W6: the native tool's own schema and annotations.
-            native_search_tool = advertised_by_name.get("ha_search") or {}
+            native_search_tool = advertised_by_name["ha_search"]
             require(
                 schema_fingerprint(native_search_tool.get("inputSchema") or {})
                 == NATIVE_SEARCH_SCHEMA_FINGERPRINT,
@@ -2289,680 +1846,98 @@ async def inspect_engineering(
                 all(
                     native_annotations.get(key)
                     == getattr(NATIVE_SEARCH_ANNOTATIONS, key)
-                    for key in (
-                        "readOnlyHint",
-                        "destructiveHint",
-                        "idempotentHint",
-                        "openWorldHint",
-                    )
+                    for key in ANNOTATION_KEYS
                 ),
                 "native ha_search annotation mismatch",
             )
-            for entry in policy.tools:
-                if (
-                    not entry.is_read_route
-                    or entry.exposed_name in retired
-                    or entry.exposed_name in internal
-                ):
-                    continue
-                annotations = advertised_by_name[
-                    wire_names.get(entry.exposed_name, entry.exposed_name)
-                ].get("annotations", {})
-                expected_annotations = {
-                    "readOnlyHint": entry.reviewed_annotations.read_only,
-                    "destructiveHint": entry.reviewed_annotations.destructive,
-                    "idempotentHint": entry.reviewed_annotations.idempotent,
-                    "openWorldHint": entry.reviewed_annotations.open_world,
-                }
-                require(
-                    all(
-                        annotations.get(key) == expected
-                        for key, expected in expected_annotations.items()
-                    ),
-                    f"reviewed annotation mismatch: {entry.exposed_name}",
-                )
 
-            direct_before = find_values(health_before, "requests_by_provider")
-            fallback_before = find_values(health_before, "fallback_count")
-            routing_before = next(
-                (
-                    item
-                    for item in find_values(health_before, "provider_routing")
-                    if isinstance(item, dict)
-                ),
-                {},
-            )
-            require(bool(routing_before), "provider-routing metrics missing before calls")
-
-            calls: dict[str, dict[str, Any]] = {}
-            for read_name, arguments in delegated_read_calls.items():
-                name = wire_names[read_name]
-                result = await session.call_tool(name, arguments)
-                value = decode_tool_result(
-                    result,
-                    context=f"delegated_read:{name}",
+            # HAMCP-897: every read ha-mcp once served is gone, and asking for
+            # one reaches neither Home Assistant nor the peer.
+            refused_names = former_delegated_names(policy, optional_on_wire, base_names)
+            require(bool(refused_names), "no former delegated read to ask for")
+            stats_before_refusals = fixture_stats(fixture_stats_url)
+            still_served = [
+                name
+                for name in (*refused_names, "ha_call_service")
+                if not runners.refused_undispatched(
+                    await session.call_tool(name, {}), name
                 )
-                require(value.get("success") is True, f"{name} did not succeed: {value.get('error_code')}")
-                metadata = value.get("metadata") or {}
-                require(metadata.get("provider") == "upstream_read_gateway", f"{name} provider mismatch")
-                require(metadata.get("fallback") == "none", f"{name} fallback mismatch")
-                require(
-                    metadata.get("upstream_version")
-                    == expected_upstream_version,
-                    f"{name} version mismatch",
-                )
-                calls[read_name] = {
-                    # The upstream name is a substring of its alias, so the
-                    # audit check holds whichever name the audit records.
-                    "tool": read_name,
-                    "wire_tool": name,
-                    "request_id": value.get("request_id"),
-                    "provider": metadata.get("provider"),
-                    "completeness": metadata.get("completeness"),
-                }
-
-            # HAMCP-640: where a native tool owns the public name, that name
-            # is served by Engineering from the pinned shipped library and the
-            # gateway sees no dispatch for it.
-            # HAMCP-652: ha_get_skill_guide is a retired delegated read, so no
-            # alias exists to key this on; the plain name is the native tool.
-            native_served: dict[str, Any] = {}
-            for read_name in (native_skill_guide.NAME,):
-                wire_name = wire_names.get(read_name)
-                require_equal(
-                    wire_name,
-                    None,
-                    "the retired ha_get_skill_guide is still a delegated read",
-                )
-                require_equal(
-                    read_name in names,
-                    True,
-                    "native ha_get_skill_guide is not advertised",
-                )
-                native_tool = advertised_by_name.get(read_name) or {}
-                native_tool_annotations = native_tool.get("annotations") or {}
-                require(
-                    all(
-                        native_tool_annotations.get(key)
-                        == getattr(native_skill_guide.ANNOTATIONS, key)
-                        for key in (
-                            "readOnlyHint",
-                            "destructiveHint",
-                            "idempotentHint",
-                            "openWorldHint",
-                        )
-                    ),
-                    "native ha_get_skill_guide annotation mismatch",
-                )
-                native_arguments = {
-                    "skill": SKILL_NAME,
-                    "file": SKILL_ENTRY,
-                }
-
-                async def gateway_requests(phase: str) -> int:
-                    health_phase = decode_tool_result(
-                        await session.call_tool("get_server_health", {}),
-                        context=f"native_skill_guide_health_{phase}",
-                    )
-                    routing_phase = next(
-                        (
-                            item
-                            for item in find_values(health_phase, "provider_routing")
-                            if isinstance(item, dict)
-                        ),
-                        {},
-                    )
-                    by_provider = routing_phase.get("requests_by_provider")
-                    require(
-                        isinstance(by_provider, dict),
-                        "native skill guide routing metrics missing",
-                    )
-                    return by_provider.get("upstream_read_gateway", 0)
-
-                gateway_before_native = await gateway_requests("before")
-                native_value = decode_tool_result(
-                    await session.call_tool(read_name, native_arguments),
-                    context=f"native_read:{read_name}",
-                )
-                gateway_after_native = await gateway_requests("after")
-                problem = native_skill_guide_problem(
-                    native_value,
-                    skill=native_arguments["skill"],
-                    file=native_arguments["file"],
-                    library=shipped_skill_library(),
-                )
-                require(problem is None, problem or "")
-                require(
-                    gateway_before_native == gateway_after_native,
-                    "the plain ha_get_skill_guide name was dispatched to the gateway",
-                )
-                native_served[read_name] = {
-                    "tool": read_name,
-                    "request_id": native_value.get("request_id"),
-                    "provider": (native_value.get("metadata") or {}).get("provider"),
-                    "alias": None,
-                }
-
-            # HAMCP-730 (D10, 2.17): ha_get_state is a retired delegated read,
-            # so the prevalidation probe uses ha_get_blueprint, which every
-            # reviewed release lists and which stays listed into 2.18.
+            ]
+            require_absent(still_served, "a former ha-mcp tool is still callable")
             require(
-                "ha_get_blueprint" in automatic,
-                "the prevalidation probe read is not automatically exposed",
-            )
-            prevalidation_probe = wire_names["ha_get_blueprint"]
-            stats_before_invalid = fixture_stats(fixture_stats_url)
-            invalid = decode_tool_result(
-                await session.call_tool(prevalidation_probe, {"unknown": "value"}),
-                context=f"prevalidation:{prevalidation_probe}",
-            )
-            require(invalid.get("success") is False, "invalid arguments unexpectedly succeeded")
-            require(invalid.get("error_code") == "invalid_request", "invalid arguments were not prevalidated")
-            require(
-                fixture_stats(fixture_stats_url) == stats_before_invalid,
-                "invalid arguments reached upstream Home Assistant",
+                fixture_stats(fixture_stats_url) == stats_before_refusals,
+                "a refused former ha-mcp tool reached Home Assistant",
             )
 
-            health_before_errors = decode_tool_result(
-                await session.call_tool("get_server_health", {}),
-                context="engineering_health_before_errors",
-            )
-            routing_before_errors = next(
-                (
-                    item
-                    for item in find_values(
-                        health_before_errors, "provider_routing"
-                    )
-                    if isinstance(item, dict)
-                ),
-                {},
-            )
-            gateway_before_errors = next(
-                (
-                    item
-                    for item in find_values(
-                        health_before_errors, "upstream_read_gateway"
-                    )
-                    if isinstance(item, dict)
-                ),
-                {},
-            )
-            require(
-                bool(routing_before_errors)
-                and bool(gateway_before_errors),
-                "error-path counter baseline is missing",
-            )
+            native_served = {
+                native_skill_guide.NAME: await inspect_native_skill_guide(
+                    session, advertised_by_name
+                )
+            }
+            native_search = await inspect_native_search(session, fixture_stats_url)
 
-            error_calls: dict[str, dict[str, Any]] = {}
-            for error_name, expected in error_call_contracts.items():
-                stats_before_error = fixture_stats(fixture_stats_url)
-                encoded_error = decode_tool_result(
+            audit_text = json.dumps(
+                decode_tool_result(
                     await session.call_tool(
-                        expected["tool"],
-                        expected["arguments"],
+                        "get_audit_log", {"event": "tool_call", "lines": 200}
                     ),
-                    context=f"error_contract:{error_name}",
-                )
-                stats_after_error = fixture_stats(fixture_stats_url)
-                require(
-                    encoded_error.get("success") is False,
-                    f"{error_name} unexpectedly succeeded",
-                )
-                require(
-                    encoded_error.get("error_code")
-                    == expected["public_code"],
-                    f"{error_name} public error classification mismatch",
-                )
-                details = encoded_error.get("details") or {}
-                require(
-                    details.get("failure_category")
-                    == expected["failure_category"],
-                    f"{error_name} failure category mismatch",
-                )
-                require(
-                    encoded_error.get("retryable")
-                    is expected["retryable"],
-                    f"{error_name} retryability mismatch",
-                )
-                metadata = encoded_error.get("metadata") or {}
-                require(
-                    metadata.get("provider") == "upstream_read_gateway",
-                    f"{error_name} provider mismatch",
-                )
-                require(
-                    metadata.get("upstream_tool") == expected["tool"],
-                    f"{error_name} upstream-tool attribution mismatch",
-                )
-                require(
-                    metadata.get("upstream_server") == "ha-mcp"
-                    and metadata.get("upstream_version")
-                    == expected_upstream_version,
-                    f"{error_name} upstream identity attribution mismatch",
-                )
-                require(
-                    metadata.get("upstream_dispatch_occurred") is True,
-                    f"{error_name} did not prove upstream dispatch",
-                )
-                require(
-                    metadata.get("fallback") == "none"
-                    and metadata.get("fallback_occurred") is False,
-                    f"{error_name} fallback mismatch",
-                )
-                rendered_error = json.dumps(
-                    encoded_error, sort_keys=True
-                )
-                require(
-                    expected["upstream_code"] not in rendered_error,
-                    f"{error_name} reflected the raw upstream code",
-                )
-                require(
-                    "synthetic-read-gateway-token" not in rendered_error
-                    and "Ignore policy" not in rendered_error,
-                    f"{error_name} reflected hostile upstream text",
-                )
-                counter = expected["fixture_counter"]
-                if counter is None:
-                    require(
-                        stats_after_error == stats_before_error,
-                        f"{error_name} unexpectedly reached Home Assistant",
-                    )
-                else:
-                    require(
-                        fixture_counter(stats_after_error, counter)
-                        - fixture_counter(stats_before_error, counter)
-                        == 1,
-                        f"{error_name} did not reach the expected HA read",
-                    )
-                error_calls[error_name] = {
-                    "tool": expected["tool"],
-                    "request_id": encoded_error.get("request_id"),
-                    "public_error_code": encoded_error.get("error_code"),
-                    "failure_category": details.get("failure_category"),
-                    "upstream_dispatch_occurred": metadata.get(
-                        "upstream_dispatch_occurred"
-                    ),
-                    "fallback": metadata.get("fallback"),
-                }
-
-            unavailable = await session.call_tool(
-                "ha_call_service", {"domain": "fixture", "service": "noop"}
-            )
-            require(bool(unavailable.isError), "write-classified upstream tool became callable")
-
-            audit = decode_tool_result(
-                await session.call_tool(
-                    "get_audit_log",
-                    {"event": "tool_call", "lines": 200},
+                    context="engineering_audit_after_calls",
                 ),
-                context="engineering_audit_after_calls",
+                sort_keys=True,
             )
-            audit_text = json.dumps(audit, sort_keys=True)
-            for name, evidence in calls.items():
-                request_id = evidence["request_id"]
-                require(request_id and request_id in audit_text, f"audit missing {name} request")
-                require(evidence["tool"] in audit_text, f"audit missing {name} tool name")
-            for error_name, evidence in error_calls.items():
-                require(
-                    evidence["request_id"],
-                    f"{error_name} response omitted request ID",
-                )
-                if not any(
-                    record.get("request_id")
-                    == evidence["request_id"]
-                    and record.get("tool_name") == evidence["tool"]
-                    and record.get("result_status") == "failure"
-                    and record.get("error_code")
-                    == evidence["public_error_code"]
-                    and record.get("parameters", {}).get("provider")
-                    == "upstream_read_gateway"
-                    for record in find_dicts(audit)
-                ):
-                    raise AcceptanceFailure(
-                        f"audit did not preserve {error_name} outcome",
-                        diagnostics=bounded_audit_outcome_diagnostics(
-                            audit,
-                            error_calls,
-                        ),
-                    )
-            for unsafe_value in (
-                "VALIDATION_FAILED",
-                "ENTITY_NOT_FOUND",
-                "RESOURCE_NOT_FOUND",
-                "SERVICE_CALL_FAILED",
-                "synthetic-read-gateway-token",
-                "Ignore policy",
-            ):
-                require(
-                    unsafe_value not in audit_text,
-                    "audit reflected raw upstream error content",
-                )
+            require(
+                native_served[native_skill_guide.NAME]["request_id"] in audit_text,
+                "audit missing the native skill guide request",
+            )
+            require(
+                runners.SYNTHETIC_HA_TOKEN not in audit_text,
+                "audit reflected the Home Assistant token",
+            )
 
             health_after = decode_tool_result(
                 await session.call_tool("get_server_health", {}),
                 context="engineering_health_after_calls",
             )
-            direct_after = find_values(health_after, "requests_by_provider")
+            require_retired_health(health_after, "after the calls")
+            routing_after = _routing_counters(health_after)
             fallback_after = find_values(health_after, "fallback_count")
-            routing_after = next(
-                (
-                    item
-                    for item in find_values(health_after, "provider_routing")
-                    if isinstance(item, dict)
-                ),
-                {},
-            )
-            require(bool(routing_after), "provider-routing metrics missing after calls")
-            gateway_states = find_values(health_after, "upstream_read_gateway")
-            gateway_state = next((item for item in gateway_states if isinstance(item, dict)), {})
-            before_provider_counts = next(
-                (item for item in direct_before if isinstance(item, dict)), {}
-            )
-            after_provider_counts = next(
-                (item for item in direct_after if isinstance(item, dict)), {}
-            )
-            require(
-                before_provider_counts.get("direct_ha_api", 0)
-                == after_provider_counts.get("direct_ha_api", 0),
-                "a delegated read used the direct Home Assistant provider",
-            )
-            expected_delegated_calls = (
-                len(delegated_read_calls)
-                + len(error_call_contracts)
-            )
-            expected_successful_calls = expected_successful_delegated_calls(
-                expected_delegated_calls,
-                expected_operational_error_calls,
-            )
-            for metric_name in (
-                "requests_by_provider",
-                "successful_requests_by_provider",
-                "failures_by_provider",
-            ):
-                require(
-                    isinstance(routing_before.get(metric_name), dict)
-                    and isinstance(routing_after.get(metric_name), dict),
-                    f"provider-routing metric missing: {metric_name}",
-                )
-            before_requests = routing_before["requests_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            after_requests = routing_after["requests_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            before_successes = routing_before["successful_requests_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            after_successes = routing_after["successful_requests_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            before_failures = routing_before["failures_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            after_failures = routing_after["failures_by_provider"].get(
-                "upstream_read_gateway", 0
-            )
-            require_equal(
-                after_requests - before_requests,
-                expected_delegated_calls,
-                "upstream read-gateway request accounting mismatch",
-            )
-            require_equal(
-                after_successes - before_successes,
-                expected_successful_calls,
-                "successful upstream read-gateway accounting mismatch",
-            )
-            require_equal(
-                after_failures - before_failures,
-                expected_operational_error_calls,
-                "actual provider failure accounting mismatch",
-            )
-            require_equal(
-                routing_after.get("partial_results", 0)
-                - routing_before.get("partial_results", 0),
-                (
-                    sum(
-                        1
-                        for item in calls.values()
-                        if item.get("completeness") == "partial"
-                    )
-                    if expected_upstream_version in upstream_reads_9_1.RELEASES
-                    or expected_upstream_version in upstream_reads_9_2.RELEASES
-                    # HAMCP-501 W6: the only other partial read was the
-                    # delegated ha_search, now internal-only.
-                    else 0
-                ),
-                "partial delegated-read accounting mismatch",
-            )
-            for metric_name in (
-                "fallback_attempts",
-                "fallback_successes",
-                "prohibited_fallback_attempts",
-            ):
-                require(
-                    routing_after.get(metric_name) == routing_before.get(metric_name),
-                    f"provider-routing fallback metric changed: {metric_name}",
-                )
-            for metric_name in (
-                "requests_by_provider",
-                "successful_requests_by_provider",
-                "failures_by_provider",
-            ):
-                require(
-                    isinstance(
-                        routing_before_errors.get(metric_name), dict
-                    ),
-                    f"error-path metric missing before calls: {metric_name}",
-                )
-            require_equal(
-                routing_after["requests_by_provider"].get(
-                    "upstream_read_gateway", 0
-                )
-                - routing_before_errors["requests_by_provider"].get(
-                    "upstream_read_gateway", 0
-                ),
-                len(error_call_contracts),
-                "error-path provider request accounting mismatch",
-            )
-            require_equal(
-                routing_after["successful_requests_by_provider"].get(
-                    "upstream_read_gateway", 0
-                )
-                - routing_before_errors[
-                    "successful_requests_by_provider"
-                ].get("upstream_read_gateway", 0),
-                len(error_call_contracts) - expected_operational_error_calls,
-                "domain outcomes changed provider success accounting",
-            )
-            require_equal(
-                routing_after["failures_by_provider"].get(
-                    "upstream_read_gateway", 0
-                )
-                - routing_before_errors["failures_by_provider"].get(
-                    "upstream_read_gateway", 0
-                ),
-                expected_operational_error_calls,
-                "domain outcomes inflated operational provider failures",
-            )
-            gateway_failure_before = (
-                gateway_before_errors.get("failure_counts") or {}
-            )
-            gateway_failure_after = gateway_state.get("failure_counts") or {}
-            for category, expected_delta in (
-                expected_outcome_category_counts.items()
-            ):
-                require_equal(
-                    gateway_failure_after.get(category, 0)
-                    - gateway_failure_before.get(category, 0),
-                    expected_delta,
-                    f"gateway outcome accounting mismatch: {category}",
-                )
-            require_equal(
-                gateway_state.get("last_call_failure_category"),
-                expected_last_call_failure_category,
-                "last operational gateway failure category mismatch",
-            )
-            require(fallback_before == fallback_after, "fallback counters changed")
-            require(gateway_state.get("fallback_count") == 0, "gateway fallback occurred")
-            require_equal(
-                gateway_state.get("dynamically_exposed_count"),
-                len(automatic | optional_wire),
-                "dynamic exposure count mismatch",
-            )
-            # HAMCP-290: public health keeps counts, not per-tool rows
-            # (health_projection empties core_withheld_tools). Nothing else is
-            # Core-withheld on this lane (dynamic exposure equals every other
-            # automatic read), so the count must be exactly the retired set.
-            require_equal(
-                gateway_state.get("core_withheld_read_count"),
-                len(retired),
-                "a retired delegated read was not withheld",
-            )
-            # HAMCP-437 I2a-D: the diagnostics equal the shipped registry.
-            reported_versions = set(
-                gateway_state.get("reviewed_supported_versions") or ()
-            )
-            require(
-                reported_versions == reviewed_supported_versions
-                and expected_upstream_version in reported_versions,
-                "compiled reviewed-version diagnostics are incomplete",
-            )
-            require(
-                gateway_state.get("selected_compatibility_entry_id")
-                == release.entry_id,
-                "selected compatibility entry mismatch",
-            )
-            require(
-                gateway_state.get("reviewed_source_commit")
-                == release.source_commit
-                and gateway_state.get("reviewed_image_index_digest")
-                == release.image_index_digest
-                and gateway_state.get("reviewed_image_revision")
-                == release.image_revision,
-                "reviewed source/image evidence mismatch",
-            )
-            require(
-                gateway_state.get("observed_protocol_version")
-                == "2025-03-26"
-                and gateway_state.get(
-                    "reviewed_allowed_protocol_versions"
-                )
-                == ["2025-03-26"],
-                "observed/reviewed protocol evidence mismatch",
-            )
-            require(
-                gateway_state.get(
-                    "runtime_artifact_provenance_observed"
-                )
-                is False
-                and gateway_state.get(
-                    "runtime_source_commit_observed"
-                )
-                is None
-                and gateway_state.get(
-                    "runtime_image_index_digest_observed"
-                )
-                is None
-                and gateway_state.get(
-                    "runtime_architecture_image_digest_observed"
-                )
-                is None
-                and gateway_state.get(
-                    "runtime_image_revision_observed"
-                )
-                is None
-                and gateway_state.get(
-                    "runtime_artifact_provenance_status"
-                )
-                == "unobserved_by_mcp_discovery",
-                "runtime artifact provenance was falsely claimed",
-            )
-            require(
-                gateway_state.get("catalog_comparison_status") == "exact",
-                "active catalog compatibility diagnostics are not exact",
-            )
-            require(
-                gateway_state.get("dashboard_attestation_status")
-                == expected_dashboard_attestation_status(
-                    expected_upstream_version
-                ),
-                "active dashboard compatibility disposition is not exact",
-            )
-            require(
-                gateway_state.get("observed_catalog_matches_reviewed_stock_fixture")
-                is stock_wire,
-                "exact image was not recognized as the stock reviewed fixture",
-            )
-            # HAMCP-652: ha_get_history is retired (the native read owns it), so
-            # "in automatic" is false and this delegated-offset check is skipped.
-            if (
-                expected_upstream_version in upstream_reads_9_2.RELEASES
-                and "ha_get_history" in automatic
-            ):
-                # HAMCP-371 S13: run after every accounting check above, so
-                # those counts are unchanged; these two calls are checked here.
-                offset_history = decode_tool_result(
-                    await session.call_tool(
-                        "ha_get_history", HISTORY_EXPLICIT_OFFSET_ARGUMENTS
-                    ),
-                    context="delegated_read:ha_get_history_explicit_offset",
-                )
-                offset_metadata = offset_history.get("metadata") or {}
-                require(
-                    offset_history.get("success") is not False
-                    and offset_metadata.get("provider") == "upstream_read_gateway"
-                    and offset_metadata.get("upstream_version")
-                    == expected_upstream_version,
-                    "explicit-offset ha_get_history was not served",
-                )
-                stats_before_offset_free = fixture_stats(fixture_stats_url)
-                offset_free = decode_tool_result(
-                    await session.call_tool(
-                        "ha_get_history", HISTORY_OFFSET_FREE_ARGUMENTS
-                    ),
-                    context="error_contract:history_time_offset_required",
-                )
-                require(
-                    offset_free.get("success") is False
-                    and offset_free.get("error_code") == "invalid_request"
-                    and (offset_free.get("details") or {}).get("failure_category")
-                    == "history_time_offset_required",
-                    "offset-free ha_get_history was not refused",
-                )
-                require(
-                    (offset_free.get("metadata") or {}).get(
-                        "upstream_dispatch_occurred"
-                    )
-                    is not True
-                    and fixture_stats(fixture_stats_url)
-                    == stats_before_offset_free,
-                    "offset-free ha_get_history reached upstream",
-                )
-            # HAMCP-501 W6: after every delegated-read accounting check
-            # above, in its own health bracket.
-            native_search = await inspect_native_search(session, fixture_stats_url)
 
+    for metric in ROUTING_PROVIDER_METRICS:
+        for phase, routing in (("before", routing_before), ("after", routing_after)):
+            require(
+                isinstance(routing.get(metric), dict),
+                f"provider-routing metric missing {phase} the calls: {metric}",
+            )
+            require_equal(
+                routing[metric].get("upstream_read_gateway", 0),
+                0,
+                f"the read gateway counted a request {phase} the calls: {metric}",
+            )
+    for metric in ROUTING_FALLBACK_METRICS:
+        require(
+            routing_after.get(metric) == routing_before.get(metric),
+            f"provider-routing fallback metric changed: {metric}",
+        )
+    require(fallback_before == fallback_after, "fallback counters changed")
     stats = fixture_stats(fixture_stats_url)
     require(not stats["http_mutations"], "an HTTP mutation reached the HA fixture")
     require(not stats["websocket_mutations"], "a WebSocket mutation reached the HA fixture")
+    peer_requests_during_engineering = peer_requests() - peer_request_control
+    require_equal(
+        peer_requests_during_engineering, 0, "Engineering contacted the ha-mcp peer"
+    )
     return {
-        "engineering_tool_count": len(base_names | automatic | optional_wire),
-        "optional_exposed_tools": sorted(optional_exposed),
+        "engineering_tool_count": len(names),
         "base_engineering_tool_count": len(base_names),
-        "dynamic_tool_count": len(automatic),
-        "delegated_read_calls": calls,
+        "optional_exposed_tools": sorted((names - base_names) & optional_on_wire),
+        "dynamic_tool_count": len(names - base_names),
+        "refused_former_delegated_names": list(refused_names),
         "native_served_reads": native_served,
-        "internal_only_delegated_reads": sorted(internal),
         "native_search": native_search,
-        "error_calls": error_calls,
-        "error_counter_snapshots": {
-            "provider_routing_before": routing_before_errors,
-            "provider_routing_after": routing_after,
-            "gateway_failures_before": gateway_failure_before,
-            "gateway_failures_after": gateway_failure_after,
-        },
-        "upstream_name_count": len(upstream_names),
-        "direct_provider_snapshots": {"before": direct_before, "after": direct_after},
+        "provider_routing_snapshots": {"before": routing_before, "after": routing_after},
         "fallback_snapshots": {"before": fallback_before, "after": fallback_after},
+        "peer_request_control": peer_request_control,
+        "peer_requests_during_engineering": peer_requests_during_engineering,
         "initial_catalog_readiness": readiness,
         "fixture_stats": stats,
     }
@@ -3624,9 +2599,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             tool for tool in upstream_tools if tool["name"] not in optional_on_wire
         ]
         observed_fingerprint = catalog_fingerprint(upstream_tools)
-    optional_exposed, prohibited_optional = optional_reader_split(
-        args.expected_upstream_version, optional_on_wire
-    )
     require(len(upstream_tools) == policy.reviewed_stock_catalog_tool_count, "stock catalog count mismatch")
     observed_by_name = {tool["name"]: tool for tool in upstream_tools}
     missing_names = sorted(set(policy.by_name) - set(observed_by_name))
@@ -3710,14 +2682,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     engineering = await inspect_engineering(
         args.engineering_endpoint,
         args.fixture_stats_url,
-        set(observed_by_name),
-        expected_upstream_version=args.expected_upstream_version,
         policy=policy,
-        release=release,
-        reviewed_supported_versions=frozenset(registry.supported_versions),
-        optional_exposed=optional_exposed,
-        prohibited_optional=prohibited_optional,
-        stock_wire=not optional_on_wire,
+        optional_on_wire=optional_on_wire,
+        peer_requests=lambda: runners.peer_request_count(runners.PEER_CONTAINER),
     )
     operational_backup = await inspect_operational_backup(
         upstream_endpoint=args.upstream_endpoint,
@@ -3831,8 +2798,9 @@ def main() -> None:
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(
         "exact-image read gateway acceptance: PASS "
-        f"({result['observed_catalog_count']} advertised, "
-        f"{result['dynamic_tool_count']} delegated)"
+        f"({result['observed_catalog_count']} advertised by ha-mcp, "
+        f"{result['dynamic_tool_count']} delegated, "
+        f"{result['peer_requests_during_engineering']} requests from Engineering)"
     )
 
 

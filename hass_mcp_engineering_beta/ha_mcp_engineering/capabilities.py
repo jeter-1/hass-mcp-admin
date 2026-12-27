@@ -530,7 +530,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
+        "provider": "direct_supervisor_addon_lifecycle",
         "policy": "governed_exact_addon_restart_proposal",
         "fallback": "none",
         "external_approval_required": True,
@@ -1177,12 +1177,6 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
 )
 
 
-def _platform_read_profile(kind: str) -> str:
-    # Mirrors providers.upstream_platform_reads.ADAPTER_BINDINGS (test-bound);
-    # importing it here would be circular through providers/__init__.
-    return ", ".join(f"ha-mcp-{v}-platform-{kind}-v1" for v in ("8.4.3", "8.5.0", "8.6.0", "9.1.0", "9.1.2", "9.2.0"))
-
-
 CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "dashboard_integrity_analysis", "capability": "dashboard_integrity_analysis",
@@ -1629,20 +1623,6 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "core_applicability": "explicit_signed_core.typed_fan_operation_only",
     },
     {
-        "tool": "ha_get_system_health",
-        "capability": "platform_health",
-        "required_semantics": "Allowlisted platform baseline plus enum-selected repairs, radio-network, dead-entity and theme sections with fixed error codes.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_platform_reads",
-        "completeness": "projected_allowlist_partial_disclosed",
-        "fallback_policy": "none",
-        "security_justification": "Engineering builds include only from the section enum; diagnostics, config_check and zha_network_full are never sent. The baseline starts Core cloud/Supervisor reachability probes (open world, disclosed). Positive allowlist before sanitization.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": _platform_read_profile("health"),
-        "core_applicability": "basic_websocket_and_rest_profiles_commands_unattested",
-    },
-    {
         "tool": "ha_get_app",
         "capability": "installed_app_inventory",
         "required_semantics": "Installed add-on listing with installed and latest versions and their relation, Engineering-side slug filtering, offset/limit paging, withheld field names and optional stats for at most 32 started add-ons on the page.",
@@ -1816,12 +1796,8 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
 # evidence rather than a global admission gate. The static Engineering catalog
 # remains available when discovery is absent or individual reads quarantine.
 _DYNAMIC_UPSTREAM_CAPABILITIES: tuple[dict[str, Any], ...] = ()
-_UPSTREAM_READ_GATEWAY_SUMMARY: dict[str, Any] = {
-    "configured": False,
-    "initialized": False,
-    "generic_delegation_available": False,
-    "dynamically_exposed_count": 0,
-}
+# HAMCP-897: ha-mcp is retired; nothing publishes a dynamic snapshot at run time.
+_UPSTREAM_READ_GATEWAY_SUMMARY: dict[str, Any] = {"status": "retired"}
 
 
 def replace_dynamic_upstream_capabilities(
@@ -1851,35 +1827,10 @@ def capability_for_tool(tool_name: str | None) -> dict[str, Any]:
     return {}
 
 
-# HAMCP-350 (a): fixed text, no URL, host, path or upstream detail.
-DELEGATED_TOOLS_UNAVAILABLE_NOTICE = (
-    "Delegated ha-mcp tools are not admitted, so only Engineering-native "
-    "tools are available. Engineering keeps retrying ha-mcp in the "
-    "background. After ha-mcp is admitted, start a new MCP client session "
-    "to load the delegated tools."
-)
+def ha_mcp_retired_status() -> dict[str, Any]:
+    """HAMCP-897: what every ha-mcp block reports, whatever address is set."""
 
-
-def delegated_tool_status(gateway: dict[str, Any]) -> dict[str, Any]:
-    """Say plainly whether delegated ha-mcp tools are currently admitted."""
-
-    configured = gateway.get("configured") is True
-    count = gateway.get("dynamically_exposed_count")
-    if not configured or not isinstance(count, int) or isinstance(count, bool):
-        count = 0
-    admitted = configured and count > 0
-    status = gateway.get("reconciliation_status")
-    return {
-        "configured": configured,
-        "admitted": admitted,
-        "admitted_tool_count": count,
-        "reconciliation_status": status if isinstance(status, str) else None,
-        "notice": (
-            DELEGATED_TOOLS_UNAVAILABLE_NOTICE
-            if configured and not admitted
-            else None
-        ),
-    }
+    return {"status": "retired"}
 
 
 _REVIEWED_DELEGATED_READ_NAMES: frozenset[str] | None = None
@@ -1913,7 +1864,12 @@ def reviewed_delegated_read_names() -> frozenset[str]:
 
 
 def delegated_tools_admitted() -> bool:
-    return delegated_tool_status(_UPSTREAM_READ_GATEWAY_SUMMARY)["admitted"]
+    count = _UPSTREAM_READ_GATEWAY_SUMMARY.get("dynamically_exposed_count")
+    return (
+        _UPSTREAM_READ_GATEWAY_SUMMARY.get("configured") is True
+        and type(count) is int
+        and count > 0
+    )
 
 
 def build_server_metadata(*, ha_url: str, runtime_mode: str, ha_connection: dict[str, Any]) -> dict[str, Any]:
@@ -1944,7 +1900,7 @@ def build_server_metadata(*, ha_url: str, runtime_mode: str, ha_connection: dict
         ),
         "dynamic_upstream_tool_count": len(_DYNAMIC_UPSTREAM_CAPABILITIES),
         "upstream_read_gateway": dict(_UPSTREAM_READ_GATEWAY_SUMMARY),
-        "delegated_tools": delegated_tool_status(_UPSTREAM_READ_GATEWAY_SUMMARY),
+        "delegated_tools": ha_mcp_retired_status(),
     }
 
 

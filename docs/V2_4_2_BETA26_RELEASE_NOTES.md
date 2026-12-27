@@ -18,9 +18,8 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
-Nothing is published or deployed. Until the removal units land, this branch
-still uses ha-mcp as 2.4.2-beta.25 does, except where an item below says
-otherwise.
+Nothing is published or deployed. The code for ha-mcp is still in the source
+until units H2 to H4 land; what still uses it is stated below.
 
 ## Items
 
@@ -45,6 +44,39 @@ Each item is listed by its own pull request; the others are pending.
 - **Clearer failures.** When an add-on is not found, the reply names the
   provider that was asked, instead of always naming ha-mcp.
 
+### Native add-on restart (unit A2: HAMCP-900, HAMCP-250, HAMCP-151; HAMCP-860, HAMCP-857 and HAMCP-436 in part)
+
+- **Add-on restarts no longer use ha-mcp.** `create_addon_restart_plan` makes the
+  same kind of plan as before, and you still approve it. Applying it now asks
+  Supervisor directly, for any add-on and for Engineering itself. The configured
+  ha-mcp address does not matter any more.
+- **ha-mcp is an ordinary add-on here.** Engineering can restart it like any
+  other. The result then says only that Supervisor confirmed the restart and that
+  the add-on is running again.
+- **Nothing else was switched on.** Engineering still cannot start, stop or
+  update an add-on or change its options.
+- **A wrong argument is refused.** The tool used to ignore an argument it does
+  not know, so a request with `action: stop` made a plan to restart. Now it is
+  refused and no plan is made.
+- **Plans made before the update** keep the way they were made with. One that you
+  approved but did not apply still goes through ha-mcp. Making a new plan is
+  simpler.
+
+### No more calls to ha-mcp (unit H1: HAMCP-731, HAMCP-675, HAMCP-897 in part)
+
+- **Engineering does its own work.** It no longer contacts ha-mcp when it starts,
+  for its health or in any tool. All 116 tools are Engineering's own.
+- **Two tools are gone.** Use `get_blueprint` instead of `ha_get_blueprint`, and
+  `get_system_health` instead of `ha_get_system_health`. Start a new session in
+  your AI client after the update so that it loads the new tool list.
+- **Health says `retired`.** The three ha-mcp blocks in `get_server_health` hold
+  only that word. It is not an error, and it does not matter whether an ha-mcp
+  address is still set.
+- **A faster start.** Engineering no longer waits up to 20 seconds for ha-mcp.
+- **One exception, until unit H3 has landed.** A plan that an older version made
+  with ha-mcp and that is not finished still goes there. An old plan to restart
+  ha-mcp itself is refused; make a new one.
+
 ## Known limitations
 
 **Pending.** The release documentation (unit N1) states them.
@@ -68,5 +100,19 @@ strength of this document while this section is pending.
 
 ## Rollback
 
-**Pending.** The final release pull request states the rollback target and
-whether rolling back is safe.
+**Pending.** The final release pull request states the exact identity of the
+rollback target and whether rolling back is safe.
+
+**The supported way back is 2.4.2-beta.25 only** (owner decision D190b), and only
+when all three are true:
+
+- `governance.f3.downgrade_inventory` in the compact health says
+  `status: drained`;
+- its `native_addon_holds` is 0;
+- no damaged or set-aside record exists.
+
+Otherwise restore the whole add-on backup made before the update. Make that
+backup before you update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
+[`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
+downgrade", has the steps and what an older version does with a restart that was
+planned here.

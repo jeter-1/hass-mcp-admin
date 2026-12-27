@@ -43,6 +43,7 @@ from ha_mcp_engineering.request_context import begin_request, end_request
 from test_ha_mcp_production_readmission import _GatewayTransport, _settings
 import support.ha_mcp_captures as previous  # HAMCP-437: helpers moved from the retired 8.5 module
 from support import internal_search_page as internal  # HAMCP-501 W6 (G1)
+from tests.support.retired_2_21 import lift_last_retirements_for_module
 
 FIXTURES = ROOT / 'tests/fixtures/ha_mcp_9_2_0'
 CONTRACT = json.loads((FIXTURES / 'output-key-contract.json').read_text(encoding='utf-8'))
@@ -93,14 +94,16 @@ def receipt(path):
     return json.loads(full.read_text(encoding='utf-8'))
 
 
-def public_calls(set_name, sub='calls', kinds=('public',)):
+def public_calls(set_name, sub='calls', kinds=('public',), also=()):
     base = CONTRACT['receipt_sets'][set_name] + f'/{sub}'
     index = receipt(f'{base}/_index.json')
     for call in index['calls']:
         # HAMCP-652: a retired delegated read has no gateway route to replay.
         # HAMCP-730: read the gateway's own set at call time, so a module that
         # lifts the 2.17 retirements (D10) replays those reads' receipts.
-        if call['kind'] in kinds and call['public_tool'] not in gateway_module.RETIRED_DELEGATED_READS:
+        # HAMCP-897: ``also`` names reads whose receipts a caller reads at
+        # import time, before any lift.
+        if call['kind'] in kinds and call['public_tool'] not in gateway_module.RETIRED_DELEGATED_READS - set(also):
             yield call, receipt(f'{base}/{call["file"]}')
 
 
@@ -121,6 +124,7 @@ def all_keys(value, acc=None):
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
 

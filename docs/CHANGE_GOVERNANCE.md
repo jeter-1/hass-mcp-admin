@@ -563,10 +563,13 @@ Plans are stored only in beta add-on data, by default under
 `/data/governance/change_plans`. Each uses a random 128-bit ID and an atomic
 write-and-replace operation. Records survive restarts. Terminal records are
 retained for 90 days by default, and longer while a lock, a hold, an unfinished
-step or an owed audit entry still needs them. The clean-up that removes older
-ones is the last step of a start. It runs only when that start left governed
-changes on; if it fails, that is logged and the next start tries again. When it
-cannot read what still needs a record, it removes nothing. Invalid or corrupt
+step or an owed audit entry still needs them. A task record also stays as long
+as its plan does, or as long as a copy of its plan is in quarantine. The
+clean-up that removes older ones is the last step of a start. It runs only when
+that start left governed changes on; if it fails, that is logged and the next
+start tries again. When it cannot read what still needs a record, it removes
+nothing, and a record that was written again while it looked stays until a later
+start. Invalid or corrupt
 records are quarantined and counted in health output rather than preventing
 startup. When a record that the start needs cannot be read, the server opens
 with every governed change refused;

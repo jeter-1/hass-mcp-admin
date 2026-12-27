@@ -30,7 +30,7 @@ from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     CONDITIONAL_CORE_STATIC_TOOLS,
     CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
     CORE_INDEPENDENT_LOCAL_STATE,
@@ -42,7 +42,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_ROUTE_MAPPED,
     CORE_ROUTE_UNMAPPED,
     DELEGATED_CORE_REQUIREMENTS,
-    INTERNAL_ONLY_DELEGATED_READS,
     STATIC_TOOL_CORE_REQUIREMENTS,
     f3_requirements,
     static_tool_core_route,
@@ -65,6 +64,15 @@ from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _snapshot,
 )
 from tests.test_readonly_upstream_gateway import settings  # noqa: E402
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 MAPPED = "mapped"
@@ -94,7 +102,7 @@ STATIC_CORE_TABLE = {
     "control_power": DOWNSTREAM,
     "control_helper": DOWNSTREAM,
     "control_device_configuration": DOWNSTREAM,
-    "create_addon_restart_plan": MAPPED,
+    "create_addon_restart_plan": SUPERVISOR,  # HAMCP-860 A2: native, Supervisor alone
     "create_backup_plan": MAPPED,
     "create_change_plan": MAPPED,
     "create_configuration_delete_plan": MAPPED,
@@ -320,7 +328,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 26)  # HAMCP-860: + ha_get_app (Supervisor only); HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 27)  # HAMCP-860: + create_addon_restart_plan, + ha_get_app (Supervisor only); HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
