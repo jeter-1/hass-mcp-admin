@@ -34,6 +34,12 @@ from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: 
 from ha_mcp_engineering.search import core_contracts as c, engine  # noqa: E402
 from ha_mcp_engineering.search.reply import SearchError  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 CORE = ["direct_ha_api"]
 BOTH = ["direct_ha_api", "mounted_configuration"]

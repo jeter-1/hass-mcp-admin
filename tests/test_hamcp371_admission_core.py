@@ -47,10 +47,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from ha_mcp_engineering.clients import ha_mcp_endpoint as endpoint  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from ha_mcp_engineering.ha_mcp_readmission import ha_mcp as readmission  # noqa: E402
 from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
     TRUST_ANCHOR_KEY_ID,
@@ -79,6 +75,16 @@ from support import frozen_foreign_releases as foreign  # noqa: E402
 from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
 import test_hamcp319_no_redirect as part1  # noqa: E402
 import test_hamcp319_no_redirect_useful as useful  # noqa: E402
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 RUNTIME = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 POLICY_920 = RUNTIME / "upstream_tool_policy_9_2_0.json"

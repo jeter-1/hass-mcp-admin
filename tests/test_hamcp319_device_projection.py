@@ -30,11 +30,9 @@ from ha_mcp_engineering import routing  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.probe_profiles import (  # noqa: E402
     CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     CHILD_DEVICE_PROBE_PROFILE,
     DEVICE_DEPENDENT_DELEGATED_TOOLS,
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
     delegated_provider_compatibility,
 )
 from ha_mcp_engineering.providers import upstream_device_projection as projection  # noqa: E402
@@ -47,6 +45,11 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
 from test_ha_mcp_production_readmission import _GatewayTransport, _settings  # noqa: E402
 from support.ha_mcp_captures import capture  # noqa: E402  (HAMCP-437)
 from support.core_signed_reference_required import signed_reference_required
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 
 FIXTURE_DIR = ROOT / "tests/fixtures/ha_mcp_9_1_0/device"
 FIXTURE = json.loads((FIXTURE_DIR / "device-results.json").read_text(encoding="utf-8"))
@@ -129,6 +132,7 @@ def placements(payload, clean):
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
 

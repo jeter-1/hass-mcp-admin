@@ -62,9 +62,6 @@ class StartWithRemovedPlanTests(writers._Parents):
             patch.object(
                 application, "create_approval_application", return_value=object()
             ),
-            patch.object(
-                application, "_supervise_upstream_reconciliation", side_effect=forever
-            ),
             patch.object(application.TRACE_SNAPSHOTS, "start_poller", return_value=None),
             patch.object(core, "reconcile_until_initialized", AsyncMock()),
             patch.object(core, "supervise", side_effect=forever),

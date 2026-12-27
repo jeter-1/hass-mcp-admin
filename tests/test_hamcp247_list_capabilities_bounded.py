@@ -66,6 +66,15 @@ from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from test_ha_mcp_production_readmission import _GatewayTransport, _settings  # noqa: E402
 from support.ha_mcp_920_receipts import yaml_catalog  # noqa: E402  (HAMCP-437)
 from support.ha_mcp_captures import capture  # noqa: E402  (HAMCP-437)
+from support.retired_2_21 import lift_last_retirements_for_module  # noqa: E402
+
+
+def setUpModule():
+    # HAMCP-897: a real catalog has no delegated row any more
+    # (test_hamcp897_no_ha_mcp_call). These tests check the size bounds of the
+    # delegated sections, which stay until H2, so they need rows to grow.
+    lift_last_retirements_for_module()
+
 
 LIMIT = compatibility.SETTINGS.response_size_limit
 STATUSES = ("native", "transitional", "delegated", "deprecated", "beta_native")
@@ -515,12 +524,8 @@ class FilterSemanticsTests(_LiveShapedCatalog):
         self.assertEqual(data["tools"], [])
         self.assertEqual(len(data["dynamic_upstream"]), 2)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only; HAMCP-652: retired delegated reads (D74); HAMCP-730: the 11 delegated reads retired in 2.17 (D10) , ha_eval_template (eval gate) , ha_get_overview (HAMCP-684), ha_get_integration (HAMCP-685/669) and ha_get_app (HAMCP-860, native)
         self.assertLess(len(data["provider_matrix"]), len(full["provider_matrix"]))
-        self.assertTrue(data["provider_matrix"])
-        self.assertLessEqual(
-            {row["tool"] for row in data["provider_matrix"]},
-            {item["tool"] for item in data["dynamic_upstream"]}
-            | {item["upstream_tool"] for item in data["dynamic_upstream"]},
-        )
+        # HAMCP-897: no matrix row names a delegated read any more.
+        self.assertEqual(data["provider_matrix"], [])
         gateway = data["upstream_read_gateway"]
         exposed = {item["tool"] for item in data["dynamic_upstream"]} | {
             item["upstream_tool"] for item in data["dynamic_upstream"]
@@ -1231,7 +1236,7 @@ class SizeGuardTests(_LiveShapedCatalog):
         return len(_compact({"data": full})) + self.RESERVE - dropped + last // 2
 
     def test_the_largest_secondary_section_goes_first_and_only_as_needed(self):
-        arguments = {"status": "delegated"}
+        arguments = {"status": "transitional"}  # HAMCP-897: delegated has no matrix row
         limit = self.limit_dropping(arguments, "provider_matrix")
         data = build_capability_view(**arguments, response_limit=limit)
         self.assertEqual(data["size_limit"]["omitted_sections"], ["provider_matrix"])

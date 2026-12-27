@@ -41,9 +41,17 @@ from ha_mcp_engineering.ha_core_readmission.runtime import (
     CORE_RECOVERY_STATES,
 )
 from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSource
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # HAMCP-290
 from tests.support.core_gate import reconcile_through_gate
 from tests.test_beta_observability import preserve_create_application_state
+from tests.support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 LOGGER = "ha_mcp_engineering.core_authority"

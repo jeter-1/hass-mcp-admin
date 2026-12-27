@@ -30,6 +30,7 @@ from support.ha_mcp_920_receipts import receipt, with_content  # noqa: E402
 from support.ha_mcp_captures import RECEIPTS_920, arguments_920, call, capture, gateway_920  # noqa: E402
 import test_core_update_continuity as core_continuity  # noqa: E402
 import test_hamcp371_blueprint_9_2 as blueprint_9_2  # noqa: E402
+from support.retired_2_21 import lift_last_retirements_for_module
 
 BOUND = 60000
 LIST = ("ha_manage_blueprints", {"action": "list", "domain": "automation"})
@@ -51,6 +52,7 @@ def _get_result(component: bool) -> dict:
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
 

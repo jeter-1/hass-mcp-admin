@@ -39,6 +39,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys  # noqa
 from ha_mcp_engineering.providers import upstream_reads_9_2_platform as platform_9_2  # noqa: E402
 import test_hamcp129_platform_reads as shipped_tests  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
 
 HEALTH, APP, INTEGRATION = platform_9_2.HEALTH, platform_9_2.APP, platform_9_2.INTEGRATION
 READS = replay.READS
@@ -50,6 +51,7 @@ def setUpModule():
     # HAMCP-730: ha_get_integration is retired in 2.17 (HAMCP-685/669); its
     # projection code is still in source and its r26 receipts replay here (the
     # B12 PR lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module({"ha_get_integration"})
 

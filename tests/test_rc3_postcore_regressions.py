@@ -41,6 +41,12 @@ from ha_mcp_engineering.tools import (
     get_registered_server,
     registered_tools,
 )
+from tests.support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 DEVICE_CAPABILITIES = {

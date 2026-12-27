@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path[:0] = [str(BETA), str(ROOT)]
 
-from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     build_capability_catalog,
     build_server_metadata,
@@ -26,7 +25,6 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
     replace_dynamic_upstream_capabilities,
 )
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
-from ha_mcp_engineering.application import _serve  # noqa: E402
 from ha_mcp_engineering.clients.mcp import DashboardTransportError  # noqa: E402
 from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
     BeforeDispatchFailure,
@@ -39,10 +37,7 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    DELEGATED_CORE_REQUIREMENTS,
-    RETIRED_DELEGATED_READS,
-)
+from ha_mcp_engineering.ha_core_readmission.routes import DELEGATED_CORE_REQUIREMENTS
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     PROVIDER_ID,
@@ -72,6 +67,10 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_description_fingerprint,
     schema_fingerprint,
 )
+from tests.support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 
 
 # HAMCP-730 (D10, 2.17): ha_get_state, ha_get_device and ha_get_integration
@@ -98,7 +97,7 @@ _FIXTURE_PATCHES = (
     patch.object(
         gateway_module,
         "RETIRED_DELEGATED_READS",
-        gateway_module.RETIRED_DELEGATED_READS - set(FIXTURE_DELEGATED_READS),
+        RETIRED_DELEGATED_READS - set(FIXTURE_DELEGATED_READS),
     ),
     patch.dict(DELEGATED_CORE_REQUIREMENTS, FIXTURE_DELEGATED_READS),
 )
@@ -111,7 +110,7 @@ def domain_outcome_rows_as_fixtures(test):
     test = patch.object(
         gateway_module,
         "RETIRED_DELEGATED_READS",
-        gateway_module.RETIRED_DELEGATED_READS - set(RETIRED_2_17_CORE_ROWS),
+        RETIRED_DELEGATED_READS - set(RETIRED_2_17_CORE_ROWS),
     )(test)
     return patch.dict(DELEGATED_CORE_REQUIREMENTS, RETIRED_2_17_CORE_ROWS)(test)
 
@@ -2051,16 +2050,11 @@ class PolicyInventoryTests(unittest.TestCase):
             "reviewed_runtime_output_schema_fingerprints_by_name",
             acceptance,
         )
-        for tool_name in (
-            "ha_search",
-            "ha_get_state",
-            "ha_get_entity",
-            "ha_get_history",
-            "ha_config_get_automation",
-            "ha_get_device",
-            "ha_list_services",
-        ):
-            self.assertIn(f'"{tool_name}"', acceptance)
+        # HAMCP-897: the lane proves that Engineering never contacts ha-mcp.
+        # The harness's own counted contact shows the counter works at all.
+        self.assertIn('"peer_requests_during_engineering"', acceptance)
+        self.assertIn('"peer_request_control"', acceptance)
+        self.assertIn("runners.refused_undispatched(", acceptance)
         self.assertIn('"ha_get_logs" not in names', acceptance)
         self.assertIn('"ha_call_service" not in names', acceptance)
         # HAMCP-501 W6: the partial search runs through native ha_search.
@@ -2074,7 +2068,6 @@ class PolicyInventoryTests(unittest.TestCase):
         self.assertIn('["not_searched", "automation", "body_source_failed"]', acceptance)
         self.assertIn('"config_bodies" not in metadata', acceptance)
         self.assertIn('"files_as_saved" not in json.dumps(metadata.get("warning_codes"))', acceptance)
-        self.assertIn("len(error_call_contracts)", acceptance)
         self.assertIn('routing_after.get("partial_results", 0)', acceptance)
         for metric_name in (
             "requests_by_provider",
@@ -2102,18 +2095,6 @@ class PolicyInventoryTests(unittest.TestCase):
             "RESOURCE_NOT_FOUND",
         ):
             self.assertIn(f'"{upstream_code}"', acceptance)
-        self.assertIn(
-            'metadata.get("upstream_dispatch_occurred") is True',
-            acceptance,
-        )
-        self.assertIn(
-            '"domain outcomes inflated operational provider failures"',
-            acceptance,
-        )
-        self.assertIn(
-            "bounded_audit_outcome_diagnostics",
-            acceptance,
-        )
         fixture = (
             ROOT / "scripts" / "fake_ha_read_gateway_contract_server.py"
         ).read_text(encoding="utf-8")
@@ -2137,16 +2118,17 @@ class PolicyInventoryTests(unittest.TestCase):
         # HAMCP-437: the disconnect and readmission lane retired with the job.
         self.assertNotIn("exact_image_readmission_acceptance.py", workflow)
 
-    def test_application_keeps_dashboard_and_generic_admission_independent(self):
+    def test_the_application_never_starts_the_read_gateway(self):
+        # HAMCP-897: no start configures, reconciles or supervises it.
         application = (
             BETA / "ha_mcp_engineering" / "application.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("core_runtime=CORE_READMISSION", application)
-        self.assertIn("UPSTREAM_READ_GATEWAY.configure(", application)
-        self.assertNotIn(
-            "admission_validator=UPSTREAM_DASHBOARD.validate_read_gateway_catalog",
-            application,
-        )
+        for name in (
+            "UPSTREAM_READ_GATEWAY",
+            "upstream_read_gateway",
+            "UPSTREAM_DASHBOARD",
+        ):
+            self.assertNotIn(name, application)
 
 
 class RegistrationTests(unittest.IsolatedAsyncioTestCase):
@@ -5703,96 +5685,6 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(health["last_discovery_stable"])
         self.assertEqual(capability_for_tool("ha_get_state")["fallback"], "none")
 
-    async def test_listeners_start_before_delayed_upstream_recovers_42_to_68(self):
-        entries = [policy_entry(f"ha_read_{index}") for index in range(26)]
-        tools = [catalog_tool(entry.upstream_name) for entry in entries]
-        listeners_started = asyncio.Event()
-        failure_observed = asyncio.Event()
-        started_ports = set()
-
-        class DelayedReadyTransport(SequencedDiscoveryTransport):
-            async def discover(self):
-                if not listeners_started.is_set():
-                    raise AssertionError(
-                        "upstream discovery ran before both listeners started"
-                    )
-                return await super().discover()
-
-        class FastRetryGateway(UpstreamReadGateway):
-            async def reconcile_until_initialized(self, server, **_kwargs):
-                async def observe_failure(_delay):
-                    health = self.health_snapshot()
-                    if health["last_failure_category"] == "connection_failed":
-                        self.assert_retry_state(server, health)
-                        failure_observed.set()
-                    await asyncio.sleep(0)
-
-                return await super().reconcile_until_initialized(
-                    server, retry_delays=(0.001,), sleep=observe_failure
-                )
-
-            @staticmethod
-            def assert_retry_state(server, health):
-                if len(registered_tools(server).values()) != 42:
-                    raise AssertionError("native catalog changed during startup retry")
-                if health["dynamically_exposed_count"] != 0:
-                    raise AssertionError("delegated tool appeared before admission")
-
-        gateway = FastRetryGateway()
-        transport = DelayedReadyTransport(tools, ["connection_failed"])
-        server = server_with_native_tools()
-        gateway.configure(
-            settings(),
-            transport=transport,
-            policy=policy(*entries),
-            admission_validator=lambda _catalog: None,
-        )
-
-        class FakeConfig:
-            def __init__(self, app, **kwargs):
-                self.app = app
-                self.port = kwargs["port"]
-
-        class FakeServer:
-            def __init__(self, config):
-                self.config = config
-                self.should_exit = False
-                self.install_signal_handlers = lambda: None
-
-            async def serve(self):
-                started_ports.add(self.config.port)
-                if len(started_ports) == 2:
-                    listeners_started.set()
-                while not gateway.health_snapshot()["admission_complete"]:
-                    await asyncio.sleep(0)
-
-        configured = settings()
-        with patch(
-            "ha_mcp_engineering.application.uvicorn.Config", FakeConfig
-        ), patch(
-            "ha_mcp_engineering.application.uvicorn.Server", FakeServer
-        ), patch(
-            "ha_mcp_engineering.application.create_application",
-            return_value=object(),
-        ), patch(
-            "ha_mcp_engineering.application.create_approval_application",
-            return_value=object(),
-        ), patch(
-            "ha_mcp_engineering.application.UPSTREAM_READ_GATEWAY", gateway
-        ), patch(
-            "ha_mcp_engineering.application.get_registered_server",
-            return_value=server,
-        ):
-            # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
-            self.addCleanup(BULK_EXECUTOR.start)
-            await asyncio.wait_for(_serve(configured), timeout=1)
-
-        self.assertEqual(started_ports, {configured.port, configured.ingress_port})
-        self.assertTrue(failure_observed.is_set())
-        self.assertEqual(transport.discovery_calls, 2)
-        self.assertEqual(len(registered_tools(server).values()), 68)
-        self.assertTrue(gateway.health_snapshot()["admission_complete"])
-
     async def test_concurrent_reconciliation_is_single_flight(self):
         entry = policy_entry("ha_get_state")
         transport = SequencedDiscoveryTransport(
@@ -5947,6 +5839,7 @@ class FixtureReadsAreRetiredInProduction(unittest.TestCase):
 
 
 def setUpModule():
+    lift_last_retirements_for_module()
     for fixture_patch in _FIXTURE_PATCHES:
         fixture_patch.start()
 

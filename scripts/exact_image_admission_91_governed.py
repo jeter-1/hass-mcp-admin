@@ -10,8 +10,14 @@ endpoint, the same one a client uses:
 * a digest-pinned disposable Home Assistant Core from the reviewed support
   window (published on 127.0.0.1 only) and
 * the digest-pinned ha-mcp 9.2.0 peer from the lane's reviewed registry row on
-  the strict ``/synthetic-upstream-secret/mcp/catalog/full`` endpoint, reached
-  through a loopback recording proxy that is this runner's peer request log.
+  the strict ``/synthetic-upstream-secret/mcp/catalog/full`` endpoint, behind a
+  loopback recording proxy that is this runner's peer request log.
+
+HAMCP-897 (release 2.21.0): Engineering no longer uses ha-mcp. The peer stays
+configured only to show that: over the whole stage neither the proxy nor the
+peer's own access log may show a request from Engineering. The runner then sends
+one ``initialize`` of its own through the proxy, and both logs must show exactly
+that one, so a dead proxy or an unreadable log cannot pass for silence.
 
 The Core typed authority is a signed registry cache written by the image's own
 ``CoreReleaseRegistry`` from an envelope signed with an Ed25519 key generated
@@ -62,7 +68,7 @@ for _path in (ROOT / "scripts", ROOT / "hass_mcp_engineering_beta"):
         sys.path.insert(0, str(_path))
 
 from exact_image_admission_lanes import (  # noqa: E402
-    EXPECTED_PROTOCOL, LaneFailure, bounded, case_result, require, write_json,
+    EXPECTED_PROTOCOL, LaneFailure, bounded, case_result, post_initialize, require, write_json,
 )
 import exact_image_admission_91_runners as runners  # noqa: E402  (stdlib-only at import)
 from harness_send import HarnessRouteError, harness_url  # noqa: E402
@@ -136,6 +142,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX32 = re.compile(r"[0-9a-f]{32}")
 CONFIG_HASH = re.compile(r"[0-9a-f]{16}")
 MAX_LOG_ENTRIES = 4000
+CONTROL_LOG_POLLS = 20
 MAX_CAPTURE = 4 * 1024 * 1024
 
 SEED_CONFIG = {"title": "HAMCP governed lane", "views": [{"title": "Before", "path": "governed", "cards": []}]}
@@ -196,6 +203,7 @@ PROVIDER_CONTRACTS = {version: {"control_power": "core-native-single-power-v1",
 TYPED_OPERATIONS = tuple(TYPED_TABLE)
 REQUIRED_OPERATIONS: dict[str, tuple[str, ...]] = {
     case: DASHBOARD_OPERATIONS if case in DASHBOARD_CASES else TYPED_OPERATIONS for case in ALL_CASES}
+PEER_LOG_KEYS = ("engineering_requests", "engineering_posts", "control_requests", "control_posts")
 COMPACT_KEYS = ("id", "request_sha256", "response_sha256", "readback_sha256", "verified")
 
 
@@ -482,13 +490,23 @@ def case_problem(case: str, observed: Any) -> str | None:
         problem = operation_problem(item, context)
         if problem is not None:
             return f"operation {item['id']}: {problem}"
-    peer_log = observed.get("peer_log")
-    if not isinstance(peer_log, dict) or not isinstance(peer_log.get("forwarded"), int) \
-            or peer_log.get("forwarded", 0) <= 0 or peer_log.get("forwarded") != peer_log.get("peer_posts"):
-        return "recording proxy and peer access log disagree"
-    protocols = observed.get("protocols")
-    if not isinstance(protocols, list) or not protocols or set(protocols) != {EXPECTED_PROTOCOL}:
-        return "negotiated protocol was not exactly 2025-03-26 on every peer exchange"
+    problem = peer_log_problem(observed.get("peer_log"))
+    if problem is not None:
+        return problem
+    if observed.get("protocols") != [EXPECTED_PROTOCOL]:
+        return "negotiated protocol was not exactly 2025-03-26 on the control request"
+    return None
+
+
+def peer_log_problem(peer_log: Any) -> str | None:
+    """HAMCP-897: no request from Engineering in either log, and one control request in both."""
+
+    if not isinstance(peer_log, dict) or any(type(peer_log.get(key)) is not int for key in PEER_LOG_KEYS):
+        return "peer request log was not observed"
+    if peer_log["control_requests"] != 1 or peer_log["control_posts"] != 1:
+        return "peer request log control missing: the two logs do not both show the one control request"
+    if peer_log["engineering_requests"] != 0 or peer_log["engineering_posts"] != 0:
+        return "peer request log shows a request from Engineering"
     return None
 
 
@@ -781,6 +799,7 @@ class RecordingProxy:
     def __init__(self, listen_port: int, peer_port: int):
         self.peer_port = peer_port
         self.entries: list[dict[str, Any]] = []
+        self.received = 0  # every request that arrived, whatever its method, path or outcome
         self.forwarded = 0
         self.lock = threading.Lock()
         proxy = self
@@ -792,6 +811,8 @@ class RecordingProxy:
                 return
 
             def _forward(self, method: str) -> None:
+                with proxy.lock:
+                    proxy.received += 1
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
@@ -1835,6 +1856,36 @@ def engineering_env(token: str, endpoint_path: str) -> str:
         f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{endpoint_path}")) + "\n"
 
 
+async def peer_log_evidence(lane: LaneContext, stage: Stage, received: int,
+                            posts: int) -> tuple[dict[str, int], list[str]]:
+    """What both logs show of the stage, then of one ``initialize`` the runner sends through the proxy.
+
+    A failed control request does not raise, so it cannot hide why a stage ended:
+    it is recorded as missing and ``peer_log_problem`` refuses it.
+    """
+
+    def posted() -> int:
+        return peer_posts(lane.peer_container, stage.endpoint_path)
+
+    stage_received, stage_posts = lane.proxy.received, posted()
+    log = {"engineering_requests": stage_received - received, "engineering_posts": stage_posts - posts,
+           "control_requests": 0, "control_posts": 0}
+    mark = lane.proxy.mark()
+    protocols: list[str] = []
+    try:
+        await asyncio.to_thread(post_initialize, f"http://127.0.0.1:{PROXY_PORT}{stage.endpoint_path}")
+    except Exception:
+        return log, protocols
+    for _ in range(CONTROL_LOG_POLLS):  # the container log and the proxy entry may trail the response
+        log["control_requests"] = lane.proxy.received - stage_received
+        log["control_posts"] = posted() - stage_posts
+        protocols = [item["protocol"] for item in lane.proxy.since(mark) if "protocol" in item]
+        if log["control_posts"] and protocols:
+            break
+        await asyncio.sleep(0.5)
+    return log, protocols
+
+
 async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     """One Engineering deployment on the shared data: governed dashboard, then public typed controls."""
 
@@ -1851,7 +1902,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
                                 "endpoint_path": stage.endpoint_path, "architecture": arch,
                                 "engineering_image": image, "engineering_image_id": image_id}
     staged["identity"] = identity
-    mark, forwarded = lane.proxy.mark(), lane.proxy.forwarded
+    received = lane.proxy.received
     posts = peer_posts(lane.peer_container, stage.endpoint_path)
     container = f"{plan.identity}-engineering-{stage.key}"
     env_file = lane.work / f"engineering-{stage.key}.env"
@@ -1888,9 +1939,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
                 await guarded(plan, stage.typed_case,
                               typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token, lane.events))
     finally:
-        staged["protocols"] = [item["protocol"] for item in lane.proxy.since(mark) if "protocol" in item]
-        staged["peer_log"] = {"forwarded": lane.proxy.forwarded - forwarded,
-                              "peer_posts": peer_posts(lane.peer_container, stage.endpoint_path) - posts}
+        staged["peer_log"], staged["protocols"] = await peer_log_evidence(lane, stage, received, posts)
 
 
 async def run_stages(plan: Plan, lane: LaneContext) -> None:

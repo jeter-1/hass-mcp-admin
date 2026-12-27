@@ -38,7 +38,6 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys
 from ha_mcp_engineering.providers.upstream_read_gateway import (
     REDACTION_WARNING, UpstreamReadGateway,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS, RETIRED_DELEGATED_READS  # HAMCP-652
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module
 from ha_mcp_engineering.search import subcalls
 from ha_mcp_engineering.tools import search as native_search
@@ -50,6 +49,11 @@ import support.ha_mcp_captures as previous  # HAMCP-437: helpers moved from the 
 from ha_mcp_engineering.providers import upstream_blueprint as blueprint_adapter
 from ha_mcp_engineering.providers import upstream_platform_reads as platform_adapter
 import test_hamcp129_platform_reads as platform_tests
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 
 FIXTURES_92 = ROOT / 'tests/fixtures/ha_mcp_9_2_0/entities'
 RESPONSES_92 = json.loads((FIXTURES_92 / 'responses.json').read_text(encoding='utf-8'))
@@ -136,6 +140,7 @@ def receipt(name, pointer):
 def setUpModule():
     # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
     # is still in source and stays pinned here (the B12 PR lists it).
+    lift_last_retirements_for_module()
     from support.retired_2_17 import lift_2_17_retirements_for_module
     lift_2_17_retirements_for_module()
     # HAMCP-860: ha_get_app is retired in 2.21; row 26 still pins the
