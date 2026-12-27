@@ -68,13 +68,16 @@ def _quarantined(path, _root):
     assert move_to_quarantine(path, quarantine) == "moved"
 
 
+def _other_id(path):
+    own = path.stem.rpartition(".")[2]
+    return own, own[:-1] + ("0" if own[-1] != "0" else "1")
+
+
 def _foreign(path, _root):
     """The file holds another valid record: its own, under another id."""
 
     text = path.read_text(encoding="utf-8")
-    own = path.stem.rpartition(".")[2]
-    path.write_text(text.replace(own, own[:-1] + ("0" if own[-1] != "0" else "1")),
-                    encoding="utf-8")
+    path.write_text(text.replace(*_other_id(path)), encoding="utf-8")
 
 
 def _generation(state, rows):
@@ -448,6 +451,9 @@ class _TimedSteps(_SetAside):
                     self.assertEqual(1, found["pending"]["parent_not_finished"])
                     if seen is not None:
                         self.assertEqual(seen, stored.read_bytes())
+                        # Nor is a record made for the change named inside.
+                        self.assertEqual(
+                            [], list(root.rglob(f"*{_other_id(stored)[1]}*")))
 
                     # A later start with the same damage, and the same change.
                     self.clock.advance(seconds=30)
@@ -456,6 +462,50 @@ class _TimedSteps(_SetAside):
                     self.assert_done(service, root)
                     _result, sent = await self.again(service)
                     self.assertEqual(1, sent)
+
+    async def assert_another_change_in_the_file_stays(self):
+        """The file holds the record of a second change of the same store."""
+
+        await self.make()
+        second, sent = await self.again(self.service)
+        self.assertEqual(0, sent)
+        task = self.service.task_repository.get(second["task_id"])
+        for which in ("plan", "task"):
+            with self.subTest(record=which):
+                root = self.damaged_copy(None)
+                theirs = {path: path.read_bytes() for path in root.rglob(
+                    f"{task.plan_id}*.json")}
+                self.assertEqual(2, len(theirs))
+                (source,) = (path for path in theirs if path.name == (
+                    f"{task.plan_id}.json" if which == "plan" else
+                    f"{task.plan_id}.{task.task_id}.json"))
+                stored = self.stored(root, which)
+                stored.write_bytes(theirs[source])
+
+                self.at(self.sent_at + timedelta(seconds=60))
+                service = self.start(root)
+                await self.sweep(service, self.clock(), "startup")
+                held = self.rows(service)
+                self.assertTrue(held)
+                await self.sweep(service, self.sent_at + DAY - timedelta(seconds=1))
+                self.assertEqual(held, self.rows(service))
+                self.assertEqual(self.sent, self.sends())
+                await self.sweep(
+                    service, service.f3_runtime._timed_end(self.step(service)))
+                self.assert_done(service, root)
+                self.assertEqual(
+                    task.plan_id,
+                    service.repository.get(task.plan_id).plan_id)
+                with self.assertRaises(ExecutionTaskStorageError):
+                    service.task_repository.get_for_plan(self.plan_id)
+                found = (await service.f3_runtime.async_health())[
+                    "downgrade_inventory"]
+                self.assertEqual("pending", found["status"])
+                self.assertEqual(theirs[source], stored.read_bytes())
+                self.assertEqual(
+                    theirs, {path: path.read_bytes() for path in theirs})
+                _result, sent = await self.again(service)
+                self.assertEqual(1, sent)
 
     async def assert_each_stop_is_finished_by_the_next_start(self):
         await self.make()
@@ -599,6 +649,9 @@ class _TimedSteps(_SetAside):
 
     async def test_it_ends_24_hours_after_the_send(self):
         await self.assert_ends_24_hours_after_the_send()
+
+    async def test_another_change_in_the_file_stays(self):
+        await self.assert_another_change_in_the_file_stays()
 
     async def test_each_stop_is_finished_by_the_next_start(self):
         await self.assert_each_stop_is_finished_by_the_next_start()
