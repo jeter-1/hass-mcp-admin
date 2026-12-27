@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Callable
+from typing import Any, Callable
 
 from .storage import (
     NOTHING_SET_ASIDE,
@@ -1478,14 +1478,43 @@ class ExecutionTaskRepository:
         if outcome is not None:
             self.quarantine_outcomes[outcome] += 1
 
-    def aged(self, now: datetime) -> frozenset[str]:
-        """The plan ids of the ended records older than the retention period."""
+    def aged(self, now: datetime) -> dict[str, tuple[Any, ...]]:
+        """The ended records older than the retention period, by plan id.
+
+        HAMCP-878: each with its file's identity, taken before the content
+        that proves "ended and too old" was read, as in the plan store.
+        """
 
         with self._lock:
-            return frozenset(
-                entry.plan_id for entry in self._entries.values()
-                if self._past_retention(entry, now)
-            )
+            listed = tuple(self._entries.values())
+        found = {}
+        for entry in listed:
+            if self._past_retention(entry, now):
+                files = self.files_of_plan(entry.plan_id)
+                path = self._path(entry.task_id, plan_id=entry.plan_id)
+                if (
+                    files is not None
+                    and [item[0] for item in files] == [path]
+                    and self._still_ended(entry, path)
+                ):
+                    found[entry.plan_id] = files
+        return found
+
+    def files_of_plan(
+        self, plan_id: str
+    ) -> tuple[tuple[Path, tuple[int, int, int, int]], ...] | None:
+        """HAMCP-878: every task file of one plan, each with its identity.
+
+        No file is opened. None when one of them cannot be inspected.
+        """
+
+        found = []
+        for path in sorted(self.root.glob(f"{plan_id}.*.json")):
+            stamp = self._record_stamp(path)
+            if stamp is None:
+                return None
+            found.append((path, stamp))
+        return tuple(found)
 
     def _past_retention(self, entry: TaskNavigationEntry, now: datetime) -> bool:
         if not entry.terminal:
@@ -1509,24 +1538,31 @@ class ExecutionTaskRepository:
         ) == entry
 
     def cleanup(
-        self, *, now: datetime | None = None, keep: frozenset[str] = frozenset()
+        self,
+        *,
+        now: datetime | None = None,
+        keep: frozenset[str] = frozenset(),
+        aged: dict[str, tuple[Any, ...]] | None = None,
     ) -> int:
-        """Remove aged ended records, except those of the plans in ``keep``."""
+        """Remove aged ended records, except those of the plans in ``keep``.
 
-        now = now or datetime.now(timezone.utc)
+        ``aged`` is what this store's ``aged`` answered before ``keep`` was
+        decided. A record whose file is another one by now stays.
+        """
+
+        if aged is None:
+            aged = self.aged(now or datetime.now(timezone.utc))
         removed = 0
-        with self._lock:
-            candidates = tuple(self._entries.values())
-        for entry in candidates:
-            if entry.plan_id not in keep and self._past_retention(entry, now):
+        for plan_id, files in aged.items():
+            if plan_id not in keep:
                 try:
-                    path = self._path(entry.task_id, plan_id=entry.plan_id)
-                    if not self._still_ended(entry, path):
-                        continue
                     with self._lock:
+                        if self.files_of_plan(plan_id) != files:
+                            continue
+                        path = files[0][0]
                         current = self._directory_token_current()
                         path.unlink(missing_ok=True)
-                        self._remove_entry(entry.task_id)
+                        self._remove_entry(path.name.split(".")[1])
                         self.generation += 1
                         self.index_update_count += 1
                         self._refresh_after_own_edit(current)

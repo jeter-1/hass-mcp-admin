@@ -1936,14 +1936,29 @@ class ChangePlanRepository:
                 pass
         restored.append(plan_id)
 
-    def aged(self, now: datetime) -> frozenset[str]:
-        """The plan ids of the ended records older than the retention period."""
+    def aged(self, now: datetime) -> dict[str, tuple[Any, ...]]:
+        """The ended records older than the retention period, by plan id.
+
+        HAMCP-878: each with its file's identity, taken before the content
+        that proves "ended and too old" was read. ``cleanup`` removes only a
+        file that still has it; every save makes a new file.
+        """
 
         with self._lock:
-            return frozenset(
-                entry.plan_id for entry in self._entries.values()
-                if self._past_retention(entry, now)
-            )
+            listed = tuple(self._entries.values())
+        found = {}
+        for entry in listed:
+            if self._past_retention(entry, now):
+                identity = self._file_identity(entry.plan_id)
+                if identity is not None and self._still_ended(entry):
+                    found[entry.plan_id] = identity
+        return found
+
+    def _file_identity(self, plan_id: str) -> tuple[Any, ...] | None:
+        """``record_fence`` without the counters that each removal moves."""
+
+        fence = self.record_fence(plan_id)
+        return None if fence is None else fence[2:]
 
     def _past_retention(self, entry: PlanNavigationEntry, now: datetime) -> bool:
         if not entry.terminal:
@@ -1955,9 +1970,10 @@ class ChangePlanRepository:
         except ValueError:
             return False
 
-    def _still_ended(self, entry: PlanNavigationEntry, path: Path) -> bool:
+    def _still_ended(self, entry: PlanNavigationEntry) -> bool:
         """HAMCP-878: whether the stored record is still the ended one listed."""
 
+        path = self._path(entry.plan_id, operational=entry.operational)
         try:
             plan = self._load(path, quarantine_corrupt=False)
         except ChangePlanStorageError:
@@ -1967,28 +1983,36 @@ class ChangePlanRepository:
         ) == entry
 
     def cleanup(
-        self, *, now: datetime | None = None, keep: frozenset[str] = frozenset()
+        self,
+        *,
+        now: datetime | None = None,
+        keep: frozenset[str] = frozenset(),
+        aged: dict[str, tuple[Any, ...]] | None = None,
+        unchanged: Callable[[str], bool] = lambda _plan_id: True,
     ) -> int:
-        """Remove aged ended records, except those of the plans in ``keep``."""
+        """Remove aged ended records, except those of the plans in ``keep``.
 
-        now = now or datetime.now(timezone.utc)
+        ``aged`` is what this store's ``aged`` answered before ``keep`` was
+        decided. A record whose file is another one by now stays, and so does
+        one for which ``unchanged`` says no.
+        """
+
+        if aged is None:
+            aged = self.aged(now or datetime.now(timezone.utc))
         removed = 0
-        with self._lock:
-            candidates = tuple(self._entries.values())
-        for entry in candidates:
-            if entry.plan_id not in keep and self._past_retention(entry, now):
+        for plan_id, identity in aged.items():
+            if plan_id not in keep:
                 try:
-                    path = self._path(
-                        entry.plan_id, operational=entry.operational
-                    )
-                    if not self._still_ended(entry, path):
-                        continue
                     with self._lock:
+                        if self._file_identity(
+                            plan_id
+                        ) != identity or not unchanged(plan_id):
+                            continue
                         # HAMCP-738 D1a (G7): refresh the token after this
                         # store's own removal only if it was current before.
                         current = self._directory_token_current()
-                        path.unlink(missing_ok=True)
-                        self._remove_entry(entry.plan_id)
+                        Path(identity[0]).unlink(missing_ok=True)
+                        self._remove_entry(plan_id)
                         self.generation += 1
                         self.index_update_count += 1
                         self._refresh_after_own_edit(current)

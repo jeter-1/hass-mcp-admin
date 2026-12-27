@@ -1062,6 +1062,27 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 )
             )
 
+    def undeclared_children(
+        self, declarations: tuple[dict[str, Any], ...]
+    ) -> tuple[dict[str, Any], ...]:
+        """HAMCP-878: the declarations in child files that these do not name.
+
+        The names are compared; only a file that is left over is opened.
+        """
+
+        named = {self._record_name(item["child_id"]) for item in declarations}
+        with self._exclusive_transaction():
+            found = []
+            for path in self._bounded_paths(
+                "*.child.json", MAX_F3_CHILD_EXECUTIONS
+            ):
+                if path.name not in named:
+                    envelope = self._envelope_at(path)
+                    if envelope is None:
+                        raise ExecutionRecordCorrupt("child record is missing")
+                    found.append(dict(envelope["declaration"]))
+            return tuple(found)
+
     @staticmethod
     def _validate_recovery_cursor(
         value: dict[str, Any] | None,
@@ -1762,6 +1783,17 @@ class ChildExecutionRepository(DurableExecutionRepository):
             if envelope is None:
                 raise ExecutionRecordCorrupt("child record is missing")
             return dict(envelope["runtime"])
+
+    def record_and_runtime(
+        self, child_id: str
+    ) -> tuple[ExecutionRecord | None, dict[str, Any]]:
+        """HAMCP-878: ``get`` and ``runtime`` of one child from one read."""
+
+        with self._exclusive_transaction():
+            envelope = self._raw_envelope(child_id)
+            if envelope is None:
+                raise ExecutionRecordCorrupt("child record is missing")
+            return self._record_from_envelope(envelope), dict(envelope["runtime"])
 
     async def collect_health(self, fence: Any) -> dict[str, Any]:
         """Read each bounded envelope/manifest once; no lock spans a yield."""

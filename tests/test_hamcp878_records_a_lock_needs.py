@@ -315,10 +315,12 @@ class NothingIsProvenTests(_Undo):
             "lock rows": ("locks", "records", LockStorageError("x")),
             "owed entries": (
                 "children", "terminal_obligation_names", ExecutionStorageError("x")),
-            "the steps of a task": (
-                "children", "declarations_for_task", ExecutionRecordCorrupt("x")),
-            "the record of a step": ("children", "get", ExecutionRecordCorrupt("x")),
-            "the state of a step": ("children", "runtime", ExecutionRecordCorrupt("x")),
+            "the list of steps": (
+                "children", "all_declarations", ExecutionRecordCorrupt("x")),
+            "the steps in no list": (
+                "children", "undeclared_children", ExecutionRecordCorrupt("x")),
+            "a stored step": (
+                "children", "record_and_runtime", ExecutionRecordCorrupt("x")),
         }
         await self.ended()
         before = self.records()
@@ -454,19 +456,21 @@ class WhatKeepsAPlanTests(_Undo):
         await self.ended()
         runtime, children = self.runtime, self.runtime.children
         child_id, plan_id = self.fixture["child_id"], self.plan_id
-        get, stored, step = children.get, children.runtime, runtime._terminal_duties
+        read, step = children.record_and_runtime, runtime._terminal_duties
 
-        def record(wanted):
-            found = get(wanted)
-            return SimpleNamespace(terminal=False) if wanted == child_id else found
+        def unfinished(wanted):
+            found, state = read(wanted)
+            return (SimpleNamespace(terminal=False) if wanted == child_id else found), state
 
         def state(**changes):
-            return lambda wanted: {
-                **stored(wanted), **(changes if wanted == child_id else {})}
+            def changed(wanted):
+                found, stored = read(wanted)
+                return found, {**stored, **(changes if wanted == child_id else {})}
+            return changed
 
         def duties(open_):
             return lambda declaration, *args, **kwargs: (
-                SimpleNamespace(open=open_)
+                SimpleNamespace(open=open_, lock_step=None)
                 if declaration["child_id"] == child_id
                 else step(declaration, *args, **kwargs))
 
@@ -487,14 +491,15 @@ class WhatKeepsAPlanTests(_Undo):
                 patch.object(children, "terminal_obligation_child",
                              return_value={"plan_id": plan_id}),
                 still),
-            "an unfinished step": (patch.object(children, "get", record), still),
-            "a hold": (patch.object(children, "runtime", state(
+            "an unfinished step": (patch.object(
+                children, "record_and_runtime", unfinished), still),
+            "a hold": (patch.object(children, "record_and_runtime", state(
                 selective_hold_tokens=[{"key": "k"}])), still),
-            "a decided release": (patch.object(children, "runtime", state(
+            "a decided release": (patch.object(children, "record_and_runtime", state(
                 hold_release_authority={"tokens": []})), still),
             "an open duty": (patch.object(runtime, "_terminal_duties", duties(True)),),
         }
-        aged = self.service.repository.aged(self.clock[0])
+        aged = frozenset(self.service.repository.aged(self.clock[0]))
         self.assertIn(plan_id, aged)
         for name, patches in reasons.items():
             with self.subTest(name):
@@ -553,7 +558,7 @@ class OldEndedPlansOnlyTests(restored._LaterSteps):
         old, open_ = await self.ended(), await self.created()
         self.clock[0] += timedelta(days=200)
         self.assertEqual(
-            frozenset({old}), self.service.repository.aged(self.clock[0]))
+            {old}, set(self.service.repository.aged(self.clock[0])))
         recent = await self.ended()
         self.assertEqual(1, self.service.run_retention_cleanup())
         self.assertIsNone(self.service.repository.get(old))
@@ -576,7 +581,7 @@ class OldEndedTasksOnlyTests(retention.RetentionTokenTests):
         recent = self.finished(2 * 86400)
         store = ExecutionTaskRepository(self.root, retention_days=90)
         self.assertEqual(
-            frozenset({self.aged.plan_id}), store.aged(retention.LATER))
+            {self.aged.plan_id}, set(store.aged(retention.LATER)))
         self.assertEqual(1, store.cleanup(now=retention.LATER))
         self.assertIsNone(store.get(self.aged.task_id))
         for task in (self.open, recent):
