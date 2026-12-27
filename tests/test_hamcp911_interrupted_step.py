@@ -20,6 +20,7 @@ from unittest.mock import patch
 from tests import test_beta37_exact_helper_state as helper_state
 from tests import test_hamcp797_later_step_expiry as expiry
 from tests import test_hamcp797_restored_plans as restored
+from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests.test_hamcp883_corrected_plan import result_of
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
@@ -610,7 +611,7 @@ class EndedApprovalTests(expiry._EndsDuringARead, _Interrupted):
         self.assertFalse(exc.__suppress_context__)
 
 
-class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):
+class _OneStep:
     """A contract 3 plan has one step and its own text of the start."""
 
     async def test_its_step_goes_out_once(self):
@@ -622,16 +623,17 @@ class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):
 
     async def one(self, reconciler_first):
         plan, repository = await self.create_and_grant(), self.service.repository
-        said, send = [], self.helper.set_state
+        provider = getattr(self, self.PROVIDER)
+        said, send = [], getattr(provider, self.SEND)
 
-        async def noted(entity_id, state, *, before_dispatch):
+        async def noted(*args, before_dispatch, **kwargs):
             async def allowed():
                 await before_dispatch()
                 said.append(repository.read_for_inspection(plan["plan_id"]).status)
 
-            return await send(entity_id, state, before_dispatch=allowed)
+            return await send(*args, before_dispatch=allowed, **kwargs)
 
-        self.helper.set_state = noted
+        setattr(provider, self.SEND, noted)
         kept = kept_folder(self)
 
         def stop(*args, **kwargs):
@@ -644,16 +646,16 @@ class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):
         shutil.rmtree(repository.root)
         shutil.copytree(kept, repository.root)
         repository.recover_incomplete(self.service._timestamp())
-        self.assertEqual(
-            PlanStatus.FAILED, repository.read_for_inspection(plan["plan_id"]).status
-        )
+        stopped = repository.read_for_inspection(plan["plan_id"])
+        self.assertEqual(PlanStatus.FAILED, stopped.status)
+        self.assertEqual(self.CODE, stopped.failure_information["error_code"])
         self.runtime._startup_complete = False
         for trigger in ("startup", "periodic", "periodic"):
             self.clock.advance(seconds=600)
             if reconciler_first:
                 await self.service.reconcile_execution_tasks(trigger=trigger)
             await self.runtime.recover_once(trigger)
-        self.assertEqual(1, self.helper.dispatch_count)
+        self.assertEqual(1, provider.dispatch_count)
         self.assertEqual([PlanStatus.APPLYING], said)
         self.assertEqual(
             PlanStatus.APPLIED, repository.read_for_inspection(plan["plan_id"]).status
@@ -662,9 +664,26 @@ class OperationalPlanTests(helper_state.ExactHelperStateRuntimeTests):
         self.assertEqual("succeeded_verified", task.state.value)
 
 
+class OperationalPlanTests(_OneStep, helper_state.ExactHelperStateRuntimeTests):
+    PROVIDER, SEND = "helper", "set_state"
+    CODE = "operational_provider_unavailable"
+
+
 for _name in dir(OperationalPlanTests):
     if _name.startswith("test_") and _name != "test_its_step_goes_out_once":
         setattr(OperationalPlanTests, _name, None)
+
+
+class BackupPlanTests(_OneStep, timed._Backup):
+    """The start names another error for a stopped backup."""
+
+    PROVIDER, SEND = "gateway", "create_full_backup"
+    CODE = "backup_creation_failed"
+
+    async def create_and_grant(self):
+        return await self._grant(
+            await self.service.create_backup_plan(backup_name="F3 disposable")
+        )
 
 
 if __name__ == "__main__":
