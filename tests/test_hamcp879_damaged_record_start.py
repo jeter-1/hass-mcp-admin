@@ -14,6 +14,7 @@ mode again: the next start decides.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import dataclasses
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -31,6 +32,8 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
+
+import uvicorn
 
 from tests import test_beta34_historical_policy_projection as beta34
 from tests import test_hamcp192_observing_fix as _observing
@@ -169,6 +172,28 @@ def _unreadable(path):
     path.mkdir()
 
 
+@contextmanager
+def signal_handlers_kept():
+    """Put the process's own signal handlers back at the end.
+
+    Each of the two listeners installs its handlers and restores the ones it
+    found. When the first one ends first, the second restores the handler of a
+    server that has ended, and the next event stream in this process takes
+    that for a shutdown and cuts its answer off.
+    """
+
+    from sse_starlette.sse import AppStatus
+
+    kept = {number: signal.getsignal(number)
+            for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in kept.items():
+            signal.signal(number, handler)
+        AppStatus.should_exit = False
+
+
 class _Served(writers._Parents):
     CORE_GRANTS = ("route_status", "acquire", "consume", "revalidate", "release",
                    "finish")
@@ -287,12 +312,8 @@ class _Served(writers._Parents):
         for name in grants:
             setattr(core, name, getattr(admitting, name))
         self.verdict = AdministratorVerdict.ADMINISTRATOR
-        # The two listeners restore the signal handlers in the order they end,
-        # so one can stay bound to an ended server. The stream watcher of a
-        # later test module would read that as a shutdown and cut its answers.
-        handlers = {kind: signal.getsignal(kind)
-                    for kind in (signal.SIGINT, signal.SIGTERM)}
         with (
+            signal_handlers_kept(),
             # Several starts share this process: the stream watcher of an
             # earlier start must not take its ended server for this one.
             patch.object(sse, "_get_uvicorn_server", lambda: None),
@@ -328,8 +349,6 @@ class _Served(writers._Parents):
             finally:
                 process.cancel()
                 await asyncio.gather(process, return_exceptions=True)
-                for kind, handler in handlers.items():
-                    signal.signal(kind, handler)
                 peer.close()
                 for name in grants:
                     core.__dict__.pop(name, None)
@@ -382,6 +401,32 @@ class _Served(writers._Parents):
 
     async def health(self):
         return (await self.tool("get_server_health"))["data"]
+
+
+class SignalHandlersTests(unittest.TestCase):
+    def test_a_start_leaves_no_ended_server_behind(self):
+        """The listeners end in the order that leaves a handler behind."""
+
+        from sse_starlette import sse
+
+        def two_listeners_end():
+            servers = [uvicorn.Server(uvicorn.Config(lambda: None))
+                       for _ in range(2)]
+            captured = [server.capture_signals() for server in servers]
+            for capture in captured:
+                capture.__enter__()
+            for server, capture in zip(servers, captured):
+                server.should_exit = True
+                capture.__exit__(None, None, None)
+            return servers[0]
+
+        before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+        with signal_handlers_kept():
+            first = two_listeners_end()
+            self.assertIs(first, sse._get_uvicorn_server())
+        self.assertIsNone(sse._get_uvicorn_server())
+        self.assertEqual(
+            before, (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
 
 
 class DamagedRecordStartTests(_Served):
@@ -673,6 +718,14 @@ class CleanUpIndexTests(unittest.TestCase):
             ChangePlanRepository(self.root), beta34._NoWriteGateway(),
             now=lambda: self.today)
 
+    def clean(self, service):
+        """Without F3 nothing is removed; here it says that nothing is needed."""
+
+        with patch.object(service, "f3_runtime", SimpleNamespace(
+            plans_still_needed=lambda plan_ids: frozenset()
+        )):
+            return service.run_retention_cleanup()
+
     def seen(self, service):
         listed = service.list_plans(limit=100)
         health = service.health_summary()
@@ -695,7 +748,7 @@ class CleanUpIndexTests(unittest.TestCase):
         self.assertEqual(2, before["historical_policy_snapshot_compatibility"][
             "compatible_count"])
         rebuilt = service._projection_index_rebuild_count
-        self.assertEqual(2, service.run_retention_cleanup())
+        self.assertEqual(2, self.clean(service))
         # Right at once, without reading every plan again.
         self.assertEqual({"current": True,
                           "failure_plan_ids": {self.ids["recent failing"]}},
@@ -708,7 +761,7 @@ class CleanUpIndexTests(unittest.TestCase):
         self.assertEqual(1, after["historical_policy_snapshot_compatibility"][
             "compatible_count"])
         self.assertEqual(self.seen(self.service()), after)
-        self.assertEqual(0, service.run_retention_cleanup())
+        self.assertEqual(0, self.clean(service))
 
     def test_the_indexes_are_right_when_the_plan_clean_up_stops_half_way(self):
         service = self.service()
@@ -720,7 +773,7 @@ class CleanUpIndexTests(unittest.TestCase):
 
         with patch.object(service.repository, "cleanup", removes_then_fails), \
                 self.assertRaises(OSError):
-            service.run_retention_cleanup()
+            self.clean(service)
         self.assertEqual({self.ids["recent failing"]},
                          service.projection_index_status()["failure_plan_ids"])
         self.assertEqual({self.ids["recent"]},
@@ -730,7 +783,7 @@ class CleanUpIndexTests(unittest.TestCase):
         service = self.service()
         with patch.object(service.task_repository, "cleanup",
                           side_effect=OSError("made up")), self.assertRaises(OSError):
-            service.run_retention_cleanup()
+            self.clean(service)
         self.assertEqual({self.ids["recent failing"]},
                          service.projection_index_status()["failure_plan_ids"])
 

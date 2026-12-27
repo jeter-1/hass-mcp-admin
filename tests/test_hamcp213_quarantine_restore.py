@@ -338,7 +338,8 @@ class QuarantineRestorationTests(rc._ReviewCorrectionChecks, dev14.Configuration
         )
         self.assertEqual(order, ["restore", "recover"])
         # HAMCP-879: the clean-up is a step of its own at the end of a start.
-        service.run_retention_cleanup()
+        # Without F3 it removes nothing (HAMCP-878), so the store is asked.
+        service.repository.cleanup(keep=frozenset())
         self.assertEqual(order, ["restore", "recover", "cleanup"])
 
     async def test_beta27_move_failure_leaves_nothing_to_restore(self):
