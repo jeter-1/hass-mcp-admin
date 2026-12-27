@@ -20,6 +20,7 @@ from ha_mcp_engineering.governance.models import (  # noqa: E402
     ApprovalState,
     PlanStatus,
 )
+from ha_mcp_engineering.governance.runtime import GovernanceRuntime  # noqa: E402
 from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
 )
@@ -77,6 +78,10 @@ def application_gateway(runtime):
         server.return_value.streamable_http_app.return_value = app
         governance = application.GOVERNANCE
         governance.require.return_value.f3_runtime = runtime
+        governance.restricted = False  # HAMCP-879
+        governance.readiness_state.side_effect = lambda: (
+            GovernanceRuntime.readiness_state(governance)
+        )
         gateway = application.create_application(gateway_fixtures.settings(
             'unused', audit_enabled=False, rate_limit_burst=10000,
             upstream_dashboard_mcp_url='http://127.0.0.1:18086/synthetic-only/mcp',

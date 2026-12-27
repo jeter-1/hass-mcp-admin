@@ -14,9 +14,13 @@ at start describe versions until 2.4.2-beta.25.
   more, so the table of them is empty.
 - **No fallback.** A retired name is not listed, and a call to it is refused
   before anything is sent. When a native read fails, nothing asks ha-mcp instead.
-- **The address does not matter.** Whether `upstream_dashboard_mcp_url` is set
-  changes neither the start, the health nor the tool list. Its value is still
-  treated as a secret and is never shown.
+- **The address opens nothing.** Setting a valid `upstream_dashboard_mcp_url`
+  adds no reconcile at the start and no tool, and the ha-mcp health blocks say
+  `retired` with or without it. Until the option is removed, three things still
+  read it: a malformed value stops the start, the `server_starting` log line
+  says whether one is configured, and `lifecycle_provider` in
+  `get_server_health` reports the same for the stored plans named below. Its
+  value is still treated as a secret and is never shown.
 - **The one exception, until HAMCP-898.** A plan or task that was stored earlier
   with ha-mcp as its provider still reaches ha-mcp when it is applied, recovered
   or read back. No new plan names ha-mcp. An old plan that restarts the ha-mcp

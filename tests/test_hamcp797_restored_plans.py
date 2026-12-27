@@ -20,7 +20,10 @@ import unittest
 from unittest.mock import patch
 
 from tests import test_f3_orphan_child_recovery as orphan
-from tests.test_hamcp797_intent_projection import assert_applied_means_done
+from tests.test_hamcp797_intent_projection import (
+    assert_applied_means_done,
+    stop_the_pass,
+)
 
 from ha_mcp_engineering import application
 from ha_mcp_engineering.audit import AuditLogger
@@ -128,7 +131,7 @@ class _Killed(orphan.ConfigurationPlanTestCase):
         absent = SimpleNamespace(service=None)
         with patch.multiple(
             application,
-            GOVERNANCE=SimpleNamespace(service=self.service),
+            GOVERNANCE=SimpleNamespace(service=self.service, restrict=stop_the_pass),
             FAN_OPERATIONS=absent,
             POWER_OPERATIONS=absent,
             HELPER_VALUE_OPERATIONS=absent,
