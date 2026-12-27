@@ -625,6 +625,13 @@ class OperationalSignedRegistryTests(
             "capacity": signer.journal_raw(
                 envelopes=[first] * 65
             ),
+            "other_checkpoint_sequence": signer.journal_raw(
+                envelopes=[second], checkpoint_sequence=3
+            ),
+            "other_checkpoint_previous": signer.journal_raw(
+                envelopes=[second],
+                checkpoint_previous_registry_sha256=second_digest,
+            ),
             "bare_tip": third,
         }
         for label, raw in cases.items():
