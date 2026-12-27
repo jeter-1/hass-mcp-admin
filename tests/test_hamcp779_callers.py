@@ -98,9 +98,6 @@ STRICT = {
     **{("sanitize_untrusted_data", "providers/upstream_dashboard.py", "UpstreamDashboardProvider." + name,
         "strict"): 1
        for name in ("_dashboard_metadata", "_safe_string", "get_dashboard_config.normalize")},
-    **{("sanitize_untrusted_data", "providers/upstream_read_gateway.py", "UpstreamReadGateway." + name,
-        "strict"): 1
-       for name in ("_safe_identity_evidence", "_safe_observed_tool_name", "execute")},
 }
 
 
@@ -205,7 +202,6 @@ class CallerTests(unittest.TestCase):
             # HAMCP-879: fixed text and one of two closed error codes.
             ("application.py", "_governed_changes_refused"),
             ("approval_web.py", "IngressApprovalApplication._response"),
-            ("mcp_sdk_compatibility.py", "install_bounded_stateful_session_manager.bounded_handle_request"),
         })
         raw = {
             (file, name) for file, name, node in package()
