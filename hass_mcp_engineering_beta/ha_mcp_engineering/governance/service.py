@@ -15087,7 +15087,7 @@ class ChangeGovernanceService:
         HAMCP-878: what a lock, a hold, an unfinished step or an owed audit
         entry still names stays. Only F3 can say that, from the task it reads:
         a plan goes only while its task's file is still that one, and a task
-        goes only when its plan is gone.
+        goes only when its plan is gone, with no copy left in quarantine.
         """
 
         now, tasks = self.now(), self.task_repository
@@ -15127,10 +15127,14 @@ class ChangeGovernanceService:
                 self._projection_failure_index)
             self._historical_policy_projection_index = self._still_stored(
                 self._historical_policy_projection_index)
+        stored = frozenset(self._still_stored(ended_tasks))
+        # A plan in quarantine is not gone: a later start may put it back.
+        copies = self.repository.quarantine_listing()
+        if copies is None:
+            return removed
+        aside = {name.split("/")[-1].split(".")[0] for name in copies}
         return removed + tasks.cleanup(
-            keep=keep | frozenset(self._still_stored(ended_tasks)),
-            aged=ended_tasks,
-        )
+            keep=keep | stored | aside, aged=ended_tasks)
 
     def _still_stored(self, index: dict[str, Any]) -> dict[str, Any]:
         return {

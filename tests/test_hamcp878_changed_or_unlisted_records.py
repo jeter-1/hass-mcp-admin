@@ -15,14 +15,21 @@ import os
 import unittest
 from unittest.mock import patch
 
+from tests import test_hamcp135_governed_rollback as governed_rollback
 from tests import test_hamcp271_stranded_children as stranded
 from tests import test_hamcp797_downgrade_inventory as inventory
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp878_records_a_lock_needs as needed
+from tests import test_hamcp879_damaged_record_start as damaged
 
+from ha_mcp_engineering import application
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
 from ha_mcp_engineering.governance.models import PlanStatus
+from ha_mcp_engineering.governance.storage import (
+    ChangePlanRepository,
+    ChangePlanStorageError,
+)
 
 RETENTION = timedelta(days=91)
 
@@ -190,6 +197,208 @@ class ChangedContentTests(_Ended):
         plan.status = ended
         repository.save(plan)
         self.assert_the_next_one_removes_both()
+
+
+def cannot_be_asked(root, plan_path):
+    """name -> what makes "is this plan still stored" a question without an
+    answer, and what puts the plan back."""
+
+    stored = plan_path.read_bytes()
+    second = root / plan_path.name
+    if second == plan_path:
+        second = root / "operational-administration-v3" / plan_path.name
+
+    def loop():
+        plan_path.unlink()
+        plan_path.symlink_to(plan_path)
+
+    def file_again():
+        plan_path.unlink()
+        plan_path.write_bytes(stored)
+
+    return {
+        "read error": (loop, file_again),
+        "two files for one plan": (
+            lambda: second.write_bytes(stored), second.unlink),
+    }
+
+
+class PlanCannotBeAskedTests(_Ended):
+    async def test_no_task_is_removed(self):
+        """Without an answer the clean-up ends, and every task stays."""
+
+        tasks = self.service.task_repository
+        for name, (damage, repair) in cannot_be_asked(
+            self.root / "plans", self.plan_path
+        ).items():
+            with self.subTest(name):
+                before = sorted(tasks.root.glob("*.json"))
+                self.assertIn(self.task_path, before)
+                with self.assertRaises(ChangePlanStorageError):
+                    self.cleaned(damage)
+                self.assertEqual(before, sorted(tasks.root.glob("*.json")))
+                self.assertTrue(os.path.lexists(self.plan_path))
+                repair()
+        self.assert_the_next_one_removes_both()
+
+
+class PlanCannotBeAskedAtAStartTests(damaged._Served):
+    async def test_the_start_goes_on(self):
+        await self.finished_and_sent(age_hours=2400)
+        plan = damaged._one(self.root, f"{self.finished_plan}.json")
+        task = damaged._one(self.root, f".{self.finished_task}.json")
+        look = F3RuntimeIntegration.plans_still_needed
+
+        async def ready():
+            service = application.GOVERNANCE.service
+            return service.f3_runtime.readiness_state()["execution_ready"]
+
+        for name, (damage, repair) in cannot_be_asked(self.root, plan).items():
+            def then_damage(runtime, plan_ids):
+                answer = look(runtime, plan_ids)
+                self.assertNotIn(self.finished_plan, answer)
+                damage()
+                return answer
+
+            with self.subTest(name), patch.object(
+                F3RuntimeIntegration, "plans_still_needed", then_damage
+            ), patch.object(application, "log_event") as logged:
+                self.assertIs(True, await self.served(ready))
+                self.assertIn(
+                    "governance_retention_failed",
+                    [call.args[2] for call in logged.call_args_list])
+                self.assertTrue(task.exists())
+            repair()
+        self.assertIs(True, await self.served(ready))
+        self.assertEqual((False, False), (plan.exists(), task.exists()))
+
+
+class PlanInQuarantineTests(_Ended):
+    """A plan that was moved to quarantine is not gone."""
+
+    def folders(self):
+        repository = self.service.repository
+        return repository.quarantine, repository.operational_quarantine
+
+    async def test_its_task_stays_for_a_copy_in_either_folder(self):
+        for number in (0, 1):
+            with self.subTest(folder=number):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                self.plan_path.unlink()
+                copy = self.folders()[number] / f"{self.plan}.1.corrupt"
+                copy.write_text("{", encoding="utf-8")
+                self.start()
+                self.assertEqual((False, True), needed.kept(self.service, self.plan))
+                self.start()
+                self.assertEqual((False, True), needed.kept(self.service, self.plan))
+                # Control: no copy and no plan, so the task goes.
+                copy.unlink()
+                self.assert_the_next_one_removes_both()
+
+    async def test_a_folder_that_cannot_be_listed(self):
+        """Any plan may be in it: no task is removed."""
+
+        self.plan_path.unlink()
+        for folder in self.folders():
+            with self.subTest(folder.parent.name):
+                self.start(clean=False)
+                tasks = self.service.task_repository
+                before = sorted(tasks.root.glob("*.json"))
+                self.assertIn(self.task_path, before)
+                folder.rename(folder.with_name("away"))
+                folder.write_text("not a folder", encoding="utf-8")
+                self.service.run_retention_cleanup()
+                self.assertEqual(before, sorted(tasks.root.glob("*.json")))
+                folder.unlink()
+                folder.with_name("away").rename(folder)
+        self.assert_the_next_one_removes_both()
+
+    async def test_the_folders_are_listed_once_and_after_the_plans(self):
+        order = []
+
+        def noted(name):
+            real = getattr(ChangePlanRepository, name)
+
+            def step(repository, *args, **kwargs):
+                order.append(name)
+                return real(repository, *args, **kwargs)
+
+            return patch.object(ChangePlanRepository, name, step)
+
+        self.assertLess(
+            1, len(self.service.task_repository.aged(self.clock[0])))
+        with noted("cleanup"), noted("quarantine_listing"):
+            self.service.run_retention_cleanup()
+        self.assertEqual(["cleanup", "quarantine_listing"], order)
+
+    async def test_a_plan_that_comes_back_later_has_its_task(self):
+        """An older version could not read the plan and moved it, unchanged."""
+
+        self.service.repository._quarantine(self.plan_path)
+        self.service.run_retention_cleanup()
+        self.assertEqual(
+            (False, True), (self.plan_path.exists(), self.task_path.exists()))
+        self.start(clean=False)
+        self.assertEqual(
+            self.task.task_id,
+            self.service.task_repository.get_for_plan(self.plan).task_id)
+        self.assertIsNotNone(self.service.repository.get(self.plan))
+        self.assertEqual([], list(self.folders()[0].iterdir()))
+        self.assert_the_next_one_removes_both()
+
+
+class DamagedPlanAtAStartTests(damaged._Served):
+    async def test_its_old_task_stays(self):
+        """Both kinds of plan, through three real starts."""
+
+        await self.finished_and_sent(age_hours=2400)
+        task = damaged._one(self.root, f".{self.finished_task}.json")
+
+        async def ready():
+            service = application.GOVERNANCE.service
+            return service.f3_runtime.readiness_state()["execution_ready"]
+
+        found = damaged._one(self.root, f"{self.finished_plan}.json")
+        for folder in (self.root, self.root / "operational-administration-v3"):
+            with self.subTest(folder.name):
+                self.restore()
+                found.unlink()
+                plan = folder / found.name
+                damaged._corrupt(plan)
+                for _start in range(damaged.STARTS):
+                    self.assertIs(True, await self.served(ready))
+                    self.assertFalse(plan.exists())
+                    self.assertEqual(1, len(list(
+                        (folder / "quarantine").glob(f"{plan.stem}.*.corrupt"))))
+                    self.assertTrue(task.exists())
+
+
+class PlanNamedByAnUndoTests(governed_rollback.RollbackTests):
+    locals().update(without_its_tests(governed_rollback.RollbackTests))
+
+    async def test_its_old_task_stays(self):
+        """An undo planned later saves its source again: the task is old by
+        then, the plan is not. The undo reads both."""
+
+        began = self.service.now()
+        source, _result = await self.forward()
+        self.service.now = lambda: began + timedelta(days=60)
+        _answer, undo = await self.rollback(source)
+        self.service.now = lambda: began + timedelta(days=91)
+        plan_id = source["plan_id"]
+        plan = self.service.repository.get(plan_id)
+        self.assertEqual(undo["plan_id"], plan.rollback.request_id)
+        self.assertNotIn(plan_id, self.service.repository.aged(self.service.now()))
+        self.assertIn(
+            plan_id, self.service.task_repository.aged(self.service.now()))
+        self.assertEqual(
+            frozenset(), self.runtime.plans_still_needed(frozenset({plan_id})))
+        self.service.run_retention_cleanup()
+        self.assertEqual((True, True), needed.kept(self.service, plan_id))
+        self.service.now = lambda: began + timedelta(days=152)
+        self.service.run_retention_cleanup()
+        self.assertEqual((False, False), needed.kept(self.service, plan_id))
 
 
 class ReleaseOwedWithoutATaskTests(needed._Undo):
