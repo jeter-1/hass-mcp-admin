@@ -720,6 +720,7 @@ class DurableLockStore:
         owner: LockOwner,
         expected_records: tuple[LockRecord, ...],
         complete_request_hash: str,
+        plan_contract_version: int,
         execution_created_at: str,
         execution_updated_at: str,
         persist_tokens: Callable[[LockHandle], None],
@@ -766,6 +767,13 @@ class DurableLockStore:
             payload = [{"key": item.key, "scopes": list(item.scopes),
                         "mode": item.mode, "reason_codes": list(item.evidence_references)}
                        for item in selected]
+            if plan_contract_version == 3:
+                # HAMCP-880: contract 3 declares its set by key and mode only.
+                payload = [
+                    {"key": item["key"], "mode": item["mode"]} for item in payload
+                ]
+            elif plan_contract_version not in {1, 2}:
+                raise LockOwnershipError("unrecorded contract is not known")
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True,
                                     separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
             if digest != complete_request_hash:
