@@ -144,6 +144,26 @@ class HealthIdentificationScreensConfiguredValuesTests(Hamcp253IngressCase):
             {"policy_subject_hash_not_reproducible"},
         )
 
+    def assert_refused_by_file_name(self, health, damaged, normal):
+        """HAMCP-777: a file that holds another identity is an unusable one.
+
+        It is named by its file name; the identifier inside is never used.
+        """
+
+        self.assertEqual(
+            {row["plan_id"]: row["category"]
+             for row in health["projection_failures"]},
+            {
+                damaged: "category_unavailable",
+                normal: "policy_subject_hash_not_reproducible",
+            },
+        )
+        self.assertEqual(health["projection_failure_count"], 2)
+        self.assertEqual(
+            health["damaged_records"],
+            [{"kind": "change_plan", "id": damaged, "state": "unusable"}],
+        )
+
     def assert_never_echoed(self, outputs, normal):
         for where, text in outputs.items():
             for secret in HEX_SECRETS:
@@ -164,19 +184,18 @@ class HealthIdentificationScreensConfiguredValuesTests(Hamcp253IngressCase):
                 self.inspect_record("change_plan", normal)["failure"]["reason_code"],
                 "policy_snapshot_mismatch",
             )
-            self.assert_listed(
-                self.service.health_summary(),
-                {HEX_SECRET: UNRECOGNIZED, normal: normal},
+            self.assert_refused_by_file_name(
+                self.service.health_summary(), damaged, normal
             )
             outcome = self.acknowledge("change_plan", normal)
             self.assertEqual(outcome["status"], "acknowledged")
             outputs = await self.outputs([damaged, normal])
         self.assert_never_echoed(outputs, normal)
-        # The MCP health scan refuses a record stored under another
-        # identifier before it lists anything (an existing storage check).
-        self.assertEqual(
-            json.loads(outputs["mcp get_server_health"])["error_code"],
-            "change_plan_storage_error",
+        # HAMCP-829: the MCP health scan answers too, with the same rows.
+        mcp_health = json.loads(outputs["mcp get_server_health"])
+        self.assertIs(mcp_health["success"], True)
+        self.assert_refused_by_file_name(
+            mcp_health["data"]["governance"], damaged, normal
         )
 
     async def test_configured_hex_value_as_a_consistent_record_identifier(self):
@@ -245,10 +264,12 @@ class HealthIdentificationScreensConfiguredValuesTests(Hamcp253IngressCase):
         ids = await self.projection_failed_plans(count=9)
         stored = dict(zip(ids, ids))
         for plan_id, secret in zip(ids[:3], HEX_SECRETS):
+            path = self.repository._path(plan_id)
             rewrite_json(
-                self.repository._path(plan_id),
-                lambda data, secret=secret: data.update(plan_id=secret),
+                path, lambda data, secret=secret: data.update(plan_id=secret)
             )
+            # HAMCP-777: under its own name, or the file would be refused.
+            path.rename(self.repository._path(secret))
             stored[plan_id] = secret
         self.restart()
         with no_home_assistant(self):
