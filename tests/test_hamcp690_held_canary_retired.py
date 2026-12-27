@@ -29,11 +29,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering import observability  # noqa: E402
 from ha_mcp_engineering import routing as top_routing  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     CORE_INDEPENDENT_STATIC_TOOLS,
     DELEGATED_CORE_REQUIREMENTS,
     RETIRED_DELEGATED_READ_TOOLS,
-    RETIRED_DELEGATED_READS,
 )
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
@@ -62,6 +61,15 @@ from test_upstream_release_registry import (  # noqa: E402
     captured_tools,
     server_with_native_tools,
 )
+from tests.support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 CANARY = "run_held_read_canary"

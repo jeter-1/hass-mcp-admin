@@ -35,6 +35,12 @@ from test_ha_mcp_production_readmission import (  # noqa: E402
     _settings,
     _signed_entry_for,
 )
+from support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 VERSION = "9.2.0"
 _arguments = arguments_920

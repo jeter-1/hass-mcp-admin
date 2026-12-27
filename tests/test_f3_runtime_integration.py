@@ -1542,9 +1542,8 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.fixture.asyncTearDown()
 
-    async def _request(self, path='/ready', *, reconciled=True, deadline_elapsed=False):
-        gateway, app = application_gateway(
-            self.runtime, reconciled=reconciled, deadline_elapsed=deadline_elapsed)
+    async def _request(self, path='/ready'):
+        gateway, app = application_gateway(self.runtime)
         with patch.object(application, 'GOVERNANCE', gateway._test_governance):
             status, body = await gateway_fixtures.CatalogReadinessBarrierTests.request(gateway, path)
         return status, json.loads(body), app.calls
@@ -1790,7 +1789,7 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.runtime.readiness_state()['execution_ready'])
         self.assertEqual(len(result), 1)
 
-    async def test_gateway_security_and_catalog_barriers_remain_in_force_under_fault(self):
+    async def test_gateway_security_barriers_remain_in_force_under_fault(self):
         with patch.object(self.runtime.children, 'health', side_effect=RuntimeError('synthetic-private')):
             with self.assertRaises(RuntimeError):
                 self.runtime.health()
@@ -1809,20 +1808,14 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
                           Mock(), send)
             self.assertEqual(messages[0]['status'], 421)
         self.assertEqual(app.calls, 0)
-        status, state, calls = await self._request(reconciled=False)
-        self.assertEqual((status, calls), (503, 0))
-        self.assertEqual(state['status'], 'initial_reconciliation_pending')
-        self.assertFalse(state['accepting_mcp_requests'])
-        # HAMCP-350 (inverted): once the bounded startup wait has elapsed the
-        # authenticated endpoint serves the native catalog while /ready stays
-        # pending until the first ha-mcp reconcile returns.
-        status, state, calls = await self._request(reconciled=False, deadline_elapsed=True)
-        self.assertEqual((status, calls), (503, 0))
-        self.assertEqual(state['status'], 'initial_reconciliation_pending')
-        self.assertTrue(state['initial_reconciliation_deadline_elapsed'])
+        # HAMCP-897: a configured ha-mcp address holds nothing back. No start-up
+        # reconcile exists, so the endpoint serves the native catalog at once.
+        status, state, calls = await self._request()
+        self.assertEqual((status, calls), (200, 0))
+        self.assertFalse(state['initial_reconciliation_required'])
+        self.assertTrue(state['initial_reconciliation_complete'])
         self.assertTrue(state['accepting_mcp_requests'])
-        status, _, calls = await self._request(
-            f'/{gateway_fixtures.SECRET}/mcp', reconciled=False, deadline_elapsed=True)
+        status, _, calls = await self._request(f'/{gateway_fixtures.SECRET}/mcp')
         self.assertEqual((status, calls), (200, 1))
 
 

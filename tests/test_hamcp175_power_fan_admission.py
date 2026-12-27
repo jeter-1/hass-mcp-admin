@@ -36,6 +36,11 @@ sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, NOW
 from native_control_fixtures import FakeHomeAssistant, SECRET
 from support.core_gate import reconcile_through_gate
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 from ha_mcp_engineering.clients import upstream_read
 from ha_mcp_engineering.clients.mcp import DashboardTransportError
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantUnavailableError, map_exception
@@ -69,14 +74,17 @@ KINDS = {
     'fan': (FanProvider, FanRefusal, FanService, FanCoreAuthority, FAN_OPERATIONS,
             control_fan, 'fan.synthetic', 'ordinary_fan_binding', 'fan_outcome'),
 }
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08), so exposure pins drop by one.
 RETIRED_COUNT = len(RETIRED_DELEGATED_READS)
 # HAMCP-501 W6 (G1, as relayed by the architect): the delegated ha_search is
 # admitted internal-only behind native ha_search and never published.
-from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS  # noqa: E402
 INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 def catalog(extra_names=(), *, version='9.2.0', protocol='2025-03-26'):

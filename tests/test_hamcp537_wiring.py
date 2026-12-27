@@ -43,6 +43,12 @@ from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E4
 from ha_mcp_engineering.search import config_files, reply as reply_module, subcalls  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 # Design section 6.4: the closed keys of the audit summary.
 AUDIT_KEYS = {"outcome", "basis", "files_read", "bytes_read", "skipped", "duration_ms", "items",

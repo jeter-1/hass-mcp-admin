@@ -1032,28 +1032,6 @@
      ]
     },
     {
-     "tool": "ha_get_blueprint",
-     "provider": "upstream_read_gateway (special adapter)",
-     "purpose_binding": "ha-mcp-9.2.0-blueprint-list-get-v1 (exposed name for upstream ha_manage_blueprints)",
-     "admission": "upstream:ha_manage_blueprints (mixed_or_requires_wrapper, present from policy 8.5.0; 8.5.0 adapter ha-mcp-8.5.0-blueprint-list-get-v1; 8.6.0 adapter ha-mcp-8.6.0-blueprint-list-get-v1); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
-     "completeness": "complete",
-     "detail": "Only two constructed argument shapes (list by domain / get by path) reach upstream; mixed upstream tool never public.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
-       "anchor": "ADAPTER_BINDINGS ="
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_manage_blueprints\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_blueprint\""
-      }
-     ]
-    },
-    {
      "tool": "internal:dependency_blueprint_resolution",
      "provider": "engineering (mounted blueprint reader)",
      "purpose_binding": "dependency index _read_blueprint_with_status; BLUEPRINT_SOURCE capability",
@@ -4878,7 +4856,7 @@
      "id": "RCG-069",
      "missing": "Supervisor version/health beyond the hassio baseline keys",
      "requirement_type": "feature_work",
-     "requirement": "Only baseline keys (supervisor_version, healthy, supported ...) arrive via ha_get_system_health; any more needs a new projection.",
+     "requirement": "Only baseline keys (supervisor_version, healthy, supported ...) arrive via get_system_health; any more needs a new projection.",
      "register": [],
      "refs": [
       {
@@ -5731,33 +5709,15 @@
    "name": "System health",
    "group": "Supervisor and system",
    "completeness": "partial",
-   "completeness_reason": "Curated subset only. Native system health (get_system_health, HAMCP-591): the homeassistant, hassio and cloud values ha_get_system_health returns, read directly from Core (direct_ha_api) through one bounded system_health/info subscription; ha_get_system_health stays (decision B8).",
+   "completeness_reason": "Curated subset only. Native system health (get_system_health, HAMCP-591): the homeassistant, hassio and cloud values, read directly from Core (direct_ha_api) through one bounded system_health/info subscription. HAMCP-897 (2.21.0) retired the ha-mcp read ha_get_system_health; get_system_health serves its platform values and list_repairs its repair issues.",
    "read_paths": [
-    {
-     "tool": "ha_get_system_health",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-platform-health-v1",
-     "admission": "upstream:ha_get_system_health 8.6.0 platform-health-v1",
-     "completeness": "partial",
-     "detail": "Projected sections with caps; excluded keys diagnostics/config_check/zha_network_full; baseline keys for homeassistant, hassio, cloud.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "_EXCLUDED_KEYS ="
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "ha_get_system_health"
-      }
-     ]
-    },
     {
      "tool": "get_system_health",
      "provider": "direct_ha_api",
      "purpose_binding": "system_health_read_v2",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns ha_get_system_health's platform shape: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8). HAMCP-707: every reply states withheld_sections. HAMCP-747 (2.18): with include_radios=true (radio=\"thread\" optional) a radios section adds Thread health from three plain Core websocket commands under the same lease (search.core_contracts thread_datasets, otbr_info, thread_routers; all admin only in Core): the dataset store (no TLVs, no network key), otbr/info (active_dataset_tlvs and url dropped before projection) and one bounded thread/discover_routers mDNS browse (clients/websocket.py read_thread_routers: 4 s window, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, the connection closed on every exit; coverage routers_seen_in_window). Extended addresses and border agent ids become per-response x<k>/b<k> references (opaque_per_response_v1); kept text that holds one is withheld. A non-admin caller gets radios.outcome radios_admin_required and the rest of the reply. Without include_radios nothing radio is read; withheld_sections then names the matter, thread, zha and zwave_js sections and the opt-in. HAMCP-747 A2: radio=\"matter\" (or no radio) adds Matter health from one matter/network_topology read with refresh false (search.core_contracts matter_topology; admin only in Core; clients/websocket.py read_matter_topology: one command, 8 MiB frame, strict JSON parsed off the event loop, the connection closed on every exit; ruling E3: no watch). It reuses thread_matter_topology.project_topology (4096 nodes, 16384 links upstream, 200 summarized): node counts by kind, role, network type, availability and identity, link counts by network and strength, and partitions derived from the reported Thread links (basis derived_from_links, never Thread partition ids; ruling E5). Nodes are per-response g<k> references. schema_below_13 means Matter Server is older than schema 13. detail=\"nodes\" pages at most 16 nodes (ruling E4; signed cursor, a changed node set is STALE_CURSOR), each with its links (8) and one matter/node_diagnostics read for a node with an HA device, read one at a time under a 20 s deadline; fabric_id, IP and MAC addresses and the network name are never returned. HAMCP-675 A3: radio=\"zwave\" or \"zigbee\" (or no radio) reads config_entries/get once and chooses one loaded zwave_js or zha entry: the only one, or the one entry_id names (entry_not_found sends nothing; several without entry_id is ambiguous_entry; a chosen entry not loaded is not_loaded); the entries block lists at most 16 (entry id, state). Z-Wave sends one zwave_js/network_status with that entry_id (search.core_contracts zwave_network_status; admin only in Core; clients/websocket.py read_zwave_network_status: one command, 4 MiB frame, 30 s, strict JSON off the event loop); the client state, a controller allowlist (sdk and firmware text screened) and node counts by status. Zigbee sends one zha/devices (zha_devices; admin only; read_zha_devices: 8 MiB frame, 30 s); device counts by availability; zigbee2mqtt is not covered. With the radio named alone, rows page at most 128 a page (signed cursor bound to the radio, detail and entry_id; a changed id set is STALE_CURSOR): Z-Wave nodes (node id, status and typed fields) and ZHA devices (lowercased IEEE, typed fields; detail=\"nodes\" adds the active coordinator and up to 16 neighbors). Preparation runs off the event loop; duplicated or malformed rows are dropped and disclosed (duplicate_rows, malformed_rows). Every field is type-checked, never coerced (field_drift). A non-admin caller gets admin_required for the radio and the rest of the reply. identifier_policy opaque_per_response_v1 is on the Thread and Matter sections only (HAMCP675-R1-02): Z-Wave home and node ids, Zigbee IEEEs and PAN ids are returned as they are. Every address a zha/devices row carries, returned or not (the device IEEE and NWK, each neighbor's IEEE, NWK and extended PAN id, each route's dest_nwk and next_hop; an integer NWK in its 0x%04X and decimal forms, never a bool), is observed first, so kept name, manufacturer and model text that repeats one is withheld (withheld_text_count; HAMCP675-R1-01).",
+     "detail": "HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns the platform shape the retired ha_get_system_health had: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. The read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8). HAMCP-707: every reply states withheld_sections. HAMCP-747 (2.18): with include_radios=true (radio=\"thread\" optional) a radios section adds Thread health from three plain Core websocket commands under the same lease (search.core_contracts thread_datasets, otbr_info, thread_routers; all admin only in Core): the dataset store (no TLVs, no network key), otbr/info (active_dataset_tlvs and url dropped before projection) and one bounded thread/discover_routers mDNS browse (clients/websocket.py read_thread_routers: 4 s window, 1.5 s quiet, 64 routers, 256 frames, 64 KiB per frame, 1 MiB in all, the connection closed on every exit; coverage routers_seen_in_window). Extended addresses and border agent ids become per-response x<k>/b<k> references (opaque_per_response_v1); kept text that holds one is withheld. A non-admin caller gets radios.outcome radios_admin_required and the rest of the reply. Without include_radios nothing radio is read; withheld_sections then names the matter, thread, zha and zwave_js sections and the opt-in. HAMCP-747 A2: radio=\"matter\" (or no radio) adds Matter health from one matter/network_topology read with refresh false (search.core_contracts matter_topology; admin only in Core; clients/websocket.py read_matter_topology: one command, 8 MiB frame, strict JSON parsed off the event loop, the connection closed on every exit; ruling E3: no watch). It reuses thread_matter_topology.project_topology (4096 nodes, 16384 links upstream, 200 summarized): node counts by kind, role, network type, availability and identity, link counts by network and strength, and partitions derived from the reported Thread links (basis derived_from_links, never Thread partition ids; ruling E5). Nodes are per-response g<k> references. schema_below_13 means Matter Server is older than schema 13. detail=\"nodes\" pages at most 16 nodes (ruling E4; signed cursor, a changed node set is STALE_CURSOR), each with its links (8) and one matter/node_diagnostics read for a node with an HA device, read one at a time under a 20 s deadline; fabric_id, IP and MAC addresses and the network name are never returned. HAMCP-675 A3: radio=\"zwave\" or \"zigbee\" (or no radio) reads config_entries/get once and chooses one loaded zwave_js or zha entry: the only one, or the one entry_id names (entry_not_found sends nothing; several without entry_id is ambiguous_entry; a chosen entry not loaded is not_loaded); the entries block lists at most 16 (entry id, state). Z-Wave sends one zwave_js/network_status with that entry_id (search.core_contracts zwave_network_status; admin only in Core; clients/websocket.py read_zwave_network_status: one command, 4 MiB frame, 30 s, strict JSON off the event loop); the client state, a controller allowlist (sdk and firmware text screened) and node counts by status. Zigbee sends one zha/devices (zha_devices; admin only; read_zha_devices: 8 MiB frame, 30 s); device counts by availability; zigbee2mqtt is not covered. With the radio named alone, rows page at most 128 a page (signed cursor bound to the radio, detail and entry_id; a changed id set is STALE_CURSOR): Z-Wave nodes (node id, status and typed fields) and ZHA devices (lowercased IEEE, typed fields; detail=\"nodes\" adds the active coordinator and up to 16 neighbors). Preparation runs off the event loop; duplicated or malformed rows are dropped and disclosed (duplicate_rows, malformed_rows). Every field is type-checked, never coerced (field_drift). A non-admin caller gets admin_required for the radio and the rest of the reply. identifier_policy opaque_per_response_v1 is on the Thread and Matter sections only (HAMCP675-R1-02): Z-Wave home and node ids, Zigbee IEEEs and PAN ids are returned as they are. Every address a zha/devices row carries, returned or not (the device IEEE and NWK, each neighbor's IEEE, NWK and extended PAN id, each route's dest_nwk and next_hop; an integer NWK in its 0x%04X and decimal forms, never a bool), is observed first, so kept name, manufacturer and model text that repeats one is withheld (withheld_text_count; HAMCP675-R1-01).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5893,26 +5853,8 @@
    "name": "Repairs",
    "group": "Supervisor and system",
    "completeness": "partial",
-   "completeness_reason": "Only through the health section; capped; no fix/ignore action. HAMCP-645: list_repairs reads every repair issue natively with the same fields (include_dismissed adds the ignored ones), paged at 200.",
+   "completeness_reason": "No fix/ignore action. HAMCP-645: list_repairs reads every repair issue natively with the same fields the retired ha_get_system_health repairs section had (include_dismissed adds the ignored ones), paged at 200.",
    "read_paths": [
-    {
-     "tool": "ha_get_system_health",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "platform-health-v1 section repairs",
-     "admission": "upstream:ha_get_system_health 8.6.0 platform-health-v1",
-     "completeness": "partial",
-     "detail": "sections=['repairs'] only; cap 50; fields domain, issue_domain, issue_id, severity, is_fixable, translation_key, breaks_in_ha_version, created, ignored, dismissed_version; include_dismissed_repairs requires the section.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "_REPAIR_ISSUE ="
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-       "anchor": "SECTIONS ="
-      }
-     ]
-    },
     {
      "tool": "list_repairs",
      "provider": "direct_ha_api",
@@ -7521,7 +7463,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "4c20945551941e336feefb77c8780b4a6a857917256b0655292a5cf12122d911",
+   "fingerprint": "33a1ec178d8e89ff5ef94738ca1691dcc0a7a3bad66ad40f298b23d6bba69c69",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7627,7 +7569,6 @@
     "provider_matrix:ha_config_get_yaml": "0e27a5c438fb7608",
     "provider_matrix:ha_get_app": "7c25426bdd3836d2",
     "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
-    "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "103d13dc3595ba24",
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",

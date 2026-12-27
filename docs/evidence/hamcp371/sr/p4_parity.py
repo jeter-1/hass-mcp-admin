@@ -78,6 +78,8 @@ NOT_RECOMPUTED = {
         "last_recomputed_and_matched_at": "901482d14b7d91f5a99d3b00d57446e9a87aa09c",
     },
 }
+# ha-mcp 9.2.0 name -> the name Engineering published it under.
+EXPOSED_AS = {"ha_manage_blueprints": "ha_get_blueprint"}
 READ_RANGE = range(1, 27)
 P1_EXPOSED = 28
 WITHHELD = "fields_withheld"
@@ -350,6 +352,9 @@ def fingerprint_check(root: Path, receipt: dict, sums: dict) -> dict:
         # The optional YAML reader reports the same retirement as its state.
         retired |= {name for name, state in health.get("optional_tools", {}).items()
                     if state == "withheld:delegated_read_retired"}
+        # HAMCP-897: the head names a retired read as ha-mcp does; the lane
+        # recorded the name it was published under.
+        retired = {EXPOSED_AS.get(name, name) for name in retired}
         admitted = sorted(set(exposed) | set(peer.internal_routes) | retired)
         projection = {name: health.get(name, []) for name in PROJECTION_FIELDS}
         projection["core_withheld_tools"] = [

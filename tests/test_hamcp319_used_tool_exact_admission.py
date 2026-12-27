@@ -34,10 +34,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 
 from ha_mcp_engineering.errors import DashboardProviderError
-from ha_mcp_engineering.ha_core_readmission.routes import (
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from ha_mcp_engineering.providers.upstream_dashboard import EXACT_GETTER_RELEASES
 from ha_mcp_engineering.providers.upstream_yaml_reader import TOOL_NAME as YAML_TOOL
 from ha_mcp_engineering.upstream_tool_policy import (
@@ -48,6 +44,16 @@ from test_hamcp319_dashboard import (
     GETTER, GUIDE, SETTER, DashboardPeer, Harness as DashboardHarness,
 )
 from test_hamcp319_typed_writes import FAMILIES
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 # HAMCP-371 (SB used-tool ruling): every case also runs on exact 9.2.0, against
 # the committed 9.2.0 standalone filesystem-on tools/list (WIRE_920).

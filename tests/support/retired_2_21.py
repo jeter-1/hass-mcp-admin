@@ -9,6 +9,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from ha_mcp_engineering.ha_core_readmission import routes
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module
 
 
@@ -37,3 +38,39 @@ def lift_2_21_retirements_for_module(names=RETIRED_2_21):
     )
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+
+
+# HAMCP-897 (H1): the last delegated reads. The gateway class itself stays in
+# source until HAMCP-652 removes it, and with it every module that lifts these.
+RETIRED_2_21_LAST = frozenset({
+    "ha_get_blueprint", "ha_get_system_health", "ha_manage_blueprints", "ha_search"})
+FORMER_INTERNAL_ONLY = frozenset({"ha_search"})
+FORMER_LAST_CORE_REQUIREMENTS = {
+    "ha_get_blueprint": ("core.basic_websocket_read",),
+    "ha_manage_blueprints": ("core.basic_websocket_read",),
+    "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
+    "ha_search": ("core.delegated_device_effective_area",),
+}
+
+
+# The two sets as the gateway class had them before HAMCP-897, for a module that
+# lifts the last retirements and compares against them (import these under the
+# routes module's names; a plain import from routes binds the retired values).
+RETIRED_BEFORE_LAST = routes.RETIRED_DELEGATED_READS - RETIRED_2_21_LAST
+
+
+def lift_last_retirements_for_module():
+    """Give the gateway class its last four reads back, for the calling module only.
+
+    Call it from setUpModule, in a module that tests the gateway class itself.
+    No started add-on does this: test_hamcp897_no_ha_mcp_call pins that a
+    start, health and every tool make no ha-mcp call.
+    """
+    for patcher in (
+        patch.object(gateway_module, "RETIRED_DELEGATED_READS",
+                     gateway_module.RETIRED_DELEGATED_READS - RETIRED_2_21_LAST),
+        patch.object(gateway_module, "INTERNAL_ONLY_DELEGATED_READS", FORMER_INTERNAL_ONLY),
+        patch.dict(routes.DELEGATED_CORE_REQUIREMENTS, FORMER_LAST_CORE_REQUIREMENTS),
+    ):
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)

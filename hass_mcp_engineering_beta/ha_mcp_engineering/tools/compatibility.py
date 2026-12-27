@@ -99,7 +99,6 @@ from ..trace_normalization import (
 from ..tool_framework import run_structured, timing_since
 from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
-from ..providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from ..providers.upstream_device_projection import (
     CONNECTION_FORMATS,
     IDENTIFIER_FORMATS,
@@ -449,19 +448,6 @@ async def get_server_health(
             except Exception as exc:
                 connection["websocket_status"] = "unavailable"
                 connection["websocket_error_category"] = client_error_category(exc)
-        upstream_health = UPSTREAM_DASHBOARD.health_snapshot()
-        if (
-            check_ha
-            and upstream_health.get("configured")
-            and upstream_health.get("capability_status") == "unknown"
-        ):
-            try:
-                await UPSTREAM_DASHBOARD.refresh_capabilities()
-            except Exception:
-                # Dashboard-provider errors are already normalized and recorded
-                # in its own secret-free health state. Core health remains
-                # available even when the optional provider is unavailable.
-                pass
         snapshot = await HEALTH.async_snapshot(
             connection, deep_storage_audit=deep_storage_audit is True
         )

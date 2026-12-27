@@ -63,10 +63,16 @@ DASHBOARD_ATTESTATIONS = (
     / "contracts"
     / "upstream_dashboard_builtin_attestations.json"
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
+from tests.support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
 )
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 # HAMCP-501 W6 (G1, as relayed by the architect): the delegated 9.2.0
 # ha_search is admitted internal-only for the native search page readers;
 # it is matched and routed but never published.

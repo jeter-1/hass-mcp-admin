@@ -235,7 +235,6 @@ SELECTORS = (
 )
 # The only rows classified history: text, records and labels that nothing compares.
 HISTORY_ROWS = frozenset({
-    ("capabilities.py", "_platform_read_profile"),
     ("clients/ha_mcp_endpoint.py", "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE"),
     ("providers/upstream_history_9_1.py", "PROJECTION_ID"),
     ("providers/upstream_reads_9_1_config.py", "GROUP_FIELDS_UNAVAILABLE_WARNING"),

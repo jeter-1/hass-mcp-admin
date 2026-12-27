@@ -107,6 +107,16 @@ def _without_hamcp242_health_disclosure(case, descriptor):
 
 
 from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+from support.retired_2_21 import (
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
@@ -278,11 +288,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # unchanged and the only additions are the three platform reads.
         # HAMCP-290: except the retired delegated ha_get_hacs_info, which is
         # never exposed (Josh decision 2026-11-08).
-        from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
         # HAMCP-501 W6 (G1, as relayed by the architect): the delegated
         # ha_search is admitted internal-only behind native ha_search, so it
         # is never listed either; its route stays in gateway._internal.
-        from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
         withheld = RETIRED_DELEGATED_READS | INTERNAL_ONLY_DELEGATED_READS
         # HAMCP-652: the retired set also names reads the c82 baseline never held.
         withheld_in_baseline = withheld & set(baseline["descriptors"])
