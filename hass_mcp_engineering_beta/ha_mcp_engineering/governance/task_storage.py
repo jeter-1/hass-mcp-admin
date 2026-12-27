@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
+from fnmatch import filter as matching
 from functools import partial
 import json
 import os
@@ -42,6 +43,17 @@ F3_EXECUTION_AUTHORITY = "f3_child_sequence"
 
 class ExecutionTaskStorageError(RuntimeError):
     pass
+
+
+def listed_names(folder: Path, pattern: str) -> list[str]:
+    """HAMCP-878: the names a ``glob`` of this folder gives, in order.
+
+    ``Path.glob`` hides a listing that fails, also one that fails half way: the
+    folder then looks empty. Here the ``OSError`` goes to the caller.
+    """
+
+    with os.scandir(folder) as entries:
+        return sorted(matching([entry.name for entry in entries], pattern))
 
 
 class TaskHealthSnapshotSuperseded(ExecutionTaskStorageError):
@@ -1505,11 +1517,17 @@ class ExecutionTaskRepository:
     ) -> tuple[tuple[Path, tuple[int, int, int, int]], ...] | None:
         """HAMCP-878: every task file of one plan, each with its identity.
 
-        No file is opened. None when one of them cannot be inspected.
+        No file is opened. None when one of them cannot be inspected, or when
+        the folder cannot be listed: that is not "no file".
         """
 
+        try:
+            names = listed_names(self.root, f"{plan_id}.*.json")
+        except OSError:
+            return None
         found = []
-        for path in sorted(self.root.glob(f"{plan_id}.*.json")):
+        for name in names:
+            path = self.root / name
             stamp = self._record_stamp(path)
             if stamp is None:
                 return None

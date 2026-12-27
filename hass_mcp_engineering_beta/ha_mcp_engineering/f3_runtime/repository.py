@@ -42,7 +42,7 @@ from ..f3.persistence import (
 )
 from ..governance.storage import NOTHING_SET_ASIDE
 from ..governance.task_models import ExecutionTask
-from ..governance.task_storage import ExecutionTaskRepository
+from ..governance.task_storage import ExecutionTaskRepository, listed_names
 from ..logging_config import get_logger, log_event
 
 
@@ -313,14 +313,26 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 )
         return tuple(sorted(values))
 
-    def _listed_paths(self, pattern: str, limit: int) -> tuple[Path, ...]:
-        """The bound counts every file, also those that are not listed."""
+    def _listed_paths(
+        self, pattern: str, limit: int, *, strict: bool = False
+    ) -> tuple[Path, ...]:
+        """The files that are not set aside; the bound counts every file.
 
-        return tuple(
-            path
-            for path in self._bounded_paths(pattern, limit)
-            if path.name not in self._unlisted
-        )
+        ``strict`` (HAMCP-878): a listing that fails is an error; ``glob``
+        answers "no files" then. Asked inside a transaction, which turns the
+        ``OSError`` into an ``ExecutionStorageError``.
+        """
+
+        if strict:
+            names = listed_names(self.root, pattern)
+            if len(names) > limit:
+                raise ExecutionStorageError(
+                    "F3 execution namespace exceeds its reviewed bound"
+                )
+            paths = tuple(self.root / name for name in names)
+        else:
+            paths = self._bounded_paths(pattern, limit)
+        return tuple(path for path in paths if path.name not in self._unlisted)
 
     @contextmanager
     def _exclusive_transaction(self):
@@ -1041,13 +1053,18 @@ class ChildExecutionRepository(DurableExecutionRepository):
         manifest = self.manifest_for_task(public_task_id)
         return () if manifest is None else tuple(dict(item) for item in manifest["declarations"])
 
-    def all_declarations(self) -> tuple[dict[str, Any], ...]:
-        """Return every authority declaration, including pre-claim children."""
+    def all_declarations(
+        self, *, strict: bool = False
+    ) -> tuple[dict[str, Any], ...]:
+        """Return every authority declaration, including pre-claim children.
+
+        ``strict``: a folder that cannot be listed is an error (HAMCP-878).
+        """
 
         with self._exclusive_transaction():
             values: list[dict[str, Any]] = []
             for path in self._listed_paths(
-                "*.manifest.json", MAX_F3_PUBLIC_TASKS
+                "*.manifest.json", MAX_F3_PUBLIC_TASKS, strict=strict
             ):
                 public_task_id = path.name.removesuffix(".manifest.json")
                 manifest = self.manifest_for_task(public_task_id, locked=True)
@@ -1067,14 +1084,15 @@ class ChildExecutionRepository(DurableExecutionRepository):
     ) -> tuple[dict[str, Any], ...]:
         """HAMCP-878: the declarations in child files that these do not name.
 
-        The names are compared; only a file that is left over is opened.
+        The names are compared; only a file that is left over is opened. A
+        folder that cannot be listed is an error.
         """
 
         named = {self._record_name(item["child_id"]) for item in declarations}
         with self._exclusive_transaction():
             found = []
-            for path in self._bounded_paths(
-                "*.child.json", MAX_F3_CHILD_EXECUTIONS
+            for path in self._listed_paths(
+                "*.child.json", MAX_F3_CHILD_EXECUTIONS, strict=True
             ):
                 if path.name not in named:
                     envelope = self._envelope_at(path)
