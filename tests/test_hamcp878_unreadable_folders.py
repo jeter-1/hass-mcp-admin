@@ -8,10 +8,14 @@ operating system: when the folder is opened, or after the first names.
 
 from __future__ import annotations
 
+import builtins
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 import errno
+from functools import partial
+import io
 import os
+import stat
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -79,6 +83,56 @@ class FailedListing:
         self.failed += 1
         number = errno.ENOENT if self.how == GONE else errno.EIO
         return OSError(number, os.strerror(number), self.folder)
+
+
+class FailedRead:
+    """Every open, stat and listing below ``root`` is counted; one fails.
+
+    ``number`` says which. With ``again`` the same read of the same path fails
+    each time after that too.
+    """
+
+    def __init__(self, root, number, how, again):
+        self.root, self.number, self.how = os.fspath(root) + os.sep, number, how
+        self.again, self.reads, self.failed, self.target = again, 0, 0, None
+        self.real = {"scandir": os.scandir, "stat": os.stat, "open": io.open}
+
+    def call(self, kind, path, *args, **kwargs):
+        real = self.real[kind]
+        if not isinstance(path, (str, os.PathLike)) or not os.fspath(
+            path
+        ).startswith(self.root):
+            return real(path, *args, **kwargs)
+        read = (kind, os.fspath(path))
+        self.reads += 1
+        if self.reads == self.number:
+            self.target = read
+        elif not (self.again and read == self.target):
+            return real(path, *args, **kwargs)
+        if self.how == MIDDLE and kind == "scandir" and self.is_folder(path):
+            return CutOff(real(path), self.error)
+        raise self.error()
+
+    def is_folder(self, path):
+        """A folder that is not there cannot fail in the middle."""
+
+        try:
+            return stat.S_ISDIR(self.real["stat"](path).st_mode)
+        except FileNotFoundError:
+            return False
+
+    def error(self):
+        self.failed += 1
+        return OSError(errno.EIO, os.strerror(errno.EIO), self.target[1])
+
+    @contextmanager
+    def active(self):
+        with patch("os.scandir", partial(self.call, "scandir")), patch(
+            "os.stat", partial(self.call, "stat")
+        ), patch("io.open", partial(self.call, "open")), patch.object(
+            builtins, "open", partial(self.call, "open")
+        ):
+            yield
 
 
 class _Listing:
@@ -328,6 +382,145 @@ class NothingIsProvenTests(_Listing, changed._Ended):
         with patch.object(tasks, "get_for_plan", return_value=None):
             self.service.run_retention_cleanup()
         self.assert_stored(True, False)
+
+
+class _EachRead:
+    """The clean-up again and again; each time another one of its reads fails."""
+
+    def stored(self):
+        return {
+            path: path.read_bytes() for path in self.root.rglob("*")
+            if path.is_file() and path.suffix in {".json", ".corrupt"}}
+
+    def back(self, before):
+        now = self.stored()
+        for path in now.keys() - before.keys():
+            path.unlink()
+        for path, content in before.items():
+            if now.get(path) != content:
+                path.write_bytes(content)
+        for store in (self.service.repository, self.service.task_repository):
+            store.rebuild_navigation_index()
+
+    def assert_each_read_is_safe(self, *kept, stale=False):
+        """A failed read never removes what the clean-up otherwise keeps."""
+
+        tasks, before = self.service.task_repository, self.stored()
+        self.back(before)
+        self.service.run_retention_cleanup()
+        left = self.stored().keys()
+        self.assertLessEqual(set(kept), left)
+        self.assertLess(len(left), len(before), "nothing was there to remove")
+        met = set()
+        for how, again in ((OPENING, False), (OPENING, True), (MIDDLE, True)):
+            number = 0
+            while True:
+                number += 1
+                self.back(before)
+                if stale:
+                    # The index then lists the folder again in the check.
+                    os.utime(tasks.root, (1, 1))
+                read = FailedRead(self.root, number, how, again)
+                with read.active():
+                    try:
+                        self.service.run_retention_cleanup()
+                    except Exception:  # noqa: BLE001 - the start goes on, too
+                        pass
+                if read.target is None:
+                    break
+                self.assertLess(0, read.failed, (how, again, read.target))
+                met.add(read.target[0])
+                self.assertEqual(
+                    set(), left - self.stored().keys(), (how, again, read.target))
+        self.assertEqual({"scandir", "stat", "open"}, met)
+        self.back(before)
+
+
+class EachReadOfAnUnfinishedChangeTests(_EachRead, restored._LaterSteps):
+    async def old_change(self):
+        """An old change without its task record, and one that may go."""
+
+        gone = await self.create_hvac_plan()
+        change = await self.cut_off()
+        plan, stored = self.plan(change), self.plan(gone)
+        stored.status = plan.status
+        stored.updated_at = plan.updated_at
+        self.service.repository.save(stored)
+        return change
+
+    async def test_an_unfinished_step(self):
+        change = await self.old_change()
+        children = self.runtime.children
+        task_id = self.task(change).task_id
+        changed.drop_task(self.service, change["plan_id"])
+        self.clock[0] += timedelta(days=200)
+        plan = next(self.root.rglob(f"{change['plan_id']}.json"))
+        self.assert_each_read_is_safe(plan)
+        with patch.object(self.runtime.locks, "records", return_value=()):
+            self.assert_each_read_is_safe(plan)
+            manifest = children.root / f"{task_id}.manifest.json"
+            manifest.rename(manifest.with_name(manifest.name + ".away"))
+            self.assert_each_read_is_safe(plan)
+
+
+    async def test_a_step_without_a_record(self):
+        change = await self.old_change()
+        self.clock[0] += timedelta(hours=30)
+        await self.recover()
+        children = self.runtime.children
+        step = next(
+            item["child_id"] for item in children.all_declarations()
+            if children.get(item["child_id"]) is None)
+        changed.drop_task(self.service, change["plan_id"])
+        self.clock[0] += timedelta(days=200)
+        plan = next(self.root.rglob(f"{change['plan_id']}.json"))
+        row = SimpleNamespace(
+            task_id=step, plan_id="f" * len(change["plan_id"]), key="k",
+            generation=1, conflict_hold=False)
+        with patch.object(self.runtime.locks, "records", return_value=(row,)):
+            self.assert_each_read_is_safe(plan)
+
+
+class EachReadOfAnEndedUndoTests(_EachRead, needed._Undo):
+    def files(self, plan_id):
+        return [
+            path for path in self.stored()
+            if path.name.startswith(plan_id) and path.suffix == ".json"]
+
+    async def test_a_hold(self):
+        self.open(200)
+        self.start(clean=False)
+        self.assertNotEqual((), self.runtime.locks.records())
+        self.assert_each_read_is_safe(*self.files(self.plan_id))
+        with patch.object(self.runtime.locks, "records", return_value=()):
+            self.assert_each_read_is_safe(*self.files(self.plan_id), stale=True)
+
+    async def test_an_owed_entry(self):
+        plan_id = await changed.ReleaseOwedWithoutATaskTests.owed(self)
+        self.assert_each_read_is_safe(*self.files(plan_id))
+
+    async def test_the_file_of_an_owed_entry(self):
+        await self.ended()
+        children = self.runtime.children
+        name = children.terminal_obligation_name(next(
+            item["child_id"] for item in children.all_declarations()
+            if item["plan_id"] == self.plan_id))
+        folder = children.terminal_obligation_directory
+        folder.mkdir(exist_ok=True)
+        # Its name alone says whose entry is owed.
+        (folder / name).write_bytes(b"{}")
+        self.assert_each_read_is_safe(*self.files(self.plan_id))
+
+    async def test_a_plan_or_a_task_set_aside(self):
+        await self.ended()
+        plan_id, tasks = self.plan_id, self.service.task_repository
+        plan, task = sorted(self.files(plan_id), key=lambda path: path.name.count("."))
+        copy = tasks.quarantine / f"{task.stem}.1.corrupt"
+        task.rename(copy)
+        self.assert_each_read_is_safe(plan, stale=True)
+        copy.rename(task)
+        plan.rename(self.service.repository.quarantine / f"{plan_id}.1.corrupt")
+        self.assert_each_read_is_safe(task, stale=True)
 
 
 class EmptyFolderTests(changed._Ended):
