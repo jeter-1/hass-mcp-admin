@@ -65,7 +65,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE,
     THREAD_MATTER_TOPOLOGY_TOOL,
 )
-from ha_mcp_engineering.providers import upstream_device_projection as device_projection  # noqa: E402
 from ha_mcp_engineering.providers import upstream_platform_reads as platform_reads  # noqa: E402
 from ha_mcp_engineering.providers.models import ProviderCapability  # noqa: E402
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
@@ -1302,11 +1301,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
             _snapshot("2026.8.1", evidence=_evidence())
         )
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_compiled_core_never_admits_the_profile(self):
         self.assertIsNone(self.runtime.acquire((PROFILE,)))
         status = self.runtime.route_status((PROFILE,))
@@ -1344,11 +1338,6 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def publish(self, entry=None):
         return await self._publish(self, entry)
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_shipped_reference_set_withholds(self):
         self.assertNotIn(PROFILE, {c["capability_id"] for c in self.entry["capabilities"]})
@@ -1466,55 +1455,7 @@ class GatewayWiringTests(unittest.TestCase):
         self.assertEqual(row["core_admission"], "not_evaluated")
 
 
-def _native_server(name: str):
-    from mcp.server.fastmcp import FastMCP
-
-    server = FastMCP(name)
-    server.add_tool(public.registered_tool().fn, name=TOOL)
-    return server
-
-
-class GatewayImpostorTests(unittest.IsolatedAsyncioTestCase):
-    async def test_upstream_tool_advertising_the_native_name_is_never_exposed_in_its_place(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize, policy_entry, registered_tools
-
-        for reviewed in (False, True):
-            with self.subTest(reviewed=reviewed):
-                server = _native_server("hamcp231-impostor")
-                original = registered_tools(server).get(TOOL)
-                # HAMCP-730: a synthetic kept read; ha_get_state is retired (D10).
-                entries = [policy_entry("ha_hamcp231_delegated_read")]
-                if reviewed:
-                    entries.append(policy_entry(TOOL))
-                gateway, server, transport = await initialize(
-                    entries, [catalog_tool("ha_hamcp231_delegated_read"), catalog_tool(TOOL)], server=server)
-                self.assertIs(registered_tools(server).get(TOOL), original)
-                self.assertIsNotNone(registered_tools(server).get("ha_hamcp231_delegated_read"))
-                self.assertEqual(transport.calls, [])
-
-
 class DelegatedSurfaceRegressionTests(unittest.TestCase):
-    def test_ha_get_device_node_diagnostics_passthrough_is_pinned(self):
-        # Section 8 item 11 (the section 3.1 gap): ha-mcp 9.1.0's
-        # node_diagnostics sub-object is projected by the HAMCP-319 allowlist;
-        # Thread mesh-local addresses are withheld, nothing else is added.
-        fixture = json.loads((ROOT / "tests/fixtures/ha_mcp_9_1_0/device/device-results.json").read_text("utf-8"))
-        payload = deepcopy(fixture["single_matter_thread"])
-        payload["device"]["node_diagnostics"]["network_key"] = secret_material()["network_key"]
-        projected = device_projection.project_device_result(payload, upstream_version="9.1.0")
-        diagnostics = projected["device"]["node_diagnostics"]
-        self.assertEqual(diagnostics, {
-            "network_type": "thread", "node_type": "end_device", "available": True,
-            "network_name": "SyntheticNet", "mac_address": None, "active_fabric_index": 1,
-            "unavailable_fields": {"ip_addresses": "thread_mesh_local_withheld"},
-            "active_fabrics": [
-                {"fabric_index": 1, "fabric_id": 1, "vendor_id": 4939, "vendor_name": "Synthetic Vendor",
-                 "fabric_label": "Home"},
-                {"fabric_index": 2, "fabric_id": 2, "vendor_id": 24582, "vendor_name": "Synthetic Two",
-                 "fabric_label": ""},
-            ],
-        })
-        self.assertNotIn(secret_material()["network_key"], json.dumps(projected))
 
     def test_ha_get_system_health_thread_network_section_is_unchanged(self):
         # Section 8 item 12 (item 20): same fixture, same output; HAMCP-231
@@ -1533,7 +1474,6 @@ class DelegatedSurfaceRegressionTests(unittest.TestCase):
                                 "extended_pan_id": "1122334455667788", "border_agent_id": "agent-1"}],
         })
         self.assertNotIn("thread_matter_topology", Path(platform_reads.__file__).read_text("utf-8"))
-        self.assertNotIn("thread_matter_topology", Path(device_projection.__file__).read_text("utf-8"))
 
 
 if __name__ == "__main__":

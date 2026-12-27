@@ -410,11 +410,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
             _snapshot("2026.8.1", evidence=_evidence())
         )
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_both_resource_types_refuse_with_pending_admission(self):
         self.assertIsNotNone(self.runtime.acquire((PLANNING,)))
         withheld = {
@@ -472,11 +467,6 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     def with_references(self, *capability_ids: str) -> dict:
         entry = deepcopy(self.entry)

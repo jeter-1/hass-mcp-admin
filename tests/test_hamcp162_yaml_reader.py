@@ -2,54 +2,33 @@
 
 Design ``docs/HAMCP_162_YAML_READER_DESIGN.md`` §8.1 groups 1-9 and 14, the
 438 assertions of the revision-4 delta probe set, and the D1 capture evidence
-(``docs/evidence/hamcp162``) replayed at ha-mcp 8.4.3 and 8.5.0.
+(``docs/evidence/hamcp162``) from ha-mcp 8.4.3 and 8.5.0.
 
-Synthetic peers only: an in-memory transport, or the real pinned MCP
-ClientSession over in-memory streams. No live Home Assistant, no deployed
-endpoint, no real credential. Secret and redaction assertions run on the
-final wrapper output (tool result, error, warnings, limitations and the
-audit record), never only on the shared sanitizer.
+Synthetic data only: no live Home Assistant, no deployed endpoint, no real
+credential. Secret and redaction assertions run on the final projected output,
+never only on the shared sanitizer.
 """
 import __future__
-import asyncio
 import base64
-from contextlib import asynccontextmanager, contextmanager
-from copy import deepcopy
-from dataclasses import replace
+from contextlib import contextmanager
 import inspect
 import json
 from pathlib import Path
 import sys
-import tempfile
 import textwrap
 from typing import Any
 import unicodedata
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, unquote
-import uuid
 
-import anyio
-from mcp import types
-from mcp.server.fastmcp import FastMCP
-from mcp.shared.message import SessionMessage
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering import sanitization  # noqa: E402
-from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.capabilities import (  # noqa: E402
-    replace_dynamic_upstream_capabilities,
-)
-from ha_mcp_engineering.clients import upstream_read  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as y  # noqa: E402
 from ha_mcp_engineering.search import yaml_redaction as ry  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    ALIAS_PREFIX,
-    UpstreamReadGateway,
-)
-from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.sanitization import (  # noqa: E402
     EngineeringMarker,
     MARKER_COLLISION,
@@ -57,44 +36,15 @@ from ha_mcp_engineering.sanitization import (  # noqa: E402
     ReferenceMarkerRegistry,
     sanitize_untrusted_data,
 )
-from test_hamcp129_platform_reads import call, ok, refused  # noqa: E402
-from test_hamcp129_platform_reads import Transport  # noqa: E402
-from test_ha_mcp_production_readmission import _settings  # noqa: E402
+from test_hamcp129_platform_reads import ok  # noqa: E402
 import hamcp162_synthetic as syn  # noqa: E402
-from support import ha_mcp_920_receipts as receipts  # noqa: E402  (HAMCP-437)
-from test_readonly_upstream_gateway import SECRET as ACCESS_SECRET  # noqa: E402
-from test_readonly_upstream_gateway import settings as access_settings  # noqa: E402
 
 EVIDENCE = ROOT / "docs/evidence/hamcp162"
-VERSIONS = ("9.2.0",)
-# HAMCP-437: 9.x admits only the strict /catalog/full endpoint form; the
-# synthetic peer replaces the client, so the URL is never resolved.
-STRICT_URL = "http://synthetic.invalid/base/catalog/full"
 # HAMCP-437: the D1 corpus was captured from 8.4.3 and 8.5.0 only. The parsed
 # values still drive the version-independent projection (direct
-# project_success, no release entry); the 9.2.0 binding is exercised through
-# the committed HAMCP-371 receipts (RECEIPT_SET) instead.
+# project_success, no release entry).
 CORPUS_VERSIONS = ("8.4.3", "8.5.0")
-RECEIPT_SET = "B/9.2.0"
-
-
-def receipt_result(call_id, sub="calls"):
-    return receipts.receipt(call_id, RECEIPT_SET, sub)[1]
-
-
-def receipt_wire(call_id, sub="calls"):
-    return receipts.record(call_id, RECEIPT_SET, sub)["wire_arguments"]
-
-
-def sent_arguments(path):
-    """The arguments the 9.2.0 binding sends (include_content per its contract)."""
-
-    return {**y.upstream_arguments(path), "include_content": y.YAML_READ_CONTRACTS["9.2.0"].include_content}
 TOOL = y.TOOL_NAME
-# HAMCP-642: the public name is the native tool (tools/yaml_config.py, audited
-# by its own branch); the delegated reader stays reachable until the gateway
-# retires it under the alias the gateway gives a colliding optional route.
-AUDITED_NAME = ALIAS_PREFIX + TOOL
 SYN = "SYNTHETIC_VALUE_162"
 # Fragments: synthetic secrets are assembled at runtime (hamcp162_synthetic).
 SEP = syn.SCHEME_SEPARATOR
@@ -160,13 +110,6 @@ def pipeline(value, path=("sensor", "value")):
     """The rule model's pipeline(v, path), on the real wrapper projection."""
 
     return out(value, ".".join(path))
-
-
-def catalog(version):
-    # HAMCP-437: the exact filesystem-on capture the 9.2.0 YAML reader binds
-    # (upstream_yaml_reader._CAPTURES); the stock catalog omits the tool.
-    _commit, resource, _digest = y._CAPTURES[version]
-    return json.loads((ROOT / resource).read_text())["tools"]
 
 
 def d1_cases(version):
@@ -238,70 +181,6 @@ def rule_a_mutation(name):
             "    return canonical(value)[0]",
         )
     raise KeyError(name)
-
-
-# ---------------------------------------------------------------------------
-# Gateway harnesses.
-
-
-async def yaml_gateway(version="9.2.0", tools=None, *, response_size_limit=None, core_runtime=None):
-    transport = Transport(catalog(version) if tools is None else tools, version)
-    transport.respond = lambda tool, args: ok(payload({"purge_keep_days": 10}, args["yaml_path"]))
-    configured = replace(
-        _settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-        upstream_dashboard_mcp_url="http://synthetic-provider:9583/synthetic-path-credential/mcp",
-    )
-    if response_size_limit is not None:
-        configured = replace(configured, response_size_limit=response_size_limit)
-    gateway = UpstreamReadGateway()
-    kwargs = {"core_runtime": core_runtime} if core_runtime is not None else {}
-    gateway.configure(configured, transport=transport, **kwargs)
-    await gateway.initialize(FastMCP(f"synthetic-hamcp162-{version}"))
-    return gateway, transport
-
-
-class YamlPeer:
-    """Synthetic ha-mcp peer over the real ClientSession framing."""
-
-    def __init__(self, tools, version):
-        self.tools, self.version = tools, version
-        self.calls = []
-        self.reply = None
-
-    async def serve(self, incoming, outgoing):
-        async with incoming, outgoing:
-            async for message in incoming:
-                request = message.message.root
-                if not isinstance(request, types.JSONRPCRequest):
-                    continue
-                if request.method == "initialize":
-                    result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                              "serverInfo": {"name": "ha-mcp", "version": self.version}}
-                elif request.method == "tools/list":
-                    result = {"tools": self.tools}
-                elif request.method == "tools/call":
-                    name, args = request.params["name"], request.params["arguments"]
-                    self.calls.append((name, deepcopy(args)))
-                    if name != TOOL:
-                        raise AssertionError("Unexpected synthetic dispatch")
-                    result = deepcopy(self.reply(args))
-                else:
-                    raise AssertionError("Unexpected MCP method")
-                await outgoing.send(SessionMessage(types.JSONRPCMessage(
-                    types.JSONRPCResponse(jsonrpc="2.0", id=request.id, result=result))))
-
-    @asynccontextmanager
-    async def connect(self, url, **kwargs):
-        assert url == STRICT_URL
-        session = "synthetic-session-" + uuid.uuid4().hex
-        send_to_client, read = anyio.create_memory_object_stream(10)
-        write, read_from_client = anyio.create_memory_object_stream(10)
-        async with anyio.create_task_group() as group:
-            group.start_soon(self.serve, read_from_client, send_to_client)
-            try:
-                yield read, write, lambda: session
-            finally:
-                group.cancel_scope.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -1005,15 +884,10 @@ class OtherSecretTests(unittest.TestCase):
         self.assertTrue(hidden(result.envelope, s))
 
 # ---------------------------------------------------------------------------
-# Groups 1, 2, 5-9 and 14 through the gateway.
+# Groups 1, 2 and 5-9: arguments, relationships and limits.
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
-    async def _read(self, gateway, transport, case_id, path):
-        reply = receipt_result(case_id)
-        transport.respond = lambda tool, args: deepcopy(reply)
-        return await call(gateway, TOOL, {"yaml_path": path})
-
     def test_validate_arguments_codes_and_order(self):
         self.assertEqual(y.validate_arguments({"yaml_path": "recorder"}), "recorder")
         self.assertEqual(y.validate_arguments({"yaml_path": "a.b", "file": "configuration.yaml"}), "a.b")
@@ -1113,71 +987,6 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual(envelope["value"], ENC)
             self.assertIsNone(__import__("re").search(D1_SECRET, json.dumps(envelope)))
 
-
-class D1ReplayTests(unittest.IsolatedAsyncioTestCase):
-    """Every captured ha_config_get_yaml argument set, against the 9.2.0 binding.
-
-    HAMCP-437: the captured arguments (8.4.3 and 8.5.0) are caller inputs, so
-    the pre-dispatch refusals still apply to 9.2.0. The dispatched 8.x replies
-    and the 8.x proxy-log component-call count retired with that capture
-    shape; the 9.2.0 receipts are replayed in GatewayTests.
-    """
-
-
-class SdkSessionTests(unittest.IsolatedAsyncioTestCase):
-    """The real pinned ClientSession against a synthetic ha-mcp peer."""
-
-
-class AuditTests(unittest.IsolatedAsyncioTestCase):
-    """Group 14: audit attribution and fixed reason codes, through routing."""
-
-    async def audited(self, gateway, arguments):
-        tool = gateway._registered_tool_registry.snapshot()[TOOL]
-
-        async def app(scope, receive, send):
-            message = await receive()
-            request = json.loads(message["body"])
-            text = await tool.run(request["params"]["arguments"])
-            body = json.dumps({"jsonrpc": "2.0", "id": request["id"],
-                               "result": {"content": [{"type": "text", "text": text}], "isError": False}}).encode()
-            await send({"type": "http.response.start", "status": 200,
-                        "headers": [(b"content-type", b"application/json")]})
-            await send({"type": "http.response.body", "body": body, "more_body": False})
-
-        replace_dynamic_upstream_capabilities(({
-            "tool": AUDITED_NAME, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
-            "risk": "read", "operation_class": "automatic_read", "provider": "upstream_read_gateway",
-            "fallback": "none",
-        },), {})
-        try:
-            with tempfile.TemporaryDirectory() as directory:
-                audit_path = Path(directory) / "audit.jsonl"
-                routed = AuthenticatedMcpGateway(app, replace(access_settings(), audit_path=str(audit_path)),
-                                                 AuditLogger(str(audit_path), ACCESS_SECRET))
-                request = {"jsonrpc": "2.0", "id": "yaml-audit", "method": "tools/call",
-                           "params": {"name": AUDITED_NAME, "arguments": arguments}}
-                delivered = False
-
-                async def receive():
-                    nonlocal delivered
-                    if delivered:
-                        return {"type": "http.disconnect"}
-                    delivered = True
-                    return {"type": "http.request", "body": json.dumps(request).encode(), "more_body": False}
-
-                async def send(_message):
-                    return None
-
-                await routed({"type": "http", "method": "POST", "path": f"/{ACCESS_SECRET}/mcp",
-                              "raw_path": f"/{ACCESS_SECRET}/mcp".encode(),
-                              "headers": [(b"host", b"127.0.0.1:8100"), (b"content-type", b"application/json"),
-                                          (b"x-request-id", b"yaml-audit")],
-                              "client": ("127.0.0.1", 1)}, receive, send)
-                serialized = audit_path.read_text(encoding="utf-8")
-        finally:
-            replace_dynamic_upstream_capabilities((), {})
-        return serialized, json.loads(serialized.splitlines()[-1])
-
 # ---------------------------------------------------------------------------
 # HAMCP-162 Part 2 corrections: H1 (every client-visible field passes the
 # pipeline) and H2 (markers are trusted by registry identity, never shape).
@@ -1229,17 +1038,6 @@ def pipeline_spy():
         y, "sanitize_untrusted_data", sanitize
     ), patch.object(y, "seal", seal):
         yield outputs, vocabulary
-
-
-async def known_gateway(version, **overrides):
-    """The Codex reproduction configuration: a configured known secret."""
-
-    transport = Transport(catalog(version), version)
-    gateway = UpstreamReadGateway()
-    gateway.configure(replace(_settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-                              **overrides), transport=transport)
-    await gateway.initialize(FastMCP(f"synthetic-hamcp162-h1-{version}"))
-    return gateway, transport
 
 
 def h1_channels(known):

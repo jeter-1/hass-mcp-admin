@@ -49,7 +49,7 @@ purpose needs, after its file list has been checked (D171b).
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | in review |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | in review |
-| H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | planned; not landed |
+| H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | in review |
 | H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
 | F1 | HAMCP-879, HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | One damaged task record or plan | planned; not landed |
@@ -107,6 +107,13 @@ For the end of ha-mcp calls (unit H1) they include:
   and `delegated_tools` are each `{"status": "retired"}`.
 - **Read.** `ha_search` for an automation, a script and a scene answers, and
   its reply names no ha-mcp provider.
+
+For the deleted read path (unit H2) they include:
+
+- **Read.** The add-on log since the start has no `retired_option_ignored` line,
+  or exactly one if `ha_mcp_release_registry_enabled` is still on.
+- **Read.** `entity_dependency_analysis` for an entity used in a script and in a
+  YAML package answers, and no source names `upstream_read_gateway`.
 
 ## Rollback
 

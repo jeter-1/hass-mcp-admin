@@ -18,7 +18,6 @@ Committed real-Core receipts and synthetic values only; no Home Assistant.
 """
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from copy import deepcopy
@@ -54,13 +53,6 @@ def _all_keys(value):
     return replay_case.all_keys(value, set())
 
 
-
-def setUpModule():
-    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
-    # is still in source and stays pinned here (the B12 PR lists it).
-    from support.retired_2_17 import lift_2_17_retirements_for_module
-    lift_2_17_retirements_for_module()
-
 class DispatchNeverSendsTheModes(unittest.TestCase):
 
     def test_helpers_describe_is_pinned_off(self):
@@ -95,17 +87,6 @@ class DispatchNeverSendsTheModes(unittest.TestCase):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 platform_reads.read_arguments(entry, {flag: True})
 
-    def test_gateway_refuses_before_any_upstream_call(self):
-        _call, helpers = _receipt("r09-helpers")
-        _call, integration = _receipt("r26-integrations")
-        cases = [(HELPERS, {"describe": True}, helpers)]
-        cases += [(INTEGRATION, {flag: True}, integration) for flag in SCHEMA_FLAGS]
-        for (tool, arguments, _result), (out, sent) in zip(cases, replay_case.replay("9.2.0", cases)):
-            with self.subTest(tool=tool, arguments=arguments):
-                self.assertEqual(sent, [])
-                self.assertIs(out["success"], False)
-                self.assertEqual(out["details"]["failure_category"], "argument_validation")
-
 
 class DescribeShapedResultsAreWithheld(unittest.TestCase):
 
@@ -130,49 +111,6 @@ class DescribeShapedResultsAreWithheld(unittest.TestCase):
         self.assertEqual(projected["upstream_warnings_replaced"], 0)
         baseline = pair[0](deepcopy(result["structuredContent"]), call["public_arguments"])
         self.assertEqual(baseline["fields_withheld"], 0)
-
-    def test_gateway_returns_the_read_without_the_describe_keys(self):
-        call, result = _receipt("r09-helpers")
-        [(out, sent)] = replay_case.replay(
-            "9.2.0", [(HELPERS, call["public_arguments"], self._describe_shaped(result))])
-        self.assertEqual(sent, [(HELPERS, call["wire_arguments"])])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertFalse(_all_keys(out) & set(DESCRIBE_KEYS))
-        self.assertNotIn("synthetic-not-a-secret-371", json.dumps(out))
-        self.assertEqual(out["data"]["fields_withheld"], 4)
-
-    def test_integration_rebuild_never_returns_the_schema_keys(self):
-        call, result = _receipt("r26-integrations")
-        content = deepcopy(result["structuredContent"])
-        for row in content["entries"]:
-            row.update({"read_only": True, "secret": "synthetic-not-a-secret-371",
-                        "later_forms": [], "schema": {"type": "object"}})
-        [(out, sent)] = replay_case.replay(
-            "9.2.0", [(INTEGRATION, call["public_arguments"], replay_case._with(result, content))])
-        self.assertEqual(sent, [(INTEGRATION, call["wire_arguments"])])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertFalse(_all_keys(out) & (set(DESCRIBE_KEYS) | {"schema"}))
-        self.assertNotIn("synthetic-not-a-secret-371", json.dumps(out))
-
-
-class OversizedResultFailsClosed(unittest.TestCase):
-
-    def test_oversized_helpers_list_is_response_too_large(self):
-        call, result = _receipt("r09-helpers")
-        content = deepcopy(result["structuredContent"])
-        template = content["helpers"][0]
-        # 20 rows of 4000 characters exceed the row's response bound while each
-        # string stays below the sanitizer's string cap (test_hamcp319_parity_config).
-        content["helpers"] = [{**template, "id": f"h{i}", "name": "x" * 4000} for i in range(20)]
-        content.update({"count": 20, "total_count": 20, "limit": 20, "has_more": False})
-        content.pop("next_offset", None)
-        arguments = {**call["public_arguments"], "limit": 20}
-        [(out, sent)] = replay_case.replay("9.2.0", [(HELPERS, arguments, replay_case._with(result, content))])
-        self.assertEqual(len(sent), 1)
-        self.assertIs(out["success"], False)
-        self.assertEqual(out["details"]["failure_category"], "response_too_large")
-        self.assertNotIn("x" * 4000, json.dumps(out))
-        self.assertLess(len(json.dumps(out)), 20000)
 
 
 if __name__ == "__main__":

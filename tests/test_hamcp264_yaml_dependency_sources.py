@@ -1,8 +1,7 @@
 """HAMCP-264: YAML template and script references in the dependency index.
 
 Design ``docs/HAMCP_264_YAML_READER_DEPENDENCY_PURPOSE_DESIGN.md``. These
-tests prove, through the real reviewed YAML reader route of
-``UpstreamReadGateway`` over a synthetic in-memory transport:
+tests prove, through the real native YAML reader over a synthetic tree:
 
 * the ``dependency_index`` purpose reads only its fixed paths, under its
   own audit event (since HAMCP-749 the collector sends two: ``template`` and
@@ -67,7 +66,6 @@ from ha_mcp_engineering.search.config_files import (  # noqa: E402
     YAML_CONFIG_PATHS,
 )
 import hamcp162_synthetic as syn  # noqa: E402
-from test_hamcp129_platform_reads import ok  # noqa: E402
 from support.parent_request import enter_authorized_parent  # noqa: E402  (HAMCP-510)
 from tests.hamcp209_fixtures import read_blueprint  # noqa: E402
 from tests.test_hamcp209_fast_dependency_index import _AnalysisRest  # noqa: E402

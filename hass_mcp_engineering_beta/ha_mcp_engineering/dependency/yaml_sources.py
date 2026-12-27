@@ -1,10 +1,10 @@
 """HAMCP-264: YAML template and script references for the dependency index.
 
-The only reader is the reviewed ``ha_config_get_yaml`` route captured for the
-``dependency_index`` purpose (``UpstreamReadGateway.yaml_config_reader``),
-which fixes the readable paths and its own audit event. A reader captured
-for any other purpose is refused before any read. The collector makes two
-reads, ``template`` and ``script``.
+The only reader is the native one over the mounted configuration files
+(``search.config_files.native_yaml_config_reader``), made for the
+``dependency_index`` purpose, which fixes the readable paths and its own audit
+event. A reader made for any other purpose is refused before any read. The
+collector makes two reads, ``template`` and ``script``.
 
 - ``!secret`` and ``!env_var`` are never resolved and ``secrets.yaml`` is never
   opened. Their reference markers are replaced by a constant before

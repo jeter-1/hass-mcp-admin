@@ -283,7 +283,7 @@ def fixture_version(window):
     """
     import core_evidence_workflow as workflow
     import prepare_core_release_registry  # noqa: F401  (puts the Engineering runtime on sys.path)
-    from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
+    from ha_mcp_engineering.signed_registry.journal import ReleaseRegistryOperationalError
     try:
         signed, _ = workflow.journal((SCRIPTS.parent / "upstream-trust/ha-core-release-registry.json").read_bytes())
     except ReleaseRegistryOperationalError as exc:

@@ -74,8 +74,8 @@ cannot recover paths omitted by a processing bound. Existing source selection,
 read concurrency, deadlines, dynamic-reference and response-size limits remain.
 
 No new reads or dispatch routes are introduced. Existing automation configurations
-are reused; script reads retain the reviewed gateway, sanitization and same-session
-admission. Optional-source failure preserves readable neighbors. Call evidence and
+are reused; script reads are native and retain sanitization and the Core check
+of the call. Optional-source failure preserves readable neighbors. Call evidence and
 gaps participate in the diagnostic fingerprint and query cursor. Provider
 retirement withholds dependent cached evidence and invalidates its cursor; a later
 normal rebuild can recover. The helper/impact/integrity shared snapshot, obligation

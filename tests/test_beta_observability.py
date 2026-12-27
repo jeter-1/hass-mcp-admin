@@ -82,7 +82,7 @@ def preserve_create_application_state(test):
 
     import logging
 
-    from ha_mcp_engineering import application, capabilities
+    from ha_mcp_engineering import application
     from ha_mcp_engineering.audit_baseline.capture_runtime import (
         AUTOMATION_BASELINE_CAPTURE,
     )
@@ -145,11 +145,6 @@ def preserve_create_application_state(test):
         (vars(item), {name: (value, contents(value)) for name, value in vars(item).items()})
         for item in singletons
     ]
-    published = (
-        capabilities._DYNAMIC_UPSTREAM_CAPABILITIES,
-        capabilities._UPSTREAM_READ_GATEWAY_SUMMARY,
-        contents(capabilities._UPSTREAM_READ_GATEWAY_SUMMARY),
-    )
     root = logging.getLogger()
     root_filters = list(root.filters)
 
@@ -160,9 +155,6 @@ def preserve_create_application_state(test):
                 if copied is not None:
                     refill(value, copied)
                 state[name] = value
-        capabilities._DYNAMIC_UPSTREAM_CAPABILITIES = published[0]
-        capabilities._UPSTREAM_READ_GATEWAY_SUMMARY = published[1]
-        refill(published[1], published[2])
         root.filters[:] = root_filters
 
     if isinstance(test, type):

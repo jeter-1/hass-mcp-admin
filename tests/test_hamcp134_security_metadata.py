@@ -1536,11 +1536,6 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, entry=None):
         return await self._publish(self, entry)
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     def references(self) -> list[dict]:
         keys = ("capability_id", "profile_id", "profile_version", "adapter_id", "contract_fingerprint")
         return [{key: profile.to_mapping()[key] for key in keys} for profile in CORE_SECURITY_METADATA_PROFILES]

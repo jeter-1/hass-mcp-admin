@@ -28,7 +28,6 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from mcp.server.fastmcp import FastMCP
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,8 +36,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
-    delegated_tools_admitted,
-    replace_dynamic_upstream_capabilities,
+    capability_for_tool,
     reviewed_delegated_read_names,
 )
 from ha_mcp_engineering.device_configuration.contracts import (  # noqa: E402
@@ -52,9 +50,6 @@ from ha_mcp_engineering.identifiers import require_entity_id  # noqa: E402
 from ha_mcp_engineering.incident_logs.contracts import IncidentLogsError  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json  # noqa: E402
 from ha_mcp_engineering.providers.dispatch import CanonicalProviderDispatcher  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
-)
 from ha_mcp_engineering.tool_framework import map_exception, run_structured  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -66,13 +61,6 @@ from tests.test_hamcp164_core_gate_fail_closed import (  # noqa: E402
     tool_result,
 )
 from tests.test_hamcp288_secret_path_containment import WINDOW, url, views  # noqa: E402
-from tests.test_readonly_upstream_gateway import (  # noqa: E402
-    SequencedDiscoveryTransport,
-    catalog_tool,
-    policy,
-    policy_entry,
-    settings,
-)
 
 
 def history_rows(count: int, *, with_time: bool = True) -> list[dict]:
@@ -551,9 +539,6 @@ class BusyReadTests(unittest.TestCase):
 class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
     """HAMCP-408 (HAAC-E051)."""
 
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
-
     def refusal(self, body, app, core) -> dict:
         self.assertIs(tool_result(body)["isError"], True)
         payload = failure_payload(body)
@@ -568,33 +553,38 @@ class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.acquired, [])
         return payload
 
-    async def test_not_published_read_with_admitted_upstream_names_the_tool(self):
-        replace_dynamic_upstream_capabilities(
-            (), {"configured": True, "dynamically_exposed_count": 1}
-        )
-        self.assertTrue(delegated_tools_admitted())
-        core = RecordingCore()
-        gateway, app = gateway_for(core)
-        payload = self.refusal(await call(gateway, "ha_get_state"), app, core)
-        self.assertEqual(payload["error"], "DelegatedToolNotAdmitted")
-        self.assertEqual(payload["error_code"], "provider_unavailable")
-        self.assertEqual(payload["details"]["reason"], "delegated_tool_not_admitted")
-
     async def test_upstream_not_admitted_says_so(self):
-        replace_dynamic_upstream_capabilities(
-            (), {"configured": True, "dynamically_exposed_count": 0}
+        # HAMCP-877: every former delegated name that native code does not
+        # serve is refused with one closed code, before any send.
+        names = sorted(
+            name for name in reviewed_delegated_read_names()
+            if not capability_for_tool(name)
         )
-        self.assertFalse(delegated_tools_admitted())
-        core = RecordingCore()
-        gateway, app = gateway_for(core)
-        payload = self.refusal(await call(gateway, "ha_mcp__ha_get_state"), app, core)
-        self.assertEqual(payload["error"], "UpstreamNotAdmitted")
-        self.assertEqual(payload["details"]["reason"], "upstream_not_admitted")
+        self.assertIn("ha_get_state", names)
+        self.assertIn("ha_mcp__ha_get_state", names)
+        for name in names:
+            with self.subTest(tool=name):
+                core = RecordingCore()
+                gateway, app = gateway_for(core)
+                payload = self.refusal(await call(gateway, name), app, core)
+                self.assertEqual(payload["error"], "UpstreamNotAdmitted")
+                self.assertEqual(payload["error_code"], "provider_unavailable")
+                self.assertEqual(payload["details"]["reason"], "upstream_not_admitted")
 
-    async def test_unreviewed_name_stays_unmapped_even_when_admitted(self):
-        replace_dynamic_upstream_capabilities(
-            (), {"configured": True, "dynamically_exposed_count": 1}
-        )
+    def test_only_native_tools_keep_a_former_delegated_name(self):
+        # A former name with a capability entry is a native tool, never a
+        # delegated one.
+        for name in reviewed_delegated_read_names():
+            capability = capability_for_tool(name)
+            if capability:
+                with self.subTest(tool=name):
+                    self.assertFalse(name.startswith("ha_mcp__"))
+                    self.assertNotEqual(
+                        capability.get("category"), "upstream_read_gateway"
+                    )
+                    self.assertNotEqual(capability.get("status"), "delegated")
+
+    async def test_unreviewed_name_stays_unmapped(self):
         for name in ("ha_call_service", "ha_mcp__ha_call_service", "synthetic_unknown_tool"):
             with self.subTest(tool=name):
                 self.assertNotIn(name, reviewed_delegated_read_names())
@@ -615,114 +605,13 @@ class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
 class DelegationHealthTests(unittest.TestCase):
     """HAMCP-414."""
 
-    def tearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
-
     def delegation(self):
         snapshot = HealthRegistry().snapshot({"status": "not_checked"})
         return snapshot["provider_routing"]["standard_ha_mcp_delegation"]
 
-    def test_delegation_is_retired_whatever_the_gateway_summary_says(self):
+    def test_delegation_is_retired(self):
         # HAMCP-897: ha-mcp is no longer used, so its state is never a fault.
-        for summary in (
-            {"configured": True, "dynamically_exposed_count": 3},
-            {"configured": True, "dynamically_exposed_count": 0},
-            {"configured": False},
-            {},
-        ):
-            with self.subTest(summary=summary):
-                replace_dynamic_upstream_capabilities((), summary)
-                self.assertEqual(self.delegation(), "retired")
-
-
-class StaleObservationTests(unittest.IsolatedAsyncioTestCase):
-    """HAMCP-409."""
-
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
-
-    async def admitted(self):
-        entry = policy_entry("ha_get_state")
-        transport = SequencedDiscoveryTransport([catalog_tool(entry.upstream_name)], [])
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(), transport=transport, policy=policy(entry),
-            admission_validator=lambda _catalog: None,
-        )
-        server = FastMCP("hamcp409-test")
-        state = await gateway.initialize(server)
-        return gateway, server, transport, state
-
-    async def test_successful_discovery_is_current(self):
-        _gateway, _server, _transport, state = await self.admitted()
-        self.assertEqual(state["upstream_observation_status"], "current")
-        self.assertEqual(state["upstream_observation_stale_fields"], [])
-        self.assertIsNone(state["upstream_observation_stale_since"])
-
-    async def test_failed_discovery_marks_kept_values_stale(self):
-        gateway, server, transport, before = await self.admitted()
-        transport.outcomes = ["timeout"]
-        state = await gateway.initialize(server)
-        self.assertEqual(state["last_discovery_failure_category"], "timeout")
-        self.assertEqual(state["upstream_observation_status"], "stale")
-        self.assertEqual(
-            set(state["upstream_observation_stale_fields"]),
-            {
-                "observed_upstream_server_name",
-                "observed_upstream_server_version",
-                "observed_protocol_version",
-                "observed_catalog_fingerprint",
-                "upstream_advertised_tool_count",
-                "observed_advertised_tool_count",
-            },
-        )
-        since = state["upstream_observation_stale_since"]
-        self.assertIsInstance(since, str)
-        # The kept values are still reported, now marked stale.
-        self.assertEqual(
-            state["observed_upstream_server_version"],
-            before["observed_upstream_server_version"],
-        )
-        transport.outcomes = ["connection_failed"]
-        again = await gateway.initialize(server)
-        self.assertEqual(again["upstream_observation_status"], "stale")
-        self.assertEqual(again["upstream_observation_stale_since"], since)
-        # The next successful discovery is current again.
-        current = await gateway.initialize(server)
-        self.assertEqual(current["upstream_observation_status"], "current")
-        self.assertEqual(current["upstream_observation_stale_fields"], [])
-        self.assertIsNone(current["upstream_observation_stale_since"])
-
-    async def test_identity_observed_on_failure_leaves_only_counts_stale(self):
-        gateway, _server, _transport, _state = await self.admitted()
-        with gateway._lock:
-            gateway._mark_observation_stale_locked(identity_observed=True)
-            state = dict(gateway._state)
-        self.assertEqual(state["upstream_observation_status"], "stale")
-        self.assertEqual(
-            set(state["upstream_observation_stale_fields"]),
-            {
-                "observed_catalog_fingerprint",
-                "upstream_advertised_tool_count",
-                "observed_advertised_tool_count",
-            },
-        )
-
-    async def test_never_observed_stays_not_observed(self):
-        entry = policy_entry("ha_get_state")
-        transport = SequencedDiscoveryTransport(
-            [catalog_tool(entry.upstream_name)], ["timeout"]
-        )
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(), transport=transport, policy=policy(entry),
-            admission_validator=lambda _catalog: None,
-        )
-        state = await gateway.initialize(FastMCP("hamcp409-never"))
-        self.assertEqual(state["last_discovery_failure_category"], "timeout")
-        self.assertEqual(state["upstream_observation_status"], "not_observed")
-        self.assertEqual(state["upstream_observation_stale_fields"], [])
-        self.assertIsNone(state["upstream_observation_stale_since"])
+        self.assertEqual(self.delegation(), "retired")
 
 
 def tearDownModule():

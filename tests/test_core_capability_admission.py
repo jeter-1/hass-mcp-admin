@@ -46,15 +46,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import (
     capability_evidence_for_probes)
-from support.retired_2_21 import (
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
 UNLISTED = "2099.1.0"
 FIELDS = ("profile_id", "profile_version", "adapter_id", "contract_fingerprint")
@@ -158,8 +150,9 @@ class AdmissionBase(unittest.IsolatedAsyncioTestCase):
                 if capabilities is None or c in capabilities}
 
     def device_route(self, adapter="9.2.0"):
+        # The capability itself: no delegated name has a requirement row any more.
         return self.core.route_status(
-            delegated_requirements(DEVICE_TOOL), delegated_tool=DEVICE_TOOL,
+            (DEVICE_CAPABILITY,), delegated_tool=DEVICE_TOOL,
             delegated_adapter_version=adapter)
 
 
@@ -211,10 +204,11 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         route = self.device_route("9.2.0")
         self.assertTrue(route["available"], route)
         self.assertEqual(route["disposition"], "admitted")
-        # HAMCP-652: ha_get_entity is retired, so it has no route to admit.
-        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS):
+        # HAMCP-652: every delegated name is retired, so none has a route to admit.
+        self.assertLessEqual(DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS)
+        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS):
             with self.subTest(tool=tool):
-                self.assertTrue(self.core.route_status(
+                self.assertFalse(self.core.route_status(
                     delegated_requirements(tool), delegated_tool=tool,
                     delegated_adapter_version="9.2.0")["available"])
         self.assertTrue(delegated_provider_compatibility(

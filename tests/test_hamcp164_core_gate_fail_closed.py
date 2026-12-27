@@ -23,9 +23,6 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
-from ha_mcp_engineering.capabilities import (  # noqa: E402
-    replace_dynamic_upstream_capabilities,
-)
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
@@ -64,15 +61,7 @@ from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _snapshot,
 )
 from tests.test_readonly_upstream_gateway import settings  # noqa: E402
-from tests.support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
+from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
 
 
 MAPPED = "mapped"
@@ -406,38 +395,20 @@ class StaticCoreTableTests(unittest.TestCase):
             routes.CORE_INDEPENDENT_STATIC_TOOLS = original_allowlist
         routes._validate_static_core_routes()
 
-    def test_every_delegated_route_maps_a_non_empty_requirement_set(self):
-        # HAMCP-162 maps ha_config_get_yaml (30 -> 31); HAMCP-290 retired
-        # the delegated ha_get_hacs_info from the mapping (31 -> 30).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 4)  # HAMCP-860: ha_get_app retired in 2.21 drops its row; HAMCP-730: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 (D10) drop their rows; HAMCP-690: - ha_get_operation_status Core row; HAMCP-652: retired delegated reads (D74)
-        self.assertNotIn("ha_get_hacs_info", DELEGATED_CORE_REQUIREMENTS)
-        # HAMCP-501 W6 (G1/G2, as relayed by the architect): the only name both
-        # static and delegated is an internal-only route a native tool replaces;
-        # each keeps its own requirement set.
-        overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
-        # HAMCP-642: ha_config_get_yaml is a Core-independent native static
-        # tool (the mount reader); HAMCP-640 (D28): so is ha_get_skill_guide.
-        # HAMCP-652 retired both delegated routes, so neither name overlaps the
-        # delegated table any more and the overlap is only the internal-only
-        # routes a native tool replaces. HAMCP-860: so is ha_get_app.
-        native_and_retired = {"ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app"}
-        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS))
-        for name in native_and_retired:
-            self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
-            self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
-            self.assertNotIn(name, DELEGATED_CORE_REQUIREMENTS)
-        for name in overlap:
-            self.assertNotEqual(DELEGATED_CORE_REQUIREMENTS[name], STATIC_TOOL_CORE_REQUIREMENTS[name])
-        for name, values in DELEGATED_CORE_REQUIREMENTS.items():
+    def test_no_delegated_route_is_left(self):
+        # HAMCP-652: 2.21 retired the last delegated reads, so no name has a
+        # delegated Core requirement and none is internal only. The former
+        # delegated names that kept a native reader are Core-independent.
+        self.assertEqual(DELEGATED_CORE_REQUIREMENTS, {})
+        self.assertEqual(INTERNAL_ONLY_DELEGATED_READS, frozenset())
+        for name in ("ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app"):
             with self.subTest(tool=name):
-                self.assertTrue(values)
+                self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
+                self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
 
 
 class GatewayFailClosedTests(unittest.IsolatedAsyncioTestCase):
     """F6 at runtime: an unmapped tool is refused before Core and the app."""
-
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
 
     def assertUnmappedRefusal(
         self, body: bytes, app, core, *, error="CoreRequirementUnmapped",
@@ -623,40 +594,6 @@ class GatewayFailClosedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(core.acquired, [])
                 self.assertEqual(app.calls, [])
 
-    async def test_published_delegated_reads_pass_to_the_read_gateway(self):
-        replace_dynamic_upstream_capabilities(
-            (
-                {
-                    "tool": "ha_get_state",
-                    "upstream_tool": "ha_get_state",
-                    "status": "delegated",
-                    "category": "upstream_read_gateway",
-                    "risk": "read",
-                },
-                {
-                    "tool": "ha_not_delegated",
-                    "upstream_tool": "ha_not_delegated",
-                    "status": "withheld",
-                    "category": "upstream_read_gateway",
-                    "risk": "read",
-                },
-            ),
-            {},
-        )
-        core = RecordingCore()
-        gateway, app = gateway_for(core)
-        body = await call(gateway, "ha_get_state", {"entity_id": "light.porch"})
-        self.assertNotIn(b"CoreRequirementUnmapped", body)
-        # The gateway acquires nothing for a delegated read; the read gateway
-        # acquires the exact delegated requirements before its dispatch.
-        self.assertEqual(core.acquired, [])
-        self.assertEqual(len(app.calls), 1)
-        refused_core = RecordingCore()
-        gateway, app = gateway_for(refused_core)
-        self.assertUnmappedRefusal(
-            await call(gateway, "ha_not_delegated"), app, refused_core
-        )
-
     async def test_non_string_tool_names_remain_with_sdk_validation(self):
         # The SDK rejects a non-string name before any tool resolves; the
         # gateway behaviour for that malformed request is unchanged.
@@ -726,9 +663,6 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
                     values, tuple(sorted({"core.f3_mutation_verification", *required}))
                 )
                 self.assertTrue(set(values) <= profiled)
-
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_unknown_identity_is_refused_while_a_mapped_route_is_admitted(self):
         runtime, _source = await core9.Core20269RuntimeTests()._runtime(

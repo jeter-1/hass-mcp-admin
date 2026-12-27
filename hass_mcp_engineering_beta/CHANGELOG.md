@@ -45,6 +45,11 @@ this entry with its Evidence, release CI, catalog and rollback.
   provider (HAMCP-897, HAMCP-675, HAMCP-731).
 - Health reports ha-mcp as `retired`, not as a failure. A start no longer waits
   up to 20 seconds for ha-mcp (HAMCP-897).
+- The read gateway and the automatic readmission of ha-mcp are deleted
+  (HAMCP-652, in part). The MCP endpoint is always stateless, so each call has
+  its own record and its own Core check (HAMCP-877). An option
+  `ha_mcp_release_registry_enabled` that is still on has no effect: the add-on
+  starts and logs one warning that names the option.
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

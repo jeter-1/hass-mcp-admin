@@ -61,7 +61,6 @@ from .providers.operational_lifecycle import (
     UPSTREAM_OPERATIONAL_LIFECYCLE,
 )
 from .providers.upstream_registry import RegistryValidationError, UpstreamTrustRegistry
-from .ha_mcp_readmission.registry import TRUST_ANCHOR_KEY_ID
 from .ha_core_readmission.runtime import CORE_READMISSION
 from .trace_snapshots.runtime import TRACE_SNAPSHOTS
 from .signed_registry import (
@@ -162,19 +161,6 @@ def validate_settings(settings: Settings) -> None:
             errors.append(
                 "upstream_trust_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
             )
-    if settings.ha_mcp_release_registry_enabled:
-        try:
-            TrustAnchorStore.from_base64(
-                {
-                    TRUST_ANCHOR_KEY_ID: (
-                        settings.ha_mcp_release_registry_public_key
-                    )
-                }
-            )
-        except SignedRegistryValidationError:
-            errors.append(
-                "ha_mcp_release_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
-            )
     if settings.ha_core_release_registry_enabled:
         from .ha_core_readmission.registry_models import CORE_REGISTRY_KEY_ID
 
@@ -201,6 +187,22 @@ def validate_settings(settings: Settings) -> None:
     if errors:
         raise ConfigurationError(
             "Beta configuration validation failed.", details={"issues": errors}
+        )
+
+
+def _warn_of_retired_options(settings: Settings) -> None:
+    """HAMCP-652: name an option that is still on and has no effect any more.
+
+    It never stops a start, its key is not checked, and no value is logged.
+    """
+
+    if settings.ha_mcp_release_registry_enabled:
+        log_event(
+            get_logger("application"),
+            logging.WARNING,
+            "retired_option_ignored",
+            "This option has no effect; Engineering no longer uses ha-mcp.",
+            context={"option": "ha_mcp_release_registry_enabled"},
         )
 
 
@@ -840,6 +842,7 @@ def main() -> None:
             secret=settings.access_secret,
         )
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
+    _warn_of_retired_options(settings)
     log_event(
         logger,
         logging.INFO,

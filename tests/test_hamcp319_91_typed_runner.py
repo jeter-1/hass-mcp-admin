@@ -167,13 +167,42 @@ class PassAndFailTests(RunnerHarness):
     def test_peer_or_core_start_failure_in_real_runner_shape_fails(self):
         # The runner fails before any control: nothing executed, file is failed.
         for category in ("docker_pull_failed", "peer_start_timeout", "core_fixture_entities_unavailable",
-                         "read_gateway_not_admitted_exact", "peer_package_version_mismatch"):
+                         "peer_handshake_failed", "peer_identity_mismatch", "peer_package_version_mismatch"):
             with self.subTest(category=category):
                 code, result = self.run_main(runner_with({}, [], raise_exc=lanes.LaneFailure(category)))
                 self.assert_failed(code, result, category)
                 self.assertIsNone(result["observed"]["negotiated_protocol"])
                 self.assertFalse(any(c["executed"] for c in result["observed"]["controls"].values()))
 
+
+    def test_handshake_reports_the_peer_identity_and_protocol(self):
+        # HAMCP-652: the lane opens its own session; Engineering has no read gateway.
+        from mcp.server.fastmcp import FastMCP
+        import socket
+        import uvicorn
+
+        async def scenario():
+            server = FastMCP("ha-mcp", stateless_http=True, streamable_http_path="/mcp")
+            server._mcp_server.version = "9.2.0"
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+                running = uvicorn.Server(uvicorn.Config(server.streamable_http_app(), log_level="critical"))
+                task = asyncio.create_task(running.serve(sockets=[listener]))
+                try:
+                    while not running.started:
+                        await asyncio.sleep(0.01)
+                    good = await typed.peer_handshake(f"http://127.0.0.1:{port}/mcp")
+                    with self.assertRaises(lanes.LaneFailure) as refused:
+                        await typed.peer_handshake(f"http://127.0.0.1:{port}/absent")
+                finally:
+                    running.should_exit = True
+                    await task
+            return good, str(refused.exception)
+
+        good, refused = asyncio.run(scenario())
+        self.assertEqual(good, (PROTOCOL, {"name": "ha-mcp", "version": "9.2.0"}))
+        self.assertIn("peer_handshake_failed", refused)
 
     def test_sigterm_runs_runner_cleanup_and_writes_failed(self):
         import os

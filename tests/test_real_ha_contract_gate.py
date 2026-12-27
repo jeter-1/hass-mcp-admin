@@ -1527,8 +1527,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
                 "DirectHaDependencyProvider",
                 "DirectHaImpactProvider",
                 "ChangeImpactAnalysisService",
-                "_call_exact_upstream_get_device",
-                "adapt_ha_get_device_composite_result",
             }.issubset(call_names)
         )
         source = ast.get_source_segment(self.source, runner) or ""
@@ -1553,8 +1551,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertNotIn('"2026.8.', source)
         self.assertIn('_assert_device_contract(False, "split_projection")', source)
         self.assertIn("_assert_device_contract", call_names)
-        self.assertIn("authorize_core_read", source)
-        self.assertIn("composite_core_authority", source)
+        # HAMCP-652: the lane starts no ha-mcp peer and compares no delegated lookup.
+        self.assertNotIn("_start_exact_upstream", call_names)
         for scenario in (
             "component_lookup",
             "dependency_index",
@@ -1563,13 +1561,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             "persisted_references",
             "registry_shape",
             "split_projection",
-            "upstream_device_identity",
-            "upstream_device_shape",
-            "upstream_entity_count",
-            "upstream_entity_identity",
-            "upstream_query_mode",
-            "upstream_response_adapter",
-            "upstream_success",
         ):
             self.assertIn(f'"{scenario}"', self.source)
         self.assertIn("*_DEVICE_CONTRACT_SCENARIOS", self.source)
@@ -1588,19 +1579,20 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('stored.get("version") == 1', http_source)
         self.assertIn('stored.get("version") == expected_storage_version', http_source)
 
-    def test_core_2026_9_contract_uses_production_gateway_for_all_device_consumers(self):
+    def test_core_2026_9_contract_reads_every_device_consumer_natively(self):
         runner = self.functions["_run_core_2026_9_child_contract"]
         call_names = {call_name(call) for call in calls_under(runner)}
         self.assertTrue(
             {
                 "CoreRuntime",
-                "UpstreamReadGateway",
-                "reconcile_until_initialized",
-                "registered_tools",
-                "load_reviewed_upstream_release_registry",
+                "assess_device_registry",
                 "_call_native_search",
             }.issubset(call_names)
         )
+        # HAMCP-652: no ha-mcp peer is started and no read gateway exists.
+        self.assertFalse(call_names & {"_start_exact_upstream", "UpstreamReadGateway",
+                                       "reconcile_until_initialized", "registered_tools"})
+        self.assertIn('missing_key="device_registry_complete"', ast.get_source_segment(self.source, runner) or "")
         source = ast.get_source_segment(self.source, runner) or ""
         self.assertIn('"ha_search"', source)
         # HAMCP-652: the retired delegated ha_get_entity is no consumer.
@@ -1616,21 +1608,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             self.assertNotIn(f'"child_consumer_{retired}"', source)
         self.assertIn('"config/device_registry/update"', source)
         self.assertIn('"config/area_registry/delete"', source)
-        # HAMCP-501 W6: the count comes from Engineering source, and the
-        # internal-only name is never listed by the delegated catalog.
-        # HAMCP-652: the count is derived from the reviewed policy of the release
-        # under test (9.2.0: 27 reads - 0 internal-only - 27 retired = 0; 9 retired
-        # in 2.16, HAMCP-652, 14 in 2.17, HAMCP-730, and 4 in 2.21), never
-        # from a literal or a hard-coded exclusion list.
-        self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
-        self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
-        self.assertIn(".by_version[UPSTREAM_VERSION]", source)
-        self.assertNotIn("== 27\n", source)
-        self.assertNotIn('RETIRED_DELEGATED_READS - {"ha_get_hacs_info"', source)
-        self.assertIn("not INTERNAL_ONLY_DELEGATED_READS & set(tools),", source)
-        self.assertIn('"internal_only_not_listed"', source)
-        self.assertIn('"retired_not_listed"', source)
-        self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
         # HAMCP-643: no delegated sub-call route exists for native search; the
         # constant is exactly "not_admitted" (Cursor r1 HAMCP643-R1-03).
@@ -1638,7 +1615,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         # HAMCP-537 D-5: the domain-filtered search discloses no bodies.
         self.assertIn('and "config_bodies" not in metadata', source)
         self.assertIn('"child_effective_area"', source)
-        self.assertIn('"ha_get_operation_status" not in tools', source)
         self.assertIn('metadata.get("fallback") == "none"', source)
         self.assertIn('"lovelace/config/save"', source)
 
@@ -1656,7 +1632,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             finish=Mock(return_value=True),
             release=Mock(return_value=True),
         )
-        gateway = SimpleNamespace(search_subcall_reader=Mock(return_value=None))
         configured = object()
         native = self.contract.native_search
         with patch.object(native, "SEARCH") as search, patch.object(
@@ -1664,10 +1639,10 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         ) as registered:
             try:
                 rendered = asyncio.run(self.contract._call_native_search(
-                    configured, core, gateway, {"query": "synthetic"}))
+                    configured, core, {"query": "synthetic"}))
             except RuntimeError as error:
                 rendered = error
-        return rendered, core, gateway, configured, search, registered
+        return rendered, core, configured, search, registered
 
     def test_native_search_runs_under_its_own_core_lease(self):
         # HAMCP-501 W6: the lane's native call acquires the static route's
@@ -1685,7 +1660,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
                                  telemetry.core_dispatch_authorizer(), telemetry))
                 return json.dumps({"success": True})
 
-        rendered, core, gateway, configured, search, _ = self.native_search_call(Tool())
+        rendered, core, configured, search, _ = self.native_search_call(Tool())
         self.assertEqual(json.loads(rendered), {"success": True})
         core.acquire.assert_called_once_with(
             tuple(sorted(set(STATIC_TOOL_CORE_REQUIREMENTS["ha_search"]))))
@@ -1699,12 +1674,10 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         (configure,) = search.configure.call_args_list
         self.assertIs(configure.args[0], configured)
         self.assertEqual(set(configure.kwargs), {"session_factory"})
-        # HAMCP-643: the delegated page reader is never requested.
-        gateway.search_subcall_reader.assert_not_called()
 
     def test_native_search_without_a_lease_is_refused_before_the_tool(self):
         tool = SimpleNamespace(run=AsyncMock())
-        rendered, core, _, _, _, registered = self.native_search_call(tool, authority=None)
+        rendered, core, _, _, registered = self.native_search_call(tool, authority=None)
         self.assertEqual(str(rendered), "native_search_core_lease_unavailable")
         registered.assert_not_called()
         tool.run.assert_not_called()
@@ -1721,41 +1694,13 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
                 seen.append(current_telemetry())
                 raise RuntimeError("synthetic_tool_failure")
 
-        rendered, core, _, _, _, _ = self.native_search_call(Tool())
+        rendered, core, _, _, _ = self.native_search_call(Tool())
         self.assertEqual(str(rendered), "synthetic_tool_failure")
         core.consume.assert_not_called()
         core.finish.assert_not_called()
         core.release.assert_called_once_with("synthetic-authority")
         (telemetry,) = seen
         self.assertIs(telemetry.core_dispatch_authorizer(), False)
-
-    def test_response_adapter_is_bound_to_the_exact_reviewed_ha_release(self):
-        expected_adapter = self.contract._expected_device_response_adapter
-        adapter_ids = self.contract.HA_DEVICE_ADAPTER_IDS_BY_HA_VERSION
-
-        self.assertIsNone(
-            expected_adapter(home_assistant_version="2026.7.2")
-        )
-        self.assertEqual(set(adapter_ids), {"2026.8.0", "2026.8.1"})
-        self.assertNotEqual(adapter_ids["2026.8.0"], adapter_ids["2026.8.1"])
-        for version, adapter_id in adapter_ids.items():
-            with self.subTest(version=version):
-                self.assertEqual(
-                    expected_adapter(home_assistant_version=version),
-                    adapter_id,
-                )
-
-        # Every reviewed child-contract Core (the one reviewed binding list,
-        # scripts/core_lane_bindings.py) has no migration response adapter.
-        reviewed = core_bindings.reviewed_versions()
-        self.assertFalse(reviewed & set(adapter_ids))
-        for version in sorted(reviewed):
-            with self.subTest(version=version):
-                self.assertIsNone(expected_adapter(home_assistant_version=version))
-        # Controls: generated to be absent from the reviewed list.
-        for version in core_bindings.unreviewed_versions():
-            with self.subTest(version=version), self.assertRaises(ValueError):
-                expected_adapter(home_assistant_version=version)
 
     def test_core_2026_10_routes_to_child_contract_with_name_parts_and_850(self):
         contract = self.contract
@@ -1895,47 +1840,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
                             " " + current, current + "\n", "ha-" + current.replace(".", "-"), None):
                 with self.subTest(version=version):
                     self.assertIs(self.contract._alarmo_slot_required(version), False)
-
-    def test_composite_device_contract_evidence_is_bounded_and_structural(self):
-        project = self.contract._bounded_device_lookup_shape
-        payload = {
-            "success": True,
-            "queried_by": "device_id",
-            "entity_count": 1,
-            "entities": [
-                {
-                    "entity_id": "switch.synthetic_a",
-                    "device_id": "split-a",
-                    "config_entry_id": "entry-a",
-                    "platform": "synthetic_fixture",
-                    "name": "must-not-be-projected",
-                    "attributes": {"secret": "must-not-be-projected"},
-                }
-            ],
-            "device": {
-                "device_id": "legacy-composite-id",
-                "config_entries": ["entry-a", "entry-b"],
-                "entities": [],
-                "connections": [["synthetic", "must-not-be-projected"]],
-                "identifiers": [["synthetic", "must-not-be-projected"]],
-                "name": "must-not-be-projected",
-            },
-            "unreviewed_body": {"secret": "must-not-be-projected"},
-        }
-
-        evidence = project(payload)
-
-        encoded = json.dumps(evidence, sort_keys=True)
-        self.assertEqual(evidence["entity_count"], 1)
-        self.assertEqual(evidence["entities"][0]["device_id"], "split-a")
-        self.assertEqual(
-            evidence["device"]["config_entries"], ["entry-a", "entry-b"]
-        )
-        self.assertIn("connections", evidence["device"]["fields"])
-        self.assertIn("identifiers", evidence["device"]["fields"])
-        self.assertIn("unreviewed_body", evidence["fields"])
-        self.assertNotIn("must-not-be-projected", encoded)
-        self.assertNotIn("secret", encoded)
 
     def test_full_tier_regenerates_every_beta6_compatibility_fixture(self):
         # HAMCP-158 restored the regeneration in the full tier only; pull

@@ -29,7 +29,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.sanitization import SanitizationResult  # noqa: E402
 from ha_mcp_engineering.tools import addons  # noqa: E402
@@ -275,8 +274,13 @@ class SupervisorTextSanitizedTests(unittest.TestCase):
         self.assertNotIn(token, reply)
         self.assertIn("redaction", data["metadata"])
 
-    def test_the_warning_is_the_gateway_redaction_warning(self):
-        self.assertEqual(addons.REDACTION_WARNING, upstream_read_gateway.REDACTION_WARNING)
+    def test_the_warning_keeps_the_former_gateway_text(self):
+        # Clients saw this text before HAMCP-652 deleted the read gateway.
+        self.assertEqual(
+            addons.REDACTION_WARNING,
+            "Sensitive values in the untrusted upstream response were redacted; "
+            "the result is not complete.",
+        )
 
 
 class NativeAuditSweepTests(unittest.TestCase):

@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 import aiohttp
 from cryptography.exceptions import InvalidSignature
 
-from ..signed_registry import (
+from . import (
     AcceptedRegistryState,
     RegistryEnvelope,
     RegistryErrorCode,
@@ -33,8 +33,9 @@ from ..signed_registry import (
     sha256_digest,
     validate_registry_envelope,
 )
-from ..signed_registry.models import MAX_REVOCATIONS, parse_utc_timestamp
-from .models import MAX_SAFE_INTEGER
+from .models import MAX_REVOCATIONS, parse_utc_timestamp
+
+MAX_SAFE_INTEGER = (1 << 53) - 1
 
 
 REGISTRY_ID = "ha-mcp-reviewed-releases"
