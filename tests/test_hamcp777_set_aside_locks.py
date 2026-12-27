@@ -27,6 +27,8 @@ from ha_mcp_engineering.f3.locks import (  # noqa: E402
     SetAsideStep,
     publish_set_aside_locks,
 )
+from ha_mcp_engineering.fan.service import MAX_BLOCKING_TASKS  # noqa: E402
+from tests import test_hamcp192_observing_fix as fan  # noqa: E402
 from tests.test_f3_lock_manager import (  # noqa: E402
     TIMING,
     FakeClock,
@@ -290,6 +292,67 @@ class BlockerTests(Fixture):
         ))
         (blocker,) = self.blockers(_request(KEY, LockMode.SHARED))
         self.assertTrue(blocker.conflict_hold)
+
+
+class BlockingTasksOfADirectCommandTests(fan.ObservingFixture):
+    """The refusal of a fan command names the set-aside change behind it."""
+
+    FAN = "entity:fan.synthetic"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.addCleanup(publish_set_aside_locks, self.tmp.name, None)
+
+    def entry(self, task_id, *, ends, hold=False):
+        return {
+            "task_id": task_id, "lock_key": self.FAN, "conflict_hold": hold,
+            "state": "set_aside",
+            "lease_status": "reserved_by_set_aside_change",
+            "expected_release_at": None,
+            "release": ("ends_24_hours_after_the_send" if ends
+                        else "restore_the_whole_addon_backup"),
+        }
+
+    def reservation(self, task_id):
+        return LockReservation(self.FAN, LockMode.EXCLUSIVE, task_id, "plan")
+
+    async def refusal(self):
+        writes = self.transport.writes
+        receipt = await self.call(self.request())
+        self.assertEqual("lock_conflict", receipt["terminal_outcome"], receipt)
+        self.assertEqual(writes, self.transport.writes)
+        return receipt["blocking_tasks"]
+
+    async def test_a_reservation_is_named_with_its_way_out(self):
+        for ends in (True, False):
+            with self.subTest(ends=ends):
+                publish_set_aside_locks(
+                    self.tmp.name, aside(self.reservation("gone"), ends=ends))
+                self.assertEqual(
+                    [self.entry("gone", ends=ends)], await self.refusal())
+
+    async def test_it_wins_over_the_text_of_its_own_row(self):
+        held = (await self.held_task()).task_id
+        self.assertEqual(["governed_hold_release_required"], [
+            item["release"] for item in await self.refusal()])
+        publish_set_aside_locks(self.tmp.name, aside(
+            steps={held: SetAsideStep("plan", True)}))
+        self.assertEqual(
+            [self.entry(held, ends=True, hold=True)], await self.refusal())
+
+    async def test_it_comes_first_and_the_list_stays_bounded(self):
+        await self.held_task()
+        (ordinary,) = await self.refusal()
+        names = [f"step-{number}" for number in range(MAX_BLOCKING_TASKS + 1)]
+        for count in range(1, len(names) + 1):
+            with self.subTest(count=count):
+                publish_set_aside_locks(self.tmp.name, aside(
+                    *(self.reservation(name) for name in names[:count])))
+                expected = [
+                    self.entry(name, ends=False) for name in names[:count]
+                ] + [ordinary]
+                self.assertEqual(
+                    expected[:MAX_BLOCKING_TASKS], await self.refusal())
 
 
 if __name__ == "__main__":

@@ -242,7 +242,7 @@ class AddonOptionsTests(steps._SetAside, timed._Own):
                     self.assertEqual(0, self.release_entries(root))
 
 
-class RefusalTextTests(steps.ReloadTests):
+class RefusalTextTests(steps._Reload):
     """The way out for a sent step of the five: it ends by itself."""
 
     async def test_a_sent_step_names_the_time(self):
@@ -275,7 +275,7 @@ class RefusalTextTests(steps.ReloadTests):
             result["pre_dispatch_refusal"]["detail"])
 
 
-class RecoveryViewTests(steps.ReloadTests):
+class RecoveryViewTests(steps._Reload):
     """What the recovery pass sees of a set-aside step."""
 
     async def test_a_checkpoint_that_names_the_step_is_dropped(self):
@@ -335,7 +335,7 @@ class RecoveryViewTests(steps.ReloadTests):
         self.assertIsNotNone(children.get(first[0]))
 
 
-class UnreadableOldTaskTests(steps.ReloadTests):
+class UnreadableOldTaskTests(steps._Reload):
     """An older task without a manifest gets damaged while the server runs."""
 
     async def old_task(self):
@@ -373,11 +373,11 @@ class UnreadableOldTaskTests(steps.ReloadTests):
                 self.service.task_repository.get(self.task_id)
 
         async def health():
-            try:
-                await self.service.async_health_summary()
-            except Exception:
-                pass
-            await self.service.f3_runtime.recover_once("periodic")
+            answer = await self.service.async_health_summary()
+            self.assertEqual("degraded", answer["status"])
+            self.assertEqual(
+                [{"kind": "execution_task", "id": self.task_id, "state": "unusable"}],
+                answer["damaged_records"])
 
         for found_by in (nothing, listed, by_id, health):
             with self.subTest(found_by=found_by.__name__):
@@ -418,7 +418,7 @@ class UnreadableOldTaskTests(steps.ReloadTests):
         self.assertEqual(1, sent)
 
 
-for _name in dir(steps.ReloadTests):
+for _name in dir(steps._Reload):
     # The timed cases of the base class have their own module.
     if _name.startswith("test_"):
         for _class in (RefusalTextTests, RecoveryViewTests, UnreadableOldTaskTests):

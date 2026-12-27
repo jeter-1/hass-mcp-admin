@@ -309,6 +309,9 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "manual_review_warning",
                 # HAMCP-811: why governance is pending, and for how long.
                 "status", "pending_reason", "pending_fields",
+                # HAMCP-829: which records cannot be used, and the way back.
+                "damaged_records", "damaged_record_count",
+                "damaged_records_next_step",
                 "historical_validation",
             )
         },

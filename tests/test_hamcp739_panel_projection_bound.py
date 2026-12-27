@@ -79,7 +79,7 @@ DETAIL_ANCHOR = (
     "        try:\n"
     "            plans, _failures = self._resolved_plan_ids((plan_id,))\n"
 )
-INBOX_RESOLVE = "plans, _failures = self._resolved_plan_ids(candidate_ids)"
+INBOX_RESOLVE = "plans, _failures = self._resolved_plan_ids(candidate_ids, gaps=True)"
 DETAIL_RESOLVE = "plans, _failures = self._resolved_plan_ids((plan_id,))"
 
 
@@ -401,7 +401,7 @@ class PanelProjectionTests(_PanelStore, unittest.TestCase):
     def test_mutant_unvalidated_inbox_is_detected(self):
         mutant = _load_mutant(
             service_module,
-            (INBOX_RESOLVE, INBOX_RESOLVE.replace("(candidate_ids)", "(candidate_ids, validate_policy=False)")),
+            (INBOX_RESOLVE, INBOX_RESOLVE.replace("gaps=True", "gaps=True, validate_policy=False")),
         )
         with self.assertRaises(AssertionError):
             self.check_projection_failure_excluded(mutant)
@@ -501,9 +501,9 @@ class PanelProjectionTests(_PanelStore, unittest.TestCase):
         mutant = _load_mutant(
             service_module,
             (
-                "        plans, _failures = self._resolved_plan_ids(candidate_ids)\n"
+                "        plans, _failures = self._resolved_plan_ids(candidate_ids, gaps=True)\n"
                 "        for plan in plans:\n",
-                "        plans, _failures = self._resolved_plan_ids(candidate_ids)\n"
+                "        plans, _failures = self._resolved_plan_ids(candidate_ids, gaps=True)\n"
                 "        for plan in reversed(plans):\n",
             ),
         )

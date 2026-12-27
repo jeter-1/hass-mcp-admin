@@ -335,10 +335,8 @@ class OtherIdentityTests(StoreCase):
                 self.assertEqual(self.files(), before)
         for store in (plans, tasks):
             with self.subTest(health=type(store).__name__):
-                with self.assertRaises(
-                    (ChangePlanStorageError, ExecutionTaskStorageError)
-                ):
-                    health(store)
+                # HAMCP-829: health leaves it out, and answers for the rest.
+                self.assertEqual([], health(store))
                 self.assertEqual(self.files(), before)
         self.assertEqual(plans.unusable_plan_ids(), (plan_id,))
         self.assertEqual(

@@ -26,14 +26,48 @@ approvals, post-intent overlap, terminal parents and settled resources.
 
 ## Stored records that cannot be read at a start
 
-HAMCP-879. When the server starts and cannot read what it stored about governed
-changes (a plan, a task, a step record or the lock store), it opens in a
-restricted mode instead of failing to start. A direct control (fan, power,
-helper value, device configuration) that cannot read its own records leads to
-the same mode. Any other error at a start still stops the start.
+A start that finds a damaged record ends in one of two ways. Either it sets that
+one change aside and all other changes go on, or it opens in a restricted mode
+in which every governed change is refused. Any other error at a start still
+stops the start.
 
-Not every damaged file leads here. A damaged record of a finished change that
-the start does not need opens normally, as before.
+### One change is set aside
+
+HAMCP-777. This happens when the stored plan or task of one change cannot be
+used, and the records that are left prove the full set of locks that the change
+needs. A record cannot be used when it is unreadable, holds another change's
+record, exists only as a quarantine copy, or (a task) has a quarantine copy
+beside it. A plan that holds a value that is now a known secret counts too.
+
+- The change is never sent, continued or approved again. Reading its plan or
+  task answers `change_plan_storage_error` or `execution_task_storage_error`.
+  Its step records stay readable.
+- Its locks stay reserved. Another change or a direct control that needs one of
+  them is refused with a text that names the set-aside change. Everything else
+  works.
+- Audit entries that are still owed are delivered, and a release that was
+  already decided is finished.
+- An add-on restart, the restart of this add-on, a Home Assistant restart, a
+  reload or a backup that was sent and never confirmed ends in manual review 24
+  hours after it was sent, and its lock is released. The locks of every other
+  unfinished change stay until the whole add-on backup is restored.
+- `get_server_health` answers `degraded` and names the record. The plan list
+  shows the plan as one failure row, with `partial: true`.
+- The damaged file and its quarantine copies are not changed.
+
+While the server runs, a record can also turn out to be damaged. Health and the
+plan list then name it in the same way, and other changes go on. A damaged plan
+file moves to quarantine, so a direct read of that plan answers
+`change_plan_not_found` until the next start. If the damaged task has no readable step
+list, nothing proves which locks it needs, and every new governed change is
+refused until a restart.
+
+### The restricted mode
+
+HAMCP-879. Without that proof, for example when a step record, a step list or
+the lock store is damaged, the server opens with governed changes off. A direct
+control (fan, power, helper value, device configuration) that cannot read its
+own records leads to the same mode.
 
 In this mode:
 
@@ -70,10 +104,10 @@ answer is `not_checked`: do not treat it as `drained`.
 The mode lasts until the add-on restarts. An error that has passed since the
 start also leaves governed changes off until then.
 
-What to do:
+### What to do in both cases
 
 1. Restart the add-on once.
-2. If the mode stays, restore the add-on backup from before the damage. Restore
+2. If the state stays, restore the add-on backup from before the damage. Restore
    the whole backup, not one file: the first start that meets a damaged plan or
    task file moves it into the `quarantine` folder, so one restored file does
    not bring back the earlier state.
@@ -82,7 +116,8 @@ What to do:
    add-on starts by itself after a restore.
 
 Never delete a stored record or its quarantine copy. A lock without its plan or
-task stays closed, because nothing can prove that the change has ended.
+task stays closed, because nothing can prove that the change has ended. The one
+exception is the release 24 hours after the send, described above.
 
 After the restore and the start, recovery goes on from the restored records.
 Nothing that was sent is sent again. A change that was sent more than 24 hours

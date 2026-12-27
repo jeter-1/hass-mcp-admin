@@ -445,15 +445,30 @@ class FanService:
         names exactly what acquisition refuses. An expired lease still blocks
         until the recovery sweep reconciles it (read, transfer or hold);
         expiry itself releases nothing, so it gets no expected release time.
+        HAMCP-777: a change that the start set aside comes first, once per key,
+        whatever the state of its own rows.
         """
         now = self.now()
+        requests = self.adapter.lock_requests(prepared)
         requested = {request.key: request.mode
-                     for request in normalize_lock_requests(self.adapter.lock_requests(prepared))}
+                     for request in normalize_lock_requests(requests)}
+        aside = self.locks.set_aside_blockers(requests, now=now)[:MAX_BLOCKING_TASKS]
+        steps = self.locks.set_aside_locks().steps
         holders = [item for item in self.locks.records()
                    if item.task_id != task_id and item.key in requested
+                   and item.task_id not in steps
                    and self.locks.holder_blocks(item, requested[item.key], now)]
-        result = []
-        for item in sorted(holders, key=lambda value: (value.key, value.task_id))[:MAX_BLOCKING_TASKS]:
+        result = [{
+            "task_id": item.task_id, "lock_key": item.key,
+            "conflict_hold": item.conflict_hold,
+            "state": "set_aside",
+            "lease_status": "reserved_by_set_aside_change",
+            "expected_release_at": None,
+            "release": ("ends_24_hours_after_the_send" if item.ends_after_send
+                        else "restore_the_whole_addon_backup"),
+        } for item in aside]
+        room = MAX_BLOCKING_TASKS - len(result)
+        for item in sorted(holders, key=lambda value: (value.key, value.task_id))[:room]:
             try:
                 record = self.executions.get(item.task_id)
             except Exception:

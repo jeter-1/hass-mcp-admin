@@ -42,7 +42,11 @@ from .helper_state import (
     HELPER_STATE_PROVIDER_CONTRACT,
     HelperStateGateway,
 )
-from .service import AutomationGateway, ChangeGovernanceService
+from .service import (
+    AutomationGateway,
+    ChangeGovernanceService,
+    STORAGE_REFUSAL_NEXT_STEP,
+)
 from .approval_notifications import ApprovalNotificationManager
 from .storage import ChangePlanRepository, ChangePlanStorageError
 from .task_storage import (
@@ -149,17 +153,6 @@ def storage_refusal_code(error: BaseException) -> str | None:
         return EXECUTION_TASK_REFUSAL
     return None
 
-
-# HAMCP-879: what health and the approval page say while governed changes are
-# off. The backup sentences are one fixed rule; keep the wording.
-STORAGE_REFUSAL_NEXT_STEP = (
-    "Restart the add-on once. If this stays, restore the add-on backup from "
-    "before the damage: the whole backup, not one file. Restore an add-on "
-    "backup only when more than 24 hours have passed since that backup "
-    "finished. If not, stop the add-on and wait before you restore. The "
-    "add-on starts by itself after a restore. Keep every stored record and "
-    "its quarantine copy."
-)
 
 MAX_LISTED_RECORDS = 10
 MAX_SCANNED_FILES = 20_000
@@ -560,6 +553,7 @@ class GovernanceRuntime:
             repository.quarantine_restoration["restored"] += restored
             # HAMCP-777: before any pass, apply or background job can run.
             self._missing = self.service.f3_runtime.prove_set_aside(survey)
+            self.service.missing_records = self._missing
             self._survey = survey
             self.storage_error = None
         except Exception as exc:

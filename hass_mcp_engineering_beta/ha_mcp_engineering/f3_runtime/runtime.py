@@ -237,6 +237,7 @@ from ..governance.storage import (
     ChangePlanStorageError,
     NOTHING_SET_ASIDE,
     TERMINAL_STATUSES,
+    fence_follows,
     is_terminal_plan,
 )
 from ..governance.task_storage import ExecutionTaskStorageError
@@ -11160,7 +11161,8 @@ class F3RuntimeIntegration:
             fence = fence or self._health_fence()
             if tasks is None:
                 tasks = await parent_repository.collect_health(
-                    checkpoint=fence.check, watch=fence.watch)
+                    checkpoint=fence.check, watch=fence.watch,
+                    moved=fence_follows(fence, 1))
             task_generation = parent_repository.generation
             data = await self.children.collect_health(fence)
             data["plans"] = plans
@@ -11247,6 +11249,7 @@ class F3RuntimeIntegration:
         return (
             {("plan", plan_id) for plan_id in plans.set_aside.bad_plans}
             | {("plan", plan_id) for plan_id in plans.unusable_plan_ids()}
+            | {("plan", plan_id) for plan_id in self.service.unsafe_plan_ids()}
             | {("task", task_id) for task_id in tasks.set_aside.bad_tasks}
             | {
                 ("task", None if named is None else named[1])

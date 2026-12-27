@@ -319,17 +319,17 @@ class LegacyDifferentialTests(
         await self.service.async_health_summary()
         bad = self.repository.root / ("a" * 32 + ".json")
         bad.write_text("{bad json", encoding="utf-8")
-        # Unchanged from the base: the scan that meets the corrupt record
-        # quarantines it and fails closed, and every derived entry is dropped.
-        with self.assertRaises(GovernanceError) as raised:
-            await self.service.async_health_summary()
-        self.assertEqual(raised.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
-        self.assertEqual(self.service._health_projection_memo, {})
-        self.assertIsNone(self.service._health_assembly_memo)
-        self.assertEqual(self.repository.health_record_memo.metrics()["entries"], 0)
-        after = await self.service.async_health_summary()
-        self.assertEqual(after["storage_corruption_count"], 1)
-        self.assertEqual(hot(after)["terminal_plan_records_deserialized"], 1)
+        # HAMCP-829: the scan that meets the corrupt record quarantines it,
+        # names it, and answers for the others.
+        met = await self.service.async_health_summary()
+        self.assertFalse(bad.exists())
+        self.assertEqual(len(list(self.repository.quarantine.glob("*.corrupt"))), 1)
+        for answer in (met, await self.service.async_health_summary()):
+            self.assertEqual(answer["status"], "degraded")
+            self.assertEqual(answer["storage_corruption_count"], 1)
+            self.assertEqual(
+                [(row["kind"], row["id"]) for row in answer["damaged_records"]],
+                [("change_plan", "a" * 32)])
         await self.assert_incremental_equals_full("corruption", restart=False)
 
     async def test_removed_record_is_pruned_from_every_index(self):
@@ -696,14 +696,14 @@ class HistoricalValidationTests(
         await self.history()
         task_repository = self.service.task_repository
         cases = (
-            ("plans", ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+            ("plans",
              self.repository.root / f"{'a' * 32}.json",
              self.service.repository.quarantine),
-            ("tasks", ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
+            ("tasks",
              task_repository.root / f"{'a' * 32}.{'f' * 32}.json",
              task_repository.quarantine),
         )
-        for kind, code, path, quarantine in cases:
+        for kind, path, quarantine in cases:
             with self.subTest(kind=kind):
                 self.service = await self.fresh_service()
                 path.write_text('{"synthetic-corrupt-marker": ', encoding="utf-8")
@@ -711,8 +711,9 @@ class HistoricalValidationTests(
                 self.assertFalse(path.exists())
                 self.assertEqual(len(list(quarantine.glob(f"{path.stem}.*.corrupt"))), 1)
                 report = self.service._historical_validation_health()
-                self.assertEqual(report["state"], "failed")
-                self.assertEqual(report["failure_category"], code.value)
+                # HAMCP-829: one damaged record does not end the validation.
+                self.assertEqual(report["state"], "complete")
+                self.assertIsNone(report.get("failure_category"))
                 self.assertEqual(report["writes"], "corrupt_record_quarantine")
                 self.assertEqual(report["lifecycle_writes"], "none")
                 expected = {"plans": 0, "tasks": 0, kind: 1}
@@ -731,8 +732,9 @@ class HistoricalValidationTests(
                 # quarantine is not attributed to it.
                 later = self.repository.root / f"{'9' * 32}.json"
                 later.write_text("{", encoding="utf-8")
-                with self.assertRaises(GovernanceError):
-                    await self.service.async_health_summary()
+                health = await self.service.async_health_summary()
+                self.assertEqual(health["status"], "degraded")
+                self.assertFalse(later.exists())
                 self.assertEqual(
                     self.service._historical_validation_health()["quarantined_records"],
                     expected)
@@ -800,7 +802,7 @@ class HistoricalValidationTests(
                     self.assertEqual(self.store_bytes(), before)
                     self.assertFalse(list(repository.quarantine.glob("*.corrupt")))
                     report = self.service._historical_validation_health()
-                    self.assertEqual(report["state"], "failed")
+                    self.assertEqual(report["state"], "complete")
                     self.assertEqual(report["writes"], "none")
                     self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
                     self.assertEqual(report["lifecycle_writes"], "none")
@@ -810,11 +812,14 @@ class HistoricalValidationTests(
                     zero = {"plans": 0, "tasks": 0}
                     self.assertEqual(report["quarantine_outcomes"],
                                      {"moved": zero, "removed": zero, "failed": failed})
-                    # Derived health is still invalidated, and health keeps
-                    # failing closed while the corrupt record stays in place.
+                    # Derived health is still invalidated, and health names
+                    # the corrupt record while it stays in place.
                     self.assertGreater(repository.quarantine_generation, generation)
-                    with self.assertRaises(GovernanceError):
-                        await self.service.async_health_summary()
+                    health = await self.service.async_health_summary()
+                    self.assertEqual(health["status"], "degraded")
+                    self.assertEqual(
+                        [row["kind"] for row in health["damaged_records"]],
+                        ["execution_task" if kind == "tasks" else "change_plan"])
                     # Frozen: the later failed attempt is not attributed to it.
                     self.assertEqual(self.service._historical_validation_health(), report)
                 self.assert_no_sensitive_text(report, [path])

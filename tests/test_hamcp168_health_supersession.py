@@ -317,7 +317,11 @@ class HolderCleanupTests(_HealthScanCase):
 
     async def test_storage_failure_keeps_its_refusal_and_releases_the_holder(self):
         failure = ExecutionTaskStorageError("synthetic read failure")
-        with patch.object(self.service.task_repository, "_load", side_effect=failure):
+        # The whole store fails. One record that cannot be read is one gap
+        # (HAMCP-829).
+        with patch.object(
+            self.service.task_repository, "collect_health", side_effect=failure
+        ):
             with self.assertRaises(GovernanceError) as error:
                 await self.service.async_health_summary()
         self.assertEqual(ErrorCode.EXECUTION_TASK_STORAGE_ERROR, error.exception.code)

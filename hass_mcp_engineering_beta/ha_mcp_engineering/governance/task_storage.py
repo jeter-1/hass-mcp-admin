@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from .storage import (
     SetAsideRecords,
     TerminalRecordMemo,
     _read_record_text,
+    file_stamp,
     move_to_quarantine,
     quarantine_listing,
 )
@@ -52,7 +54,7 @@ _TASK_NAVIGATION_FIELDS = (
     "_task_by_idempotency", "_expected_nonterminal_count", "_total_event_count",
     "_manual_review_count", "_legacy_task_count", "_legacy_active_task_count",
     "_expected_nonterminal_signature", "_expected_f3_nonterminal_signature",
-    "_indexed_names",
+    "_indexed_names", "_passed_over",
 )
 
 
@@ -106,6 +108,9 @@ class ExecutionTaskRepository:
         # forgets one.
         self._unusable: set[tuple[str, str] | None] = set()
         self._unmoved: set[str] = set()
+        self._counted: set[str] = set()
+        # HAMCP-830: not usable when last read.
+        self._lost: set[str] = set()
         self.corruption_count = len(set_aside.bad_tasks)
         # HAMCP-097: bumped by every quarantine; see ChangePlanRepository.
         self.quarantine_generation = 0
@@ -134,6 +139,9 @@ class ExecutionTaskRepository:
         # HAMCP-738 D2-F1: the store-root file name each indexed row was
         # read from or written to.
         self._indexed_names: dict[str, str] = {}
+        # HAMCP-829: files left out of the index, with the stamp they had;
+        # ``None`` for one that could not be read.
+        self._passed_over: dict[str, tuple[int, int, int, int] | None] = {}
         self.name_check_count = 0
         self.generation = 0
         self.index_rebuild_count = 0
@@ -183,14 +191,7 @@ class ExecutionTaskRepository:
     def _record_stamp(path: Path) -> tuple[int, int, int, int] | None:
         """HAMCP-792: the record file's identity and change stamp, or None."""
 
-        try:
-            status = os.stat(path)
-        except OSError:
-            return None
-        return (
-            status.st_ino, status.st_size, status.st_mtime_ns,
-            status.st_ctime_ns,
-        )
+        return file_stamp(path)
 
     @staticmethod
     def _saved_stamp(
@@ -314,10 +315,34 @@ class ExecutionTaskRepository:
                 self._unusable, key=lambda item: item or ("", "")
             ))
 
+    def is_unlisted(self, plan_id: str) -> bool:
+        """HAMCP-830: whether this plan's task was not usable when last read."""
+
+        return plan_id in self.unlisted_plan_ids()
+
+    def unlisted_plan_ids(self) -> frozenset[str]:
+        """The plans of those records, by file name and by what one holds."""
+
+        with self._lock:
+            if not self._lost:
+                return frozenset()
+            return frozenset(
+                stem.partition(".")[0] for stem in self._lost
+            ).union(
+                self._entries[task_id].plan_id
+                for task_id, name in self._indexed_names.items()
+                if name.removesuffix(".json") in self._lost
+                and task_id in self._entries
+            )
+
     def _note_unusable(self, path: Path) -> None:
-        plan_id, _, task_id = path.stem.partition(".")
-        known = PLAN_ID.fullmatch(plan_id) and TASK_ID.fullmatch(task_id)
-        self._unusable.add((plan_id, task_id) if known else None)
+        """Note a record that cannot be used, and count it once."""
+
+        self._unusable.add(self._name_ids(path.name))
+        self._lost.add(path.stem)
+        if path.stem not in self._counted:
+            self._counted.add(path.stem)
+            self.corruption_count += 1
 
     def _left_out(self, name: str) -> bool:
         return name.partition(".")[0] in self._set_aside.plan_ids
@@ -406,12 +431,14 @@ class ExecutionTaskRepository:
         """Deep-audit tasks and rebuild navigation from persisted authority.
 
         HAMCP-738 D2-F1: a record that fails to read and stays in the store
-        root is not indexed, so its name keeps the index stale and the next
-        read rebuilds again; a corrupt record leaves for the quarantine.
+        root is not indexed; a corrupt record leaves for the quarantine.
+        HAMCP-829: the one that stays is passed over until it changes (see
+        ``_names_moved``).
         """
 
         with self._lock:
             self._indexed_names.clear()
+            self._passed_over.clear()
             self._entries.clear()
             self._ordered_keys.clear()
             self._nonterminal_ids.clear()
@@ -428,27 +455,22 @@ class ExecutionTaskRepository:
             self._refresh_expected_nonterminal_signature()
             before = self.records_deserialized
             paths = self._record_paths()
-            idempotency_keys: set[str] = set()
+            misnamed: list[tuple[Path, Any, ExecutionTask]] = []
             for path in paths:
                 stamp = self._record_stamp(path)
                 try:
-                    # Another identity than the name's still owns its plan.
                     task = self._load(path, own_identity=False)
-                except ExecutionTaskStorageError:
+                except ExecutionTaskStorageError as exc:
+                    if path.exists():
+                        self._pass_over(path, stamp, exc)
                     continue
                 if task is None:
                     continue
-                if (
-                    task.plan_id in self._task_by_plan
-                    or task.idempotency_key in idempotency_keys
-                ):
-                    raise ExecutionTaskStorageError(
-                        "Execution-task ownership is ambiguous"
-                    )
-                self._put_entry(
-                    task, count_update=False, name=path.name, stamp=stamp
-                )
-                idempotency_keys.add(task.idempotency_key)
+                if path.name != self._record_name(task):
+                    misnamed.append((path, stamp, task))
+                    continue
+                self._put_new_entry(task, path.name, stamp)
+            self._put_misnamed(misnamed)
             self.generation += 1
             self.index_rebuild_count += 1
             self._mark_navigation_current()
@@ -458,6 +480,61 @@ class ExecutionTaskRepository:
                 "indexed_records": len(self._entries),
                 "nonterminal_records": len(self._nonterminal_ids),
             }
+
+    @staticmethod
+    def _record_name(task: ExecutionTask) -> str:
+        return f"{task.plan_id}.{task.task_id}.json"
+
+    @staticmethod
+    def _name_ids(name: str) -> tuple[str, str] | None:
+        """The plan id and task id in a file name, or ``None`` without them."""
+
+        plan_id, _, task_id = name.removesuffix(".json").partition(".")
+        if PLAN_ID.fullmatch(plan_id) and TASK_ID.fullmatch(task_id):
+            return plan_id, task_id
+        return None
+
+    def _pass_over(self, path: Path, stamp: Any, exc: Exception) -> None:
+        """Note a file that stays out of the index until it changes."""
+
+        self._passed_over[path.name] = (
+            None if isinstance(exc.__cause__, OSError) else stamp
+        )
+
+    def _put_new_entry(
+        self, task: ExecutionTask, name: str, stamp: Any
+    ) -> None:
+        """Index one record of a scan; two owners of one thing are refused."""
+
+        if (
+            task.task_id in self._entries
+            or task.plan_id in self._task_by_plan
+            or task.idempotency_key in self._task_by_idempotency
+        ):
+            raise ExecutionTaskStorageError(
+                "Execution-task ownership is ambiguous"
+            )
+        self._put_entry(task, count_update=False, name=name, stamp=stamp)
+
+    def _put_misnamed(
+        self, misnamed: list[tuple[Path, Any, ExecutionTask]]
+    ) -> None:
+        """HAMCP-829: the files that hold another identity than their name.
+
+        A copy of a record that is also there under its own name owns
+        nothing. Any other one still owns the plan and the key inside it, so
+        that no second task can start for them.
+        """
+
+        for path, stamp, task in misnamed:
+            if (
+                self._name_ids(path.name) is not None
+                and self._indexed_names.get(task.task_id)
+                == self._record_name(task)
+            ):
+                self._passed_over[path.name] = stamp
+            else:
+                self._put_new_entry(task, path.name, stamp)
 
     def _navigation_index_stale(self) -> bool:
         return bool(
@@ -497,8 +574,34 @@ class ExecutionTaskRepository:
             # the index never read (a failed load, or an external write
             # before a save re-stamps), so the names must match too.
             or len(self._indexed_names) != len(self._entries)
-            or self._record_names() != set(self._indexed_names.values())
+            or self._names_moved()
         )
+
+    def _names_moved(self) -> bool:
+        """Whether the files are not the ones that the index was built from.
+
+        HAMCP-829: a file that cannot be used and stays in the store root is
+        not indexed. It keeps the index stale only when it changed, or when
+        one that could not be read is readable again. One bad file must not
+        make every read decode every record again.
+        """
+
+        names = self._record_names()
+        indexed = set(self._indexed_names.values())
+        if names - indexed != set(self._passed_over) or not indexed <= names:
+            return True
+        for name, stamp in self._passed_over.items():
+            path = self.root / name
+            if stamp is not None:
+                if self._record_stamp(path) != stamp:
+                    return True
+                continue
+            try:
+                path.read_bytes()
+            except OSError:
+                continue
+            return True
+        return False
 
     def _ensure_navigation_index(self) -> None:
         if self._navigation_index_stale():
@@ -530,7 +633,7 @@ class ExecutionTaskRepository:
             for path in self._record_paths():
                 try:
                     task = self._load(
-                        path, quarantine_corrupt=False, own_identity=False
+                        path, quarantine_corrupt=False, inspect=True
                     )
                 except ExecutionTaskStorageError:
                     continue
@@ -999,7 +1102,7 @@ class ExecutionTaskRepository:
             task = self._load(
                 self._path(task_id),
                 quarantine_corrupt=False,
-                own_identity=False,
+                inspect=True,
             )
             if task is None and any(
                 self.quarantine.glob(f"*.{task_id}.*.corrupt")
@@ -1037,7 +1140,7 @@ class ExecutionTaskRepository:
                     "Execution-task plan ownership is ambiguous"
                 )
             task = self._load(
-                paths[0], quarantine_corrupt=False, own_identity=False
+                paths[0], quarantine_corrupt=False, inspect=True
             )
             if (
                 task is None
@@ -1151,13 +1254,15 @@ class ExecutionTaskRepository:
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
         own_identity: bool = True,
+        inspect: bool = False,
     ) -> ExecutionTask | None:
         """Read one record file.
 
         HAMCP-777: a record that holds another identity than its file name is
         noted and refused, and the file stays as found (HAMCP-814).
-        ``own_identity=False`` is for a reader that refuses it itself,
-        indexes what the record owns or only shows it as stored.
+        ``own_identity=False`` is for a reader that refuses it itself or
+        indexes what the record owns. ``inspect`` only shows what is stored
+        and notes nothing (HAMCP-253).
         """
 
         try:
@@ -1170,17 +1275,23 @@ class ExecutionTaskRepository:
                     if reuse_terminal else None
                 )
                 if reused is not None:
+                    self._lost.discard(path.stem)
                     evidence[reused.task_id] = observed
                     return reused
             value = json.loads(text)
             task = ExecutionTask.from_dict(value)
             self.records_deserialized += 1
-            if path.name != f"{task.plan_id}.{task.task_id}.json":
+            if inspect:
+                pass
+            elif path.name != self._record_name(task):
                 self._note_unusable(path)
+                observed = None
                 if own_identity:
                     raise ExecutionTaskStorageError(
                         "Execution-task record identity is not its file name"
                     )
+            else:
+                self._lost.discard(path.stem)
             terminal = task.state in TERMINAL_TASK_STATES
             if terminal:
                 self.terminal_records_deserialized += 1
@@ -1194,12 +1305,14 @@ class ExecutionTaskRepository:
         except FileNotFoundError:
             return None
         except OSError as exc:
-            self._note_unusable(path)
+            if not inspect:
+                self._note_unusable(path)
             raise ExecutionTaskStorageError(
                 "Execution-task record read failed"
             ) from exc
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-            self._note_unusable(path)
+            if not inspect:
+                self._note_unusable(path)
             if before_quarantine is not None:
                 before_quarantine()
             if quarantine_corrupt:
@@ -1240,6 +1353,7 @@ class ExecutionTaskRepository:
         self, *, checkpoint: Callable[[], None], watch: Callable[[Path], None],
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
+        moved: Callable[[Path], None] | None = None,
     ) -> list[ExecutionTask]:
         """One validated parent read per call, with staged navigation repair.
 
@@ -1249,6 +1363,8 @@ class ExecutionTaskRepository:
         ``evidence`` and ``reuse_terminal`` behave as for plan collection
         (HAMCP-097): every record is still read and digested, and only a
         terminal task whose exact bytes were already decoded is reused.
+        A record that cannot be used is left out, noted and moved, and
+        ``moved`` is called, as for plan collection (HAMCP-829).
         """
         generation, directory = self.generation, self._directory_token()
         def check() -> None:
@@ -1261,6 +1377,8 @@ class ExecutionTaskRepository:
             setattr(staged, name, type(getattr(self, name))())
         staged._refresh_expected_nonterminal_signature()
         tasks = []
+        corrupt: dict[Path, Any] = {}
+        misnamed: list[tuple[Path, Any, ExecutionTask]] = []
         self.rehydration_attempts += 1
         self.full_history_scan_count += 1
         with os.scandir(self.root) as entries:
@@ -1275,23 +1393,29 @@ class ExecutionTaskRepository:
                 path = Path(entry.path)
                 watch(path)
                 stamp = self._record_stamp(path)
-                with self._lock:
-                    task = self._load(
-                        path, before_quarantine=check, evidence=evidence,
-                        reuse_terminal=reuse_terminal, own_identity=False,
-                    )
+                damaged = partial(corrupt.__setitem__, path, stamp)
+                try:
+                    with self._lock:
+                        task = self._load(
+                            path, quarantine_corrupt=False,
+                            before_quarantine=damaged, evidence=evidence,
+                            reuse_terminal=reuse_terminal, own_identity=False,
+                        )
+                except ExecutionTaskStorageError as exc:
+                    check()
+                    staged._pass_over(path, stamp, exc)
+                    continue
                 check()
                 if task is None:
                     raise ExecutionTaskStorageError("Execution-task record is missing")
-                if path != self._path(task.task_id, plan_id=task.plan_id):
-                    raise ExecutionTaskStorageError("Execution-task record path is not canonical")
-                if (task.task_id in staged._entries or task.plan_id in staged._task_by_plan
-                        or task.idempotency_key in staged._task_by_idempotency):
-                    raise ExecutionTaskStorageError("Execution-task ownership is ambiguous")
-                staged._put_entry(
-                    task, count_update=False, name=entry.name, stamp=stamp
-                )
+                if entry.name != self._record_name(task):
+                    if self._name_ids(entry.name) is None:
+                        raise ExecutionTaskStorageError("Execution-task record path is not canonical")
+                    misnamed.append((path, stamp, task))
+                    continue
+                staged._put_new_entry(task, entry.name, stamp)
                 tasks.append(task)
+        staged._put_misnamed(misnamed)
         if evidence is not None:
             self.health_record_memo.prune(
                 {observed.path for observed in evidence.values()}
@@ -1304,6 +1428,19 @@ class ExecutionTaskRepository:
         # No await while publishing the fixed collection of navigation tables.
         with self._lock:
             check()
+            for path, stamp in corrupt.items():
+                if path.stem in self._unmoved:
+                    continue
+                if self._record_stamp(path) != stamp:
+                    raise TaskHealthSnapshotSuperseded(
+                        "health_snapshot_superseded"
+                    )
+                self._quarantine(path)
+                if path.stem not in self._unmoved:
+                    staged._passed_over.pop(path.name, None)
+                changed = True
+                if moved is not None:
+                    moved(path)
             if changed:
                 for name in _TASK_NAVIGATION_FIELDS:
                     setattr(self, name, getattr(staged, name))
@@ -1317,19 +1454,26 @@ class ExecutionTaskRepository:
         """Move a record away; one that cannot be moved stays (HAMCP-777)."""
 
         self._note_unusable(path)
-        if path.stem not in self._unmoved:
-            self.corruption_count += 1
-        self.quarantine_generation += 1
         parts = path.stem.split(".")
-        if len(parts) == 2:
-            self._remove_entry(parts[1])
-            self.generation += 1
-            self.index_invalidation_count += 1
         outcome = move_to_quarantine(path, self.quarantine)
+        # HAMCP-829: a record that stays again, and is not indexed, changed
+        # nothing. A read of it must not make the next health start over.
+        if not (
+            outcome == "failed" and path.stem in self._unmoved
+            and parts[-1] not in self._entries
+        ):
+            self.quarantine_generation += 1
+            if len(parts) == 2:
+                self._remove_entry(parts[1])
+                self.generation += 1
+                self.index_invalidation_count += 1
         if outcome == "failed":
             self._unmoved.add(path.stem)
         else:
             self._unmoved.discard(path.stem)
+            self._passed_over.pop(path.name, None)
+            # A record that comes back and is damaged again counts again.
+            self._counted.discard(path.stem)
         # ``None``: already gone, this call wrote nothing.
         if outcome is not None:
             self.quarantine_outcomes[outcome] += 1

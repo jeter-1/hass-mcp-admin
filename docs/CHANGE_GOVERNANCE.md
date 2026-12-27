@@ -568,8 +568,9 @@ ones is the last step of a start. It runs only when that start left governed
 changes on; if it fails, that is logged and the next start tries again. When it
 cannot read what still needs a record, it removes nothing. Invalid or corrupt
 records are quarantined and counted in health output rather than preventing
-startup. When a record that the start needs cannot be read, the server opens
-with every governed change refused;
+startup. A change whose stored plan or task cannot be used is set aside when the
+other records prove which locks it needs, and other changes go on (HAMCP-777).
+Without that proof the server opens with every governed change refused;
 see [Stored records that cannot be read at a start](GOVERNED_EXECUTION_RECOVERY.md#stored-records-that-cannot-be-read-at-a-start).
 Never delete a stored record or its quarantine copy. At startup, before
 recovery and clean-up, records an older version quarantined (for example
@@ -650,7 +651,8 @@ serialization, corruption, permission, or atomic-replacement failures.
 
 Both storage codes, `change_plan_storage_error` and
 `execution_task_storage_error`, are also the answer to every governed change
-while the server runs with governed changes off (HAMCP-879).
+while the server runs with governed changes off (HAMCP-879), and to every use
+of a single change that is set aside (HAMCP-777).
 
 If the approval or the plan ends while a step is being prepared, that step is
 not sent and `apply_change_plan` answers `external_approval_expired` or

@@ -44,6 +44,7 @@ from ha_mcp_engineering.governance.task_storage import (
 DAY = timedelta(hours=24)
 MANUAL = "manual_review_required"
 
+
 class _Stop(BaseException):
     """The process ends here."""
 
@@ -351,7 +352,7 @@ class _SetAside:
             retention_days=90,
         )
         if prove:
-            service.f3_runtime.prove_set_aside(survey)
+            service.missing_records = service.f3_runtime.prove_set_aside(survey)
         return service
 
     def at(self, moment):
@@ -609,9 +610,15 @@ class _Lifecycle(_TimedSteps, timed.settlement._OperationalChild):
     pass
 
 
-class ReloadTests(_Lifecycle):
+class _Reload(_SetAside, timed.settlement._OperationalChild):
+    """One automation reload, for the tests of other modules."""
+
     def create(self, service):
         return service.create_reload_plan(reload_target="automation")
+
+
+class ReloadTests(_TimedSteps, _Reload):
+    pass
 
 
 class AddonRestartTests(_Lifecycle):

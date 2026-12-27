@@ -42,6 +42,8 @@ class OneDamagedRecordTests(starts._Served):
         self.assertEqual((200, "ready"), (status, body["status"]))
         self.assertIs(True, body["f3_execution_ready"])
         self.assertIsNone(runtime.storage_error)
+        self.summary = await runtime.service.async_health_summary()
+        self.listed = runtime.service.list_plans()
         health = await runtime.service.f3_runtime.async_health()
         return (health.get("downgrade_inventory") or {}).get("status")
 
@@ -58,6 +60,7 @@ class OneDamagedRecordTests(starts._Served):
                     with self.subTest(record=which, damage=damage, start=start + 1):
                         inventory = await self.served(self.open_probe)
                         self.assertEqual("pending", inventory)
+                        self.assert_named(change, which)
                         self.assertEqual([], [
                             item for item in self.ha_requests
                             if not item.startswith("GET ")])
@@ -66,6 +69,21 @@ class OneDamagedRecordTests(starts._Served):
                         for other in set(good) - {path}:
                             self.assertEqual(good[other], now[other])
                         self.assertEqual(locks, self.lock_rows())
+
+    def assert_named(self, change, which):
+        """Health and the plan list name the damaged record, once."""
+
+        plan = getattr(self, f"{change}_plan")
+        named = ("change_plan", plan) if which == "plan" else (
+            "execution_task", getattr(self, f"{change}_task"))
+        self.assertEqual("degraded", self.summary["status"])
+        self.assertEqual(1, self.summary["damaged_record_count"])
+        self.assertEqual(
+            [{"kind": named[0], "id": named[1], "state": "unusable"}],
+            self.summary["damaged_records"])
+        self.assertIs(True, self.listed["partial"])
+        self.assertEqual(
+            [plan], [row["plan_id"] for row in self.listed["projection_failures"]])
 
     async def test_a_sent_change(self):
         self.assertTrue(self.lock_rows())
@@ -89,6 +107,9 @@ class RestoredPlanTests(OneDamagedRecordTests):
             await self.open_probe()
             service = application.GOVERNANCE.service
             self.assertEqual(frozenset(), service.repository.set_aside.plan_ids)
+            self.assertNotIn("damaged_records", self.summary)
+            self.assertNotIn("partial", {
+                key for key, value in self.listed.items() if value is True})
             return service.repository.quarantine_restoration["restored"]
 
         self.assertEqual(1, await self.served(probe))

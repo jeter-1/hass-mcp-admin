@@ -159,7 +159,9 @@ class GovernanceHealthCacheTests(unittest.IsolatedAsyncioTestCase):
         replacement.write_text("not json", encoding="utf-8")
         replacement.replace(path)
         health = self.service.health_summary()
-        self.assertEqual(health["total_plans"], 0)
+        # HAMCP-829: the damaged record is still one of the plans.
+        self.assertEqual(health["total_plans"], 1)
+        self.assertEqual(health["status"], "degraded")
         # Repository status describes access; historical corruption is a
         # separate persisted observation and must remain visible after reuse.
         self.assertGreater(health["storage_corruption_count"], 0)

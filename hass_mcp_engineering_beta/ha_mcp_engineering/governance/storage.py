@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator
 from bisect import insort
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from heapq import merge
 from itertools import islice
 import hashlib
@@ -424,6 +425,35 @@ class SetAsideRecords:
 NOTHING_SET_ASIDE = SetAsideRecords()
 
 
+def file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    """A file's identity and change stamp, or ``None`` without one."""
+
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (
+        status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+    )
+
+
+def fence_follows(fence: Any, index: int) -> Callable[[Path], None]:
+    """HAMCP-829: a health scan's fence takes over the scan's own move.
+
+    Called right after ``collect_health`` moved a corrupt record, with no
+    ``await`` in between, so no other writer's change is taken over.
+    """
+
+    def moved(path: Path) -> None:
+        fence.files.pop(path, None)
+        fence.file_codes.pop(path, None)
+        tokens = list(fence.tokens)
+        tokens[index] = fence.sources[index][1]()
+        fence.tokens = tuple(tokens)
+
+    return moved
+
+
 def move_to_quarantine(path: Path, directory: Path) -> str | None:
     """HAMCP-777: move one record away without losing it or another copy.
 
@@ -558,6 +588,9 @@ class ChangePlanRepository:
         # a new start forgets one.
         self._unusable: set[str] = set()
         self._unmoved: set[str] = set()
+        self._counted: set[str] = set()
+        # HAMCP-830: not usable when last read.
+        self._lost: set[str] = set()
         self.corruption_count = len(set_aside.bad_plans)
         self.write_failures = 0
         self.content_redactions = 0
@@ -764,6 +797,30 @@ class ChangePlanRepository:
 
         with self._lock:
             return tuple(sorted(self._unusable))
+
+    def unlisted_plan_ids(self) -> tuple[str, ...]:
+        """HAMCP-830: the plans that have a record but no usable one.
+
+        Set aside at the start, or not usable when last read.
+        """
+
+        with self._lock:
+            return tuple(sorted(self._set_aside.plan_ids | self._lost))
+
+    def is_listed(self, plan_id: str) -> bool:
+        return plan_id in self._entries
+
+    def is_unlisted(self, plan_id: str) -> bool:
+        return plan_id in self._set_aside.plan_ids or plan_id in self._lost
+
+    def _note_unusable(self, plan_id: str) -> None:
+        """Note a record that cannot be used, and count it once."""
+
+        self._unusable.add(plan_id)
+        self._lost.add(plan_id)
+        if plan_id not in self._counted:
+            self._counted.add(plan_id)
+            self.corruption_count += 1
 
     def _left_out(self, path: Path) -> bool:
         return path.stem in self._set_aside.plan_ids
@@ -974,6 +1031,9 @@ class ChangePlanRepository:
                             for entry in entries
                             if entry.name.endswith(".json")
                             and not self._left_out(Path(entry.path))
+                            # HAMCP-830: noted as unusable, so not read.
+                            and entry.name.removesuffix(".json")
+                            not in self._lost
                         )
                 if len(paths) != len(evidence) or paths != {
                     observed.path for observed in evidence.values()
@@ -1397,7 +1457,7 @@ class ChangePlanRepository:
                     )
                 return None
             return self._load(
-                existing[0], quarantine_corrupt=False, own_identity=False
+                existing[0], quarantine_corrupt=False, inspect=True
             )
 
     def read_all_for_inspection(self) -> list[ChangePlan]:
@@ -1413,7 +1473,7 @@ class ChangePlanRepository:
             for path in self._record_paths():
                 try:
                     plan = self._load(
-                        path, quarantine_corrupt=False, own_identity=False
+                        path, quarantine_corrupt=False, inspect=True
                     )
                 except ChangePlanStorageError:
                     continue
@@ -1430,6 +1490,7 @@ class ChangePlanRepository:
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
         own_identity: bool = True,
+        inspect: bool = False,
     ) -> ChangePlan | None:
         """Read one record file.
 
@@ -1437,7 +1498,8 @@ class ChangePlanRepository:
         noted and refused, because its writer would save it back under the id
         inside, over that other plan. It is not a corrupt one: the file stays
         as found. ``own_identity=False`` is for a reader that refuses it
-        itself or only shows it as stored.
+        itself. ``inspect`` only shows what is stored and notes nothing
+        (HAMCP-253).
         """
 
         try:
@@ -1451,17 +1513,22 @@ class ChangePlanRepository:
                         if reuse_terminal else None
                     )
                     if reused is not None:
+                        self._lost.discard(path.stem)
                         evidence[reused.plan_id] = observed
                         return reused
                 value = json.loads(text)
             plan = ChangePlan.from_dict(value)
             self.records_deserialized += 1
-            if plan.plan_id != path.stem:
-                self._unusable.add(path.stem)
+            if inspect:
+                pass
+            elif plan.plan_id != path.stem:
+                self._note_unusable(path.stem)
                 if own_identity:
                     raise ChangePlanStorageError(
                         "Governance record identity is not its file name"
                     )
+            else:
+                self._lost.discard(path.stem)
             terminal = is_terminal_plan(plan)
             if terminal:
                 self.terminal_records_deserialized += 1
@@ -1475,10 +1542,12 @@ class ChangePlanRepository:
         except FileNotFoundError:
             return None
         except OSError as exc:
-            self._unusable.add(path.stem)
+            if not inspect:
+                self._note_unusable(path.stem)
             raise ChangePlanStorageError("Governance record read failed") from exc
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-            self._unusable.add(path.stem)
+            if not inspect:
+                self._note_unusable(path.stem)
             if before_quarantine is not None:
                 before_quarantine()
             if quarantine_corrupt:
@@ -1498,6 +1567,7 @@ class ChangePlanRepository:
         watch: Callable[[Path], None],
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
+        moved: Callable[[Path], None] | None = None,
     ) -> list[ChangePlan]:
         """Validate once and stage the existing navigation projection cooperatively.
 
@@ -1508,6 +1578,12 @@ class ChangePlanRepository:
         ``reuse_terminal`` a terminal record whose exact bytes were already
         decoded in this process is returned from the health memo instead of
         being decoded again (HAMCP-097); every record is still read.
+
+        HAMCP-829: a record that cannot be used is left out and noted, and
+        the others are returned. A corrupt one is moved to quarantine at the
+        very end, with no ``await`` between the last check and the publish;
+        ``moved`` then lets the caller take its own fence along. One that
+        could not be moved before is not tried again here.
         """
         generation, directory = self.generation, self._directory_token()
 
@@ -1521,6 +1597,7 @@ class ChangePlanRepository:
             setattr(staged, name, type(getattr(self, name))())
         staged._refresh_expected_active_signatures()
         plans = []
+        corrupt: dict[Path, Any] = {}
         self.full_history_scan_count += 1
         for root in (self.root, self.operational_root):
             with os.scandir(root) as entries:
@@ -1531,11 +1608,18 @@ class ChangePlanRepository:
                     if not entry.name.endswith(".json") or self._left_out(path):
                         continue
                     watch(path)
-                    with self._lock:
-                        plan = self._load(
-                            path, before_quarantine=check, evidence=evidence,
-                            reuse_terminal=reuse_terminal, own_identity=False,
-                        )
+                    stamp = file_stamp(path)
+                    damaged = partial(corrupt.__setitem__, path, stamp)
+                    try:
+                        with self._lock:
+                            plan = self._load(
+                                path, quarantine_corrupt=False,
+                                before_quarantine=damaged, evidence=evidence,
+                                reuse_terminal=reuse_terminal,
+                            )
+                    except ChangePlanStorageError:
+                        check()
+                        continue
                     check()
                     if plan is None:
                         raise ChangePlanStorageError("Governance record is missing")
@@ -1555,6 +1639,17 @@ class ChangePlanRepository:
             changed |= getattr(self, name) != getattr(staged, name)
         with self._lock:
             check()
+            for path, stamp in corrupt.items():
+                if path.stem in self._unmoved:
+                    continue
+                if file_stamp(path) != stamp:
+                    raise PlanHealthSnapshotSuperseded(
+                        "health_snapshot_superseded"
+                    )
+                self._quarantine(path)
+                changed = True
+                if moved is not None:
+                    moved(path)
             if changed:
                 for name in _PLAN_NAVIGATION_FIELDS:
                     setattr(self, name, getattr(staged, name))
@@ -1580,13 +1675,8 @@ class ChangePlanRepository:
         where it is when the move fails.
         """
 
-        self._unusable.add(path.stem)
-        if path.stem not in self._unmoved:
-            self.corruption_count += 1
-        self.quarantine_generation += 1
-        self._remove_entry(path.stem)
-        self.generation += 1
-        self.index_invalidation_count += 1
+        self._note_unusable(path.stem)
+        known = path.stem in self._unmoved and path.stem not in self._entries
         outcome = move_to_quarantine(
             path,
             self.operational_quarantine
@@ -1602,10 +1692,19 @@ class ChangePlanRepository:
                 pass
             else:
                 outcome = "removed"
+        # HAMCP-829: a record that stays again, and is not indexed, changed
+        # nothing. A read of it must not make the next health start over.
+        if not (known and outcome == "failed"):
+            self.quarantine_generation += 1
+            self._remove_entry(path.stem)
+            self.generation += 1
+            self.index_invalidation_count += 1
         if outcome == "failed":
             self._unmoved.add(path.stem)
         else:
             self._unmoved.discard(path.stem)
+            # A record that comes back and is damaged again counts again.
+            self._counted.discard(path.stem)
         # ``None``: already gone, this call wrote nothing.
         if outcome is not None:
             self.quarantine_outcomes[outcome] += 1
@@ -2316,10 +2415,12 @@ class ChangePlanRepository:
         with self._lock:
             if not validated:
                 self._ensure_navigation_index()
-            plan_count = len(self._entries)
+            unlisted = self.unlisted_plan_ids()
+            plan_count = len(set(self._entries).union(unlisted))
+            damaged = unlisted or self._unusable
         return {
             "configured": True,
-            "status": "healthy",
+            "status": "degraded" if damaged else "healthy",
             "total_plans": plan_count,
             "corruption_count": self.corruption_count,
             "write_failures": self.write_failures,
