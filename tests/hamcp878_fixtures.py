@@ -35,10 +35,14 @@ class CutOff:
 
 
 class FailedListing:
-    """``os.scandir`` that fails for one folder, after ``good`` good listings."""
+    """``os.scandir`` that fails for one folder, after ``good`` good listings.
 
-    def __init__(self, folder, how, good=0):
+    ``bad`` says how often; without it each later listing fails too.
+    """
+
+    def __init__(self, folder, how, good=0, bad=None):
         self.folder, self.how, self.good = os.fspath(folder), how, good
+        self.bad = bad
         self.scandir = os.scandir
         self.listings = self.failed = 0
 
@@ -46,7 +50,7 @@ class FailedListing:
         if os.fspath(path) != self.folder:
             return self.scandir(path)
         self.listings += 1
-        if self.listings <= self.good:
+        if self.listings <= self.good or self.failed == self.bad:
             return self.scandir(path)
         if self.how == MIDDLE:
             return CutOff(self.scandir(path), self.error)

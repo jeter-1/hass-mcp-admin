@@ -14,6 +14,7 @@ from datetime import timedelta
 import errno
 from functools import partial
 import io
+import json
 import os
 import stat
 from pathlib import Path
@@ -88,8 +89,8 @@ class _Listing:
     """What both fixtures share; ``self.service`` and ``self.runtime`` are theirs."""
 
     @contextmanager
-    def failing(self, folder, how, good=0):
-        listing = FailedListing(folder, how, good)
+    def failing(self, folder, how, good=0, bad=None):
+        listing = FailedListing(folder, how, good, bad)
         with patch("os.scandir", listing):
             yield
         self.assertLess(0, listing.failed, "the failure was never met")
@@ -112,10 +113,12 @@ class _Listing:
             yield
         self.assertLess(0, sum(met), "the failure was never met")
 
-    def nothing_removed(self, folder, how, good=0):
+    def nothing_removed(self, folder=None, how=None, good=0, bad=None):
+        """Without ``folder`` every listing works."""
+
         before = self.records()
         with self.assertLogs(level="WARNING") as logged:
-            with self.failing(folder, how, good):
+            with self.failing(folder, how, good, bad) if folder else nullcontext():
                 removed = self.service.run_retention_cleanup()
             self.assertEqual((0, before), (removed, self.records()))
         self.assertIn("governance_retention_skipped", [
@@ -331,6 +334,155 @@ class NothingIsProvenTests(_Listing, changed._Ended):
         with patch.object(tasks, "get_for_plan", return_value=None):
             self.service.run_retention_cleanup()
         self.assert_stored(True, False)
+
+    async def test_a_named_step_whose_file_is_missing(self):
+        """Its list of steps is there, and one failed listing would hide that."""
+
+        children = self.runtime.children
+        files = {
+            path: path.read_bytes() for path in (
+                children._path(item["child_id"])
+                for item in children.all_declarations()
+                if item["plan_id"] == self.plan)}
+        self.assertLess(0, len(files))
+        self.assertEqual((), self.runtime.locks.records())
+        for path in files:
+            path.unlink()
+        for how in (OPENING, MIDDLE, GONE):
+            self.put_back()
+            with self.subTest(how):
+                self.nothing_removed(children.root, how, bad=1)
+        self.put_back()
+        with self.subTest("every folder can be listed"):
+            self.nothing_removed()
+        for path, content in files.items():
+            path.write_bytes(content)
+
+    async def test_a_step_file_that_is_gone_when_it_is_read(self):
+        """Listed, in no list of steps, and nobody can say whose it was."""
+
+        path = self.runtime.children.root / f"{'0' * 64}.child.json"
+        path.symlink_to(path.with_name("missing"))
+        self.nothing_removed()
+        path.unlink()
+
+    async def test_a_step_file_under_another_name(self):
+        """Its content names a finished step, which has a file of its own."""
+
+        children = self.runtime.children
+        step = next(
+            item["child_id"] for item in children.all_declarations()
+            if item["plan_id"] == self.plan)
+        path = children.root / f"{'0' * 64}.child.json"
+        path.write_bytes(children._path(step).read_bytes())
+        self.nothing_removed()
+        path.unlink()
+
+    async def test_more_lists_of_steps_than_the_store_may_have(self):
+        with patch(
+            "ha_mcp_engineering.f3_runtime.repository.MAX_F3_PUBLIC_TASKS", 1
+        ):
+            self.nothing_removed()
+
+    async def test_the_task_files_could_not_be_listed(self):
+        """The check itself never takes that for "the same files"."""
+
+        for there in (True, False):
+            self.put_back()
+            if not there:
+                changed.drop_task(self.service, self.plan)
+            with self.subTest(task_there=there):
+                self.assertEqual(
+                    {self.plan}, self.runtime.plans_still_needed({self.plan: None}))
+                self.assertEqual(
+                    frozenset(), needed.still_needed(self.service, self.plan))
+
+    async def test_a_hold_or_a_decided_release_alone(self):
+        """The step's own record says it; every other answer is "nothing owed"."""
+
+        read = self.runtime.children.record_and_runtime
+        for name, changes in (
+            ("neither", {}),
+            ("a hold", {"selective_hold_tokens": [{"key": "k"}]}),
+            ("a decided release", {"hold_release_authority": {"tokens": []}}),
+        ):
+            def stored(child_id):
+                record, state = read(child_id)
+                return record, {**state, **changes}
+
+            with self.subTest(name), patch.object(
+                self.runtime.children, "record_and_runtime", stored
+            ), patch.object(
+                self.runtime, "_terminal_duties",
+                return_value=SimpleNamespace(open=False, lock_step=None),
+            ), patch.object(
+                self.runtime, "_finished_child_duties", return_value=set()
+            ):
+                self.assertEqual(
+                    {self.plan} if changes else frozenset(),
+                    needed.still_needed(self.service, self.plan))
+
+    async def test_a_file_with_another_content_than_the_index_knows(self):
+        """Not proven to be old and ended, so it is no candidate, and stays."""
+
+        def recent(stored):
+            # A task has the time of its end in its last event, too.
+            stored.update(json.loads(json.dumps(stored).replace(
+                stored["updated_at"], self.clock[0].isoformat())))
+
+        repository, tasks = self.service.repository, self.service.task_repository
+        aside = (
+            repository.quarantine, repository.operational_quarantine,
+            tasks.quarantine)
+        for store, path in (
+            (repository, self.plan_path), (tasks, self.task_path)
+        ):
+            for readable in (True, False):
+                self.put_back()
+                self.assertIn(self.plan, store.aged(self.clock[0]))
+                if readable:
+                    changed.rewrite(path, recent)
+                    self.assertIsNotNone(
+                        store._load(path, quarantine_corrupt=False))
+                else:
+                    path.write_text("{", encoding="utf-8")
+                content = path.read_bytes()
+                with self.subTest(type(store).__name__, readable=readable):
+                    self.assertNotIn(self.plan, store.aged(self.clock[0]))
+                    # Only looked at: not moved, not changed.
+                    self.assertEqual(content, path.read_bytes())
+                    self.assertEqual(
+                        [], [copy for folder in aside for copy in folder.glob("*")])
+                    self.service.run_retention_cleanup()
+                    if store is repository:
+                        self.assert_stored(True, True)
+                    if store is repository or readable:
+                        self.assertEqual(content, path.read_bytes())
+                    else:
+                        # The check then reads the task, and keeps its plan.
+                        self.assertTrue(self.plan_path.exists())
+
+    async def test_a_plan_whose_time_nobody_can_read(self):
+        """The stores accept such a plan; it is never "old enough"."""
+
+        repository = self.service.repository
+        changed.rewrite(
+            self.plan_path, lambda stored: stored.update(updated_at="no time"))
+        repository.rebuild_navigation_index()
+        self.assertEqual("no time", repository._entries[self.plan].updated_at)
+        self.assertNotIn(self.plan, repository.aged(self.clock[0]))
+        self.service.run_retention_cleanup()
+        self.assert_stored(True, True)
+
+    async def test_two_task_files_for_one_plan(self):
+        tasks = self.service.task_repository
+        other = self.task_path.with_name(f"{self.plan}.{'0' * 32}.json")
+        other.write_bytes(self.stored[1])
+        self.assertNotIn(self.plan, tasks.aged(self.clock[0]))
+        self.service.run_retention_cleanup()
+        self.assert_stored(True, True)
+        self.assertTrue(other.exists())
+        other.unlink()
 
 
 class _EachRead:
