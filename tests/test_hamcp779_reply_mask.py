@@ -26,7 +26,7 @@ from hamcp779_finder_corpus import (  # noqa: E402
 from hamcp779_stored_support import STORES, StoredCase, files, squashed  # noqa: E402
 from test_hamcp779_secret_finder import visible  # noqa: E402
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import approval_web, secret_paths, secret_set  # noqa: E402
 from ha_mcp_engineering.models import responses  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json, shown  # noqa: E402
 from ha_mcp_engineering.tools import governance as tools  # noqa: E402
@@ -150,6 +150,37 @@ class TreeTests(ReplyCase):
         self.assertIs(copy["dirty"][1], other)
         self.assertEqual(copy["pair"], (MARKER, 1))
         self.assertEqual(dirty, {"clean": {"kept": [1]}, "dirty": [ACCESS, ["kept too"]], "pair": (GITHUB, 1)})
+
+    def test_equal_keys_of_two_readings_are_no_change(self) -> None:
+        # Two readings give two equal key objects. A page says that a value is
+        # hidden when its shown copy is another object.
+        def twice(first: dict, second: dict) -> list:
+            return [json.loads(json.dumps(first)), {"in": [json.loads(json.dumps(second))]}]
+
+        long = "Made up " + "x" * 220
+        made = twice({"friendly_name": long, "9": 1}, {"friendly_name": long + "y", "9": {"9": 2}})
+        self.assertIsNot(*(next(iter(row)) for row in (made[0], made[1]["in"][0])))
+        self.assertIs(shown(made), made)
+        for pair in (made, tuple(made)):
+            page = approval_web._render_projection_snapshot({"state": "value", "value": pair})
+            self.assertNotIn("hidden here", page)
+            self.assertIn(long, page)
+            self.assertFalse(approval_web._hides_a_value({"state": "value", "value": pair}))
+        # The same with something to hide, as a value and as a key.
+        for first, second in (
+            ({"friendly_name": long}, {"friendly_name": f"{long} {GITHUB}"}),
+            ({"friendly_name": f"{long} {GITHUB}"}, {"friendly_name": long}),
+            ({"friendly_name": long, GITHUB: 1}, {"friendly_name": long, GITHUB: 2}),
+        ):
+            made = twice(first, second)
+            before = deepcopy(made)
+            snapshot = {"state": "value", "value": made}
+            page = approval_web._render_projection_snapshot(snapshot)
+            self.assertIn("A secret is hidden here", page)
+            self.assertNotIn(GITHUB, page)
+            self.assertIn(MARKER, page)
+            self.assertTrue(approval_web._hides_a_value(snapshot))
+            self.assertEqual(made, before)
 
     def test_a_value_that_is_too_deep_is_withheld(self) -> None:
         made = GITHUB

@@ -1031,6 +1031,9 @@ class _ExitMask:
                         if len(keys) < _KEY_MEMO:
                             keys[key] = read
                     before, safe = read
+                    # An equal key read before is another object.
+                    before = key if before == key else before
+                    safe = key if safe == key else safe
                 if before is not key or safe is not key:
                     same = False
                 if before in earlier or safe in items:
