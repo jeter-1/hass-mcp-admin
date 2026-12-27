@@ -384,6 +384,8 @@ for _case in (PowerHoldPageTests, DeviceConfigurationHoldPageTests):
     for _name in dir(_case):
         if _name.startswith("test_") and _name not in vars(_TypedPages) and _name not in vars(_case):
             setattr(_case, _name, None)
+# A loop name left behind is a second name for the last class: it would load twice.
+del _case, _name
 
 
 if __name__ == "__main__":
