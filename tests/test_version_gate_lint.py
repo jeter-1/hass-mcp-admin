@@ -230,8 +230,6 @@ def check(hits, entries, window):
 # each must be a gate or pin with a basis, never history.
 SELECTORS = (
     ("fan/contracts.py", "CORE_VERSION"),
-    ("providers/ha_2026_8_device_compatibility.py", "ADAPTER_IDS_BY_HA_VERSION"),
-    ("providers/ha_2026_8_device_compatibility.py", "REVIEWED_UPSTREAM_VERSIONS"),
 )
 # The only rows classified history: text, records and labels that nothing compares.
 HISTORY_ROWS = frozenset({

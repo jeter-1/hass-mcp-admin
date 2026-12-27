@@ -29,7 +29,7 @@ from ha_mcp_engineering.ha_core_readmission.registry import CORE_REGISTRY_BINDIN
 from ha_mcp_engineering.ha_core_readmission.registry_models import (
     CORE_REGISTRY_ID, CORE_REGISTRY_KEY_ID, CoreReleaseEntry, CoreRegistryEnvelope,
 )
-from ha_mcp_engineering.ha_mcp_readmission.registry import (
+from ha_mcp_engineering.signed_registry.journal import (
     MAX_CACHE_BYTES, SignedReleaseRegistry, _parse_signed_journal,
 )
 from ha_mcp_engineering.signed_registry import (

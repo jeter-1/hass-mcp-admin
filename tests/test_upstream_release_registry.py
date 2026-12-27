@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -10,9 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-
-from mcp.server.fastmcp import FastMCP
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,13 +15,7 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 RUNTIME = BETA / "ha_mcp_engineering"
 sys.path.insert(0, str(BETA))
 
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
-)
-from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    RUNTIME_CONTRACT_FINGERPRINT_MODEL_V1,
     RUNTIME_CONTRACT_FINGERPRINT_MODEL_V2,
     STRICT_FULL_CONTRACT_FINGERPRINT_MODEL_V1,
     UpstreamToolPolicyError,
@@ -35,10 +24,6 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     generated_reviewed_release_registry,
     load_reviewed_upstream_release_registry,
     validate_reviewed_release_evidence,
-)
-from tests.test_readonly_upstream_gateway import (  # noqa: E402
-    FakeTransport,
-    settings,
 )
 
 
@@ -63,58 +48,10 @@ DASHBOARD_ATTESTATIONS = (
     / "contracts"
     / "upstream_dashboard_builtin_attestations.json"
 )
-from tests.support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
 
 
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
-# HAMCP-501 W6 (G1, as relayed by the architect): the delegated 9.2.0
-# ha_search is admitted internal-only for the native search page readers;
-# it is matched and routed but never published.
-INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
-# HAMCP-652: the matched automatic reads retired on 9.2.0 (the retired names
-# that are not policy automatic reads there are not counted). HAMCP-690:
-# ha_get_operation_status is held for a canary, not an automatic read.
-RETIRED_MATCHED_COUNT = len(
-    RETIRED_DELEGATED_READS
-    - {"ha_get_hacs_info", "ha_config_get_yaml", "ha_get_operation_status"}
-)
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08) and is never exposed.
-
-
-def captured_tools(version: str) -> list[dict]:
-    value = json.loads(
-        (CAPTURE_DIRECTORY / f"ha-mcp-{version}.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    tools = value["tools"]
-    if version in {"8.4.1", "8.4.3", "8.5.0", "8.6.0", "9.1.0", "9.1.2", "9.2.0"}:
-        review = json.loads(
-            (
-                CAPTURE_DIRECTORY / f"ha-mcp-{version}-contract-review.json"
-            ).read_text(encoding="utf-8")
-        )
-        order = review["runtime_catalog"]["runtime_tool_order"]
-        by_name = {item["name"]: item for item in tools}
-        return [by_name[name] for name in order]
-    return tools
-
-
-def server_with_native_tools(count: int = 42) -> FastMCP:
-    server = FastMCP("reviewed-release-registry-test")
-    for index in range(count):
-        async def native_read() -> str:
-            return "native-ok"
-
-        server.tool(name=f"native_read_{index}")(native_read)
-    return server
 
 
 class RegistryFixture:
@@ -825,314 +762,3 @@ class ReviewedReleaseRegistryTests(unittest.TestCase):
                 for release in registry.releases
             },
         )
-
-    def test_every_reviewed_read_rejects_each_contract_mismatch(self):
-        registry = load_reviewed_upstream_release_registry()
-        mutations = {
-            "input_schema_mismatch": lambda tool: tool.update(
-                {
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {"review_drift": {"type": "string"}},
-                        "additionalProperties": False,
-                    }
-                }
-            ),
-            "description_semantics_mismatch": lambda tool: tool.update(
-                {"description": tool["description"] + " reviewed drift"}
-            ),
-            "annotation_mismatch": lambda tool: tool["annotations"].update(
-                {"destructiveHint": not tool["annotations"].get("destructiveHint", False)}
-            ),
-            "output_contract_mismatch": lambda tool: tool.update(
-                {"outputSchema": {"type": "string"}}
-            ),
-            "runtime_contract_mismatch": lambda tool: tool.update(
-                {"_meta": {"review_drift": True}}
-            ),
-        }
-        gateway = UpstreamReadGateway()
-        for release in registry.releases:
-            base_tools = captured_tools(release.version)
-            automatic_names = {
-                entry.upstream_name
-                for entry in release.policy.tools
-                if entry.is_read_route
-            }
-            # HAMCP-371: automatic reads of the S8 upstream_tool_policy_9_2_0.json.
-            expected_automatic_reads = {"9.2.0": 27}
-            self.assertEqual(
-                len(automatic_names),
-                expected_automatic_reads[release.version],
-            )
-            for tool_name in sorted(automatic_names):
-                for expected_reason, mutate in mutations.items():
-                    with self.subTest(
-                        version=release.version,
-                        tool=tool_name,
-                        mismatch=expected_reason,
-                    ):
-                        changed = deepcopy(base_tools)
-                        target = next(
-                            item
-                            for item in changed
-                            if item["name"] == tool_name
-                        )
-                        mutate(target)
-                        catalog = FakeTransport(
-                            changed,
-                            version=release.version,
-                        ).catalog
-                        evaluation = gateway._validate_catalog(
-                            catalog,
-                            policy=release.policy,
-                        )
-                        quarantined = {
-                            item["upstream_name"]: item["reason"]
-                            for item in evaluation.quarantined
-                        }
-                        self.assertEqual(
-                            quarantined.get(tool_name),
-                            expected_reason,
-                        )
-                        self.assertNotIn(
-                            tool_name,
-                            {
-                                decision.entry.upstream_name
-                                for decision in evaluation.matched
-                            },
-                        )
-
-
-class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
-    async def configured_gateway(
-        self,
-        version: str,
-        tools: list[dict] | None = None,
-    ) -> tuple[UpstreamReadGateway, FastMCP, FakeTransport]:
-        registry = load_reviewed_upstream_release_registry()
-        transport = FakeTransport(
-            tools or captured_tools(version),
-            version=version,
-        )
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(),
-            transport=transport,
-            release_registry=registry,
-            admission_validator=lambda _catalog: None,
-        )
-        server = server_with_native_tools()
-        await gateway.initialize(server)
-        return gateway, server, transport
-
-    # HAMCP-437 I2a-D: the shipped registry holds one row, so the switch
-    # between two reviewed rows (7.14.1 and 7.14.2) is retired with those
-    # rows. The admission identity, the fail-closed step to an unreviewed
-    # version and the atomic readmission with a new route generation are
-    # kept on 9.2.0.
-    async def test_reviewed_version_admits_and_rollback_is_atomic(self):
-        gateway, server, transport = await self.configured_gateway(
-            "9.2.0"
-        )
-        # 9.2.0 policy: 27 automatic reads; ha_get_hacs_info is unsupported
-        # there, so no retired read is among them (HAMCP-290).
-        first = gateway.health_snapshot()
-        self.assertEqual(first["dynamically_exposed_count"], 27 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
-        self.assertEqual(
-            first["selected_compatibility_entry_id"],
-            "ha-mcp-v9.2.0-9de5bf6c",
-        )
-        first_generation = {
-            route.generation for route in gateway._exposed.values()
-        }
-
-        transport.catalog = replace(
-            transport.catalog, server_version="9.2.1"
-        )
-        await gateway.initialize(server)
-        rejected = gateway.health_snapshot()
-        self.assertEqual(rejected["dynamically_exposed_count"], 0)
-        self.assertEqual(len(gateway._registered_names), 0)
-        self.assertEqual(rejected["fallback_count"], 0)
-
-        transport.catalog = replace(
-            transport.catalog,
-            server_version="9.2.0",
-            tools=tuple(captured_tools("9.2.0")),
-        )
-        await gateway.initialize(server)
-        candidate = gateway.health_snapshot()
-        self.assertEqual(candidate["dynamically_exposed_count"], 27 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
-        self.assertEqual(
-            candidate["selected_compatibility_entry_id"],
-            "ha-mcp-v9.2.0-9de5bf6c",
-        )
-        self.assertEqual(candidate["catalog_comparison_status"], "exact")
-        self.assertEqual(
-            candidate["dashboard_attestation_status"], "reviewed"
-        )
-        self.assertEqual(
-            candidate["reviewed_source_commit"],
-            "51e3aac788482a081807591cd5d58d07dc4e540b",
-        )
-        self.assertEqual(
-            candidate["reviewed_image_index_digest"],
-            (
-                "sha256:"
-                "9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba"
-            ),
-        )
-        self.assertEqual(
-            candidate["reviewed_image_revision"],
-            "4d7148309af7e4d3da95e16ced8bb67d6a43b9c1",
-        )
-        self.assertFalse(
-            candidate["runtime_artifact_provenance_observed"]
-        )
-        self.assertIsNone(
-            candidate["runtime_source_commit_observed"]
-        )
-        self.assertIsNone(
-            candidate["runtime_image_index_digest_observed"]
-        )
-        self.assertIsNone(
-            candidate["runtime_image_revision_observed"]
-        )
-        self.assertEqual(
-            candidate["runtime_artifact_provenance_status"],
-            "unobserved_by_mcp_discovery",
-        )
-        self.assertNotIn("active_source_commit", candidate)
-        self.assertIn(
-            "Verify the running upstream image digest",
-            candidate["recommended_action"],
-        )
-        second_generation = {
-            route.generation for route in gateway._exposed.values()
-        }
-        self.assertTrue(
-            min(second_generation) > max(first_generation)
-        )
-        self.assertEqual(len(gateway._registered_names), 27 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
-        self.assertFalse(RETIRED_DELEGATED_READS & gateway._registered_names)
-
-    async def test_unknown_version_fails_closed_with_operator_action(self):
-        gateway, server, transport = await self.configured_gateway(
-            "9.2.0"
-        )
-        transport.catalog = replace(
-            transport.catalog, server_version="9.2.1"
-        )
-        await gateway.initialize(server)
-        health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 0)
-        self.assertEqual(health["version_status"], "rejected_unreviewed")
-        self.assertEqual(
-            health["catalog_comparison_status"], "unknown_version"
-        )
-        self.assertIn("not reviewed", health["recommended_action"])
-        self.assertEqual(health["fallback_count"], 0)
-
-    async def test_changed_removed_and_new_tools_are_accounted_per_tool(self):
-        # HAMCP-730 (D10): ha_get_state is retired in 2.17. It stays the
-        # drifted automatic read here, with its retirement lifted for this
-        # test only, so one fewer retired name is matched.
-        self.enterContext(patch.object(
-            gateway_module, "RETIRED_DELEGATED_READS",
-            gateway_module.RETIRED_DELEGATED_READS - {"ha_get_state"},
-        ))
-        retired_matched = RETIRED_MATCHED_COUNT - 1
-        tools = captured_tools("9.2.0")
-        changed = [dict(item) for item in tools]
-        target = next(
-            item for item in changed if item["name"] == "ha_get_state"
-        )
-        target["description"] += " drift"
-        gateway, _server, _transport = await self.configured_gateway(
-            "9.2.0", changed
-        )
-        health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
-        self.assertEqual(
-            health["quarantined_automatic_read_count"], 1
-        )
-        self.assertNotIn("ha_get_state", gateway._registered_names)
-
-        removed = [
-            item for item in tools if item["name"] != "ha_get_state"
-        ]
-        gateway, _server, _transport = await self.configured_gateway(
-            "9.2.0", removed
-        )
-        health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
-        self.assertEqual(health["missing_automatic_read_count"], 1)
-
-        added = [
-            *tools,
-            {
-                "name": "ha_new_unreviewed_read",
-                "description": "Unreviewed.",
-                "inputSchema": {
-                    "type": "object",
-                    "additionalProperties": False,
-                },
-                "outputSchema": {"type": "object"},
-                "annotations": {"readOnlyHint": True},
-            },
-        ]
-        gateway, _server, _transport = await self.configured_gateway(
-            "9.2.0", added
-        )
-        health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 27 - INTERNAL_COUNT - retired_matched)  # HAMCP-501 W6
-        self.assertEqual(health["unreviewed_observed_tool_count"], 1)
-        self.assertNotIn(
-            "ha_new_unreviewed_read", gateway._registered_names
-        )
-        self.assertEqual(health["fallback_count"], 0)
-
-    async def test_generic_writes_and_mixed_tools_remain_unreachable(self):
-        gateway, _server, _transport = await self.configured_gateway(
-            "9.2.0"
-        )
-        # Admitted, so the exclusions below are not vacuous.
-        self.assertEqual(len(gateway._registered_names), 27 - INTERNAL_COUNT - RETIRED_MATCHED_COUNT)  # HAMCP-501 W6
-        policy = gateway._policy
-        self.assertIsNotNone(policy)
-        assert policy is not None
-        # HAMCP-129: on 9.2.0 three mixed tools are read routes only through
-        # their compiled platform adapters; every other non-automatic entry
-        # stays unreachable. HAMCP-730: the integration read is retired in 2.17.
-        blocked = {
-            entry.upstream_name
-            for entry in policy.tools
-            if not entry.is_read_route
-        }
-        self.assertFalse(blocked & gateway._registered_names)
-        self.assertEqual(
-            {
-                entry.upstream_name
-                for entry in policy.tools
-                if entry.classification != "automatic_read"
-            }
-            & gateway._registered_names,
-            {"ha_get_system_health"},  # HAMCP-860: ha_get_app is retired (native)
-        )
-        self.assertNotIn("ha_call_service", gateway._registered_names)
-        self.assertNotIn("ha_set_entity", gateway._registered_names)
-        # HAMCP-501 W6: the internal-only read is routed, never published.
-        self.assertNotIn("ha_search", gateway._registered_names)
-        self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
-    async def test_retired_entity_lookup_is_never_published_or_dispatched(self):
-        # HAMCP-652: ha_get_entity is retired (native twin is equal or
-        # better); the gateway never exposes or dispatches it.
-        gateway, server, transport = await self.configured_gateway("9.2.0")
-        self.assertIsNone(registered_tools(server).get("ha_get_entity"))
-        self.assertNotIn("ha_get_entity", gateway._registered_names)
-        self.assertEqual(transport.attempts, [])
-        self.assertEqual(transport.calls, [])
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)

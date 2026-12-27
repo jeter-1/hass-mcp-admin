@@ -511,8 +511,8 @@ class NoDelegatedDispatch(unittest.TestCase):
             self.assertNotIn("subcalls.scan", text, name)
 
     def test_the_engine_and_tool_carry_no_sub_call_reader_slot(self):
-        # D26: the sub-call plumbing is deleted. The gateway's page reader stays
-        # as dead code until HAMCP-652 deletes the route; native search has no
+        # D26: the sub-call plumbing is deleted, and HAMCP-877 deleted the gateway with
+        # its page reader; native search has no
         # parameter or slot through which it could be reached. The reply's
         # ``subcall_route`` key remains only as a constant (next test).
         for name in ("search/engine.py", "tools/search.py", "application.py"):

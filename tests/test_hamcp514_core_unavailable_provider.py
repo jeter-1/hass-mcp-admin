@@ -31,11 +31,6 @@ GENERIC_KEYS = {"provider", "core_capabilities"}
 
 
 class GenericCoreUnavailableTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def gateway_without(self, capability_id: str):
         partial = [
             item for item in core9._core_2026_9_evidence()

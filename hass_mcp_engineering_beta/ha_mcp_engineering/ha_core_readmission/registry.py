@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from ..ha_mcp_readmission.registry import RegistryBinding, SignedReleaseRegistry
+from ..signed_registry.journal import RegistryBinding, SignedReleaseRegistry
 from ..signed_registry.canonical import sha256_digest
 from .models import (CAPABILITY_CHECKS_REASON, CORE_IDENTITY, CORE_PROTOCOL,
                      SIGNED_REFERENCE_STALE_REASON,

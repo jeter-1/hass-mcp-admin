@@ -45,10 +45,6 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    YAML_CONFIG_PATHS,
-    UpstreamReadGateway,
-)
 from ha_mcp_engineering.recorder_settings import contracts as c  # noqa: E402
 from ha_mcp_engineering.recorder_settings import entity_filter as f  # noqa: E402
 from ha_mcp_engineering.recorder_settings import projection  # noqa: E402
@@ -58,7 +54,7 @@ from ha_mcp_engineering.recorder_settings.service import (  # noqa: E402
     RecorderSettingsRuntime,
     RecorderSettingsService,
 )
-from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.tools import get_registered_server, registered_tools  # noqa: E402
@@ -745,7 +741,8 @@ class CredentialTests(Base):
         self.assertFalse(report["complete"])
 
     async def test_provider_exception_text_never_in_public_failure(self):
-        values = {path: RuntimeError(UNKNOWN_VALUE) for path in YAML_CONFIG_PATHS}
+        values = {path: RuntimeError(UNKNOWN_VALUE)
+                  for path in (c.YAML_RECORDER_PATH, c.YAML_PACKAGES_PATH, c.YAML_CORE_PATH)}
         service, _reader, _client, _core, _telemetry, token = setup(
             values, {"recorder/info": HomeAssistantApiError(UNKNOWN_VALUE), c.ENTITY_OPTIONS_TYPE: {}})
         self.addCleanup(end_request, token)
@@ -1168,7 +1165,6 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
             c.INFO_COMMAND["type"] = "recorder/purge"  # type: ignore[index]
         self.assertEqual((c.YAML_RECORDER_PATH, c.YAML_PACKAGES_PATH, c.YAML_CORE_PATH),
                          ("recorder", "homeassistant.packages", "homeassistant"))
-        self.assertEqual(YAML_CONFIG_PATHS, frozenset({"recorder", "homeassistant.packages", "homeassistant"}))
 
     def test_static_only_fixed_reads(self):
         """The package names only the two recorder reads; the client is reached
@@ -1436,22 +1432,11 @@ async def serve_through_gateway(arguments, yaml_values=None, ws_values=None, *, 
     return response.text, json.loads(response.json()["result"]["content"][0]["text"]), audit
 
 
-try:
-    import test_hamcp162_yaml_admission as yaml_admission  # noqa: E402
-except ImportError:  # pragma: no cover - the module is in this repository
-    yaml_admission = None
-
-
-from support import ha_mcp_920_yaml as yaml920  # noqa: E402  (HAMCP-437)
 from support.parent_request import enter_authorized_parent  # noqa: E402  (HAMCP-510)
 
-# HAMCP-437: the reader binds the 9.2.0 filesystem-on capture; the stock
-# 9.2.0 catalog omits the YAML tool.
-READER_VERSIONS = (yaml920.VERSION,)
 
-
-class YamlConfigReaderTests(yaml920.Harness):
-    """The gateway's fixed recorder-path YAML route (``yaml_config_reader``)."""
+class YamlConfigReaderTests(unittest.IsolatedAsyncioTestCase):
+    """The fixed recorder-path YAML reader (``native_yaml_config_reader``)."""
 
     def setUp(self):
         super().setUp()
@@ -1490,28 +1475,6 @@ class YamlConfigReaderTests(yaml920.Harness):
         self.assertEqual({e["provider"] for e in events}, {"mounted_configuration"})
         self.assertFalse(any(e["fallback_occurred"] for e in events))
         self.assertEqual({e["provider_dispatch_count"] for e in events}, {0})
-
-    async def test_no_reader_route_supplies_no_reader(self):
-        self.assertIsNone(UpstreamReadGateway().yaml_config_reader())
-        gateway, transport = await self.gateway(tools=yaml920.stock_catalog())
-        self.assertIsNone(gateway.yaml_config_reader())
-        self.assertEqual(transport.sent, [])
-
-    @staticmethod
-    async def reinitialize(gateway, transport):
-        from mcp.server.fastmcp import FastMCP
-        await gateway.initialize(FastMCP("synthetic-hamcp132-reinitialize"))
-
-    async def test_script_dependency_reader_is_withheld_beside_it(self):
-        gateway, transport = await self.gateway()
-        # HAMCP-652: the delegated YAML reader is retired. HAMCP-730 (D10,
-        # 2.17): ha_config_get_script is retired too, so the gateway's script
-        # reader is withheld with it (dependency analysis reads scripts
-        # natively, HAMCP-592 Q-I); test_script_dependency_analysis keeps the
-        # reader's guards pinned with that one retirement lifted.
-        self.assertIsNone(gateway.yaml_config_reader())
-        self.assertIsNone(gateway.script_dependency_reader())
-        self.assertEqual(transport.sent, [])
 
     async def test_service_reads_native_envelopes(self):
         core = SyntheticCore()

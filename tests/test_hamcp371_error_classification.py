@@ -7,13 +7,9 @@ The test pins current behaviour.  It does not justify a classifier change: if
 one of these assertions fails, the classifier is not edited to match; the
 difference is reported.
 
-The classifiers take no upstream version.  A version enters only through the
-compiled error-contract entry (``_ERROR_ADAPTERS``), whose probes name the
-(tool, structured code) pairs reviewed for that release.  Every probe pair of
-the 9.2.0 entry is classified against the pinned categories.  HAMCP-437: only
-9.2.0 is admitted (D1), so the 9.1.2 entry check and the 9.1.2-against-9.2.0
-comparison are retired; the pinned categories are the N31 shapes both
-releases reproduced.
+The classifiers take no upstream version.  HAMCP-652: the compiled
+error-contract entry of each release left with the read gateway, so its check
+is gone; the pinned categories are the N31 shapes the releases reproduced.
 """
 
 import json
@@ -34,37 +30,14 @@ from ha_mcp_engineering.clients.mcp import (  # noqa: E402
     _classify_transport_exception,
 )
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission import ha_mcp as readmission  # noqa: E402
 from ha_mcp_engineering.providers import operational_lifecycle  # noqa: E402
 from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
-
-CANDIDATE_VERSION = "9.2.0"
-ENTRY_VERSIONS = (CANDIDATE_VERSION,)
 
 # JSON-RPC numbers an upstream client exception may carry.
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
 VALIDATION_BODY = {"success": False, "error": {"code": "VALIDATION_FAILED"}}
-
-# (probe id, tool, structured code) -> category, with the reviewed
-# single-entity argument form for the registry probe.
-EXPECTED_PROBE_CATEGORIES = {
-    ("invalid_search", "ha_search", "VALIDATION_FAILED"): "invalid_request",
-    ("missing_state", "ha_get_state", "ENTITY_NOT_FOUND"): "entity_not_found",
-    (
-        "missing_automation",
-        "ha_config_get_automation",
-        "RESOURCE_NOT_FOUND",
-    ): "automation_not_found",
-    (
-        "missing_registry_entity",
-        "ha_get_entity",
-        "SERVICE_CALL_FAILED",
-    ): "entity_not_found",
-}
-SYNTHETIC_ENTITY_ARGUMENTS = {"entity_id": "sensor.synthetic_missing_entity"}
 
 
 def error_result(body):
@@ -78,119 +51,6 @@ def error_result(body):
 
 def client_exception(code):
     return McpError(ErrorData(code=code, message="synthetic upstream error"))
-
-
-def version_bound_entry(version):
-    entries = [
-        adapter
-        for adapter in readmission._ERROR_ADAPTERS
-        if adapter.upstream_versions is not None
-        and version in adapter.upstream_versions
-    ]
-    return entries[0] if len(entries) == 1 else None
-
-
-def probe_categories(entry):
-    return {
-        (probe.probe_id, probe.capability_id, probe.structured_code): (
-            gateway._classify_upstream_error_payload(
-                probe.capability_id,
-                {"success": False, "error": {"code": probe.structured_code}},
-                dict(SYNTHETIC_ENTITY_ARGUMENTS)
-                if probe.capability_id == "ha_get_entity"
-                else None,
-            )
-        )
-        for probe in entry.probes
-    }
-
-
-class ErrorContractEntryTests(unittest.TestCase):
-    def test_the_9_2_0_error_contract_entry_exists(self):
-        self.assertIsNotNone(
-            version_bound_entry(CANDIDATE_VERSION),
-            "no version-bound error-contract entry for 9.2.0 yet; it is added "
-            "by the HAMCP-371 admission step that binds 9.2.0, and this check "
-            "is expected to fail until then",
-        )
-
-    def test_every_existing_entry_classifies_its_probes_as_pinned(self):
-        seen = 0
-        for version in ENTRY_VERSIONS:
-            entry = version_bound_entry(version)
-            if entry is None:
-                continue
-            seen += 1
-            with self.subTest(version=version):
-                self.assertEqual(probe_categories(entry), EXPECTED_PROBE_CATEGORIES)
-        self.assertGreaterEqual(seen, 1)
-
-    def test_validation_body_is_invalid_request_for_every_entry_tool(self):
-        for version in ENTRY_VERSIONS:
-            entry = version_bound_entry(version)
-            if entry is None:
-                continue
-            for tool in sorted({probe.capability_id for probe in entry.probes}):
-                with self.subTest(version=version, tool=tool):
-                    self.assertEqual(
-                        gateway._classify_upstream_error_payload(
-                            tool, dict(VALIDATION_BODY)
-                        ),
-                        "invalid_request",
-                    )
-                    self.assertEqual(
-                        gateway._classify_upstream_tool_error(
-                            tool, error_result(VALIDATION_BODY)
-                        ),
-                        "invalid_request",
-                    )
-
-
-class GatewayPayloadClassifierTests(unittest.TestCase):
-    def test_validation_string_codes_are_invalid_request(self):
-        for code in ("VALIDATION_FAILED", "VALIDATION_INVALID_JSON"):
-            with self.subTest(code=code):
-                self.assertEqual(
-                    gateway._classify_upstream_error_payload(
-                        "ha_search", {"success": False, "error": {"code": code}}
-                    ),
-                    "invalid_request",
-                )
-
-    def test_the_classifier_does_not_key_on_json_rpc_numbers(self):
-        for code in (INVALID_PARAMS, INTERNAL_ERROR, None, "SYNTHETIC_UNREVIEWED"):
-            with self.subTest(code=code):
-                self.assertEqual(
-                    gateway._classify_upstream_error_payload(
-                        "ha_search", {"success": False, "error": {"code": code}}
-                    ),
-                    "upstream_error",
-                )
-
-    def test_a_body_that_is_not_a_failure_envelope_is_not_reclassified(self):
-        for body in (
-            {"success": True, "error": {"code": "VALIDATION_FAILED"}},
-            {"success": False, "error": "VALIDATION_FAILED"},
-            {"error": {"code": "VALIDATION_FAILED"}},
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(
-                    gateway._classify_upstream_error_payload("ha_search", body),
-                    "upstream_error",
-                )
-
-    def test_the_registry_probe_needs_the_reviewed_argument_form(self):
-        body = {"success": False, "error": {"code": "SERVICE_CALL_FAILED"}}
-        self.assertEqual(
-            gateway._classify_upstream_error_payload("ha_get_entity", body),
-            "upstream_error",
-        )
-        self.assertEqual(
-            gateway._classify_upstream_error_payload(
-                "ha_get_entity", body, dict(SYNTHETIC_ENTITY_ARGUMENTS)
-            ),
-            "entity_not_found",
-        )
 
 
 class TransportExceptionClassifierTests(unittest.TestCase):

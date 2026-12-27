@@ -1071,10 +1071,6 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/providers/core_dashboard.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.core_contracts")),
-            ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
-                subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
-                f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
-                f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
             ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
             ("ha_mcp_engineering/recorder_settings/projection.py", (
                 "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
@@ -1100,6 +1096,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.engine")),
+            # HAMCP-877: the tool's own schema and its fingerprint, constants and
+            # one pure function, moved out of the deleted read gateway.
+            ("ha_mcp_engineering/tools/search.py", (
+                "ha_mcp_engineering.search.public_schema",
+                "ha_mcp_engineering.search.public_schema.HA_SEARCH_SCHEMA",
+                "ha_mcp_engineering.search.public_schema.schema_fingerprint")),
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
                 "ha_mcp_engineering.search.reply.warning_codes")),

@@ -617,24 +617,20 @@ class WiringTests(unittest.TestCase):
         import tempfile
 
         from ha_mcp_engineering import application
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
         from test_beta_observability import settings
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         application.create_application(settings(str(Path(directory.name) / "audit.jsonl")))
         provider = application.DEPENDENCY_ANALYSIS.require().index.provider
-        native, delegated, yaml = [], [], []
+        native, yaml = [], []
         with patch.object(script_config, "script_dependency_reader",
                           side_effect=lambda **kw: native.append(kw)), \
-                patch.object(UpstreamReadGateway, "script_dependency_reader",
-                             side_effect=lambda **kw: delegated.append(kw)), \
                 patch.object(config_files, "native_yaml_config_reader",
                              side_effect=lambda **kw: yaml.append(kw)):
             provider.script_reader_factory()
             provider.yaml_reader_factory()
         self.assertEqual(len(native), 1)
-        self.assertEqual(delegated, [])
         self.assertEqual(set(native[0]), {"audit"})
         self.assertIsNotNone(native[0]["audit"])
         self.assertIs(native[0]["audit"], yaml[0]["audit"])

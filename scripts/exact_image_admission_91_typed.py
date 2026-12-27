@@ -7,9 +7,10 @@ from the reviewed support window, that Engineering's typed power, fan and helper
 controls each go plan/dispatch -> apply -> verified independent readback.  Since
 HAMCP-638 the controls reach Core directly (one REST state read, one WebSocket
 service-table check and one ``call_service``); the ha-mcp 9.2.0 peer is still
-started and admitted on the strict full-catalog endpoint
-``/synthetic-upstream-secret/mcp/catalog/full``, and its negotiated protocol is
-still the evidence the lane reports, but no control writes through it.
+started, this script opens one session on its strict full-catalog endpoint
+``/synthetic-upstream-secret/mcp/catalog/full``, and the negotiated protocol is
+still the evidence the lane reports, but no control writes through it.  Since
+HAMCP-652 Engineering has no read gateway, so nothing is admitted there.
 
 Everything is disposable and loopback-only: the Core container is published on
 127.0.0.1 only, the peer listens on 127.0.0.1 only, every credential is a
@@ -260,7 +261,7 @@ def build_observed(plan: Plan | None, evidence: dict[str, Any]) -> dict[str, Any
                         peer_platform_manifest_digest=plan.peer["platform_manifest_digest"],
                         core_version=plan.core["version"],
                         core_image_index_digest=plan.core["image_index_digest"])
-    for key in ("upstream_server", "read_admission", "core_compatible_count", "peer_image_id"):
+    for key in ("upstream_server", "core_compatible_count", "peer_image_id"):
         if key in evidence:
             observed[key] = evidence[key]
     observed["controls"] = {name: evidence["controls"].get(name, {"executed": False, "verified": False})
@@ -611,18 +612,36 @@ def cleanup(plan: Plan, config: Path | None) -> None:
                "/config", "-mindepth", "1", "-delete", check=False, timeout=180)
 
 
+async def peer_handshake(endpoint: str) -> tuple[str, dict[str, str]]:
+    """Open one session with the peer; return its protocol and its identity."""
+
+    from mcp import types
+    from mcp.client.streamable_http import streamablehttp_client
+    from ha_mcp_engineering.mcp_sdk_compatibility import ReviewedProtocolClientSession
+
+    try:
+        async with asyncio.timeout(30), streamablehttp_client(
+                harness_url(endpoint)) as (read, write, _):
+            async with ReviewedProtocolClientSession(
+                    read, write, client_info=types.Implementation(name="typed91-lane", version="1")) as session:
+                initialized = await session.initialize()
+    except Exception as exc:
+        raise LaneFailure("peer_handshake_failed") from exc
+    protocol = initialized.protocolVersion
+    require(isinstance(protocol, str) and bool(protocol), "peer_protocol_not_observed")
+    return protocol, {"name": initialized.serverInfo.name, "version": initialized.serverInfo.version}
+
+
 async def run_lane(plan: Plan) -> None:
     logging.disable(logging.CRITICAL)
     import aiohttp
     import real_ha_contract_tests as existing
     from dataclasses import replace
-    from mcp.server.fastmcp import FastMCP
     from core_registry_contract_lane import configure_with_test_authority
     from ha_mcp_engineering.audit import AuditLogger
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
     from ha_mcp_engineering.ha_core_readmission import CoreRuntime
-    from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
     from ha_mcp_engineering.providers.upstream_fan import FanProvider
     from ha_mcp_engineering.providers.upstream_power import PowerProvider
     from ha_mcp_engineering.providers.upstream_helper_value import HelperProvider
@@ -639,7 +658,7 @@ async def run_lane(plan: Plan) -> None:
     arch = plan.architecture
     common = ["--label", f"{LABEL}={plan.identity}", "--security-opt", "no-new-privileges:true",
               "--pids-limit", "512"]
-    core = gateway = fan = power = helper = None
+    core = fan = power = helper = None
     context = None
     try:
         docker_disk_preflight()
@@ -712,19 +731,11 @@ async def run_lane(plan: Plan) -> None:
                          "from importlib.metadata import version; print(version('ha-mcp'))").stdout.strip()
         require(package == UPSTREAM_VERSION, "peer_package_version_mismatch")
 
-        # Engineering in process: strict full-catalog admission, then typed controls.
-        gateway = UpstreamReadGateway()
-        gateway.configure(configured, core_runtime=core)
-        health = await gateway.initialize(FastMCP("typed91-disposable"))
-        plan.evidence["read_admission"] = health.get("admission_status")
-        require(health.get("admission_status") == "admitted_exact", "read_gateway_not_admitted_exact")
-        # The peer's negotiated protocol and identity come from its admission;
-        # the controls below no longer go through it (HAMCP-638).
-        protocol = health.get("observed_protocol_version")
-        require(isinstance(protocol, str) and protocol, "peer_protocol_not_observed")
+        # One session with the peer; the controls below do not go through it (HAMCP-638).
+        protocol, server = await peer_handshake(plan.endpoint)
         plan.evidence["protocols"].append(protocol)
-        plan.evidence["upstream_server"] = {"name": health.get("observed_upstream_server_name"),
-                                            "version": health.get("observed_upstream_server_version")}
+        plan.evidence["upstream_server"] = server
+        require(server == {"name": "ha-mcp", "version": UPSTREAM_VERSION}, "peer_identity_mismatch")
         observer = Observer(plan.evidence)
         audit = AuditLogger(configured.audit_path, "synthetic-typed91-access")
         # One WebSocket client per family so each family's commands are counted alone.
@@ -753,11 +764,6 @@ async def run_lane(plan: Plan) -> None:
                     await service.close()
                 except Exception:
                     pass
-        if gateway is not None and getattr(gateway, "_transport", None) is not None:
-            try:
-                await gateway._transport.aclose()
-            except Exception:
-                pass
         if core is not None:
             monitor = getattr(core, "_connection_monitor_task", None)
             try:

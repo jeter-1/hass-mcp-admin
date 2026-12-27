@@ -67,11 +67,6 @@ class StatesListRowTests(unittest.TestCase):
 
 
 class StatesListLeaseTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def _gateway(self, evidence):
         runtime, _source = await core9.Core20269RuntimeTests()._runtime(
             core9._snapshot("2026.9.1", evidence=evidence)

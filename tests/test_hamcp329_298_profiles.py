@@ -254,11 +254,6 @@ class SignedSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.signer = CoreSigner()
         self.observed = 0
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     def entry(self, version: str, *, extended: bool, unknown: bool = False) -> dict:
         """The shipped-shape reference set: every existing runtime profile."""
 

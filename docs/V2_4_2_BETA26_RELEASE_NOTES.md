@@ -77,6 +77,16 @@ Each item is listed by its own pull request; the others are pending.
   with ha-mcp and that is not finished still goes there. An old plan to restart
   ha-mcp itself is refused; make a new one.
 
+### The old read path is deleted (unit H2: HAMCP-652 in part, HAMCP-877)
+
+- **Nothing to do for most people.** No tool changes its name, inputs or reply.
+- **The option `ha_mcp_release_registry_enabled` has no effect any more.** If it
+  is still on, the add-on starts as usual and logs one warning. Turn it off; a
+  later unit of this release removes it.
+- **Each call stands alone.** With that option on, later calls of a session used
+  the first call's record and could pass an outdated Core check. That mode is
+  gone.
+
 ## Known limitations
 
 **Pending.** The release documentation (unit N1) states them.

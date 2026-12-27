@@ -17,10 +17,9 @@ non-executing compatibility fixture of the design note, section 3.1, Layer A:
   persisted on touch), plan expiry, replan and plan-hash mismatch, stale
   state, another caller, and storage failure;
 * in-process Streamable HTTP rows (``httpx.ASGITransport``; no socket, no
-  uvicorn) with the pinned SDK client, stateless and stateful, that record
-  what the server negotiates and prove that a notification unrelated to a
-  request is never delivered without a GET stream and that closing the
-  client mid-call leaves the plan unchanged.
+  uvicorn) with the pinned SDK client that record what the stateless server
+  negotiates and prove that a notification unrelated to a request is never
+  delivered and that closing the client mid-call leaves the plan unchanged.
 
 A completion observation is never execution authority. A test continues only
 through ``apply`` with the exact plan hash, which re-checks approval validity,
@@ -69,9 +68,6 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
     ChangePlanStorageError,
-)
-from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
-    install_catalog_generation_gate,
 )
 from ha_mcp_engineering.mcp_server import create_mcp_server  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -898,7 +894,7 @@ BASE_URL = "http://127.0.0.1:8100"
 class _InProcessPeer:
     """A disposable in-process Engineering MCP peer over synthetic state."""
 
-    def __init__(self, directory, *, stateful, service):
+    def __init__(self, directory, *, service):
         self.service = service
         self.observed = []
         self.blocking_entered = asyncio.Event()
@@ -912,8 +908,6 @@ class _InProcessPeer:
             rate_limit_per_minute=10_000,
             rate_limit_burst=1_000,
             destructive_services=frozenset(),
-            ha_mcp_release_registry_enabled=stateful,
-            ha_mcp_release_registry_public_key=("A" * 44) if stateful else None,
         )
         self.server = create_mcp_server(settings)
         self.server.tool(name="get_change_plan")(get_change_plan)
@@ -967,8 +961,6 @@ class _InProcessPeer:
                 self.service.get_plan_observability(plan_id)["canonical_summary"]
             )
 
-        if stateful:
-            install_catalog_generation_gate(self.server, lambda: (1, ()))
         self.gateway = AuthenticatedMcpGateway(
             self.server.streamable_http_app(),
             settings,
@@ -1038,10 +1030,9 @@ class LoopbackTransportRows(CompletionFixtureMixin, F2ApprovalTestCase):
             "sigterm_handler": signal.getsignal(signal.SIGTERM),
         }
 
-    def peer(self, *, stateful):
+    def peer(self):
         return _InProcessPeer(
             self.directory.name,
-            stateful=stateful,
             service=self.service,
         )
 
@@ -1059,10 +1050,10 @@ class LoopbackTransportRows(CompletionFixtureMixin, F2ApprovalTestCase):
         )
         return streams, handler
 
-    async def run_row(self, *, stateful):
+    async def run_row(self):
         notifications = []
         async with asyncio.timeout(30):
-            async with self.peer(stateful=stateful) as peer:
+            async with self.peer() as peer:
                 streams, handler = await self.client_session(peer, notifications)
                 async with streams as (read_stream, write_stream, session_id):
                     async with ClientSession(
@@ -1132,7 +1123,7 @@ class LoopbackTransportRows(CompletionFixtureMixin, F2ApprovalTestCase):
         self.assertEqual(self.gateway.writes, 0)
 
     async def test_stateless_row(self):
-        row = await self.run_row(stateful=False)
+        row = await self.run_row()
         self.assert_common_row(row)
         self.assertIsNone(row["session_id"])
         # Stateless: initialize params are not observable inside tools/call.
@@ -1142,72 +1133,6 @@ class LoopbackTransportRows(CompletionFixtureMixin, F2ApprovalTestCase):
         self.assertEqual(row["notification_sent"], "sent")
         self.assertNotIn("notifications/resources/list_changed", row["notifications"])
 
-    async def test_stateful_row_records_client_identity_as_observation_only(self):
-        row = await self.run_row(stateful=True)
-        self.assert_common_row(row)
-        self.assertTrue(row["session_id"])
-        self.assertTrue(row["observed"]["client_params_observable"])
-        self.assertEqual(row["observed"]["client_info"]["name"], CLIENT_INFO.name)
-        # Observation only: the stored requester still ignores clientInfo.
-        stored = self.repository.get(row["created"]["plan_id"])
-        self.assertNotIn(CLIENT_INFO.name, stored.requested_by)
-
-    async def test_stateful_without_get_stream_drops_unrelated_notification(self):
-        async with asyncio.timeout(30):
-            async with self.peer(stateful=True) as peer:
-                headers = {
-                    "accept": "application/json, text/event-stream",
-                    "content-type": "application/json",
-                }
-                async with peer.http_client() as client:
-                    opened = await client.post(
-                        peer.url,
-                        headers=headers,
-                        json={
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "method": "initialize",
-                            "params": {
-                                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
-                                "capabilities": {},
-                                "clientInfo": CLIENT_INFO.model_dump(),
-                            },
-                        },
-                    )
-                    self.assertEqual(opened.status_code, 200)
-                    headers["mcp-session-id"] = opened.headers["mcp-session-id"]
-                    await client.post(
-                        peer.url,
-                        headers=headers,
-                        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                    )
-                    await client.post(
-                        peer.url,
-                        headers=headers,
-                        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-                    )
-                    called = await client.post(
-                        peer.url,
-                        headers=headers,
-                        json={
-                            "jsonrpc": "2.0",
-                            "id": 3,
-                            "method": "tools/call",
-                            "params": {
-                                "name": "probe_unrelated_notification",
-                                "arguments": {},
-                            },
-                        },
-                    )
-        self.assertEqual(called.status_code, 200)
-        messages = [
-            json.loads(line.removeprefix("data: "))
-            for line in called.text.replace("\r", "").splitlines()
-            if line.startswith("data: ")
-        ]
-        self.assertEqual([message.get("id") for message in messages], [3])
-        self.assertNotIn("resources/list_changed", called.text)
-
     async def test_mid_call_client_close_leaves_plan_unchanged(self):
         created = await self.create_standard()
         plan_id, plan_hash = created["plan_id"], created["plan_hash"]
@@ -1215,7 +1140,7 @@ class LoopbackTransportRows(CompletionFixtureMixin, F2ApprovalTestCase):
         stored_before = self.plan_bytes(plan_id)
         events_before = list(self.observer.events)
         async with asyncio.timeout(30):
-            async with self.peer(stateful=False) as peer:
+            async with self.peer() as peer:
                 streams, handler = await self.client_session(peer, [])
                 async with streams as (read_stream, write_stream, _session_id):
                     async with ClientSession(

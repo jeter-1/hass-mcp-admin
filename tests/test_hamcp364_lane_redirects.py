@@ -1213,15 +1213,17 @@ class Inventory(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.test_every_script_that_imports_the_helper_is_listed_here()
 
-    def test_the_one_other_session_of_the_harness_is_the_protocol_client_not_an_http_session(self):
-        tree = self.tree("real_ha_contract_tests.py")
-        imported = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                    and any(alias.name == "ClientSession" and alias.asname is None for alias in node.names)]
-        self.assertEqual(imported, ["mcp"])
-        built = [ast.unparse(call) for call in calls(tree) if named(call) == "ClientSession"]
-        self.assertEqual(built, ["ClientSession(read_stream, write_stream)"])
-        for name in set(self.SCRIPTS) - {"real_ha_contract_tests.py"}:
-            self.assertEqual([call for call in calls(self.tree(name)) if named(call) == "ClientSession"], [])
+    def test_no_lane_script_opens_an_mcp_protocol_session(self):
+        # HAMCP-652: the harness spoke to ha-mcp over one mcp ClientSession. That lane is gone,
+        # so the only sessions left are the shared lane sessions.
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                tree = self.tree(name)
+                self.assertEqual([node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                                  and (node.module or "").split(".")[0] == "mcp"], [])
+                self.assertEqual([alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                                  for alias in node.names if alias.name.split(".")[0] == "mcp"], [])
+                self.assertEqual([call for call in calls(tree) if named(call).endswith("ClientSession")], [])
 
     def test_every_websocket_of_a_lane_script_is_opened_on_its_lane_session(self):
         for name, (_sessions, sockets) in self.SCRIPTS.items():

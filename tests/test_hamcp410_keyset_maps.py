@@ -18,13 +18,9 @@ Offline and deterministic; no live Home Assistant, no network.
 """
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import replace
-import json
 from pathlib import Path
 import sys
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
@@ -34,7 +30,6 @@ import test_hamcp371_real_core_replay as replay_371  # noqa: E402
 
 STATE = "ha_get_state"
 EXPOSURE = "ha_get_entity_exposure"
-SECOND = "input_boolean.hamcp410_second"
 # The sweep (HAMCP-410): every 9.2.0 row's maps after the fix.
 SWEPT_MAPS = {
     "ha_config_get_automation": {"categories": 1},
@@ -47,58 +42,6 @@ SWEPT_MAPS = {
 }
 
 
-def _receipt(call_id):
-    calls = {call["id"]: (call, rec) for call, rec in replay_371.public_calls("B/9.2.0")}
-    call, rec = calls[call_id]
-    return call, rec["exchange"]["response"]["result"]
-
-
-def _bulk_state(errors=False):
-    call, result = _receipt("r19-state")
-    content = result["structuredContent"]
-    first = deepcopy(content["data"])
-    second = deepcopy(first)
-    second["entity_id"] = SECOND
-    data = {"success": True, "count": 2, "states": {first["entity_id"]: first, SECOND: second}}
-    if errors:
-        # search/state.py:93-110: an unreadable entity is an error row and
-        # the response is partial when some states were read.
-        del data["states"][SECOND]
-        data.update(count=1, partial=True, errors=[
-            {"entity_id": SECOND, "error": {"code": "ENTITY_NOT_FOUND", "message": "synthetic"}}])
-    payload = {"data": data, "metadata": deepcopy(content["metadata"])}
-    arguments = {"entity_id": [first["entity_id"], SECOND]}
-    return call["public_tool"], arguments, replay_371._with(result, payload), data
-
-
-def _exposure_listing():
-    call, result = _receipt("r15-entity-exposure")
-    settings = dict(result["structuredContent"]["exposed_to"])
-    exposed = {result["structuredContent"]["entity_id"]: settings, SECOND: dict(settings)}
-    payload = {
-        "success": True, "exposed_entities": exposed, "count": 2,
-        "total_entities_with_settings": 2,
-        "summary": {name: sum(1 for s in exposed.values() if s[name]) for name in settings},
-        "filters_applied": {},
-    }
-    return call["public_tool"], {}, replay_371._with(result, payload), exposed
-
-
-def _old_rows():
-    """The rows before HAMCP-410: no states map, exposure maps exposed_to only."""
-    rows = dict(keys.ROWS)
-    rows[STATE] = replace(rows[STATE], maps={})
-    rows[EXPOSURE] = replace(rows[EXPOSURE], maps={"exposed_to": 1})
-    return rows
-
-
-
-def setUpModule():
-    # HAMCP-730: these reads are retired in 2.17 (D10); their projection code
-    # is still in source and stays pinned here (the B12 PR lists it).
-    from support.retired_2_17 import lift_2_17_retirements_for_module
-    lift_2_17_retirements_for_module()
-
 class Sweep(unittest.TestCase):
 
     def test_every_9_2_0_row_map_is_the_swept_set(self):
@@ -108,78 +51,6 @@ class Sweep(unittest.TestCase):
         reads = replay_371.CONTRACT["reads"]
         self.assertEqual(reads[STATE]["map_containers"], {"states": 1})
         self.assertEqual(reads[EXPOSURE]["map_containers"], {"exposed_entities": 2, "exposed_to": 1})
-
-
-class BulkState(unittest.TestCase):
-
-    def test_a_multi_entity_read_keeps_every_record_and_reads_complete(self):
-        tool, arguments, result, upstream = _bulk_state()
-        [(out, sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertEqual(sent, [(STATE, arguments)])
-        self.assertEqual(out["data"]["data"]["states"], upstream["states"])
-        self.assertEqual(out["data"]["fields_withheld"], 0)
-        self.assertNotIn(keys.NOTES, out["data"])
-        self.assertEqual(out["metadata"]["completeness"], "complete")
-
-    def test_an_error_row_still_reads_partial_and_keeps_the_read_states(self):
-        tool, arguments, result, upstream = _bulk_state(errors=True)
-        [(out, _sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertEqual(out["data"]["data"]["states"], upstream["states"])
-        self.assertEqual(out["metadata"]["completeness"], "partial")
-        self.assertNotIn(keys.COLLECTION_WITHHELD, out["warnings"])
-
-    def test_the_pre_fix_row_empties_states_and_now_reads_partial(self):
-        tool, arguments, result, _upstream = _bulk_state()
-        with mock.patch.object(keys, "ROWS", _old_rows()):
-            [(out, _sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertEqual(out["data"]["data"]["states"], {})
-        self.assertEqual(out["data"]["fields_withheld"], 2)
-        self.assertEqual(out["data"][keys.NOTES], [keys.COLLECTION_WITHHELD])
-        self.assertEqual(out["metadata"]["completeness"], "partial")
-        self.assertIn(keys.COLLECTION_WITHHELD, out["warnings"])
-
-    def test_without_the_guard_the_pre_fix_row_read_complete(self):
-        # The HAAC-E042 defect itself: the guard is what makes it partial.
-        tool, arguments, result, _upstream = _bulk_state()
-        with mock.patch.object(keys, "ROWS", _old_rows()), \
-                mock.patch.object(keys, "_emptied", lambda item, kept: False):
-            [(out, _sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertEqual(out["data"]["data"]["states"], {})
-        self.assertEqual(out["metadata"]["completeness"], "complete")
-
-
-class ExposureListing(unittest.TestCase):
-
-    def test_the_listing_keeps_every_entity_and_assistant(self):
-        tool, arguments, result, exposed = _exposure_listing()
-        [(out, _sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertIs(out["success"], True, out.get("details"))
-        self.assertEqual(out["data"]["exposed_entities"], exposed)
-        self.assertNotIn(keys.NOTES, out["data"])
-        self.assertNotIn(keys.COLLECTION_WITHHELD, out["warnings"])
-
-    def test_the_pre_fix_row_empties_the_listing_and_now_reads_partial(self):
-        tool, arguments, result, _exposed = _exposure_listing()
-        with mock.patch.object(keys, "ROWS", _old_rows()):
-            [(out, _sent)] = replay_371.replay("9.2.0", [(tool, arguments, result)])
-        self.assertEqual(out["data"]["exposed_entities"], {})
-        self.assertEqual(out["metadata"]["completeness"], "partial")
-        self.assertIn(keys.COLLECTION_WITHHELD, out["warnings"])
-
-
-class CommittedReceipts(unittest.TestCase):
-
-    def test_no_committed_9_2_0_receipt_is_marked_emptied(self):
-        cases = list(replay_371._cases_920())
-        outputs = replay_371.replay(
-            "9.2.0", [(call["public_tool"], call["public_arguments"], result) for _, call, result in cases])
-        self.assertTrue(outputs)
-        for (set_name, call, _result), (out, _sent) in zip(cases, outputs):
-            with self.subTest(set=set_name, call=call["id"]):
-                self.assertNotIn(keys.COLLECTION_WITHHELD, json.dumps(out))
 
 
 def _echo(payload, arguments):

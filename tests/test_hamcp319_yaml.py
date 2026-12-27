@@ -26,12 +26,10 @@ peers and canaries only; no live Home Assistant and no real credential.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import json
-import logging
 from pathlib import Path
 import sys
 import unittest
@@ -45,11 +43,8 @@ from ha_mcp_engineering.providers.upstream_yaml_reader import YamlReadRefusal  #
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_reviewed_upstream_release_registry,
 )
-from test_hamcp129_platform_reads import call, ok, refused  # noqa: E402
+from test_hamcp129_platform_reads import ok  # noqa: E402
 import test_hamcp162_yaml_admission as adm  # noqa: E402
-# Module import, not ``from ... import AuditTests``: a TestCase bound at module
-# level is discovered again under its own id (duplicate_discovered_test_id).
-import test_hamcp162_yaml_reader as yaml_reader_tests  # noqa: E402
 
 PHASE1 = ROOT / "docs/evidence/hamcp319/phase1"
 COMPATIBILITY = ROOT / "docs/evidence/upstream-read-compatibility"
@@ -62,8 +57,6 @@ PROVENANCE_91 = json.loads((FIXTURES_91 / "provenance.json").read_text(encoding=
 S6_RUN = "docs/evidence/hamcp371/s6/run-b-9.2.0-2"
 S8_CAPTURE = "docs/evidence/hamcp371/s8/profiles-2/out/standalone-9.2.0-fs-on/capture.json"
 TOOL = y.TOOL_NAME
-# HAMCP-642: the audit record carries the alias the gateway gives the delegated reader.
-AUDITED_NAME = yaml_reader_tests.AUDITED_NAME
 # The 9.1 file siblings; 9.2.0 advertises the same four.
 SIBLINGS_91 = ("ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file")
 OPTIONAL_91 = (TOOL,) + SIBLINGS_91
@@ -120,10 +113,6 @@ def class_c(name):
 
 def class_c91(name):
     return deepcopy(RESPONSES_91["class_c"][name])
-
-
-def component_missing():
-    return deepcopy(RESPONSES["class_s"]["component_missing"])
 
 
 def entry(version):
@@ -626,7 +615,7 @@ class ProjectionTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual((row["writes"], row["fallback_policy"]), ("none", "none"))
         # HAMCP-642: the public row is the native tool's; the delegated reader
-        # keeps its per-version bindings (alias route) until the gateway retires it.
+        # keeps its per-version bindings until the ha-mcp policy goes (H4).
         self.assertEqual(row["selected_provider"], "engineering")
         self.assertEqual(row["trust_profile"], "yaml-config-read-v1")
         bound = sorted(version for version, tool in y.OPTIONAL_TOOL_BINDINGS if tool == TOOL)
@@ -635,211 +624,6 @@ class ProjectionTests(unittest.TestCase):
             binding = y.OPTIONAL_TOOL_BINDINGS[(version, TOOL)]
             self.assertEqual(binding.adapter_token, f"ha-mcp-{version}-yaml-fragment-read-v1")
 
-
-# ---------------------------------------------------------------------------
-# Gateway level: modes A and B, positives, row 29 parity and negatives.
-
-
-class _Transport(adm.RaceTransport):
-    """``RaceTransport`` with a per-test YAML response."""
-
-    def __init__(self, tools, version, **kwargs):
-        super().__init__(tools, version, **kwargs)
-        self.respond = None
-
-    async def execute_read(self, tool_name, arguments, **kwargs):
-        exchange = await super().execute_read(tool_name, arguments, **kwargs)
-        if tool_name == TOOL and self.respond is not None:
-            exchange = replace(exchange, call_result=deepcopy(self.respond(arguments)))
-        return exchange
-
-
-@contextmanager
-def captured_logs():
-    records: list[str] = []
-
-    class Handler(logging.Handler):
-        def emit(self, record):
-            records.append(record.getMessage() + repr(record.__dict__))
-
-    root = logging.getLogger()
-    handler = Handler(level=logging.DEBUG)
-    level = root.level
-    root.addHandler(handler)
-    root.setLevel(logging.DEBUG)
-    try:
-        yield records
-    finally:
-        root.removeHandler(handler)
-        root.setLevel(level)
-
-
-class GatewayTests(adm.Harness):
-    async def gateway(self, version="9.2.0", tools=None, **kwargs):
-        with patch.object(adm, "RaceTransport", _Transport):
-            return await super().gateway(version, tools, **kwargs)
-
-    def assert_success(self, result):
-        self.assertTrue(result.get("success"), result)
-        self.assertFalse(result["metadata"]["fallback_occurred"])
-        return result["data"]
-
-    # Row 29: 8.5-shaped public calls ({"yaml_path"[, "file"]}) on 9.2.0.
-
-    async def _row_29_positive(self, version):
-        gateway, transport = await self.gateway(version)
-        transport.respond = lambda args: result91(
-            "initial: !secret lamp_ref\n", {"initial": "!secret lamp_ref"}, args["yaml_path"])
-        for arguments in ({"yaml_path": "lamp"}, {"yaml_path": "lamp", "file": "configuration.yaml"}):
-            transport.sent.clear()
-            data = self.assert_success(await call(gateway, TOOL, arguments))
-            self.assertTrue(data["found"])
-            self.assertIn("lamp_ref", json.dumps(data["value"]))
-            self.assertEqual(len(transport.sent), 1)
-            self.assertIs(transport.sent[0][1]["include_content"], True)
-        return data
-
-    async def _row_29_refusal(self, version):
-        gateway, transport = await self.gateway(version)
-        cases = (
-            ({"yaml_path": "lamp", "file": "packages/lights.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "packages/*.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "packages"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "*.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "automations.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "secrets.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "file": "../configuration.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "lamp", "include_content": True}, None),
-            ({"yaml_path": "lamp", "include_parsed": False}, None),
-            ({"yaml_path": "mqtt.password"}, y.PATH_SENSITIVE),
-            ({"yaml_path": "a..b"}, y.PATH_INVALID),
-            ({"yaml_path": "packages.*"}, y.PATH_INVALID),
-            ({}, None),
-        )
-        for arguments, code in cases:
-            with self.subTest(version=version, arguments=arguments):
-                result = await call(gateway, TOOL, arguments)
-                refused(self, result, dispatched=False)
-                if code is not None:
-                    self.assertEqual(result["error_code"], code)
-                for value in arguments.values():
-                    if isinstance(value, str):
-                        self.assertNotIn(value, json.dumps(result["details"]))
-        self.assertEqual(transport.sent, [])
-
-    async def _row_29_no_fabricated_fields(self, version):
-        gateway, transport = await self.gateway(version)
-        transport.respond = lambda args: ok({
-            "success": True, "yaml_path": args["yaml_path"], "matches": [], "count": 0,
-            "files_searched": 1, "files_unreadable": 0})
-        data = self.assert_success(await call(gateway, TOOL, {"yaml_path": "lamp"}))
-        self.assertFalse(data["found"])
-        self.assertIsNone(data["value"])
-        self.assertNotIn("content", data)
-        self.assertNotIn("parsed", data)
-        self.assertNotIn("matches", data)
-        return data
-
-    async def _row_29_unavailable(self, version):
-        gateway, transport = await self.gateway(version)
-        transport.respond = lambda args: component_missing()
-        result = await call(gateway, TOOL, {"yaml_path": "lamp"})
-        refused(self, result, dispatched=True)
-        self.assertEqual(result["error_code"], y.READ_FAILED)
-        assert_clean(self, json.dumps(result))
-        return gateway, transport
-
-    async def test_91_disabled_tool_is_never_routed(self):
-        # Receipt alternate.json /full_disabled_yaml: the disabled tool is
-        # unknown upstream; the filesystem-off catalog never advertises it.
-        # 9.1.0 upstream receipt, frozen input, projected through the shipped
-        # 9.2.0 binding; not evidence of 9.2.0 upstream output. alternate.json
-        # lists no optional tool (every catalog has yaml_listed false), so the
-        # case runs on the 9.2.0 filesystem-off catalog with the disabled
-        # receipt as the reply a call would get; nothing is sent, so it is
-        # never reached (ANSWER 20261122-0907-01 point 5).
-        disabled = class_c91("full_disabled_yaml")
-        self.assertTrue(disabled["isError"])
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway("9.2.0", filesystem_off_catalog(), mode=mode)
-                transport.respond = lambda args: disabled
-                self.assertEqual(self.optional(gateway), {name: "optional_absent" for name in OPTIONAL_91})
-                names = self.exposed(gateway)
-                self.assertFalse(set(OPTIONAL_91) & names)
-                self.assertTrue(gateway.health_snapshot()["reviewed_tool_accounting_valid"])
-                self.assertEqual(transport.sent, [])
-
-    async def test_92_filesystem_disabled_catalog_admitted(self):
-        # Gap 2e: with the filesystem component off, 9.2.0 advertises the 77
-        # stock tools only (the reviewed stock 9.2.0 catalog). That catalog is
-        # admitted exact under the same reviewed stock order fingerprint as
-        # the full 82-tool wire catalog, and every optional name reports
-        # optional_absent rather than blocking stock admission.
-        from ha_mcp_engineering.upstream_tool_policy import (
-            EXACT_RUNTIME_TOOL_ORDER_FINGERPRINTS,
-            schema_fingerprint,
-        )
-
-        reviewed_order = "0aab73755d36e877b4ae6ed35683e7232974b04c98edb4fb4a0ea1f0bc8f6c8e"
-        self.assertEqual(EXACT_RUNTIME_TOOL_ORDER_FINGERPRINTS["9.2.0"], reviewed_order)
-        off = filesystem_off_catalog()
-        self.assertEqual(len(off), 77)
-        self.assertEqual(schema_fingerprint([tool["name"] for tool in off]), reviewed_order)
-        full_stock_order = [tool["name"] for tool in wire_catalog_92() if tool["name"] not in OPTIONAL_91]
-        self.assertEqual(schema_fingerprint(full_stock_order), reviewed_order)
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                full, _ = await self.gateway("9.2.0", mode=mode)
-                gateway, transport = await self.gateway("9.2.0", off, mode=mode)
-                health = gateway.health_snapshot()
-                self.assertEqual(health["admission_status"], "admitted_exact", health)
-                self.assertTrue(health["admission_complete"])
-                self.assertTrue(health["reviewed_tool_accounting_valid"])
-                self.assertEqual(health["quarantine_reason_counts"], {})
-                self.assertEqual(health["upstream_advertised_tool_count"], 77)
-                self.assertEqual(health["observed_strict_full_contract_fingerprint"],
-                                 health["reviewed_strict_full_contract_fingerprint"])
-                self.assertEqual(health["optional_tools"],
-                                 {name: "optional_absent" for name in OPTIONAL_91})
-                self.assertEqual(self.exposed(gateway), self.exposed(full) - {TOOL})
-                self.assertEqual(transport.sent, [])
-
-    async def test_92_altered_descriptors_cannot_grant_a_sibling(self):
-        reader = RESPONSES["descriptors"][TOOL]
-
-        def as_reader(sibling):
-            def change(tool):
-                tool.clear()
-                tool.update(deepcopy(reader), name=sibling)
-            return change
-
-        def drift(tool):
-            tool["description"] += " synthetic drift"
-
-        def reader_schema(tool):
-            tool["inputSchema"] = deepcopy(reader["inputSchema"])
-            tool.setdefault("annotations", {})["readOnlyHint"] = True
-            tool["annotations"]["destructiveHint"] = False
-
-        for sibling in SIBLINGS_91:
-            for label, change in (("reader_clone", as_reader(sibling)), ("drift", drift),
-                                  ("reader_input_schema", reader_schema)):
-                with self.subTest(sibling=sibling, change=label):
-                    tools = wire_catalog_92()
-                    change(adm._named(tools, sibling))
-                    gateway, transport = await self.gateway("9.2.0", tools)
-                    self.assertEqual(self.optional(gateway)[sibling], "prohibited_withheld")
-                    self.assertNotIn(sibling, self.exposed(gateway))
-                    self.assertTrue(y.sibling_drift(tools, "9.2.0"))
-                    self.assertFalse(gateway.health_snapshot()["reviewed_tool_accounting_valid"])
-                    self.assertEqual(transport.sent, [])
-        with self.subTest(change="reader_drift"):
-            tools = wire_catalog_92()
-            drift(adm._named(tools, TOOL))
-            gateway, transport = await self.gateway("9.2.0", tools)
-            self.assertTrue(self.optional(gateway)[TOOL].startswith("quarantined:"))
-            self.assertFalse(set(OPTIONAL_91) & self.exposed(gateway))
 
 if __name__ == "__main__":
     unittest.main()

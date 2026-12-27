@@ -29,7 +29,6 @@ import asyncio
 import json
 import contextvars
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 import sys
 import traceback
 import unittest
@@ -43,16 +42,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from mcp import types  # noqa: E402
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-from mcp.shared._httpx_utils import (  # noqa: E402
-    create_mcp_http_client,
-    stream_within_origin,
-)
+from mcp.shared._httpx_utils import stream_within_origin  # noqa: E402
 from mcp.shared.message import ClientMessageMetadata  # noqa: E402
 
 import test_hamcp319_no_redirect as part1  # noqa: E402
 from ha_mcp_engineering import mcp_sdk_compatibility  # noqa: E402
-from ha_mcp_engineering.clients import dashboard_analysis as analysis_module  # noqa: E402
 from ha_mcp_engineering.clients import ha_mcp_endpoint as endpoint_module  # noqa: E402
 from ha_mcp_engineering.clients import mcp as mcp_module  # noqa: E402
 from ha_mcp_engineering.clients import upstream_read as upstream_read_module  # noqa: E402
@@ -69,19 +63,13 @@ from ha_mcp_engineering.clients.ha_mcp_endpoint import (  # noqa: E402
 )
 from ha_mcp_engineering.clients.mcp import DashboardTransportError  # noqa: E402
 from ha_mcp_engineering.clients.upstream_read import McpReadGatewayTransport  # noqa: E402
-from ha_mcp_engineering.errors import DashboardProviderError  # noqa: E402
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     UpstreamDashboardProvider,
-)
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from support.loop_timers import long_timers_fired  # noqa: E402
 from support.work_count import run_virtual  # noqa: E402
 from support.ha_mcp_redirect_peer import (  # noqa: E402
-    ALL_CANARIES,
     GET_POST_STATUSES,
     LOCATION_CANARY,
     LOCATION_KINDS,
@@ -89,12 +77,7 @@ from support.ha_mcp_redirect_peer import (  # noqa: E402
     RedirectPeer,
     peer_configurations,
 )
-from support.retired_2_21 import lift_last_retirements_for_module
 
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 CLIENTS = part1.CLIENTS
 DEADLINE_SECONDS = part1.DEADLINE_SECONDS
@@ -109,14 +92,6 @@ SDK_DRIVEN = ("notifications/cancelled", "get_resumption")
 # Analysis (S-d) rows part 1 does not cover.
 ANALYSIS_EXTRA = ("notifications/cancelled",) + GET_TYPES
 RESUMPTION_TOKEN = "resume-token-1"
-# The exact fixed operator text (section 3.3); pinned here so a change to the
-# constant, or any interpolation into it, fails a test.
-EXPECTED_OPERATOR_MESSAGE = (
-    "The ha-mcp endpoint answered with an HTTP redirect. Engineering does not "
-    "follow redirects on ha-mcp connections. Set the upstream_dashboard_mcp_url "
-    "option to the exact ha-mcp endpoint URL that answers without a redirect, "
-    "then restart Engineering."
-)
 
 # -- recording binding ------------------------------------------------------
 
@@ -394,11 +369,6 @@ def _sdk_matrix_test(client, request_type, status, version, form):
 
     def test(self):
         async def scenario():
-            if client == "gateway_retained":
-                return [
-                    await run_sdk_cell(client, request_type, status, kind, version, form)
-                    for kind in kinds
-                ]
             return await asyncio.gather(
                 *(
                     run_sdk_cell(client, request_type, status, kind, version, form)
@@ -462,79 +432,6 @@ def _headers() -> dict:
 class NoRedirectGuardBudgetStructure(part1._NoRedirectAssertions, unittest.TestCase):
     """Section 8.1 item 1: guard, budget and structure, each on its own."""
 
-    def test_no_redirect_guard_refuses_with_default_budget(self):
-        """The response hook alone refuses a same-origin 3xx at max_redirects 20."""
-
-        async def unit(kind, status):
-            peer = RedirectPeer(
-                version="9.2.0",
-                form="strict_full",
-                inject=Injection("initialize", status, kind),
-            )
-            with peer.serve():
-                binding = NoRedirectBinding(endpoint_snapshot(peer.url))
-                client = ha_mcp_no_redirect_client_factory(binding)(headers=_headers())
-                client.max_redirects = 20  # the httpx default budget
-                error = None
-                try:
-                    async with client:
-                        async with stream_within_origin(
-                            client, "POST", peer.url, json=_initialize_body()
-                        ):
-                            pass
-                except Exception as exc:  # noqa: BLE001
-                    error = exc
-            return peer, binding, error
-
-        async def site(kind, status):
-            real = upstream_read_module.ha_mcp_no_redirect_client_factory
-
-            def budget_20(binding, **kwargs):
-                factory = real(binding, **kwargs)
-
-                def build(*args, **inner):
-                    client = factory(*args, **inner)
-                    client.max_redirects = 20
-                    return client
-
-                return build
-
-            peer = RedirectPeer(
-                version="9.2.0",
-                form="strict_full",
-                inject=Injection("initialize", status, kind),
-                tool_names=READ_TOOLS,
-            )
-            with peer.serve(), patch.object(
-                upstream_read_module, "ha_mcp_no_redirect_client_factory", budget_20
-            ):
-                transport = part1._gateway_transport(peer.url, retained=False)
-                error = None
-                try:
-                    await transport.discover()
-                except Exception as exc:  # noqa: BLE001
-                    error = exc
-            return peer, error
-
-        for kind in SAME_ORIGIN_KINDS:
-            for status in (307, 308):
-                with self.subTest(path="unit", kind=kind, status=status):
-                    peer, binding, error = asyncio.run(unit(kind, status))
-                    self.assertEqual(peer.counters.injected, 1)
-                    self.assertIsInstance(error, UpstreamEndpointRefused)
-                    self.assertEqual(error.category, UPSTREAM_REDIRECT_REFUSED)
-                    self.assertEqual(binding.latch_code, UPSTREAM_REDIRECT_REFUSED)
-                    self.assertEqual(peer.counters.origin["initialize"], 1)
-                    self.assertEqual(peer.counters.destination_total(), 0)
-                with self.subTest(path="S-a", kind=kind, status=status):
-                    peer, error = asyncio.run(site(kind, status))
-                    self.assertEqual(peer.counters.injected, 1)
-                    self.assertIsInstance(error, DashboardTransportError)
-                    self.assertEqual(error.category, UPSTREAM_REDIRECT_REFUSED)
-                    self.assertEqual(peer.counters.origin["initialize"], 1)
-                    self.assertEqual(peer.counters.destination_total(), 0)
-                    self.assertEqual(_list_pages(peer.counters), 0)
-
     def test_no_redirect_budget_zero_yields_unfollowed(self):
         """Hooks bypassed: max_redirects 0 alone makes the SDK yield the 3xx."""
 
@@ -576,171 +473,11 @@ class NoRedirectGuardBudgetStructure(part1._NoRedirectAssertions, unittest.TestC
                         )
                         self.assertIsNone(binding.latch_code)
 
-    def test_no_redirect_factory_settings(self):
-        """Every consumer's client: no redirects, both hooks, settings unchanged."""
-
-        records = []
-        real = endpoint_module.ha_mcp_no_redirect_client_factory
-
-        def recording(binding, **kwargs):
-            factory = real(binding, **kwargs)
-
-            def build(headers=None, timeout=None, auth=None):
-                client = factory(headers=headers, timeout=timeout, auth=auth)
-                records.append(
-                    SimpleNamespace(
-                        binding=binding,
-                        kwargs=kwargs,
-                        client=client,
-                        sdk_default=create_mcp_http_client(
-                            headers=headers, timeout=timeout, auth=auth
-                        ),
-                    )
-                )
-                return client
-
-            build.ha_mcp_no_redirect_binding = binding
-            return build
-
-        async def consumer(client_name, version, form):
-            builder, kind, _r, _f = CLIENTS[client_name]
-            peer = RedirectPeer(
-                version=version,
-                form=form,
-                tool_names=DASHBOARD_TOOLS if kind != "read" else READ_TOOLS,
-            )
-            with peer.serve():
-                transport = builder(peer.url)
-                try:
-                    await part1._drive(client_name, transport, kind, "tools/call")
-                finally:
-                    closer = getattr(transport, "aclose", None)
-                    if callable(closer):
-                        await closer()
-            return peer
-
-        for client_name, (_b, kind, _r, _f) in CLIENTS.items():
-            for version, form in peer_configurations():
-                records.clear()
-                with self.subTest(client=client_name, version=version, form=form):
-                    with patch.object(
-                        endpoint_module, "ha_mcp_no_redirect_client_factory", recording
-                    ), patch.object(
-                        upstream_read_module,
-                        "ha_mcp_no_redirect_client_factory",
-                        recording,
-                    ):
-                        peer = asyncio.run(consumer(client_name, version, form))
-                    self.assertEqual(peer.counters.destination_total(), 0)
-                    self.assertGreaterEqual(len(records), 1)
-                    for record in records:
-                        client, default = record.client, record.sdk_default
-                        self.assertEqual(client.max_redirects, 0)
-                        self.assertIs(client.follow_redirects, False)
-                        self.assertEqual(
-                            client.event_hooks["request"], [record.binding.request_hook]
-                        )
-                        self.assertEqual(
-                            client.event_hooks["response"], [record.binding.response_hook]
-                        )
-                        self.assertTrue(record.binding.factory_installed)
-                        self.assertTrue(record.binding.client_created)
-                        self.assertEqual(client.timeout, default.timeout)
-                        for key, value in default.headers.items():
-                            if key.lower() in {"user-agent"}:
-                                continue
-                            self.assertEqual(client.headers.get(key), value)
-                        if kind == "analysis":
-                            self.assertIs(client.trust_env, False)
-                            self.assertIsInstance(
-                                client._transport, analysis_module._AnalysisMcpHttp
-                            )
-                            self.assertIs(client._transport.binding, record.binding)
-                            self.assertEqual(
-                                record.kwargs,
-                                {
-                                    "transport": client._transport,
-                                    "trust_env": False,
-                                    "refuse_auth": True,
-                                },
-                            )
-                        else:
-                            # The SDK defaults: environment trust and the
-                            # default pooled transport, no extra arguments.
-                            self.assertEqual(record.kwargs, {})
-                            self.assertIs(client.trust_env, default.trust_env)
-                            self.assertIs(client.trust_env, True)
-                            self.assertIs(type(client._transport), type(default._transport))
-                    asyncio.run(_aclose_all(records))
-
-
-async def _aclose_all(records):
-    for record in records:
-        await record.client.aclose()
-        await record.sdk_default.aclose()
-
 
 class NoRedirectLatch(part1._NoRedirectAssertions, unittest.TestCase):
     """Section 8.1 item 1: the latch classifies promptly."""
 
     SITE_DEADLINE = 20.0
-
-    def test_no_redirect_latch_classifies_promptly(self):
-        async def site_cell(client, status, version, form):
-            builder, kind, _r, _f = CLIENTS[client]
-            bindings: list[RecordingBinding] = []
-            _CELL_BINDINGS.set(bindings)
-            peer = RedirectPeer(
-                version=version,
-                form=form,
-                inject=Injection("notifications/initialized", status, "same_path_slash"),
-                tool_names=DASHBOARD_TOOLS if kind != "read" else READ_TOOLS,
-            )
-            with peer.serve():
-                transport = builder(peer.url)
-                error = None
-                with long_timers_fired() as fired:
-                    try:
-                        await asyncio.wait_for(
-                            part1._drive(client, transport, kind, "discover"),
-                            self.SITE_DEADLINE * 2,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        error = exc
-                    finally:
-                        closer = getattr(transport, "aclose", None)
-                        if callable(closer):
-                            await closer()
-            return peer, bindings, error, fired
-
-        # HAMCP-638: fan, power and helper have no ha-mcp transport (native Core provider); no such client remains.
-        for client in ("gateway_isolated", "gateway_retained", "dashboard"):
-            for status in (307, 308):
-                for version, form in peer_configurations():
-                    with self.subTest(client=client, status=status, version=version, form=form):
-                        with recording_bindings(), part1.capture_all_logs() as capture:
-                            peer, bindings, error, fired = asyncio.run(
-                                site_cell(client, status, version, form)
-                            )
-                        self.assertEqual(peer.counters.injected, 1)
-                        self.assertIsInstance(error, DashboardTransportError)
-                        self.assertEqual(error.category, UPSTREAM_REDIRECT_REFUSED)
-                        self.assertFalse(error.retryable)
-                        # HAMCP-784c: classified before any long timer (the 30 s
-                        # operation deadline among them) fired.
-                        self.assertEqual(fired, [])
-                        self.assertEqual(peer.counters.origin["notifications/initialized"], 1)
-                        self.assertEqual(_list_pages(peer.counters), 0)
-                        self.assertEqual(peer.counters.origin["tools/call"], 0)
-                        self.assertEqual(peer.counters.destination_total(), 0)
-                        latched = [b for b in bindings if b.latched]
-                        self.assertEqual(len(latched), 1)
-                        self.assertEqual(latched[0].latch_writes, 1)
-                        self.assertEqual(latched[0].refuse_callers[0], (
-                            "NoRedirectBinding.response_hook", "operation"))
-                        self.assert_no_canary(
-                            part1._sinks(error, None) + capture.lines, url=peer.url
-                        )
 
     def test_no_redirect_latch_hooks_after_latch(self):
         """After the latch: POST and GET refused before send, one DELETE allowed."""
@@ -948,109 +685,6 @@ class NoRedirectLatchLinearization(part1._NoRedirectAssertions, unittest.TestCas
             return raised.exception
 
         self.assertEqual(run_virtual(scenario).category, UPSTREAM_REDIRECT_REFUSED)
-
-    def test_public_get_redirect_concurrent_with_tool_result_refused(self):
-        """Public gateway tool: a GET-stream 307 and the valid tools/call result
-        arrive together. The refusal wins in the result and in health, and
-        nothing reaches the redirect destination."""
-
-        import threading
-
-        from test_hamcp129_platform_reads import call
-        from test_hamcp319_no_redirect_useful import NoRedirectUseful, reviewed_catalog
-
-        holds: list[str] = []
-
-        class ConcurrentGetPeer(RedirectPeer):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-                self.active = False
-                self.call_ready = threading.Event()
-                self.release_get = threading.Event()
-
-            def _origin_handler(self):  # noqa: N805 - mirrors the base factory
-                original = super()._origin_handler()
-                peer = self
-
-                class Handler(original):
-                    def _send(self, status, body=b"", headers=None, content_type=None):
-                        if self.command == "GET" and peer.active:
-                            # Bounded event wait, not a timing retry: the GET
-                            # is answered only after the client holds the tool
-                            # result (release_get, set by BothReadyBinding).
-                            if not peer.release_get.wait(DEADLINE_SECONDS):
-                                return super()._send(status, body, headers, content_type)
-                            return super()._send(
-                                307, headers={"Location": peer.destination_base + "/synthetic"})
-                        return super()._send(status, body, headers, content_type)
-
-                    def _json(self, request_id, result, headers=None):
-                        if isinstance(result, dict) and "structuredContent" in result:
-                            peer.call_ready.set()
-                        return super()._json(request_id, result, headers)
-
-                return Handler
-
-        class BothReadyBinding(NoRedirectBinding):
-            """Once the tool-call step holds its result, releases the peer's
-            GET 307 and completes the step on the same latch event the race's
-            waiter uses: one set() makes the step and the latch ready together
-            before the outcome is recorded (deterministic, no sleeps)."""
-
-            peer: ConcurrentGetPeer | None = None
-
-            async def run_until_latched(self, awaitable):
-                peer = type(self).peer
-
-                async def held():
-                    value = await awaitable
-                    if peer is not None and peer.active and peer.call_ready.is_set():
-                        event = self._latch_event()
-                        peer.release_get.set()
-                        await asyncio.wait_for(event.wait(), DEADLINE_SECONDS)
-                        holds.append(self.latch_phase)
-                    return value
-
-                return await super().run_until_latched(held())
-
-        async def one(version):
-            case = NoRedirectUseful()._delegated_read_case(version)
-            peer = ConcurrentGetPeer(
-                version=version,
-                form="strict_full",
-                tools=tuple(reviewed_catalog(version)),
-                call_handler=lambda _name, _arguments: case.structured,
-            )
-            BothReadyBinding.peer = peer
-            with peer.serve(), patch.object(upstream_read_module, "NoRedirectBinding", BothReadyBinding):
-                gateway = UpstreamReadGateway()
-                gateway.configure(
-                    replace(part1._settings(peer.url), ha_mcp_release_registry_enabled=False))
-                await asyncio.wait_for(gateway.initialize(FastMCP("x")), DEADLINE_SECONDS + 5)
-                peer.active = True
-                result = await asyncio.wait_for(
-                    call(gateway, case.public_tool, case.public_arguments), DEADLINE_SECONDS * 2)
-                health = gateway.health_snapshot()
-            return peer, result, health
-
-        for version in ("9.2.0",):
-            with self.subTest(version=version):
-                holds.clear()
-                with part1.capture_all_logs() as capture:
-                    peer, result, health = asyncio.run(one(version))
-                # The hold engaged: the latch was set before the step's outcome.
-                self.assertEqual(holds, ["operation"])
-                self.assertEqual(peer.counters.executions, 1)
-                self.assertFalse(result["success"])
-                self.assertEqual(result["details"]["failure_category"], UPSTREAM_REDIRECT_REFUSED)
-                self.assertIs(result["retryable"], False)
-                # The call was dispatched: the read is reported attempted.
-                self.assertTrue(result["metadata"]["upstream_dispatch_occurred"])
-                self.assertFalse(result["metadata"]["fallback_occurred"])
-                self.assertNotIn("data", result)
-                self.assertEqual(health["last_failure_category"], UPSTREAM_REDIRECT_REFUSED)
-                self.assertEqual(peer.counters.destination_total(), 0)
-                self.assert_no_canary(capture.lines + [json.dumps(result)], url=peer.url)
 
 
 # -- the analysis fence (S-d) ---------------------------------------------------
@@ -1380,151 +1014,6 @@ class NoRedirectAnalysisProviderReason(part1._NoRedirectAssertions, unittest.Tes
 
 
 # -- operator message and the redirect the SDK default follows -------------------
-
-
-class NoRedirectOperatorAndLegacy(part1._NoRedirectAssertions, unittest.TestCase):
-    def test_redirect_refusal_operator_message_fixed(self):
-        """The fixed text, exactly, at every surface; never the URL or Location."""
-
-        self.assertEqual(UPSTREAM_REDIRECT_OPERATOR_MESSAGE, EXPECTED_OPERATOR_MESSAGE)
-        self.assertEqual(OPERATOR_MESSAGES[UPSTREAM_REDIRECT_REFUSED],
-                         UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-        for canary in ALL_CANARIES + ("http", "127.0.0.1", "Location", "307", "308"):
-            self.assertNotIn(canary, UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-
-        async def dashboard(version, form, status, kind):
-            peer = RedirectPeer(version=version, form=form,
-                                inject=Injection("initialize", status, kind),
-                                tool_names=DASHBOARD_TOOLS)
-            with peer.serve():
-                provider = UpstreamDashboardProvider()
-                provider.configure(part1._settings(peer.url))
-                error = None
-                try:
-                    await provider.refresh_capabilities()
-                except DashboardProviderError as exc:
-                    error = exc
-                health = provider.health_snapshot()
-            return peer, error, health
-
-        async def gateway(version, form, status, kind):
-            peer = RedirectPeer(version=version, form=form,
-                                inject=Injection("initialize", status, kind),
-                                tool_names=READ_TOOLS)
-            with peer.serve():
-                provider = UpstreamReadGateway()
-                provider.configure(part1._settings(peer.url))
-                server = FastMCP("hamcp319-no-redirect")
-                outcome = None
-                try:
-                    outcome = await provider.initialize(server)
-                except Exception as exc:  # noqa: BLE001
-                    outcome = exc
-                health = provider.health_snapshot()
-                projection = provider.health_projection()
-                capability_text = repr(provider._dynamic_capabilities)
-            return peer, outcome, health, projection, capability_text
-
-        for version, form in peer_configurations():
-            for status in GET_POST_STATUSES:
-                kind = LOCATION_KINDS[GET_POST_STATUSES.index(status)]
-                with self.subTest(surface="dashboard", version=version, form=form, status=status):
-                    with part1.capture_all_logs() as capture:
-                        peer, error, health = asyncio.run(dashboard(version, form, status, kind))
-                    self.assertEqual(peer.counters.injected, 1)
-                    self.assertIsInstance(error, DashboardProviderError)
-                    self.assertEqual(error.details["failure_category"], UPSTREAM_REDIRECT_REFUSED)
-                    self.assertEqual(error.details["operator_remediation"],
-                                     UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-                    self.assertEqual(health["operator_remediation"],
-                                     UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-                    self.assertEqual(peer.counters.destination_total(), 0)
-                    self.assert_no_canary(
-                        [repr(error), str(error), repr(error.details), repr(health)]
-                        + capture.lines,
-                        url=peer.url, location=peer.location_for(kind),
-                    )
-                with self.subTest(surface="gateway", version=version, form=form, status=status):
-                    with part1.capture_all_logs() as capture:
-                        peer, outcome, health, projection, capability_text = asyncio.run(
-                            gateway(version, form, status, kind))
-                    self.assertEqual(peer.counters.injected, 1)
-                    self.assertEqual(health["last_discovery_failure_category"],
-                                     UPSTREAM_REDIRECT_REFUSED)
-                    self.assertEqual(health["recommended_action"],
-                                     UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-                    self.assertEqual(projection["operator_remediation"],
-                                     UPSTREAM_REDIRECT_OPERATOR_MESSAGE)
-                    self.assertEqual(
-                        gateway_module._safe_failure_message(UPSTREAM_REDIRECT_REFUSED),
-                        UPSTREAM_REDIRECT_OPERATOR_MESSAGE,
-                    )
-                    self.assertEqual(peer.counters.destination_total(), 0)
-                    self.assertEqual(_list_pages(peer.counters), 0)
-                    self.assert_no_canary(
-                        [repr(outcome), str(outcome), repr(health), repr(projection),
-                         capability_text] + capture.lines,
-                        url=peer.url, location=peer.location_for(kind),
-                    )
-
-    def test_strict_value_redirect_refused_where_sdk_default_follows(self):
-        """[JD-DCL1] A 9.2.0 strict value that today's SDK default would follow
-        through a same-origin 307 is refused, with zero destination requests.
-
-        HAMCP-437 moved this from the retired 8.5.0 legacy value; on 9.2.0 a
-        legacy value is refused by the selector before ``tools/list``.
-        """
-
-        async def cell(client, kind, request_type):
-            builder, client_kind, _r, _f = CLIENTS[client]
-            peer = RedirectPeer(version="9.2.0", form="strict_full",
-                                inject=Injection(request_type, 307, kind),
-                                tool_names=DASHBOARD_TOOLS if client_kind != "read" else READ_TOOLS)
-            with peer.serve():
-                transport = builder(peer.url)
-                error = result = None
-                try:
-                    result = await part1._drive(client, transport, client_kind, request_type)
-                except Exception as exc:  # noqa: BLE001
-                    error = exc
-                finally:
-                    closer = getattr(transport, "aclose", None)
-                    if callable(closer):
-                        await closer()
-            return peer, result, error
-
-        # Control: the SDK default factory follows exactly this redirect.
-        async def sdk_default(kind):
-            peer = RedirectPeer(version="9.2.0", form="strict_full",
-                                inject=Injection("initialize", 307, kind))
-            with peer.serve():
-                client = create_mcp_http_client(headers=_headers())
-                async with client:
-                    async with stream_within_origin(
-                        client, "POST", peer.url, json=_initialize_body()
-                    ) as response:
-                        status = response.status_code
-            return peer, status
-
-        for kind in SAME_ORIGIN_KINDS:
-            with self.subTest(control="sdk_default", kind=kind):
-                peer, status = asyncio.run(sdk_default(kind))
-                self.assertEqual(peer.counters.injected, 1)
-                self.assertEqual(peer.counters.destination_total(), 1)
-            for client in CLIENTS:
-                for request_type in ("initialize", "tools/list:first"):
-                    with self.subTest(client=client, kind=kind, row=request_type):
-                        with part1.capture_all_logs() as capture:
-                            peer, result, error = asyncio.run(cell(client, kind, request_type))
-                        self.assertEqual(peer.counters.injected, 1)
-                        self.assertIsInstance(error, DashboardTransportError)
-                        self.assertEqual(error.category, UPSTREAM_REDIRECT_REFUSED)
-                        self.assertEqual(peer.counters.destination_total(), 0)
-                        self.assertEqual(peer.counters.executions, 0)
-                        self.assert_no_canary(
-                            part1._sinks(error, result) + capture.lines,
-                            url=peer.url, location=peer.location_for(kind),
-                        )
 
 
 if __name__ == "__main__":

@@ -1,21 +1,15 @@
 """HAMCP-501 W6: the native ``ha_search`` cutover, end to end.
 
-The registered native tool runs over the synthetic Core of
-``tests.test_hamcp481_core_reads`` and the 9.2.0 gateway's sub-call page
-readers of ``tests.test_hamcp501_search_subcall_readers``, directly and
-through the authenticated gateway. The delegated 9.2.0 ``ha_search`` is an
-internal-only route (G1 = A, as relayed by the architect): never listed, never
-aliased, reached only by the page readers. Its pages keep the route's own
-Core requirement (G2). The end-to-end tests run under both 9.2.0 descriptors;
-``unified`` is the live variant (fingerprint c1ca76bd, per the HA Admin
-baseline of 2026-11-25). Everything is synthetic and offline.
+The registered native tool runs over the synthetic Core and configuration files
+of ``tests.test_hamcp481_native_search_engine``, directly and through the
+authenticated gateway. The delegated ha-mcp search is gone (HAMCP-652); its old
+alias is refused. That no tool calls ha-mcp is proved in
+``tests.test_hamcp897_no_ha_mcp_call``. Everything is synthetic and offline.
 """
 
 from __future__ import annotations
 
 import ast
-import asyncio
-import contextvars
 from copy import deepcopy
 from functools import partial
 import json
@@ -24,42 +18,29 @@ import sys
 import tempfile
 from types import MappingProxyType, SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
 import httpx  # noqa: E402
-from jsonschema import Draft202012Validator  # noqa: E402
-from mcp.server.fastmcp import FastMCP  # noqa: E402
 from tests import test_hamcp481_native_search_engine as w3  # noqa: E402
-from tests import test_hamcp501_search_subcall_readers as w4  # noqa: E402
-from tests.test_hamcp481_native_search_engine import MARKER, reasons_of  # noqa: E402
+from tests.test_hamcp481_native_search_engine import reasons_of  # noqa: E402
 from tests.test_hamcp476_automation_run_counts import settings as gateway_settings  # noqa: E402
-from support import ha_mcp_captures as captures  # noqa: E402
-import test_hamcp162_yaml_admission as yaml_admission  # noqa: E402
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: E402
-from ha_mcp_engineering.mcp_sdk_compatibility import McpSdkToolRegistry  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
-from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
+from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint  # noqa: E402
-from tests.support.retired_2_21 import lift_last_retirements_for_module
 
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
-SUBCALL_REQUIREMENT = "core.delegated_device_effective_area"
 REPLY_BUCKETS = ("entities", "automations", "scripts", "scenes", "helpers", "dashboards")
 
 
@@ -92,9 +73,21 @@ def ranked(data):
             for bucket in REPLY_BUCKETS}
 
 
-class NativeBase(w4.Readers):
-    """The registered native tool: W3's synthetic Core sessions and the 9.2.0
-    gateway's page readers, composed as ``application.py`` composes them."""
+def native_dashboards(values, text="Kitchen synthview"):
+    """HAMCP-447: Core lists one synthetic storage dashboard, whose
+    configuration holds ``text``; the default dashboard's holds no view."""
+
+    values["lovelace/dashboards/list"] = [
+        {"id": "synthetic_board", "url_path": "synthetic-board", "mode": "storage", "title": "Synthetic",
+         "icon": None, "require_admin": False, "show_in_sidebar": True}]
+    values["lovelace/config"] = lambda payloads: [
+        (True, {"views": [{"title": text}]} if payload.get("url_path") else {"views": []})
+        for payload in payloads]
+
+
+class NativeBase(w3.World):
+    """The registered native tool over W3's synthetic Core sessions, composed
+    as ``application.py`` composes them."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -165,23 +158,17 @@ class NativeBase(w4.Readers):
 
 
 class NativeTests(NativeBase):
-    """Through the registered tool, under the legacy 9.2.0 descriptor."""
-
+    """Through the registered tool."""
 
     async def test_dashboards_are_searched_natively_through_the_tool(self):
-        # HAMCP-447: the registered tool searches dashboards from Core, with no
-        # sub-call page; a record is its url_path, title, score and flags.
-        w4.native_dashboards(self.values)
+        # HAMCP-447: the registered tool searches dashboards from Core; a record
+        # is its url_path, title, score and flags.
+        native_dashboards(self.values)
         data = await self.ok(query="kitchen", search_types=["dashboard"])
-        self.assertEqual(self.sent(), [])
         self.assertEqual(data["dashboards"], [{"url_path": "synthetic-board", "title": "Synthetic", "score": 100,
                                                "match_in_config": True, "match_in_references": False}])
         self.assertEqual((data["config_total_matches"], data["fields_withheld"]), (1, 0))
         self.assertNotIn("synthview", json.dumps(data))
-        self.assertEqual(self.transport.calls, 0)
-
-
-
 
     async def test_each_warning_carries_its_closed_code(self):
         # HAMCP-523: the texts stay in data.warnings; the codes are in
@@ -212,19 +199,19 @@ class NativeTests(NativeBase):
         with patch.multiple(search_module.SEARCH, session_factory=None):
             result = await self.refused_call(ErrorCode.PROVIDER_UNAVAILABLE, query="kitchen")
         self.assertEqual(result["details"]["source"], "core_authority")
-        self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
+        self.assertEqual((self.calls, self.reads), ([], []))
 
     async def test_the_policy_gate_refuses_before_any_read(self):
         with patch.object(search_module, "native_search_policy_allows_read", return_value=False):
             await self.refused_call(ErrorCode.PROVIDER_PROHIBITED, query="kitchen")
-        self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
+        self.assertEqual((self.calls, self.reads), ([], []))
 
     async def test_invalid_arguments_refuse_before_any_read(self):
         for arguments in ({"query": "kitchen", "synthetic_unreviewed": True}, {"query": "kitchen", "limit": 0},
                           {"query": "kitchen", "include_config": "false"}, {}, {"query": "   "}):
             with self.subTest(arguments=sorted(arguments)):
                 await self.refused_call(ErrorCode.VALIDATION_FAILURE, **arguments)
-        self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
+        self.assertEqual((self.calls, self.reads), ([], []))
 
     async def test_a_core_failure_refuses_with_no_delegated_fallback(self):
         # Design section 8.13: a Core source that cannot be read refuses the
@@ -233,20 +220,16 @@ class NativeTests(NativeBase):
         result = await self.refused_call(ErrorCode.PROVIDER_UNAVAILABLE, query="kitchen")
         # The session was opened, then its states read failed.
         self.check_metadata(result["metadata"], ["direct_ha_api"])
-        self.assertEqual(self.transport.calls, 0)
-        self.assertEqual(self.sent(), [])
 
     async def test_only_the_fixed_read_only_core_commands_are_sent(self):
         # HAMCP-447: the native dashboard reads are pinned too.
-        w4.native_dashboards(self.values)
+        native_dashboards(self.values)
         await self.ok(query="kitchen", search_types=["automation", "script", "scene", "helper", "dashboard"])
         self.assertEqual(len(self.batches("lovelace/config")), 1)
         await self.ok(query="light.kitchen")
         await self.ok(query="kitchen", exact_match=False,
                       result_fields=["entity_id", "area", "floor", "labels", "aliases"])
-        # ``check_calls`` pinned each Core command; HAMCP-643: no upstream
-        # tool is sent at all, not even the internal-only Row 25 search page.
-        self.assertEqual(self.sent(), [])
+        # ``check_calls`` pinned each Core command.
 
 
 class ScorerTests(NativeBase):
@@ -265,16 +248,13 @@ class ScorerTests(NativeBase):
         data = await self.same("  VeRanda ", "veranda", exact_match=False)
         self.assertIn("light.porch", [row["entity_id"] for row in data["entities"]])
         # HAMCP-537: automation rows are native, scored from the configuration
-        # files over the lowered, stripped query; no page is sent.
-        self.transport.sent.clear()
+        # files over the lowered, stripped query.
         data = await self.same("  MORNING Routine ", "morning routine", search_types=["automation"])
         self.assertEqual([(row["entity_id"], row["match_in_name"]) for row in data["automations"]],
                          [("automation.morning", True)])
-        self.assertEqual(self.sent(), [])
         # The deep path: an entity-id-shaped query reads Core's search graph
         # once, lowered and stripped (design section 8 step 5); the graph
         # marks the automation's references.
-        self.served.clear()
         self.calls.clear()
         data = await self.same("  LIGHT.KITCHEN ", "light.kitchen")
         related = self.batches("search/related")
@@ -314,7 +294,6 @@ class ScorerTests(NativeBase):
             for payload in batch:
                 self.assertTrue(all(entity_id.startswith("light.") for entity_id in payload["entity_ids"]))
         # X1: a domain intent skips configuration search unless search_types is explicit.
-        self.assertEqual(self.transport.calls, 0)
         self.assertEqual(data["config_total_matches"], 0)
 
     async def test_a_null_alias_is_dropped_and_a_non_string_alias_is_disclosed(self):
@@ -362,74 +341,6 @@ class ScorerTests(NativeBase):
         for absent in ("visibility_filter_active", "Coverage is limited to entities visible",
                        "VISIBLE_SCOPE"):
             self.assertNotIn(absent, encoded)
-        self.assertEqual(self.sent(), [])
-
-
-class SubcallFailureCategoryTests(NativeBase):
-    """F2: a page failure's category is one of a fixed set."""
-
-    def test_the_failure_type_keeps_only_a_fixed_category(self):
-        for category in sorted(gw._SEARCH_PAGE_FAILURE_CATEGORIES):
-            self.assertEqual(gw.SearchSubcallPageFailure(category).category, category)
-        self.assertIn("provider_authority_changed", gw._SEARCH_PAGE_FAILURE_CATEGORIES)
-        for forged in ("forged_category", "x" * 500, 7, None, ["timeout"], {"timeout": 1}):
-            with self.subTest(forged=repr(forged)[:40]):
-                self.assertEqual(gw.SearchSubcallPageFailure(forged).category, "invalid_response")
-
-
-
-class ExecuteHardeningTests(NativeBase):
-    """Design section 3.3: ``execute`` serves a page only inside a request that
-    carries a Core dispatch authorizer; the reader is its only caller."""
-
-    async def page(self):
-        with self.gateway._lock:
-            route = self.gateway._internal["ha_search"]
-        return json.loads(await self.gateway.execute(
-            exposed_name="ha_search", arguments=w4.arguments(),
-            reviewed_schema=gw._public_read_schema(route.entry, route.observed_tool["inputSchema"]),
-            policy_entry=route.entry, admission_generation=route.generation,
-            contract_fingerprint=route.contract_fingerprint,
-            search_page=gw._SearchPageCapture("helpers")))
-
-    async def test_a_page_outside_a_request_is_refused_with_zero_dispatch(self):
-        result = await asyncio.create_task(self.page(), context=contextvars.Context())
-        self.assertIs(result["success"], False)
-        self.assertEqual(result["details"]["failure_category"], "prohibited_delegation")
-        self.assertEqual(self.transport.calls, 0)
-
-    async def test_a_page_without_an_authorizer_is_refused_with_zero_dispatch(self):
-        self.telemetry.core_dispatch_authorizer = None
-        result = await self.page()
-        self.assertIs(result["success"], False)
-        self.assertEqual(result["details"]["failure_category"], "prohibited_delegation")
-        self.assertEqual(self.transport.calls, 0)
-
-    async def test_a_page_inside_an_authorized_request_is_served(self):
-        result = await self.page()
-        self.assertIs(result["success"], True, result)
-        self.assertEqual(self.transport.calls, 1)
-        self.authorized = False
-        result = await self.page()
-        self.assertIs(result["success"], False)
-        self.assertEqual(self.transport.calls, 1)
-
-    async def test_a_direct_read_of_the_internal_route_is_refused_with_zero_dispatch(self):
-        # G1: without a page capture the internal-only route is never a read,
-        # inside an authorized request, with the fixed page arguments or any
-        # other, under the reviewed or the raw schema.
-        with self.gateway._lock:
-            route = self.gateway._internal["ha_search"]
-        for arguments in (w4.arguments(), {"query": "synthetic"}):
-            for schema in (gw._public_read_schema(route.entry, route.observed_tool["inputSchema"]),
-                           route.observed_tool["inputSchema"]):
-                result = json.loads(await self.gateway.execute(
-                    exposed_name="ha_search", arguments=deepcopy(arguments), reviewed_schema=schema,
-                    policy_entry=route.entry, admission_generation=route.generation,
-                    contract_fingerprint=route.contract_fingerprint))
-                self.assertIs(result["success"], False)
-                self.assertEqual(result["details"]["failure_category"], "prohibited_delegation")
-        self.assertEqual(self.transport.calls, 0)
 
 
 class RoutedTests(NativeBase):
@@ -471,8 +382,6 @@ class RoutedTests(NativeBase):
         (record,) = [record for record in records if record.get("tool_name") == name]
         return json.loads(rpc_result(response)["content"][0]["text"]), core, record, audit
 
-
-
     async def test_the_audit_is_bounded_and_carries_no_text(self):
         arguments = {"query": "synthetic-needle-query", "area_filter": "synthetic-needle-area",
                      "exact_match": False, "limit": 25, "offset": 0, "result_fields": ["entity_id", "area"]}
@@ -485,8 +394,6 @@ class RoutedTests(NativeBase):
         self.assertEqual(record["resource_ids"], {})
         for needle in ("synthetic-needle-query", "synthetic-needle-area"):
             self.assertNotIn(needle, audit)
-
-
 
     async def test_a_flow_helper_search_is_audited_by_its_completeness(self):
         # HAMCP-643 (architect ruling, relayed): the native helper path keeps the
@@ -530,7 +437,7 @@ class RoutedTests(NativeBase):
                                  ("failure", ErrorCode.VALIDATION_FAILURE.value))
                 self.assertNotIn("synthetic-needle-query", audit)
                 self.assertNotIn("synthetic-needle-query", json.dumps(result))
-        self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
+        self.assertEqual((self.calls, self.reads), ([], []))
 
     async def test_an_unavailable_lease_refuses_before_the_tool(self):
         result, core, _, _ = await self.post({"query": "kitchen"}, core=self.lease(acquire=Mock(return_value=None)))
@@ -539,7 +446,7 @@ class RoutedTests(NativeBase):
         self.assertEqual(result["error"], "CoreCapabilityUnavailable")
         self.assertEqual(self.parents, [])
         core.consume.assert_not_called()
-        self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
+        self.assertEqual((self.calls, self.reads), ([], []))
 
     async def test_the_delegated_alias_is_refused_truthfully(self):
         # HAMCP-408: native ha_search has a native capability and is served;
@@ -549,137 +456,10 @@ class RoutedTests(NativeBase):
         result, core, _, _ = await self.post({"query": "kitchen"}, name="ha_mcp__ha_search")
         self.assertIs(result["success"], False)
         self.assertEqual(result["error_code"], ErrorCode.PROVIDER_UNAVAILABLE.value)
-        self.assertIn(result["error"], ("DelegatedToolNotAdmitted", "UpstreamNotAdmitted"))
+        self.assertEqual(result["error"], "UpstreamNotAdmitted")
         core.acquire.assert_not_called()
         self.assertEqual(self.parents, [])
-        self.assertEqual((self.calls, self.transport.calls), ([], 0))
-
-
-class UnifiedNativeTests(NativeTests):
-    """The same end-to-end tests under the ``unified`` 9.2.0 descriptor, the
-    live variant (fingerprint c1ca76bd, per the HA Admin baseline)."""
-
-    UNIFIED = True
-
-
-class UnifiedRoutedTests(RoutedTests):
-    """D5 under the live ``unified`` descriptor."""
-
-    UNIFIED = True
-
-
-class GateCore:
-    """A Core runtime whose one switch withdraws the sub-call requirement."""
-
-    def __init__(self, unavailable=()):
-        self.unavailable = set(unavailable)
-        self.acquired: list = []
-        self.withhold_lease = False
-        self.current_observation = None
-
-    def route_status(self, requirements, **kwargs):
-        available = not set(requirements) & self.unavailable
-        return {"available": available, "disposition": "admitted" if available else "core_unavailable",
-                "reason_codes": [] if available else ["synthetic_core_unavailable"], "generation": 1}
-
-    def acquire(self, requirements, **kwargs):
-        self.acquired.append((tuple(requirements), kwargs.get("delegated_tool")))
-        if self.withhold_lease or set(requirements) & self.unavailable:
-            return None
-        return object()
-
-    def consume(self, *args, **kwargs):
-        return ()
-
-    def revalidate(self, *args, **kwargs):
-        return True
-
-    def finish(self, *args, **kwargs):
-        return True
-
-    def release(self, *args, **kwargs):
-        return True
-
-    def record_catalog_change(self, **kwargs):
-        return None
-
-
-class SubcallCoreGateTests(w4.Readers):
-    """G2: the sub-call route keeps its own Core requirement, fail-closed."""
-
-    async def asyncSetUp(self):
-        self.gate = GateCore()
-        with patch.object(w4, "gateway_920", partial(captures.gateway_920, core_runtime=self.gate)):
-            await super().asyncSetUp()
-
-    async def test_each_page_acquires_the_route_requirement(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
-        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_search"], (SUBCALL_REQUIREMENT,))
-        page = await self.readers["helper"](w4.arguments())
-        self.assertEqual(page.rows, (w4.flow(0),))
-        self.assertIn(((SUBCALL_REQUIREMENT,), "ha_search"), self.gate.acquired)
-        self.assertEqual(self.transport.calls, 1)
-
-    async def test_a_requirement_withdrawn_after_admission_refuses_the_page(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
-        self.gate.unavailable.add(SUBCALL_REQUIREMENT)
-        await self.failed("provider_authority_changed")
-        self.assertEqual(self.transport.calls, 0)
-
-
-    async def test_a_requirement_unavailable_at_admission_admits_no_reader(self):
-        gate = GateCore(unavailable={SUBCALL_REQUIREMENT})
-        gateway, transport = await captures.gateway_920(core_runtime=gate, url=w4.URL)
-        self.assertIsNone(gateway.search_subcall_reader())
-        with gateway._lock:
-            self.assertNotIn("ha_search", gateway._internal)
-            self.assertNotIn("ha_search", [route.entry.upstream_name for route in gateway._exposed.values()])
-        self.assertEqual(transport.calls, 0)
-
-
-class CatalogVisibilityTests(unittest.IsolatedAsyncioTestCase):
-    """G1: whenever native ``ha_search`` is registered, the delegated one is
-    never listed or aliased, on every version; only 9.2.0 Row 25 reads it."""
-
-    async def served(self, build, **kwargs):
-        servers = []
-
-        def preloaded(name):
-            server = FastMCP(name)
-            registry = McpSdkToolRegistry(server)
-            registry.replace({**registry.snapshot(), "ha_search": search_module.registered_tool()})
-            servers.append(server)
-            return server
-
-        with patch.object(captures, "FastMCP", preloaded):
-            gateway, transport = await build(**kwargs)
-        (server,) = servers
-        return gateway, transport, await server.list_tools()
-
-    async def test_one_native_ha_search_is_listed_on_every_version(self):
-        cases = (("9.2.0 legacy", captures.gateway_920, {"url": w4.URL}, True),
-                 ("9.2.0 unified", captures.gateway_920, {"tools": w4.unified_catalog(), "url": w4.URL}, True),
-                 ("8.6.0", captures.gateway_860, {}, False))
-        for label, build, kwargs, reads in cases:
-            with self.subTest(catalog=label):
-                gateway, transport, listed = await self.served(build, **kwargs)
-                names = [tool.name for tool in listed]
-                self.assertEqual(names.count("ha_search"), 1)
-                self.assertEqual([name for name in names if name.endswith("ha_search") and name != "ha_search"], [])
-                (tool,) = [tool for tool in listed if tool.name == "ha_search"]
-                self.assertEqual(tool.inputSchema, search_module.NATIVE_SCHEMA)
-                self.assertEqual(tool.description, search_module.DESCRIPTION)
-                with gateway._lock:
-                    exposed = dict(gateway._exposed)
-                    internal = dict(gateway._internal)
-                self.assertEqual([route for route in exposed.values() if route.entry.upstream_name == "ha_search"],
-                                 [])
-                # 9.2.0 admits the replaced read internal-only; 8.6.0 admits
-                # no delegated read in this tree, so nothing is internal.
-                self.assertEqual(set(internal), {"ha_search"} if reads else set())
-                self.assertEqual(set(names), {"ha_search"} | set(exposed))
-                self.assertEqual(gateway.search_subcall_reader() is not None, reads)
-                self.assertEqual(transport.calls, 0)
+        self.assertEqual(self.calls, [])
 
 
 class ContractTests(unittest.TestCase):
@@ -697,8 +477,8 @@ class ContractTests(unittest.TestCase):
                          search_module.NATIVE_SEARCH_SCHEMA_FINGERPRINT)
         self.assertEqual(search_module.NATIVE_SEARCH_SCHEMA_FINGERPRINT,
                          "47b15a3ef3bbf63bb3485362ea00dfe43c8093b07698a26fb6bf15606286ec4c")
-        # Design 4.1 as answered: the 9.2.0 schema and its fingerprint, which
-        # bind the sub-call route, are unchanged.
+        # The 9.2.0 schema and its fingerprint are unchanged (the policy names
+        # them until HAMCP-652's last step).
         self.assertEqual(schema_fingerprint(upstream), reads_9_2.SEARCH_PUBLIC_SCHEMA_FINGERPRINT)
         self.assertEqual(reads_9_2.SEARCH_PUBLIC_SCHEMA_FINGERPRINT,
                          "c6bd01c71eea48b7fbe75c8d86f762b2336ab685e99b3e16acd91bed73e3d5bf")
@@ -727,7 +507,7 @@ class ContractTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "native_search_schema_fingerprint_mismatch"):
             search_module.registered_tool()
 
-    def test_the_routes_bind_the_native_reads_and_keep_the_sub_call_gate(self):
+    def test_the_routes_bind_the_native_reads_and_no_delegated_route(self):
         self.assertEqual(routes.STATIC_TOOL_CORE_REQUIREMENTS["ha_search"], c.CORE_REQUIREMENTS)
         # HAMCP-501 W6 S1 b+: search reads no configuration body, so it needs
         # no automation configuration authority.
@@ -741,29 +521,7 @@ class ContractTests(unittest.TestCase):
 
 
 class ReachabilityTests(unittest.TestCase):
-    """Design section 3.3: no direct ``execute(search_page=)``."""
-
-    @staticmethod
-    def functions_calling_with(keyword):
-        found = set()
-        for path in PACKAGE.rglob("*.py"):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-
-            def visit(node, chain):
-                for child in ast.iter_child_nodes(node):
-                    inner = chain
-                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        inner = (*chain, child.name)
-                    if isinstance(child, ast.Call) and any(item.arg == keyword for item in child.keywords):
-                        found.add((path.relative_to(PACKAGE).as_posix(), chain))
-                    visit(child, inner)
-
-            visit(tree, ())
-        return found
-
-    def test_the_page_reader_is_the_only_search_page_caller(self):
-        self.assertEqual(self.functions_calling_with("search_page"),
-                         {("providers/upstream_read_gateway.py", ("search_subcall_reader", "page_reader", "read"))})
+    """The native search never reaches a delegated reader."""
 
     def test_the_tool_and_engine_never_reach_the_gateway_directly(self):
         paths = [PACKAGE / "tools/search.py", *sorted((PACKAGE / "search").glob("*.py"))]
@@ -784,69 +542,6 @@ class ReachabilityTests(unittest.TestCase):
                 self.assertNotIn("_SearchPageCapture", attributes)
                 names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
                 self.assertNotIn("_SearchPageCapture", names)
-
-
-
-class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
-    """The W4 defect class, swept: an internal reader that validates with a
-    schema other than the reviewed one. The two other internal readers pass
-    the raw observed schema. On the admitted 9.2.0 routes it is the reviewed
-    schema (script) or a superset whose extra keys the reader never sends and
-    the dispatch shape pins (YAML: ``yaml_reader.validate_arguments`` and
-    ``upstream_arguments``). The arguments each reader really sends validate
-    the same under both. HAMCP-511 retired the history-slices reader:
-    get_history_slices reads Core natively. HAMCP-652 retired the delegated
-    YAML read: its reader is withheld for every purpose."""
-
-    RAW_ONLY = {"ha_config_get_script": set()}
-
-    async def test_each_internal_reader_validates_the_same_under_both_schemas(self):
-        # HAMCP-730: ha_config_get_script is retired (D10); the gateway's
-        # script reader stays in source, so its route is lifted for this test.
-        from test_hamcp592_parity_matrix import lift_retirement
-        lift_retirement(self, "ha_config_get_script")
-        gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
-        with gateway._lock:
-            routes = {route.entry.upstream_name: route for route in gateway._exposed.values()
-                      if route.entry.upstream_name in self.RAW_ONLY}
-        self.assertEqual(set(routes), set(self.RAW_ONLY))
-        self.assertFalse(hasattr(gateway, "history_reader"))
-        readers = {"ha_config_get_script": (gateway.script_dependency_reader(), [("script.synthetic",)])}
-        for purpose in gw.YAML_READER_PURPOSES:
-            self.assertIsNone(gateway.yaml_config_reader(purpose=purpose), purpose)
-        sent = []
-
-        async def execute(**kwargs):
-            sent.append(kwargs)
-            return json.dumps({"success": True})
-
-        telemetry, token = begin_request("synthetic-w6-sweep")
-        telemetry.core_dispatch_authorizer = lambda: True
-        try:
-            with patch.object(gateway, "execute", execute):
-                for key, (reader, calls) in readers.items():
-                    with self.subTest(reader=key):
-                        self.assertIsNotNone(reader)
-                        for call in calls:
-                            sent.clear()
-                            self.assertIs((await reader.read(*call))["success"], True)
-                            (kwargs,) = sent
-                            route = routes[key.split(":")[0]]
-                            raw = route.observed_tool["inputSchema"]
-                            public = gw._public_read_schema(route.entry, raw)
-                            self.assertIs(kwargs["reviewed_schema"], raw)
-                            extra = self.RAW_ONLY[route.entry.upstream_name]
-                            self.assertEqual(set(raw["properties"]) - set(public["properties"]), extra)
-                            self.assertEqual(set(public["properties"]) - set(raw["properties"]), set())
-                            self.assertIs(raw["additionalProperties"], False)
-                            self.assertIs(public["additionalProperties"], False)
-                            if not extra:
-                                self.assertEqual(schema_fingerprint(raw), schema_fingerprint(public))
-                            self.assertFalse(set(kwargs["arguments"]) & extra)
-                            for schema in (raw, public):
-                                self.assertEqual(list(Draft202012Validator(schema).iter_errors(kwargs["arguments"])), [])
-        finally:
-            end_request(token)
 
 
 if __name__ == "__main__":

@@ -102,7 +102,6 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_description_fingerprint,
     schema_fingerprint,
 )
-from ha_mcp_engineering.providers.upstream_read_gateway import ALIAS_PREFIX  # noqa: E402
 from ha_mcp_engineering.skill_library import (  # noqa: E402
     SKILL_ENTRY,
     SKILL_NAME,
@@ -243,6 +242,8 @@ ADMITTED_LIFECYCLE_PROBE_EXPECTATIONS = MappingProxyType(
         ),
     }
 )
+# The name prefix a delegated ha-mcp read used to carry beside a native tool.
+ALIAS_PREFIX = "ha_mcp__"
 ACCEPTANCE_TIMEOUT_SECONDS = 120
 MAX_DIAGNOSTIC_ITEMS = 32
 MAX_FAILURE_MESSAGE_CHARS = 512
