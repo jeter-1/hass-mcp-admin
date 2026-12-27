@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import re
 from typing import Any
 
 from .. import secret_paths, secret_set
+from ..f3.models import LOCK_KEY_PATTERN
 from ..request_context import current_request_id
+from ..sanitization import (
+    bare_token_spans,
+    joined_spans,
+    overlapping_spans,
+    spaceless,
+    wrapped_forms,
+    wrapped_spans,
+)
 
 MAX_CHARS = 60_000
 
@@ -894,6 +904,174 @@ def _bounded_json(output: str, limit: int,
     return _minimal_receipt(json.loads(output), limit, len(output))
 
 
+class _ExitMask:
+    """What a reply or a page may show of a text, a list or a mapping.
+
+    HAMCP-288, 726, 859: the configured and the generated ha-mcp path and the
+    known secrets as written. HAMCP-761, 859: also a known secret with
+    whitespace inside and a bare token. The credential rules do not run here:
+    the text was screened before, and they would hide the server's own markers
+    and help texts.
+    """
+
+    def __init__(self) -> None:
+        self.generation = secret_set.generation()
+        self.marker = secret_set.marker()
+        self.known = secret_set.values()
+        # In one pass from the left, the longest value first, as ``secret_set``.
+        self.literal = re.compile("|".join(
+            re.escape(secret) for secret in sorted(self.known, key=len, reverse=True)) or r"(?!)")
+        self.forms = wrapped_forms(self.known)
+        # One of these stands in the whitespace-free copy of every text that
+        # holds a known secret, however it is wrapped.
+        self.compact = tuple(dict.fromkeys(
+            "".join(secret.split()) for secret in self.known))
+        # A lock key is stored in lower case and holds no whitespace (HAMCP-859).
+        self.lowered = tuple(dict.fromkeys(form.lower() for form in self.forms))
+
+    def _lock_key_spans(self, text: str) -> list[tuple[int, int]]:
+        """The further finds of a whole lock key, behind its prefix.
+
+        The key holds the target id in lower case. So a known secret is found
+        without regard to case, and an ``sk-`` token without its capital
+        letter. Nothing else is read this way, and only what is shown changes.
+        """
+
+        if LOCK_KEY_PATTERN.fullmatch(text) is None:
+            return []
+        place = text.index(":") + 1
+        target = text[place:]
+        found = bare_token_spans(target, capital=False)
+        for secret in self.lowered:
+            found.extend((start, stop) for start, stop in overlapping_spans(target, secret))
+        return [(place + start, place + stop) for start, stop in found]
+
+    def both(self, text: str, paths: bool = True) -> tuple[str, str]:
+        """``text`` as the mask before HAMCP-761 and 859 left it, and as it is
+        shown now. Without ``paths`` the caller knows that it holds none."""
+
+        if len(text) < secret_set.MIN_LENGTH:
+            return text, text
+        bare = spaceless(text) if len(text) > 4_096 else "".join(text.split())
+        known = False
+        for secret in self.compact:
+            if secret in bare:
+                known = True
+                break
+        before = secret_paths.redact_tree(text) if paths else text
+        found = self._lock_key_spans(text) if ":" in text else []
+        if not known and before is text and not found:
+            found = bare_token_spans(text)
+            if not found:
+                return text, text
+        if known:
+            before = secret_set.redact(before)
+            found.extend(wrapped_spans(text, self.forms))
+        # Something is hidden: every find is read on the text as it came, and
+        # the parts are joined, so that no piece of one is left beside another.
+        paths = secret_paths.spans(text) + secret_paths.generated_spans(text)
+        for secret in self.known:
+            found.extend((start, stop) for start, stop in overlapping_spans(text, secret))
+        # A path can end, and a bare token begin, where anything is hidden.
+        found.extend(secret_paths.generated_spans(text, joined_spans(found)))
+        found.extend(paths)
+        found.extend(bare_token_spans(text, joined_spans(found)))
+        parts = joined_spans(found)
+        if parts == self._parts_before(text, joined_spans(paths)):
+            return before, before
+        output: list[str] = []
+        position = 0
+        for start, stop in parts:
+            output.append(text[position:start])
+            output.append(self.marker)
+            position = stop
+        output.append(text[position:])
+        return before, "".join(output)
+
+    def _parts_before(
+        self, text: str, paths: list[tuple[int, int]]
+    ) -> list[tuple[int, int]]:
+        """What the mask before HAMCP-761 and 859 hides of ``text``."""
+
+        found = list(paths)
+        position = 0
+        for start, stop in (*paths, (len(text), len(text))):
+            found.extend(match.span() for match in self.literal.finditer(text, position, start))
+            position = stop
+        return joined_spans(found)
+
+    def tree(self, value: Any) -> Any:
+        """``value`` with every string and mapping key as it may be shown.
+        What holds nothing to hide is returned itself, not a copy."""
+
+        return self._tree(value, 0, secret_paths.may_change(value), {})
+
+    def _tree(
+        self, value: Any, depth: int, paths: bool, keys: dict[str, tuple[str, str]]
+    ) -> Any:
+        if isinstance(value, str):
+            # A str subclass renders as its text; replaced only if changed.
+            text = value if type(value) is str else str.__getitem__(value, slice(None))
+            safe = self.both(text, paths)[1]
+            return value if safe == text else safe
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if depth > 200:
+            return self.marker
+        if isinstance(value, dict):
+            items: dict[Any, Any] = {}
+            earlier: set[Any] = set()
+            same = True
+            for key, item in value.items():
+                before = safe = key
+                if type(key) is str:
+                    read = keys.get(key)
+                    if read is None:
+                        read = self.both(key, paths)
+                        if len(keys) < _KEY_MEMO:
+                            keys[key] = read
+                    before, safe = read
+                if before is not key or safe is not key:
+                    same = False
+                if before in earlier or safe in items:
+                    # Two keys read alike, now or with the earlier mask: one
+                    # would replace the other unseen, or show that there were
+                    # two. The whole mapping is withheld instead.
+                    return self.marker
+                earlier.add(before)
+                shown_item = self._tree(item, depth + 1, paths, keys)
+                if shown_item is not item:
+                    same = False
+                items[safe] = shown_item
+            return value if same else items
+        if isinstance(value, (list, tuple)):
+            entries = [self._tree(item, depth + 1, paths, keys) for item in value]
+            if all(new is old for new, old in zip(entries, value)):
+                return value
+            return entries if isinstance(value, list) else tuple(entries)
+        # Rendered with ``default=str``: the text it would render, masked.
+        text = str(value)
+        safe = self.both(text)[1]
+        return value if safe == text else safe
+
+
+# The keys of a reply's rows repeat: how many are read once only.
+_KEY_MEMO = 4_096
+_EXIT_MASK: _ExitMask | None = None
+
+
+def shown(value: Any) -> Any:
+    """``value`` (a text, a list or a mapping) as a reply or a page may show
+    it. For what is displayed only: never for a stored text, a hash, a
+    comparison or a verdict."""
+
+    global _EXIT_MASK
+    mask = _EXIT_MASK
+    if mask is None or mask.generation != secret_set.generation():
+        mask = _EXIT_MASK = _ExitMask()
+    return mask.tree(value)
+
+
 def dump_json(data: Any, limit: int = MAX_CHARS,
               keep_last: frozenset[tuple] = frozenset()) -> str:
     return dump_json_with_truncation(data, limit, keep_last)[0]
@@ -909,21 +1087,18 @@ def dump_json_with_truncation(data: Any, limit: int = MAX_CHARS,
 
     if type(limit) is not int or limit < 2:
         raise ValueError("response bound must be an integer of at least two")
-    if secret_paths.configured():
-        # HAMCP-288: the configured ha-mcp secret path never leaves in a
-        # response, whatever produced it; redacted before the size bound.
-        # Every string and key is screened before serialization, never only
-        # when the serialized text matches: serialization re-escapes a value
-        # (a ``\\u`` escape gains a backslash) and moves a scalar's edges.
-        data = secret_paths.redact_tree(data)
-        output = json.dumps(data, indent=2, default=str)
-        if secret_paths.contains(output):
-            try:
-                data = json.loads(secret_paths.redact(output))
-            except ValueError:
-                data = secret_paths.MARKER
-            output = json.dumps(data, indent=2, default=str)
-    else:
+    # HAMCP-288: a secret never leaves in a response, whatever produced it;
+    # masked before the size bound. Every string and key is screened before
+    # serialization, never only when the serialized text matches:
+    # serialization re-escapes a value (a ``\\u`` escape gains a backslash)
+    # and moves a scalar's edges.
+    data = shown(data)
+    output = json.dumps(data, indent=2, default=str)
+    if secret_paths.contains(output):
+        try:
+            data = json.loads(secret_paths.redact(output))
+        except ValueError:
+            data = secret_paths.MARKER
         output = json.dumps(data, indent=2, default=str)
     if secret_set.rendered_in(output):
         # HAMCP-726: the access secret and the Core token (and an endpoint
