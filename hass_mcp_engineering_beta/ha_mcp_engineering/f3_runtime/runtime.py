@@ -3974,7 +3974,9 @@ class F3RuntimeIntegration:
         """HAMCP-878: those of these aged plans that something still names.
 
         A lock row, an owed entry, an unfinished step or a hold names its plan.
-        None when one of these lists cannot be read: then nothing is proven.
+        A step is asked for its plan itself: its task's record may be missing,
+        and a stored step may be in no list of steps. None when one of these
+        lists cannot be read: then nothing is proven.
         """
 
         try:
@@ -3992,14 +3994,17 @@ class F3RuntimeIntegration:
                     # Its own task is set aside or unreadable: no proof.
                     needed.add(plan_id)
                     continue
-                if task is not None and (
-                    task.state not in TERMINAL_TASK_STATES
-                    or any(
-                        self._child_still_needs_plan(declaration, rows)
-                        for declaration in self.children.declarations_for_task(
-                            task.task_id
-                        )
-                    )
+                if task is not None and task.state not in TERMINAL_TASK_STATES:
+                    needed.add(plan_id)
+            declared = self.children.all_declarations()
+            for declaration in (
+                *declared, *self.children.undeclared_children(declared)
+            ):
+                plan_id = declaration["plan_id"]
+                if (
+                    plan_id in plan_ids
+                    and plan_id not in needed
+                    and self._child_still_needs_plan(declaration, rows)
                 ):
                     needed.add(plan_id)
         except (ExecutionStorageError, LockStorageError):
@@ -4008,14 +4013,20 @@ class F3RuntimeIntegration:
 
     def _child_still_needs_plan(self, declaration: dict[str, Any], rows: Any) -> bool:
         child_id = declaration["child_id"]
-        record, runtime = self.children.get(child_id), self.children.runtime(child_id)
+        record, runtime = self.children.record_and_runtime(child_id)
+        now = self.service.now()
         return bool(
             (record is not None and not record.terminal)
             or runtime["selective_hold_tokens"]
             or runtime["hold_release_authority"] is not None
             or self._terminal_duties(
-                declaration, record, runtime, rows, now=self.service.now()
+                declaration, record, runtime, rows, now=now
             ).open
+            # Whatever the inventory still counts for a finished step.
+            or record is not None and self._finished_child_duties(
+                declaration, record, runtime,
+                [row for row in rows if row.task_id == child_id], rows, now=now,
+            )
         )
 
     def _run_terminal_lock_step(

@@ -15085,13 +15085,20 @@ class ChangeGovernanceService:
         The start calls this once, as the last step of a start that ended well.
 
         HAMCP-878: what a lock, a hold, an unfinished step or an owed audit
-        entry still names stays. Only F3 can say that.
+        entry still names stays. Only F3 can say that, from the task it reads:
+        a plan goes only while its task's file is still that one, and a task
+        goes only when its plan is gone.
         """
 
-        now = self.now()
-        aged = self.repository.aged(now) | self.task_repository.aged(now)
+        now, tasks = self.now(), self.task_repository
+        plans, ended_tasks = self.repository.aged(now), tasks.aged(now)
+        aged = frozenset(plans) | frozenset(ended_tasks)
         if not aged:
             return 0
+        files = {
+            plan_id: ended_tasks.get(plan_id) or tasks.files_of_plan(plan_id)
+            for plan_id in plans
+        }
         keep = (
             None if self.f3_runtime is None
             else self.f3_runtime.plans_still_needed(aged)
@@ -15107,7 +15114,12 @@ class ChangeGovernanceService:
             )
             return 0
         try:
-            removed = self.repository.cleanup(now=now, keep=keep)
+            removed = self.repository.cleanup(
+                keep=keep,
+                aged=plans,
+                unchanged=lambda plan_id: files[plan_id] is not None
+                and tasks.files_of_plan(plan_id) == files[plan_id],
+            )
         finally:
             # Health and the plan list name plans from these two; the store's
             # own counters already make the health totals count again.
@@ -15115,7 +15127,10 @@ class ChangeGovernanceService:
                 self._projection_failure_index)
             self._historical_policy_projection_index = self._still_stored(
                 self._historical_policy_projection_index)
-        return removed + self.task_repository.cleanup(now=now, keep=keep)
+        return removed + tasks.cleanup(
+            keep=keep | frozenset(self._still_stored(ended_tasks)),
+            aged=ended_tasks,
+        )
 
     def _still_stored(self, index: dict[str, Any]) -> dict[str, Any]:
         return {
