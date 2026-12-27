@@ -9,7 +9,9 @@ Synthetic plans, tasks and manifests only; offline.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 import sys
 from unittest import mock
@@ -22,6 +24,8 @@ sys.path.insert(0, str(ROOT))
 from ha_mcp_engineering.f3_runtime.repository import (  # noqa: E402
     CHILD_EXECUTION_NAMESPACE,
     INITIALIZATION_MODEL,
+    ChildExecutionRepository,
+    ExecutionStorageError,
     canonical_hash,
 )
 from ha_mcp_engineering.governance import set_aside  # noqa: E402
@@ -35,6 +39,11 @@ from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     TASK_NAMESPACE,
 )
 from tests.test_hamcp777_set_aside_records import StoreCase, plan_bytes  # noqa: E402
+from tests.hamcp878_fixtures import (  # noqa: E402
+    MIDDLE,
+    OPENING,
+    FailedListing,
+)
 
 
 SECRET = "synthetic-secret-value-0123456789"
@@ -386,6 +395,140 @@ class UnclearTests(SurveyCase):
             set_aside, "_read_tasks", side_effect=PermissionError("synthetic")
         ):
             self.assert_unproven("a record folder cannot be read")
+
+
+class LookUpFails:
+    """``os.lstat``/``os.stat`` that fail for one path."""
+
+    def __init__(self, path, number=errno.EIO):
+        self.path, self.number, self.failed = os.fspath(path), number, 0
+        self.real = {"stat": os.stat, "lstat": os.lstat}
+
+    def patched(self):
+        return mock.patch.multiple(
+            os,
+            **{
+                name: lambda path, *args, _name=name, **kwargs: self.look(
+                    _name, path, *args, **kwargs
+                )
+                for name in self.real
+            },
+        )
+
+    def look(self, name, path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == self.path:
+            self.failed += 1
+            raise OSError(self.number, os.strerror(self.number), self.path)
+        return self.real[name](path, *args, **kwargs)
+
+
+class UnlistedFolderTests(SurveyCase):
+    """A folder that cannot be listed is never "nothing damaged"."""
+
+    def folders(self):
+        operational = self.root / OPERATIONAL_NAMESPACE
+        folders = [
+            self.root,
+            operational,
+            self.root / "quarantine",
+            operational / "quarantine",
+            self.tasks_root,
+            self.tasks_root / "quarantine",
+        ]
+        for folder in folders:
+            folder.mkdir(parents=True, exist_ok=True)
+        return folders
+
+    def assert_no_answer(self, folder):
+        for how in (OPENING, MIDDLE):
+            with self.subTest(folder=folder.relative_to(self.root), how=how):
+                before = self.files()
+                failed = FailedListing(folder, how)
+                with mock.patch.object(os, "scandir", failed):
+                    with self.assertRaisesRegex(
+                        ExecutionTaskStorageError, "^a record folder cannot be read$"
+                    ):
+                        set_aside.survey_records(self.root)
+                self.assertEqual(1, failed.failed)
+                self.assertEqual(before, self.files())
+
+    def test_no_damage_is_seen(self):
+        for folder in self.folders():
+            self.assert_no_answer(folder)
+        self.assertEqual({}, self.survey().changes)
+
+    def test_the_damaged_record_is_in_the_folder(self):
+        """The one file that says something is wrong cannot be seen."""
+
+        self.folders()
+        plan, task = self.plan_file(self.bad.plan_id), self.task_file(self.bad)
+        for path in (plan, task, self.quarantined(task)):
+            with self.subTest(path=path.relative_to(self.root)):
+                content = path.read_bytes() if path.exists() else None
+                path.write_text("{", encoding="utf-8")
+                self.assertEqual({self.bad.plan_id}, set(self.survey().changes))
+                self.assert_no_answer(path.parent)
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(content)
+
+    def test_the_manifests_of_a_damaged_change(self):
+        self.task_file(self.bad).write_text("{", encoding="utf-8")
+        self.only_change()
+        self.assert_no_answer(self.steps_root)
+
+    def test_a_folder_or_the_journal_cannot_be_looked_up(self):
+        self.task_file(self.bad).write_text("{", encoding="utf-8")
+        journal = self.steps_root / ".initialization.json"
+        for path in (*self.folders(), self.steps_root, journal):
+            with self.subTest(path=path.relative_to(self.root)):
+                fails = LookUpFails(path)
+                with fails.patched(), self.assertRaisesRegex(
+                    ExecutionTaskStorageError, "^a record folder cannot be read$"
+                ):
+                    set_aside.survey_records(self.root)
+                self.assertEqual(1, fails.failed)
+
+
+class MissingRecordLookUpTests(SurveyCase):
+    """The look for a change that has lost its plan or its task."""
+
+    def setUp(self):
+        super().setUp()
+        self.children = ChildExecutionRepository(self.root)
+        self.found = set_aside.survey_records(self.root)
+
+    def missing(self):
+        return set_aside.changes_with_a_missing_record(
+            self.root, self.found, children=self.children, rows=()
+        )
+
+    def test_the_step_folder_cannot_be_listed(self):
+        self.assertEqual((), self.missing())
+        for how in (OPENING, MIDDLE):
+            with self.subTest(how=how):
+                failed = FailedListing(self.steps_root, how)
+                with mock.patch.object(os, "scandir", failed):
+                    with self.assertRaisesRegex(
+                        ExecutionStorageError, "^F3 manifests cannot be listed$"
+                    ):
+                        self.missing()
+                self.assertEqual(1, failed.failed)
+
+    def test_a_record_cannot_be_looked_up(self):
+        plan, task = self.plan_file(self.bad.plan_id), self.task_file(self.bad)
+        # Without its task the change is looked up file by file.
+        self.found.task_plans.pop(self.bad.task_id)
+        for path in (plan, task):
+            for number in (errno.EIO, errno.EACCES):
+                with self.subTest(path=path.name, number=number):
+                    fails = LookUpFails(path, number)
+                    with fails.patched(), self.assertRaisesRegex(
+                        ExecutionTaskStorageError, "^a record cannot be looked up$"
+                    ):
+                        self.missing()
+                    self.assertEqual(1, fails.failed)
 
 
 if __name__ == "__main__":

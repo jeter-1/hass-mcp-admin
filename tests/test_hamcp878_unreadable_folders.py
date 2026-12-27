@@ -25,64 +25,13 @@ from unittest.mock import patch
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp878_changed_or_unlisted_records as changed
 from tests import test_hamcp878_records_a_lock_needs as needed
+from tests.hamcp878_fixtures import GONE, MIDDLE, OPENING, CutOff, FailedListing
 
 from ha_mcp_engineering.f3_runtime.repository import (
     ChildExecutionRepository,
     ExecutionStorageError,
 )
 from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
-
-OPENING, MIDDLE, GONE = "at opening", "in the middle", "folder gone"
-
-
-class CutOff:
-    """One name of a real listing, and then the error; closed like a real one."""
-
-    def __init__(self, listing, error):
-        self.listing, self.error, self.given = listing, error, 0
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        entry = next(self.listing, None) if not self.given else None
-        self.given += 1
-        if entry is None:
-            raise self.error()
-        return entry
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        self.listing.close()
-
-
-class FailedListing:
-    """``os.scandir`` that fails for one folder, after ``good`` good listings."""
-
-    def __init__(self, folder, how, good=0):
-        self.folder, self.how, self.good = os.fspath(folder), how, good
-        self.scandir = os.scandir
-        self.listings = self.failed = 0
-
-    def __call__(self, path="."):
-        if os.fspath(path) != self.folder:
-            return self.scandir(path)
-        self.listings += 1
-        if self.listings <= self.good:
-            return self.scandir(path)
-        if self.how == MIDDLE:
-            return CutOff(self.scandir(path), self.error)
-        raise self.error()
-
-    def error(self):
-        self.failed += 1
-        number = errno.ENOENT if self.how == GONE else errno.EIO
-        return OSError(number, os.strerror(number), self.folder)
 
 
 class FailedRead:

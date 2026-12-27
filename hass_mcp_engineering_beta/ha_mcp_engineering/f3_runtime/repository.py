@@ -319,7 +319,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         """The files that are not set aside; the bound counts every file.
 
         ``strict`` (HAMCP-878): a listing that fails is an error; ``glob``
-        answers "no files" then. Asked inside a transaction, which turns the
+        answers "no files" then. The transaction or the caller turns the
         ``OSError`` into an ``ExecutionStorageError``.
         """
 
@@ -962,6 +962,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
         stored = task_repository.plan_task_for_inspection(task.plan_id)
         if stored is not None:
             task_repository.require_continuation(task, stored)
+        elif not task_repository.proven_without_a_task(task.plan_id):
+            raise ExecutionStorageError("F3 task files cannot be listed")
         missing = []
         for declaration in declarations:
             existing = self._raw_envelope(declaration["child_id"])
@@ -1001,12 +1003,20 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 pass
             return True
 
-    def manifest_task_ids(self) -> frozenset[str]:
-        """The parent task of every manifest, from the file names alone."""
+    def manifest_task_ids(self, *, strict: bool = False) -> frozenset[str]:
+        """The parent task of every manifest, from the file names alone.
 
+        ``strict``: a folder that cannot be listed is an error (HAMCP-777).
+        """
+
+        try:
+            paths = self._listed_paths(
+                "*.manifest.json", MAX_F3_PUBLIC_TASKS, strict=strict
+            )
+        except OSError as exc:
+            raise ExecutionStorageError("F3 manifests cannot be listed") from exc
         return frozenset(
-            path.name.removesuffix(".manifest.json")
-            for path in self._listed_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+            path.name.removesuffix(".manifest.json") for path in paths
         )
 
     def manifest_for_task(

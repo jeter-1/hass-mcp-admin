@@ -44,7 +44,7 @@ from .storage import (
     is_terminal_plan,
 )
 from .task_models import TERMINAL_TASK_STATES, ExecutionTask
-from .task_storage import TASK_NAMESPACE, ExecutionTaskStorageError
+from .task_storage import TASK_NAMESPACE, ExecutionTaskStorageError, listed_names
 
 
 _TASK_FILE = re.compile(r"([a-f0-9]{32})\.([a-f0-9]{32})\.json")
@@ -125,8 +125,25 @@ def _json_file(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _there(path: Path) -> bool:
+    """Whether something has this name; an ``OSError`` when that is not known."""
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _files(folder: Path, pattern: str) -> list[Path]:
-    return sorted(folder.glob(pattern)) if folder.is_dir() else []
+    """The files of a folder; none when it does not exist.
+
+    A folder that cannot be listed raises: it is never "nothing damaged".
+    """
+
+    if not _there(folder):
+        return []
+    return [folder / name for name in listed_names(folder, pattern)]
 
 
 def _holds_a_known_secret(value: Any, sensitive_values: tuple[str, ...]) -> bool:
@@ -247,7 +264,7 @@ def _read_manifests(root: Path, bad: set[str]) -> dict[str, list[dict[str, Any]]
                 raise ExecutionTaskStorageError("an execution manifest names two plans")
             manifests.setdefault(plan_ids.pop(), []).append(manifest)
     journal = folder / ".initialization.json"
-    if journal.exists():
+    if _there(journal):
         try:
             plan_ids = _plan_ids_of(_hashed(journal))
         except _UNREADABLE:
@@ -503,7 +520,7 @@ def changes_with_a_missing_record(
     folder = Path(root)
     stored = tuple(rows)
     missing: list[MissingRecord] = []
-    for task_id in sorted(children.manifest_task_ids()):
+    for task_id in sorted(children.manifest_task_ids(strict=True)):
         if survey.task_plans.get(task_id) in survey.plan_ids:
             continue
         manifest = children.manifest_for_task(task_id)
@@ -513,10 +530,14 @@ def changes_with_a_missing_record(
         if plan_id in survey.changes:
             continue
         name = f"{plan_id}.json"
-        plan_there = any(
-            (place / name).exists() for place in (folder, folder / OPERATIONAL_NAMESPACE)
-        )
-        task_there = (folder / TASK_NAMESPACE / f"{plan_id}.{task_id}.json").exists()
+        try:
+            plan_there = any(
+                _there(place / name)
+                for place in (folder, folder / OPERATIONAL_NAMESPACE)
+            )
+            task_there = _there(folder / TASK_NAMESPACE / f"{plan_id}.{task_id}.json")
+        except OSError as exc:
+            raise ExecutionTaskStorageError("a record cannot be looked up") from exc
         if plan_there and task_there:
             continue
         records = []

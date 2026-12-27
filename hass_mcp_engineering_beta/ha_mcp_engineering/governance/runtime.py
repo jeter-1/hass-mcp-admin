@@ -52,6 +52,7 @@ from .storage import ChangePlanRepository, ChangePlanStorageError
 from .task_storage import (
     ExecutionTaskRepository,
     ExecutionTaskStorageError,
+    listed_names,
 )
 
 
@@ -166,29 +167,45 @@ _DIRECT_CONTROL_STORES = (
 )
 
 
-def _record_files(root: Path) -> Iterator[tuple[str, str, Path]]:
+def _listed(folder: Path, pattern: str, unlisted: set[Path]) -> list[Path]:
+    """The files of a folder; one that cannot be listed goes to ``unlisted``."""
+
+    try:
+        return [folder / name for name in listed_names(folder, pattern)]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        unlisted.add(folder)
+        return []
+
+
+def _record_files(
+    root: Path, unlisted: set[Path]
+) -> Iterator[tuple[str, str, Path]]:
     """``(kind, id part of the file name, path)`` of every stored record."""
 
     tasks = root / "execution-tasks-v1"
     operational = root / "operational-administration-v3"
     yield "lock_store", "", root / "f3-operation-locks-v1" / "state.json"
     for folder in (root, operational):
-        for path in folder.glob("*.json"):
+        for path in _listed(folder, "*.json", unlisted):
             yield "change_plan", path.name.removesuffix(".json"), path
-    for path in tasks.glob("*.json"):
+    for path in _listed(tasks, "*.json", unlisted):
         yield "execution_task", path.name.removesuffix(".json").split(".")[-1], path
     children = root / "f3-child-execution-v1"
-    for path in children.glob("*.manifest.json"):
+    for path in _listed(children, "*.manifest.json", unlisted):
         yield "execution_manifest", path.name.split(".")[0], path
-    for path in children.glob("*.child.json"):
+    for path in _listed(children, "*.child.json", unlisted):
         yield "execution_child", path.name.split(".")[0], path
     for name in _DIRECT_CONTROL_STORES:
         for folder in (root / name, root / name / "f3-operation-executions-v1"):
-            for path in folder.glob("*.json"):
+            for path in _listed(folder, "*.json", unlisted):
                 yield "direct_control", path.name.split(".")[0], path
 
 
-def _quarantined_files(root: Path) -> Iterator[tuple[int, str, str]]:
+def _quarantined_files(
+    root: Path, unlisted: set[Path]
+) -> Iterator[tuple[int, str, str]]:
     """``(seconds, kind, id)`` of every quarantine copy, from its name."""
 
     tasks = root / "execution-tasks-v1" / "quarantine"
@@ -197,7 +214,7 @@ def _quarantined_files(root: Path) -> Iterator[tuple[int, str, str]]:
         root / "operational-administration-v3" / "quarantine",
         tasks,
     ):
-        for path in folder.glob("*.corrupt"):
+        for path in _listed(folder, "*.corrupt", unlisted):
             parts = path.name.split(".")
             if len(parts) < 3 or not parts[-2].isdigit():
                 continue
@@ -221,17 +238,22 @@ def damaged_records(root: str | os.PathLike[str]) -> tuple[list[dict[str, Any]],
 
     HAMCP-879: for the health text only. It writes and moves nothing, takes no
     lock and shows only the kind and the id from the file name. The files, the
-    bytes read and the answer are bounded.
+    bytes read and the answer are bounded. A folder that cannot be listed, or a
+    file that cannot be looked at, may hide a record.
     """
 
     root = Path(root)
     found: dict[tuple[str, str | None], str] = {}
     seen = read = 0
     complete = True
-    for kind, name, path in _record_files(root):
+    unlisted: set[Path] = set()
+    for kind, name, path in _record_files(root, unlisted):
         try:
             state = path.lstat()
+        except FileNotFoundError:
+            continue
         except OSError:
+            complete = False
             continue
         # A link is never followed: only the file itself counts to the limits.
         size = state.st_size if stat.S_ISREG(state.st_mode) else -1
@@ -250,7 +272,7 @@ def damaged_records(root: str | os.PathLike[str]) -> tuple[list[dict[str, Any]],
         elif _RECORD_ID.fullmatch(name) and _unreadable(path, size):
             found[kind, name] = "unreadable"
     copies = []
-    for copy in _quarantined_files(root):
+    for copy in _quarantined_files(root, unlisted):
         if len(copies) >= MAX_SCANNED_FILES:
             complete = False
             break
@@ -264,7 +286,7 @@ def damaged_records(root: str | os.PathLike[str]) -> tuple[list[dict[str, Any]],
     ]
     return (
         records[:MAX_LISTED_RECORDS],
-        not complete or len(records) > MAX_LISTED_RECORDS,
+        not complete or bool(unlisted) or len(records) > MAX_LISTED_RECORDS,
     )
 
 

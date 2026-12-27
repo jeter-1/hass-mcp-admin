@@ -14,13 +14,15 @@ mode again: the next start decides.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import dataclasses
+import errno
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -46,6 +48,12 @@ from tests import test_hamcp809_addon_lifecycle as addons
 from tests import test_typed_helper_value as helpers
 from tests import test_typed_power as power
 from tests.hamcp069b_fixtures import AdmittingCore
+from tests.hamcp878_fixtures import (
+    GONE,
+    MIDDLE,
+    OPENING,
+    FailedListing,
+)
 from tests.test_readonly_upstream_gateway import SECRET, settings
 
 from ha_mcp_engineering import application
@@ -475,7 +483,7 @@ class DamagedRecordStartTests(_Served):
                 TASK, None, {"ha_token": self.sent_plan}),
         }
 
-    async def restricted_start(self, code, record, changes):
+    async def restricted_start(self, code, record, changes, disk=None):
         rows = self.root.rglob("state.json")
         locks = [path.read_bytes() for path in rows]
 
@@ -495,12 +503,39 @@ class DamagedRecordStartTests(_Served):
             health = await self.health()
             self.assertEqual("unavailable", health["governance"]["status"])
 
-        await self.served(probe, **changes)
+        with disk or nullcontext():
+            await self.served(probe, **changes)
         self.assertEqual([], [item for item in self.ha_requests
                               if not item.startswith("GET ")])
         self.assertEqual(
             locks, [path.read_bytes() for path in self.root.rglob("state.json")])
         self.assert_old_records_kept()
+
+    async def test_a_folder_that_cannot_be_listed(self):
+        """Nothing is damaged, but one folder does not say so: every governed
+        change is off, and health says that its list may be too short."""
+
+        await self.old_records()
+        await self.finished_and_sent()
+        operational = self.root / "operational-administration-v3"
+        tasks = self.root / "execution-tasks-v1"
+        folders = (self.root, operational, tasks, self.root / "quarantine",
+                   operational / "quarantine", tasks / "quarantine",
+                   self.root / "f3-child-execution-v1")
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+        for folder in folders:
+            for how in (OPENING, MIDDLE):
+                with self.subTest(folder=folder.relative_to(self.root), how=how):
+                    before = _files(self.root)
+                    failed = FailedListing(folder, how)
+                    await self.restricted_start(
+                        TASK, None, {}, patch.object(os, "scandir", failed))
+                    self.assertTrue(failed.failed)
+                    fault = application.GOVERNANCE.readiness_state()[
+                        "governance_storage"]
+                    self.assertIs(True, fault["records_truncated"])
+                    self.assertEqual(before, _files(self.root))
 
     async def test_each_damage_opens_the_server_on_starts_one_two_and_three(self):
         await self.old_records()
@@ -1667,6 +1702,44 @@ class DamagedRecordScanTests(unittest.TestCase):
         self.assertEqual(
             ([{"kind": "change_plan", "record_id": f"{1:032x}",
                "state": "unreadable"}], False), (records, truncated))
+
+    def test_a_folder_that_cannot_be_listed_may_hide_a_record(self):
+        operational = self.root / "operational-administration-v3"
+        tasks = self.root / "execution-tasks-v1"
+        folders = [
+            self.root, operational, tasks, self.root / "f3-child-execution-v1",
+            self.root / "quarantine", operational / "quarantine",
+            tasks / "quarantine"]
+        for store in governance_runtime._DIRECT_CONTROL_STORES:
+            folders += [self.root / store,
+                        self.root / store / "f3-operation-executions-v1"]
+        for folder in folders:
+            folder.mkdir(parents=True, exist_ok=True)
+        self.write("f3-operation-locks-v1/state.json", "{")
+        lock_store = [{"kind": "lock_store", "record_id": None,
+                       "state": "unreadable"}]
+        self.assertEqual((lock_store, False), damaged_records(self.root))
+        for folder in folders:
+            for how in (OPENING, MIDDLE, GONE):
+                with self.subTest(folder=folder.relative_to(self.root), how=how):
+                    failed = FailedListing(folder, how)
+                    with patch.object(os, "scandir", failed):
+                        answer = damaged_records(self.root)
+                    self.assertTrue(failed.failed)
+                    # A folder that is not there hides nothing.
+                    self.assertEqual((lock_store, how != GONE), answer)
+
+    def test_a_file_that_cannot_be_looked_at_may_be_damaged(self):
+        path = self.write(f"{1:032x}.json")
+        lstat = Path.lstat
+        for number, hidden in ((errno.EIO, True), (errno.ENOENT, False)):
+            def look(item, number=number):
+                if item == path:
+                    raise OSError(number, os.strerror(number))
+                return lstat(item)
+
+            with self.subTest(number=number), patch.object(Path, "lstat", look):
+                self.assertEqual(([], hidden), damaged_records(self.root))
 
     def test_a_scan_that_fails_says_so(self):
         runtime = GovernanceRuntime()

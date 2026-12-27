@@ -1534,6 +1534,16 @@ class ExecutionTaskRepository:
             found.append((path, stamp))
         return tuple(found)
 
+    def proven_without_a_task(self, plan_id: str) -> bool:
+        """HAMCP-913: no file and no quarantine copy, and both folders listed."""
+
+        aside = self.quarantined_plan_prefixes()
+        return (
+            aside is not None
+            and plan_id not in aside
+            and self.files_of_plan(plan_id) == ()
+        )
+
     def _past_retention(self, entry: TaskNavigationEntry, now: datetime) -> bool:
         if not entry.terminal:
             return False

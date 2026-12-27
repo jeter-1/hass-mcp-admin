@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -26,6 +27,7 @@ from unittest.mock import patch
 
 from tests import test_dev14_configuration_plans as plans
 from tests import test_f3_runtime_integration as f3
+from tests.hamcp878_fixtures import MIDDLE, OPENING, FailedListing
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3_runtime import repository as repository_module
@@ -563,6 +565,39 @@ class RefusedJournalTests(_Journal):
 
                 await self.refused_without_a_change(damage, "is quarantined")
                 self.assertEqual((0, 0), self.sent())
+
+    async def test_a_task_is_not_made_again_when_its_folder_cannot_be_listed(self):
+        """The task moved on; its first state must not replace that."""
+
+        for name in ("tasks", "quarantine"):
+            for how in (OPENING, MIDDLE):
+                for stored in (True, False):
+                    with self.subTest(folder=name, how=how, stored=stored):
+                        await self.fresh()
+                        await self.cut_off("manifest")
+                        await self.cancel(self.a)
+                        tasks = self.service.task_repository
+                        tasks.quarantine.mkdir(exist_ok=True)
+                        path = next(tasks.root.glob(f"{self.a['plan_id']}.*.json"))
+                        folder = tasks.root
+                        if name == "quarantine":
+                            folder = tasks.quarantine
+                            copy_path = folder / f"{path.stem}.1700000000.corrupt"
+                            if stored:
+                                shutil.copy(path, copy_path)
+                            path.unlink()
+                        elif not stored:
+                            path.unlink()
+                        before = self.files()
+                        failed = FailedListing(folder, how)
+                        children = self.runtime.children
+                        with patch.object(os, "scandir", failed):
+                            with self.assertRaisesRegex(
+                                StorageError, "^F3 task files cannot be listed$"
+                            ):
+                                children._settle_initialization(tasks)
+                        self.assertTrue(failed.failed)
+                        self.assertEqual(before, self.files())
 
     async def test_every_step_is_looked_at_before_the_first_write(self):
         """Each of the three step files is missing, right or another one."""

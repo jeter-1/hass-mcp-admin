@@ -34,6 +34,9 @@ from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
 
 PLAN_ERROR = ErrorCode.CHANGE_PLAN_STORAGE_ERROR.value
 TASK_ERROR = ErrorCode.EXECUTION_TASK_STORAGE_ERROR.value
+# The first list of a running server finds this damage while it reads its page.
+MET_WHILE_READING = (
+    ("plan", "corrupt", "before any read"), ("plan", "corrupt", "after a list"))
 # The plan fields on which the two ways to build health have to agree.
 AGREED = (
     "status", "total_plans", "projection_failure_count", "projection_failures",
@@ -43,15 +46,25 @@ AGREED = (
 
 
 class _BadRecord(steps._Reload):
-    async def two_changes(self):
-        """One change with an open step, and a finished one beside it."""
+    async def two_changes(self, *, other_first=False):
+        """One change with an open step, and a finished one beside it.
+
+        Both are made in the same second, so a list orders them by their ids:
+        ``other_first`` says whether the finished one is read first.
+        """
 
         await self.make()
         self.lifecycle.mode = "ok"
         self.lifecycle.verification_status = "verified"
-        plan = await self.granted(self.service)
+        new_id = self.service._new_id
+        start = "00000000" if other_first else "ffffffff"
+        with patch.object(
+            self.service, "_new_id", lambda: start + new_id()[len(start):]
+        ):
+            plan = await self.granted(self.service)
         await self.service.apply(plan["plan_id"], plan["plan_hash"])
         self.other_id = plan["plan_id"]
+        self.assertEqual(other_first, self.other_id < self.plan_id)
 
     def service_on(self, which, damage, *, when):
         """A server that meets the damage while it runs, or at its start."""
@@ -124,7 +137,36 @@ class _BadRecord(steps._Reload):
 class OneBadRecordTests(_BadRecord):
     async def test_the_list_shows_every_other_change(self):
         await self.two_changes()
-        for which, damage, when in self.each_case():
+        await self.assert_lists(self.each_case())
+
+    async def test_the_list_shows_a_change_read_before_the_bad_one(self):
+        await self.two_changes(other_first=True)
+        await self.assert_lists(
+            case for case in self.each_case() if case not in MET_WHILE_READING)
+
+    async def test_the_page_that_meets_the_damage_says_what_it_dropped(self):
+        """As for a record that moves: the next page has every other change."""
+
+        await self.two_changes(other_first=True)
+        for which, damage, when in MET_WHILE_READING:
+            for way in ("sync", "async"):
+                with self.subTest(when=when, way=way):
+                    service = self.service_on(which, damage, when=when)
+                    page = (
+                        service.list_plans("", 20) if way == "sync"
+                        else await service.async_list_plans("", 20))
+                    self.assertEqual([], page["plans"])
+                    self.assertEqual(2, page["moved_candidates"])
+                    self.assertIs(True, page["partial"])
+                    self.assertEqual(
+                        [{"plan_id": self.plan_id, "error_code": PLAN_ERROR}],
+                        page["projection_failures"])
+                    self.assert_page(service.list_plans("", 20), PLAN_ERROR)
+                    self.assert_page(
+                        await service.async_list_plans("", 20), PLAN_ERROR)
+
+    async def assert_lists(self, cases):
+        for which, damage, when in cases:
             with self.subTest(record=which, damage=damage, when=when):
                 service = self.service_on(which, damage, when=when)
                 # A change that is set aside is refused as a whole.
