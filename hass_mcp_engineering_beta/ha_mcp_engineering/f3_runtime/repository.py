@@ -1068,7 +1068,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
     ) -> tuple[dict[str, Any], ...]:
         """Return every authority declaration, including pre-claim children.
 
-        ``strict``: a folder that cannot be listed is an error (HAMCP-878).
+        ``strict``: a folder that cannot be listed, or a listed manifest that
+        is gone when it is read, is an error (HAMCP-878).
         """
 
         with self._exclusive_transaction():
@@ -1080,6 +1081,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 manifest = self.manifest_for_task(public_task_id, locked=True)
                 if manifest is not None:
                     values.extend(dict(item) for item in manifest["declarations"])
+                elif strict:
+                    raise ExecutionRecordCorrupt("F3 manifest is missing")
             return tuple(
                 sorted(
                     values,

@@ -30,6 +30,7 @@ from tests.hamcp878_fixtures import GONE, MIDDLE, OPENING, CutOff, FailedListing
 
 from ha_mcp_engineering.f3_runtime.repository import (
     ChildExecutionRepository,
+    ExecutionRecordCorrupt,
     ExecutionStorageError,
 )
 from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
@@ -358,6 +359,32 @@ class NothingIsProvenTests(_Listing, changed._Ended):
         for path, content in files.items():
             path.write_bytes(content)
 
+    async def test_a_list_of_steps_that_is_gone_when_it_is_read(self):
+        """Listed, and nobody can say which steps it named."""
+
+        children = self.runtime.children
+        with self.subTest("a list that names no known change"):
+            path = children.root / "gone.manifest.json"
+            path.symlink_to(path.with_name("missing"))
+            self.nothing_removed()
+            path.unlink()
+        with self.subTest("its own list, and its step files are missing too"):
+            self.put_back()
+            path = children.root / f"{self.task_path.stem.split('.')[1]}.manifest.json"
+            declared = children.all_declarations()
+            files = {path: path.read_bytes()} | {
+                step: step.read_bytes() for step in (
+                    children._path(item["child_id"]) for item in declared
+                    if item["plan_id"] == self.plan)}
+            self.assertLess(1, len(files))
+            for file in files:
+                file.unlink()
+            path.symlink_to(path.with_name("missing"))
+            self.nothing_removed()
+            path.unlink()
+            for file, content in files.items():
+                file.write_bytes(content)
+
     async def test_a_step_file_that_is_gone_when_it_is_read(self):
         """Listed, in no list of steps, and nobody can say whose it was."""
 
@@ -662,6 +689,13 @@ class StrictListingTests(unittest.TestCase):
                 with self.assertRaises(ExecutionStorageError):
                     self.children.undeclared_children(())
                 self.assertEqual((), self.children.all_declarations())
+
+    def test_a_list_that_is_gone_is_an_error_only_for_the_clean_up(self):
+        path = self.children.root / "gone.manifest.json"
+        path.symlink_to(path.with_name("missing"))
+        with self.assertRaises(ExecutionRecordCorrupt):
+            self.children.all_declarations(strict=True)
+        self.assertEqual((), self.children.all_declarations())
 
 
 if __name__ == "__main__":
