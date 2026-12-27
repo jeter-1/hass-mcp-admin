@@ -71,6 +71,8 @@ GOVERNANCE_KEYS = (
     "total_plans", "plans_awaiting_approval", "pending_plan_approvals",
     "active_apply_operations", "failed_apply_count", "rollback_pending_count",
     "projection_failure_count", "manual_review_warning",
+    # HAMCP-829: which records cannot be used, and the way back.
+    "damaged_records", "damaged_record_count", "damaged_records_next_step",
 )
 F3_KEYS = (
     "status", "execution_ready", "readiness", "nonterminal_execution_count",
@@ -258,7 +260,29 @@ class PendingSummaryCompactTests(
             projection_degraded=True,
             projection_reason_code="core_authority_projection_inconsistent",
         )
-        variants = (complete_full, pending_full, degraded_full)
+        # HAMCP-829: only an answer about a damaged record has these. The most
+        # rows health ever names still fit in the usual size.
+        damaged_full = application_full()
+        limit = service_module.MAX_HEALTH_DAMAGED_RECORDS
+        damaged_full["governance"].update(
+            status="degraded",
+            damaged_records=[
+                {"kind": "execution_task", "id": f"{number:032x}",
+                 "state": "unusable"}
+                for number in range(limit)
+            ],
+            damaged_record_count=limit + 1,
+            damaged_records_next_step=service_module.STORAGE_REFUSAL_NEXT_STEP,
+        )
+        raw, damaged = await compact_answer(damaged_full)
+        for key in (
+            "status", "damaged_records", "damaged_record_count",
+            "damaged_records_next_step",
+        ):
+            self.assertEqual(
+                damaged["governance"][key], damaged_full["governance"][key])
+        self.assertLessEqual(len(raw.encode()), COMPACT_LIMIT_BYTES)
+        variants = (complete_full, pending_full, degraded_full, damaged_full)
         self.assertEqual(set(spec_paths(COMPACT_HEALTH_PATHS)), EXPECTED_COMPACT_PATHS)
         for path in EXPECTED_COMPACT_PATHS:
             with self.subTest(path=path):
