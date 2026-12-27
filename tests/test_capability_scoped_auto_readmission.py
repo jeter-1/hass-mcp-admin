@@ -1715,7 +1715,7 @@ class BoundsProjectionAndInertnessTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotIn("OfflineUpdateHarness", text, path)
         self.assertTrue(
-            (RUNTIME / "ha_mcp_readmission" / "coordinator.py").is_file()
+            (RUNTIME / "ha_core_readmission" / "coordinator.py").is_file()
         )
 
     def test_runtime_export_and_import_surface_excludes_reference_model(self):

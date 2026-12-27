@@ -22,8 +22,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), st
 from ha_mcp_engineering import routing  # noqa: E402
 from ha_mcp_engineering.capabilities import capability_for_tool  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registry  # noqa: E402
-from support.advertised_tool import advertised_tool  # noqa: E402
-from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities  # noqa: E402
 from test_hamcp528_list_cursor import AUDIT_SECRET, gateway_call  # noqa: E402
 
 # Ordinary words, so no secret-shape rule can be what removes them.
@@ -184,24 +182,6 @@ class AuditBranchTests(unittest.IsolatedAsyncioTestCase):
         text, records, _, _ = await gateway_call(name, arguments)
         self.assertEqual(len(records), 1, text)
         return text, records[0]
-
-    async def test_a_delegated_read_records_only_advertised_names(self):
-        name = "synthetic_delegated_read"
-        self.addCleanup(replace_dynamic_upstream_capabilities, (), {})
-        replace_dynamic_upstream_capabilities(({
-            "tool": name, "upstream_tool": name, "status": "delegated", "category": "upstream_read_gateway",
-            "risk": "read", "operation_class": "automatic_read", "provider": "upstream_read_gateway",
-            "fallback": "none"},), {})
-        with advertised_tool(name, "query", "entity_id"), patch.object(
-                routing, "static_tool_core_route",
-                return_value=routing.StaticCoreRoute(routing.CORE_ROUTE_DELEGATED, ())):
-            text, record = await self.one(name, {"query": VALUE, "entity_id": "light.synthetic",
-                                                 UNKNOWN_KEY: VALUE})
-        self.assertNotIn(UNKNOWN_KEY, text)
-        self.assertNotIn(VALUE, text)
-        self.assertEqual(record["parameters"]["argument_fields"], ["entity_id", "query"])
-        self.assertIs(record["parameters"]["unknown_fields_present"], True)
-        self.assertEqual(record["parameters"]["provider"], "upstream_read_gateway")
 
     async def test_a_governance_row_keeps_its_own_arguments_only(self):
         # get_change_plan advertises no operation; its value is caller text.

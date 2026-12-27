@@ -35,7 +35,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), st
 import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance.resources import persistence_safety_errors  # noqa: E402
@@ -44,7 +43,6 @@ from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noq
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter, log_event, redact_data  # noqa: E402
 from ha_mcp_engineering.providers.core_logs import CoreLogReader, CoreLogWindow  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import REDACTION_WARNING  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
 COLLISION = S.MARKER_COLLISION
@@ -197,54 +195,60 @@ class LogsFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((empty["log"], empty["returned_lines"]), ("", 0))
 
 
-class DelegatedFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
+class DelegatedFamilyTests(FamilyAssertions, unittest.TestCase):
+    """The native reads that took over a delegated ``ha_*`` contract."""
+
     FAMILY = "delegated"
 
-    def tearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
+    @staticmethod
+    def inventory_record(**overrides):
+        from ha_mcp_engineering.marketplace_inventory import PROJECTED_FIELDS
 
-    async def read(self, value):
-        from tests.test_readonly_upstream_gateway import (
-            FakeTransport,
-            catalog_tool,
-            initialize,
-            policy_entry,
-        )
-        from ha_mcp_engineering.tools import registered_tools
+        record = dict.fromkeys(PROJECTED_FIELDS)
+        record.update({"id": "1", "full_name": "synthetic/integration", "name": ORDINARY,
+                       "category": "integration", "pending_upgrade": False, "custom": False})
+        record.update(overrides)
+        return record
 
-        raw = {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
-        # HAMCP-730: a synthetic generic read; ha_get_state is retired (D10).
-        name = "ha_hamcp191_delegated_read"
-        transport = FakeTransport([catalog_tool(name)], result=raw)
-        _gateway, server, _ = await initialize(
-            [policy_entry(name)], [catalog_tool(name)], transport=transport
-        )
-        tool = registered_tools(server)[name]
-        return json.loads(await tool.run({"entity_id": "sun.sun"}))
+    def test_marketplace_records(self):
+        from ha_mcp_engineering.marketplace_inventory import sanitize_records
 
-    async def test_generic_read_collides_and_reports_partial(self):
-        from tests.test_readonly_upstream_gateway import SECRET
-
+        secret = syn.needle("hamcp191 delegated secret")
         needle = syn.needle("hamcp191 delegated needle")
         before = self.collisions()
-        result = await self.read({"state": ORDINARY, "a": p1(SECRET), "b": p2(needle)})
-        self.assertTrue(result["success"])
-        self.assert_injected(result, secrets=(SECRET, needle), before=before)
-        self.assertIn(ORDINARY, json.dumps(result))
-        self.assertEqual(result["metadata"]["completeness"], "partial")
-        redaction = result["metadata"]["redaction"]
-        self.assertIn(S.MARKER_COLLISION_CATEGORY, redaction["categories"])
-        self.assertGreaterEqual(redaction["marker_collision_count"], 2)
-        self.assertIn(REDACTION_WARNING, result["warnings"])
+        records, screen = sanitize_records(
+            [self.inventory_record(name=p1(secret)), self.inventory_record(description=p2(needle))],
+            (secret,))
+        self.assert_injected(records, secrets=(secret, needle), before=before)
+        self.assertEqual(records[1]["name"], ORDINARY)
+        result = screen.result()
+        self.assertGreaterEqual(result.marker_collision_count, 2)
+        self.assertIn(S.MARKER_COLLISION_CATEGORY, result.redaction_categories)
 
-    async def test_ordinary_read_is_complete_and_unredacted(self):
+    def test_search_reply_record(self):
+        from ha_mcp_engineering.search.reply import _Cleaner
+
+        secret = syn.needle("hamcp191 search secret")
+        needle = syn.needle("hamcp191 search needle")
         before = self.collisions()
-        result = await self.read({"state": ORDINARY, "attributes": {"brightness": 128}})
-        self.assertTrue(result["success"])
-        self.assertEqual(result["metadata"]["completeness"], "complete")
-        self.assertNotIn("redaction", result["metadata"])
-        self.assertNotIn(REDACTION_WARNING, result["warnings"])
-        self.assertIn(ORDINARY, json.dumps(result))
+        item = _Cleaner((secret,)).record(
+            "entities", {"entity_id": "sun.sun", "name": ORDINARY, "a": p1(secret), "b": p2(needle)}, False)
+        self.assert_injected(item.record, secrets=(secret, needle), before=before)
+        self.assertEqual(item.record["name"], ORDINARY)
+        self.assertGreaterEqual(item.redacted, 2)
+
+    def test_ordinary_records_are_unchanged(self):
+        from ha_mcp_engineering.marketplace_inventory import sanitize_records
+        from ha_mcp_engineering.search.reply import _Cleaner
+
+        before = self.collisions()
+        record = self.inventory_record(description=ORDINARY)
+        records, screen = sanitize_records([record], ())
+        self.assertEqual(records, [record])
+        self.assertEqual(screen.result().redaction_categories, ())
+        entity = {"entity_id": "sun.sun", "name": ORDINARY}
+        item = _Cleaner(()).record("entities", dict(entity), False)
+        self.assertEqual((item.record, item.redacted), (entity, 0))
         self.assertEqual(self.collisions(), before)
 
 

@@ -3,7 +3,7 @@
 Runs inside the lane's holder container.  For every case the public
 Engineering call is turned into upstream wire arguments by the adapter code
 of this checkout (the same functions, in the same order, as the dispatch path
-in ``providers/upstream_read_gateway.py``), sent as one ``tools/call`` over
+of the read gateway that HAMCP-652 removed), sent as one ``tools/call`` over
 streamable HTTP and stored raw: request, status, headers, body and decoded
 messages.  Nothing here interprets, filters or repairs a result.
 
@@ -237,7 +237,7 @@ def policy_entries(version: str) -> dict[str, Any]:
 def wire_call(entry: Any, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Upstream tool name and arguments for one public call.
 
-    Mirrors the dispatch path (``upstream_read_gateway.py``, "dispatch_arguments"):
+    Mirrors the dispatch path of the read gateway that HAMCP-652 removed:
     the 8.6 read adapter, then the 9.x module the gateway's ``_reads`` selects
     (9.2 for an entry naming a 9.2.0 adapter token, else 9.1), then the
     blueprint and platform adapters. HAMCP-437 I2a-D: 9.2.0 is the only

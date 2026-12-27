@@ -21,7 +21,6 @@ from .audit import (
 )
 from .capabilities import (
     capability_for_tool,
-    delegated_tools_admitted,
     reviewed_delegated_read_names,
 )
 from .configuration import Settings
@@ -33,9 +32,7 @@ from .helper_value.service import request_summary as _helper_value_request_summa
 from .device_configuration.service import request_summary as _device_configuration_request_summary
 from .ha_core_readmission.routes import (
     CORE_REQUIREMENT_UNMAPPED,
-    CORE_ROUTE_DELEGATED,
     CORE_ROUTE_UNMAPPED,
-    StaticCoreRoute,
     AVAILABILITY_EXPOSURE_OPERATIONS,
     AVAILABILITY_EXPOSURE_TOOL,
     PENDING_ADMISSION_TOOLS,
@@ -56,7 +53,6 @@ from . import trace_path_summary
 from .trace_snapshots import contracts as trace_contracts
 from .trace_snapshots.service import identifier_cleared as trace_identifier_cleared
 from .request_context import (
-    RequestTelemetry,
     begin_request,
     current_telemetry,
     end_request,
@@ -67,32 +63,6 @@ from .request_context import (
 MAX_BUCKET_STORE_SIZE = 1000
 MAX_MCP_OUTCOME_CAPTURE_BYTES = 1_100_000
 UNKNOWN_CLIENT_IDENTITY = "unknown"
-UPSTREAM_VERSION_AUDIT_PATTERN = re.compile(
-    r"^(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\."
-    r"(?:0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z.-]{1,64})?"
-    r"(?:\+[0-9A-Za-z.-]{1,64})?$"
-)
-
-
-_DELEGATED_CORE_ROUTE = StaticCoreRoute(CORE_ROUTE_DELEGATED)
-
-
-def _gateway_core_route(
-    tool_name: str,
-    parameters: dict,
-    capability: dict,
-) -> StaticCoreRoute:
-    """Return the gateway Core admission decision for one tools/call name."""
-
-    if (
-        capability.get("category") == "upstream_read_gateway"
-        and capability.get("status") == "delegated"
-    ):
-        # A currently published delegated read.  Its exact Core requirements
-        # are acquired by the upstream read gateway before dispatch, and its
-        # catalog entry is withheld when that authority is unavailable.
-        return _DELEGATED_CORE_ROUTE
-    return static_tool_core_route(tool_name, parameters)
 
 
 def _diagnostic_tool_name(tool_name: object) -> str:
@@ -554,31 +524,6 @@ def _session_label_audit(label: str | None) -> dict[str, object]:
     if label is None:
         return {}
     return {"session_label": label, "session_label_authoritative": False}
-
-
-def _delegated_audit_attribution(
-    telemetry: RequestTelemetry,
-) -> dict[str, str]:
-    version = telemetry.audit_context.get("upstream_version_evidence")
-    identity = telemetry.audit_context.get("upstream_identity_status")
-    return {
-        "provider": "upstream_read_gateway",
-        "classification": "automatic_read",
-        "upstream_version_evidence": (
-            version
-            if version in {"compiled_exact", "signed_registry"}
-            or (
-                isinstance(version, str)
-                and UPSTREAM_VERSION_AUDIT_PATTERN.fullmatch(version)
-            )
-            else "unknown"
-        ),
-        "upstream_identity_status": (
-            identity
-            if identity in {"accepted", "rejected"}
-            else "unknown"
-        ),
-    }
 
 
 def _jsonrpc_response_from_body(body: bytes) -> dict | None:
@@ -1465,7 +1410,7 @@ class AuthenticatedMcpGateway:
                 )
                 return
             core_route = (
-                _gateway_core_route(tool_name, parameters, capability)
+                static_tool_core_route(tool_name, parameters)
                 if isinstance(tool_name, str)
                 else None
             )
@@ -1486,24 +1431,16 @@ class AuthenticatedMcpGateway:
                     "and is refused."
                 )
                 if not capability and tool_name in reviewed_delegated_read_names():
-                    # HAMCP-408 (HAAC-E051): a reviewed delegated read that is
-                    # not currently published says so. The refusal point and
-                    # the zero-dispatch guarantee are unchanged.
+                    # HAMCP-408 (HAAC-E051): a former delegated read says so.
+                    # The refusal point and the zero-dispatch guarantee are
+                    # unchanged. HAMCP-877: no delegated read is published.
                     refusal_code = ErrorCode.PROVIDER_UNAVAILABLE
-                    if delegated_tools_admitted():
-                        refusal_error = "DelegatedToolNotAdmitted"
-                        core_unmapped_reason = "delegated_tool_not_admitted"
-                        refusal_message = (
-                            "This delegated ha-mcp read is not admitted for the "
-                            "current ha-mcp catalog and is refused."
-                        )
-                    else:
-                        refusal_error = "UpstreamNotAdmitted"
-                        core_unmapped_reason = "upstream_not_admitted"
-                        refusal_message = (
-                            "Delegated ha-mcp tools are not admitted, so this "
-                            "delegated read is refused."
-                        )
+                    refusal_error = "UpstreamNotAdmitted"
+                    core_unmapped_reason = "upstream_not_admitted"
+                    refusal_message = (
+                        "Delegated ha-mcp tools are not admitted, so this "
+                        "delegated read is refused."
+                    )
                 definition = error_definition(refusal_code)
                 telemetry.error_code = refusal_code.value
                 telemetry.result_status = "failure"
@@ -1804,13 +1741,6 @@ class AuthenticatedMcpGateway:
                         selection = _dashboard_config_audit_parameters(parameters)
                         audit_parameters["view"] = selection["view"]
                         audit_parameters["card_path"] = selection["card_path"]
-                    if (
-                        capability.get("category")
-                        == "upstream_read_gateway"
-                    ):
-                        audit_parameters.update(
-                            _delegated_audit_attribution(telemetry)
-                        )
                     resource_ids = {}
                 elif tool_name == "upsert_automation":
                     # Preserve only the bounded target and fail-closed reason;
@@ -2125,14 +2055,6 @@ class AuthenticatedMcpGateway:
                     audit_parameters = addon_restart_audit_parameters(
                         parameters, telemetry.audit_context
                     )
-                elif capability.get("category") == "upstream_read_gateway":
-                    # Generic reads may carry search text, templates, or other
-                    # untrusted content.  Audit only the reviewed route,
-                    # bounded field names, and already-bounded *_id resources.
-                    audit_parameters = {
-                        **argument_fields,
-                        **_delegated_audit_attribution(telemetry),
-                    }
                 if not value_free_audit:
                     # HAMCP-528: one rule for every cursor tool and shape.
                     audit_parameters = _cursor_audit_parameters(

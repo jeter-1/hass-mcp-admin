@@ -37,7 +37,7 @@ from ha_mcp_engineering.helper_settings import contracts, service  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.search import configs, engine, subcalls  # noqa: E402
+from ha_mcp_engineering.search import configs, engine  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
 from ha_mcp_engineering.tools import helper_settings as tool_module  # noqa: E402
@@ -813,7 +813,6 @@ class NativeSearchUnchangedTests(unittest.TestCase):
     def test_native_search_never_reads_timer_or_counter(self):
         self.assertEqual(core.INPUT_DOMAINS, INPUT_DOMAINS)
         self.assertEqual(configs._HELPER_LISTS, tuple(f"{domain}_list" for domain in INPUT_DOMAINS))
-        self.assertEqual(subcalls.STORAGE_HELPER_TYPES, frozenset(INPUT_DOMAINS))
         reads = set()
         for size in range(1, len(configs.CONFIG_TYPES) + 1):
             for types in itertools.combinations(configs.CONFIG_TYPES, size):

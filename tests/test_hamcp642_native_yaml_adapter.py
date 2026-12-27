@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from ha_mcp_engineering.dependency import yaml_sources  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
 from ha_mcp_engineering.recorder_settings.contracts import YAML_FAILURE_CODES  # noqa: E402
 from ha_mcp_engineering.recorder_settings.projection import gateway_envelope  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
@@ -62,10 +61,16 @@ def _read(files: dict[str, str], path: str, **kwargs):
 
 class PurposeContract(unittest.TestCase):
     def test_path_sets_and_events_equal_the_reviewed_ones(self) -> None:
-        native = config_files.NATIVE_YAML_READER_PURPOSES
-        self.assertEqual(set(native), set(gateway.YAML_READER_PURPOSES))
-        for purpose, (paths, event) in gateway.YAML_READER_PURPOSES.items():
-            self.assertEqual(native[purpose], (paths, event), purpose)
+        # The sets the deleted read gateway fixed (HAMCP-652), written out.
+        packages = {"homeassistant.packages", "homeassistant"}
+        self.assertEqual(config_files.NATIVE_YAML_READER_PURPOSES, {
+            "recorder_settings": (packages | {"recorder"}, "recorder_settings_yaml_read"),
+            "configuration_definitions": (
+                packages | {"template", "sql", "group", "utility_meter", "sensor", "binary_sensor"},
+                "configuration_definitions_yaml_read",
+            ),
+            "dependency_index": (packages | {"template", "script"}, "dependency_index_yaml_read"),
+        })
 
     def test_unknown_or_non_string_purpose_gets_no_reader(self) -> None:
         for purpose in ("search", "", None, 1, ("recorder_settings",)):

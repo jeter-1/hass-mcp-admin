@@ -24,7 +24,6 @@ Offline and deterministic; loopback transports and synthetic values only.
 """
 from __future__ import annotations
 
-import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -36,16 +35,11 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.providers import upstream_history_9_1 as history_9_1  # noqa: E402
 from ha_mcp_engineering.providers import upstream_history_9_2 as history_9_2  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 import test_hamcp319_history as h319  # noqa: E402
 import test_hamcp371_real_core_replay as real  # noqa: E402
 
 TOOL = "ha_get_history"
 CATEGORY = "history_time_offset_required"
-MESSAGE = (
-    "start_time and end_time need a full date and time with an explicit UTC offset, "
-    "for example 2026-11-10T08:00:00-06:00 or 2026-11-10T14:00:00Z."
-)
 ENTITY = "sensor.synthetic_temperature"
 CONTRACT_ROW = real.READS[TOOL]
 ADDED = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced")
@@ -120,15 +114,6 @@ class TimeClassification(unittest.TestCase):
         with self.assertRaises(ValueError):
             history_9_2.dispatch_arguments({"entity_ids": ENTITY, "source": "statistics",
                                             "period": "fortnight", "start_time": "24h"})
-
-
-class GatewayTimeRefusal(unittest.TestCase):
-    def test_the_category_is_registered_only_for_the_9_2_module(self):
-        self.assertIn(CATEGORY, gateway_module._FAILURE_CATEGORIES)
-        self.assertEqual(gateway_module._public_failure(CATEGORY), ("invalid_request", False))
-        self.assertEqual(gateway_module._safe_failure_message(CATEGORY, TOOL), MESSAGE)
-        self.assertNotEqual(gateway_module._safe_failure_message("argument_validation", TOOL), MESSAGE)
-        self.assertFalse(hasattr(history_9_1, "HistoryTimeOffsetRequired"))
 
 
 # HAMCP-511: HistorySlices920 is retired with the gateway's history-slices

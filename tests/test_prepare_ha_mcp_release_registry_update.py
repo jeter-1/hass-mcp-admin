@@ -20,7 +20,7 @@ sys.path.insert(0, str(BETA))
 if str(ROOT / "tests") not in sys.path:
     sys.path.append(str(ROOT / "tests"))
 
-from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
+from ha_mcp_engineering.signed_registry.journal import (  # noqa: E402
     TRUST_ANCHOR_KEY_ID,
     _parse_signed_journal,
 )

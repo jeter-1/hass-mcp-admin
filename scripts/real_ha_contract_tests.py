@@ -22,9 +22,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.server.fastmcp import FastMCP
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,10 +56,6 @@ from ha_mcp_engineering.f3_runtime.runtime import (  # noqa: E402
 from ha_mcp_engineering.impact.provider import DirectHaImpactProvider  # noqa: E402
 from ha_mcp_engineering.impact.service import (  # noqa: E402
     ChangeImpactAnalysisService,
-)
-from ha_mcp_engineering.providers.ha_2026_8_device_compatibility import (  # noqa: E402
-    ADAPTER_IDS_BY_HA_VERSION as HA_DEVICE_ADAPTER_IDS_BY_HA_VERSION,
-    adapt_ha_get_device_composite_result,
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
@@ -104,24 +97,14 @@ from ha_mcp_engineering.request_context import (  # noqa: E402
 from ha_mcp_engineering.trace_normalization import fetch_normalized_trace_list  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
     static_tool_requirements,
 )
 from ha_mcp_engineering.ha_core_readmission.device_registry import (  # noqa: E402
     DeviceRegistrySchema,
     assess_device_registry,
 )
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    ALIAS_PREFIX,
-    UpstreamReadGateway,
-)
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
-from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.tools import search as native_search  # noqa: E402
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
-)
 
 
 def _environment_path(name: str) -> Path | None:
@@ -2583,25 +2566,6 @@ async def _assert_http_configuration_contract() -> None:
     assert stored.get("stable_error") is None
 
 
-def _decode_tool_result(result: Any) -> dict[str, Any]:
-    """Decode one bounded exact-upstream MCP tool response."""
-
-    structured = getattr(result, "structuredContent", None)
-    if isinstance(structured, dict) and "result" not in structured:
-        return structured
-    for item in getattr(result, "content", ()):
-        text = getattr(item, "text", None)
-        if not isinstance(text, str) or len(text.encode("utf-8")) > 100_000:
-            continue
-        try:
-            value = json.loads(text)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict):
-            return value
-    raise RuntimeError("Exact upstream ha_get_device returned no bounded object")
-
-
 async def _docker_command(*arguments: str, allow_failure: bool = False) -> str:
     """Run one bounded Docker command without exposing arguments or stderr."""
 
@@ -2731,39 +2695,6 @@ async def _remove_exact_upstream() -> None:
     await _docker_command("rm", "-f", UPSTREAM_CONTAINER, allow_failure=True)
 
 
-async def _call_exact_upstream_tool(
-    tool_name: str, arguments: dict[str, Any]
-) -> dict[str, Any]:
-    """Call one exact public ha-mcp tool through the disposable transport."""
-
-    endpoint = harness_url(f"http://127.0.0.1:{UPSTREAM_PORT}", UPSTREAM_SECRET_PATH)
-    for _ in range(60):
-        try:
-            async with streamablehttp_client(endpoint) as (
-                read_stream,
-                write_stream,
-                _session_id,
-            ):
-                async with ClientSession(read_stream, write_stream) as session:
-                    initialized = await session.initialize()
-                    assert initialized.serverInfo.name == "ha-mcp"
-                    assert initialized.serverInfo.version == UPSTREAM_VERSION
-                    return _decode_tool_result(
-                        await session.call_tool(tool_name, arguments)
-                    )
-        except Exception:
-            await asyncio.sleep(1)
-    raise RuntimeError("Exact upstream tool did not become available")
-
-
-async def _call_exact_upstream_get_device(device_id: str) -> dict[str, Any]:
-    """Call public ha_get_device by the pre-migration composite ID."""
-
-    return await _call_exact_upstream_tool(
-        "ha_get_device", {"device_id": device_id}
-    )
-
-
 def _contains_exact_projection(value: Any, expected: str) -> bool:
     """Return whether one bounded decoded result contains an exact token."""
 
@@ -2795,7 +2726,6 @@ def _contains_exact_value(value: Any, key: str, expected: str) -> bool:
 _DEVICE_CONTRACT_SCENARIOS = frozenset(
     {
         "component_lookup",
-        "composite_core_authority",
         "child_consumer_catalog",
         "child_consumer_ha_search",
         "child_device_registry",
@@ -2809,13 +2739,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "persisted_references",
         "registry_shape",
         "split_projection",
-        "upstream_device_identity",
-        "upstream_device_shape",
-        "upstream_entity_count",
-        "upstream_entity_identity",
-        "upstream_query_mode",
-        "upstream_response_adapter",
-        "upstream_success",
     }
 )
 
@@ -2842,124 +2765,12 @@ def _assert_device_contract(
     raise error
 
 
-def _bounded_device_lookup_shape(payload: object) -> dict[str, object]:
-    """Project only reviewed structural fields from one disposable lookup.
-
-    The real-HA job needs enough evidence to review an upstream response-contract
-    transition without ever printing a raw provider body.  Values are limited to
-    the synthetic registry identifiers created by this disposable fixture plus
-    field names, counts, and booleans.  Names, connections, identifiers, options,
-    attributes, and arbitrary upstream values are deliberately excluded.
-    """
-
-    if not isinstance(payload, dict):
-        return {"payload_type": type(payload).__name__}
-
-    def bounded_token(value: object) -> str | None:
-        return _bounded_diagnostic_token(
-            value,
-            maximum=128,
-            punctuation="_-/.",
-        )
-
-    def entity_shape(value: object) -> dict[str, object]:
-        if not isinstance(value, dict):
-            return {"row_type": type(value).__name__}
-        return {
-            "fields": sorted(
-                key
-                for key in value
-                if bounded_token(key) is not None
-            )[:32],
-            "entity_id": bounded_token(value.get("entity_id")),
-            "device_id": bounded_token(value.get("device_id")),
-            "config_entry_id": bounded_token(
-                value.get("config_entry_id")
-            ),
-            "platform": bounded_token(value.get("platform")),
-        }
-
-    entities = payload.get("entities")
-    projected_entities = (
-        [entity_shape(item) for item in entities[:4]]
-        if isinstance(entities, list)
-        else []
-    )
-    device = payload.get("device")
-    if isinstance(device, dict):
-        device_entities = device.get("entities")
-        config_entries = device.get("config_entries")
-        projected_device: dict[str, object] = {
-            "fields": sorted(
-                key
-                for key in device
-                if bounded_token(key) is not None
-            )[:48],
-            "device_id": bounded_token(device.get("device_id")),
-            "config_entries": [
-                token
-                for item in (
-                    config_entries[:8]
-                    if isinstance(config_entries, list)
-                    else []
-                )
-                if (token := bounded_token(item)) is not None
-            ],
-            "entity_count": (
-                len(device_entities)
-                if isinstance(device_entities, list)
-                else None
-            ),
-            "entities": (
-                [entity_shape(item) for item in device_entities[:4]]
-                if isinstance(device_entities, list)
-                else []
-            ),
-        }
-    else:
-        projected_device = {"payload_type": type(device).__name__}
-
-    return {
-        "fields": sorted(
-            key for key in payload if bounded_token(key) is not None
-        )[:32],
-        "success": payload.get("success")
-        if isinstance(payload.get("success"), bool)
-        else None,
-        "queried_by": bounded_token(payload.get("queried_by")),
-        "entity_count": payload.get("entity_count")
-        if isinstance(payload.get("entity_count"), int)
-        else None,
-        "entities_length": len(entities)
-        if isinstance(entities, list)
-        else None,
-        "entities": projected_entities,
-        "device": projected_device,
-    }
-
-
-def _expected_device_response_adapter(
-    *,
-    home_assistant_version: str,
-) -> str | None:
-    """Return the adapter reviewed for the exact Home Assistant release."""
-
-    if home_assistant_version == "2026.7.2" or _core_binding(home_assistant_version) is not None:
-        return None
-    try:
-        return HA_DEVICE_ADAPTER_IDS_BY_HA_VERSION[home_assistant_version]
-    except KeyError:
-        raise ValueError(
-            "Unsupported Home Assistant contract version"
-        ) from None
-
-
 async def _run_device_migration_contract(
     rest: HomeAssistantRestClient,
     websocket: HomeAssistantWebSocketClient,
     token: str,
 ) -> None:
-    """Exercise registry, upstream lookup, dependency, and impact compatibility."""
+    """Exercise registry, dependency, and impact compatibility."""
 
     fixture = _load_device_fixture()
     old_device_id = str(fixture["old_composite_device_id"])
@@ -3079,86 +2890,6 @@ async def _run_device_migration_contract(
         _assert_device_contract(
             state.get("state") == "off", "direct_device_target"
         )
-
-    await _start_exact_upstream(token)
-    raw_upstream_lookup = await _call_exact_upstream_get_device(old_device_id)
-    core_read_authorizations = 0
-
-    def authorize_disposable_core_read() -> None:
-        nonlocal core_read_authorizations
-        core_read_authorizations += 1
-
-    upstream_lookup, response_adapter = (
-        await adapt_ha_get_device_composite_result(
-            raw_upstream_lookup,
-            arguments={"device_id": old_device_id},
-            upstream_version=UPSTREAM_VERSION,
-            rest_client=rest,
-            websocket_client=websocket,
-            authorize_core_read=authorize_disposable_core_read,
-        )
-    )
-    print(
-        "Composite device contract evidence: "
-        + json.dumps(
-            {
-                "model": "composite-device-response-contract-v1",
-                "home_assistant_version": EXPECTED_HA_VERSION,
-                "upstream_version": UPSTREAM_VERSION,
-                "requested_device_id": old_device_id,
-                "expected_entity_ids": entity_ids,
-                "expected_split_device_ids": sorted(expected_device_ids),
-                "expected_entity_count": len(entity_ids),
-                "response_adapter": response_adapter,
-                "raw_lookup": _bounded_device_lookup_shape(
-                    raw_upstream_lookup
-                ),
-                "adapted_lookup": _bounded_device_lookup_shape(
-                    upstream_lookup
-                ),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-    )
-    expected_adapter = _expected_device_response_adapter(
-        home_assistant_version=EXPECTED_HA_VERSION,
-    )
-    _assert_device_contract(
-        core_read_authorizations == (3 if expected_adapter is not None else 0),
-        "composite_core_authority",
-    )
-    _assert_device_contract(
-        response_adapter == expected_adapter, "upstream_response_adapter"
-    )
-    _assert_device_contract(
-        upstream_lookup.get("success") is True, "upstream_success"
-    )
-    _assert_device_contract(
-        upstream_lookup.get("queried_by") == "device_id",
-        "upstream_query_mode",
-    )
-    upstream_device = upstream_lookup.get("device")
-    _assert_device_contract(
-        isinstance(upstream_device, dict), "upstream_device_shape"
-    )
-    _assert_device_contract(
-        upstream_device.get("device_id") == old_device_id,
-        "upstream_device_identity",
-    )
-    _assert_device_contract(
-        upstream_lookup.get("entity_count") == 2,
-        "upstream_entity_count",
-    )
-    _assert_device_contract(
-        {
-            str(item.get("entity_id"))
-            for item in upstream_lookup.get("entities", ())
-            if isinstance(item, dict)
-        }
-        == set(entity_ids),
-        "upstream_entity_identity",
-    )
 
     index = DependencyIndex(
         DirectHaDependencyProvider(rest, websocket),
@@ -3284,8 +3015,7 @@ sequence:
 class _ScriptDependencyReadCapture:
     """Feature-boundary calls, not a claim of an upstream network/wire capture."""
 
-    def __init__(self, rest, websocket, transport=None):
-        # ``transport`` is unused: no upstream read is forwarded (HAMCP-592).
+    def __init__(self, rest, websocket):
         self.rest = rest
         self.websocket = websocket
         self.calls = []
@@ -3327,13 +3057,6 @@ class _ScriptDependencyReadCapture:
         self.calls.append(("websocket", payload["type"]))
         return await self.websocket.command(payload)
 
-    async def execute_read(self, tool_name, arguments, **kwargs):
-        # HAMCP-592 (Q-I): stored scripts are read natively. Any upstream read,
-        # ha_config_get_script included, is a violation and is never sent.
-        self.calls.append(("upstream", "ha_config_get_script" if tool_name == "ha_config_get_script" else "other"))
-        self.violations.append("upstream read")
-        raise AssertionError("Script dependency feature attempted an upstream read")
-
 
 async def _remove_disposable_script_package_entry(rest, websocket, rows, key, entity):
     """Remove one unloaded owned package entry, including Core's restored placeholder."""
@@ -3361,7 +3084,7 @@ async def _remove_disposable_script_package_entry(rest, websocket, rows, key, en
     return await websocket.command({"type": "config/entity_registry/list"})
 
 
-async def _run_script_dependency_contract(configured, core_runtime, read_gateway):
+async def _run_script_dependency_contract(configured, core_runtime):
     """Exact disposable Core/native-read success, limitations, fault isolation and cleanup."""
     import inspect
     from dataclasses import replace
@@ -3494,9 +3217,7 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
         service.index.provider.script_reader_factory = native_reader
         with (patch.object(compatibility, "CORE_READMISSION", core_runtime),
               patch.object(compatibility, "REST_CLIENT", capture),
-              patch.object(compatibility, "WEBSOCKET_CLIENT", capture),
-              # No upstream read may be sent: the capture refuses and records any.
-              patch.object(read_gateway._transport, "execute_read", capture.execute_read)):
+              patch.object(compatibility, "WEBSOCKET_CLIENT", capture)):
             # The failure reporter never prints assertion text, so a failing check
             # below carries a bounded contract_diagnostic instead: its name plus
             # counts, booleans, coverage identifiers and fixture keys only.
@@ -3507,7 +3228,6 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
                 view = {"script_check": check}
                 try:
                     view["violations"] = len(capture.violations)
-                    view["upstream_reads"] = sum(1 for call in capture.calls if call[0] == "upstream")
                     view["native_script_reads"] = len(script_reads())
                     view["registry_row_reads"] = sum(
                         1 for call in capture.calls if call[:2] == ("websocket", "config/entity_registry/get_entries"))
@@ -3609,8 +3329,6 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
                 assert next(row for row in result.data["source_coverage"] if row["source_type"] == "blueprint")["evidence_count"] == 0
                 check = "package_read_call"
                 assert package_read_observed()
-                check = "no_upstream_read"
-                assert not any(call[0] == "upstream" for call in capture.calls)
                 check = "native_read_audit"
                 assert len(native_audit) == len(script_reads()) >= len(keys) + 1
                 assert all(event["event"] == "dependency_script_read" and event["provider"] == "direct_ha_api"
@@ -3673,7 +3391,6 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
         stage = "read_capture_verification"
         assert not capture.violations
         assert all(any(call[0] == family for call in capture.calls) for family in ("rest", "websocket"))
-        assert not any(call[0] == "upstream" for call in capture.calls)
     except Exception as exc:
         setattr(exc, "contract_scenario", "script_dependency")
         diagnostic = getattr(exc, "contract_diagnostic", {})
@@ -3711,7 +3428,7 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
     assert all(core_runtime.health_snapshot()[name] == 0 for name in (
         "issued_lease_count", "active_commit_count", "fallback_count"))
     print(json.dumps({"script_dependency_contract": "PASS", "stored_script_fixtures": len(keys),
-                      "package_only_fixtures": 1, "core": EXPECTED_HA_VERSION, "upstream": UPSTREAM_VERSION,
+                      "package_only_fixtures": 1, "core": EXPECTED_HA_VERSION,
                       "script_execution": False, "feature_boundary_read_capture": True,
                       "renamed_service_and_three_edge_call_paths": "PASS",
                       "injected_faults": ["canonical_key_mismatch", "provider_unavailable"],
@@ -3782,7 +3499,6 @@ def _device_contract_phase(version: str) -> str:
 async def _call_native_search(
     configured: Settings,
     core_runtime: CoreRuntime,
-    read_gateway: UpstreamReadGateway,
     arguments: dict[str, Any],
 ) -> str:
     """Run Engineering's native ``ha_search`` once (HAMCP-501 W6).
@@ -4029,26 +3745,12 @@ async def _run_core_2026_9_child_contract(
             # write, and a failed lane check prints its own label (run_coverage).
             from core_tool_coverage_lane import run_coverage
             await run_coverage(configured, core_runtime)
-        # Native interval observations must finish before the independent
-        # upstream client starts its background traffic. Unexpected commands
-        # still fail the observer; they are not silently attributed away.
-        await _start_exact_upstream(token)
-        read_gateway = UpstreamReadGateway()
-        read_gateway.configure(
-            configured,
-            release_registry=load_reviewed_upstream_release_registry(),
-            core_runtime=core_runtime,
-        )
-        server = FastMCP("rc2-core-2026-9-disposable")
-        await read_gateway.reconcile_until_initialized(server)
         if binding.child_consumer in {"8.5.0", "9.2.0"}:
-            await _run_script_dependency_contract(configured, core_runtime, read_gateway)
+            await _run_script_dependency_contract(configured, core_runtime)
         if _core_test_authority(EXPECTED_HA_VERSION):
             await _run_typed_fan_contract(configured, core_runtime)
-        tools = registered_tools(server)
         device_assessment = assess_device_registry(devices, schema=_expected_device_registry_schema())
         core_assessment = core_runtime.health_snapshot()
-        gateway_assessment = read_gateway.health_snapshot()
         withheld_core = [
             {
                 "capability_id": item["capability_id"],
@@ -4058,36 +3760,11 @@ async def _run_core_2026_9_child_contract(
             for item in core_assessment["authority_profiles"]
             if not str(item["disposition"]).startswith("admitted")
         ]
-        # HAMCP-437: ha-mcp 9.2.0 has 27 exact-matched automatic reads;
-        # the retired delegated ha_get_hacs_info (HAMCP-290) is unsupported on
-        # 9.2.0 and never matched. HAMCP-501 W6: the internal-only reads are
-        # matched but not exposed; Engineering's native tool owns each name.
-        # HAMCP-652: the retired delegated reads are matched but never
-        # exposed either.  ha_get_hacs_info is never matched and
-        # ha_config_get_yaml is the optional reader, not an automatic read,
-        # so neither is among the 27.
-        # Derived from the reviewed policy of the release under test, not
-        # from a literal.  9.2.0: 27 policy read routes - 0 internal-only
-        # - 27 retired (9 in 2.16, HAMCP-652; 14 in 2.17, HAMCP-730; 4 in
-        # 2.21, HAMCP-860 and HAMCP-897) = 0 listed.
-        # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
-        # reader) are retired but are not read routes, so they do not count.
-        reviewed_reads = {
-            entry.upstream_name
-            for entry in load_reviewed_upstream_release_registry()
-            .by_version[UPSTREAM_VERSION]
-            .policy.tools
-            if entry.is_read_route
-        }
         _assert_device_contract(
-            len(tools)
-            == len(reviewed_reads)
-            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)
-            - len(reviewed_reads & RETIRED_DELEGATED_READS),
-            "child_consumer_catalog",
-            missing_key="delegated_tool_count",
+            device_assessment.complete,
+            "child_device_registry",
+            missing_key="device_registry_complete",
             diagnostic={
-                "registered_tool_count": len(tools),
                 "device_registry_complete": device_assessment.complete,
                 "device_registry_reason": device_assessment.reason_code,
                 "device_record_count": device_assessment.record_count,
@@ -4095,46 +3772,7 @@ async def _run_core_2026_9_child_contract(
                 "core_compatible_count": core_assessment["compatible_count"],
                 "core_withheld_count": core_assessment["withheld_count"],
                 "core_withheld": withheld_core,
-                "gateway_admission_status": gateway_assessment[
-                    "admission_status"
-                ],
-                "gateway_catalog_status": gateway_assessment[
-                    "catalog_comparison_status"
-                ],
-                "gateway_discovery_failure": gateway_assessment[
-                    "last_discovery_failure_category"
-                ],
-                "gateway_exact_match_count": gateway_assessment[
-                    "exact_matched_automatic_read_count"
-                ],
-                "gateway_core_withheld_count": gateway_assessment[
-                    "core_withheld_read_count"
-                ],
-                "gateway_advertised_tool_count": gateway_assessment[
-                    "upstream_advertised_tool_count"
-                ],
             },
-        )
-        _assert_device_contract(
-            "ha_get_operation_status" not in tools,
-            "child_consumer_catalog",
-            missing_key="held_tool_absence",
-        )
-        _assert_device_contract(
-            not INTERNAL_ONLY_DELEGATED_READS & set(tools),
-            "child_consumer_catalog",
-            missing_key="internal_only_not_listed",
-        )
-        # HAMCP-652: no retired delegated read is listed, under its own name
-        # or under the alias.
-        _assert_device_contract(
-            not (
-                RETIRED_DELEGATED_READS
-                | {f"{ALIAS_PREFIX}{name}" for name in RETIRED_DELEGATED_READS}
-            )
-            & set(tools),
-            "child_consumer_catalog",
-            missing_key="retired_not_listed",
         )
         # HAMCP-730 (D10, 2.17): ha_get_device, ha_get_entity_exposure and
         # ha_get_overview are retired delegated reads, so they are no longer
@@ -4151,23 +3789,10 @@ async def _run_core_2026_9_child_contract(
         results: dict[str, dict[str, Any]] = {}
         for name, arguments in calls.items():
             consumer_scenario = f"child_consumer_{name}"
-            if name == native_search.NAME:
-                # HAMCP-501 W6: Engineering's native ha_search, which
-                # reaches the delegated route only internally.
-                encoded = json.loads(
-                    await _call_native_search(
-                        configured, core_runtime, read_gateway, arguments
-                    )
-                )
-            else:
-                tool = tools.get(name)
-                _assert_device_contract(
-                    tool is not None,
-                    consumer_scenario,
-                    missing_key="registration",
-                )
-                assert tool is not None
-                encoded = json.loads(await tool.run(arguments))
+            # HAMCP-501 W6: Engineering's native ha_search.
+            encoded = json.loads(
+                await _call_native_search(configured, core_runtime, arguments)
+            )
             _assert_device_contract(
                 encoded.get("success") is True,
                 consumer_scenario,
@@ -4177,17 +3802,12 @@ async def _run_core_2026_9_child_contract(
             _assert_device_contract(
                 isinstance(metadata, dict)
                 and metadata.get("fallback") == "none"
-                and (
-                    metadata.get("provider") == "engineering"
-                    and metadata.get("fallback_occurred") is False
-                    and metadata.get("subcall_route") == "not_admitted"
-                    # HAMCP-537 D-5: a domain-filtered search reads no
-                    # configuration body, so it discloses none.
-                    and "config_bodies" not in metadata
-                    if name == native_search.NAME
-                    else metadata.get("provider") == "upstream_read_gateway"
-                    and metadata.get("upstream_version") == UPSTREAM_VERSION
-                ),
+                and metadata.get("provider") == "engineering"
+                and metadata.get("fallback_occurred") is False
+                and metadata.get("subcall_route") == "not_admitted"
+                # HAMCP-537 D-5: a domain-filtered search reads no
+                # configuration body, so it discloses none.
+                and "config_bodies" not in metadata,
                 consumer_scenario,
                 missing_key="engineering_metadata",
             )
@@ -4206,11 +3826,6 @@ async def _run_core_2026_9_child_contract(
                 isinstance(result, dict) and result.get("success") is True,
                 consumer_scenario,
                 missing_key="upstream_success",
-            )
-            _assert_device_contract(
-                read_gateway.health_snapshot()["fallback_count"] == 0,
-                consumer_scenario,
-                missing_key="zero_fallback",
             )
             projects_child_entity[name] = _contains_exact_projection(
                 result, child_entity_id

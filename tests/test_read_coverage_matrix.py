@@ -24,7 +24,7 @@ from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import profiles  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 
 
 GAP_ID = re.compile(r"^RCG-\d{3}$")
@@ -262,17 +262,17 @@ class ReadCoverageDriftDetectionTests(unittest.TestCase):
         self.assertIn("changed: native:" + first["tool"], message)
 
     def test_added_reader_purpose_is_detected(self):
-        purposes = dict(gateway.YAML_READER_PURPOSES)
+        purposes = dict(config_files.NATIVE_YAML_READER_PURPOSES)
         purposes["synthetic_purpose"] = (frozenset({"template"}), "synthetic_yaml_read")
-        with patch.object(gateway, "YAML_READER_PURPOSES", purposes):
+        with patch.object(config_files, "NATIVE_YAML_READER_PURPOSES", purposes):
             message = self._drift("reader_purposes")
         self.assertIn("added: yaml_reader:synthetic_purpose", message)
 
     def test_widened_reader_paths_are_detected(self):
-        purposes = dict(gateway.YAML_READER_PURPOSES)
+        purposes = dict(config_files.NATIVE_YAML_READER_PURPOSES)
         paths, event = purposes["recorder_settings"]
         purposes["recorder_settings"] = (frozenset(paths | {"template"}), event)
-        with patch.object(gateway, "YAML_READER_PURPOSES", purposes):
+        with patch.object(config_files, "NATIVE_YAML_READER_PURPOSES", purposes):
             message = self._drift("reader_purposes")
         self.assertIn("changed: yaml_reader:recorder_settings", message)
 

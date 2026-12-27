@@ -268,18 +268,6 @@
       "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); the delegated ha-mcp device adapters are an exact reviewed set"
     },
     {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_mcp_readmission/ha_mcp.py",
-      "symbol": "_ERROR_ADAPTERS",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_value/contracts.py",
       "symbol": "_SOURCES",
       "literals": {
@@ -351,52 +339,6 @@
       "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
       "expiry": "Phase 6 (ha-mcp removal)",
       "basis": "pin: legacy shipped power contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "ADAPTER_IDS_BY_HA_VERSION",
-      "literals": {
-        "2026.8.1": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "EXACT_HA_VERSION",
-      "literals": {
-        "2026.8.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "HA_2026_8_1_ADAPTER_ID",
-      "literals": {
-        "2026.8.1": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "REVIEWED_UPSTREAM_VERSIONS",
-      "literals": {
-        "8.1.0": 1,
-        "8.1.1": 1,
-        "8.2.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
@@ -521,19 +463,6 @@
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
       "symbol": "STORED_CONFIG_REQUIRED_RELEASES",
       "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_device_projection.py",
-      "symbol": "REVIEWED_VERSIONS",
-      "literals": {
-        "8.5.0": 1,
         "9.1.0": 1,
         "9.1.2": 1
       },

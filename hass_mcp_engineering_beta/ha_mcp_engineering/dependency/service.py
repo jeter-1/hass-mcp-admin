@@ -29,7 +29,7 @@ from .index import (
 )
 from .models import DependencyFinding, SOURCE_TYPES, SourceCoverageItem, _evidence_digest
 from .script_calls import traverse_script_calls, MAX_GRAPH_RESULTS, MAX_GRAPH_STEPS
-from .script_sources import _GAPS as SCRIPT_GAPS
+from .script_sources import _GAPS as SCRIPT_GAPS, STORED_SCRIPT_PROVIDER
 
 
 @dataclass
@@ -284,7 +284,7 @@ class EntityDependencyAnalysisService:
                  "config_path": _exit_text(item.config_path, self.known_secrets()),
                  # HAMCP-212: a script's evidence names the source it was read from.
                  "provider": (
-                     (diagnostic.provider_for(item.source_id) if diagnostic else "upstream_read_gateway")
+                     (diagnostic.provider_for(item.source_id) if diagnostic else STORED_SCRIPT_PROVIDER)
                      if item.source_type == "script"
                      # HAMCP-227: scene, group and dashboard evidence names its own source.
                      else global_sources.provider_for(item.source_type)

@@ -357,11 +357,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
             _snapshot("2026.8.1", evidence=_evidence())
         )
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_gateway_refuses_with_pending_admission_before_the_app(self):
         for tool in TOOLS:
             with self.subTest(tool=tool):
@@ -378,11 +373,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_shipped_reference_set_withholds(self):
         await self.publish()

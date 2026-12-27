@@ -28,7 +28,6 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -511,11 +510,6 @@ class PlanRowGatewayTests(unittest.IsolatedAsyncioTestCase):
     the entry read is runtime-only, never that one.  The admitted side, on a
     fresh registry, is in RegistryAuthorityTests.
     """
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def _gateway(self, evidence):
         runtime, _source = await core9.Core20269RuntimeTests()._runtime(

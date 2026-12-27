@@ -16,7 +16,6 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from jsonschema import validate
-from mcp.server.fastmcp import FastMCP
 from yarl import URL
 
 
@@ -75,14 +74,8 @@ from ha_mcp_engineering.clients.websocket import (  # noqa: E402
 )
 from ha_mcp_engineering.errors import HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
-from ha_mcp_engineering.tools import (  # noqa: E402
-    ENGINEERING_STATIC_TOOL_COUNT,
-    registered_tools,
-)
+from ha_mcp_engineering.tools import ENGINEERING_STATIC_TOOL_COUNT  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
-)
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_reviewed_upstream_release_registry,
@@ -91,30 +84,12 @@ from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _evidence,
     _snapshot,
 )
-from tests.support import frozen_signed_reuse  # noqa: E402
-from tests.support import internal_search_page  # noqa: E402
-from tests.support.shipped_920_reads import READS_920  # noqa: E402
 from tests.support.core_gate import reconcile_through_gate  # noqa: E402
 from tests.f3_synthetic_adapter import (  # noqa: E402
     prepared_dashboard_operation,
 )
-from tests.test_ha_mcp_production_readmission import (  # noqa: E402
-    _capture_for_release,
-)
-from tests.test_readonly_upstream_gateway import (  # noqa: E402
-    FakeTransport,
-    settings,
-)
-from tests.support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
+from tests.test_readonly_upstream_gateway import settings  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS, RETIRED_DELEGATED_READS
 
 
 AUTHORITY_FIXTURE = ROOT / "tests" / "fixtures" / "ha_core_2026_9_authority.json"
@@ -2367,12 +2342,9 @@ class Core20269DeviceSemanticsTests(unittest.TestCase):
 # matched automatic reads. ha_config_get_yaml (not a policy row) is retired but
 # never matched, so it is not recorded as withheld. HAMCP-690:
 # ha_get_operation_status is held for a canary, not an automatic read.
-MATCHED_RETIRED_920 = frozenset(RETIRED_DELEGATED_READS - {"ha_config_get_yaml", "ha_get_operation_status"})
-# HAMCP-730: ha_get_integration is a 9.2.0 platform read projection (HAMCP-129);
-# the frozen 8.2.0 row has no platform adapter, so 8.2.0 never matches it as a
-# read and never withholds it.
-# HAMCP-860: ha_get_app is a 9.2.0 platform read projection as well.
-MATCHED_RETIRED_820 = MATCHED_RETIRED_920 - {"ha_get_integration", "ha_get_app"}
+MATCHED_RETIRED_920 = frozenset(RETIRED_DELEGATED_READS - {
+    # ha_get_blueprint is mapped to ha_manage_blueprints before 8.5.0 only.
+    "ha_config_get_yaml", "ha_get_operation_status", "ha_get_blueprint"})
 
 
 class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -3128,11 +3100,6 @@ class CoreRuntimeLoopReconfigurationTests(unittest.TestCase):
 
 
 class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     def test_current_tool_accounting_and_core_requirements_are_exact(self):
         registry = load_reviewed_upstream_release_registry()
         # HAMCP-437 I2a-D: the shipped registry holds only ha-mcp 9.2.0.
@@ -3167,13 +3134,13 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
             for item in policy.tools
             if item.classification == "automatic_read"
         } & INTERNAL_ONLY_DELEGATED_READS
-        self.assertEqual(internal_only, {"ha_search"})
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 118)  # HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-644: + create_config_entry_reload_plan; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
+        self.assertEqual(internal_only, set())  # HAMCP-897
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 116)  # HAMCP-897: the static tools only; HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-644: + create_config_entry_reload_plan; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
         # HAMCP-162: the optional ha_config_get_yaml route is mapped but is
         # never a stock policy entry; HAMCP-290 retired ha_get_hacs_info
         # from the mapping (31 -> 30). The ha_manage_blueprints mapping
         # serves only releases before 8.5.0 and is kept (ANSWER 0305-01 B).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 4)  # HAMCP-860: - ha_get_app (native); HAMCP-652: 11 retired delegated reads leave the table; HAMCP-690: - ha_get_operation_status (D77, left with the canary); HAMCP-730: the 14 retired in 2.17 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration) leave it too (D10)
+        self.assertEqual(DELEGATED_CORE_REQUIREMENTS, {})  # HAMCP-897
         self.assertEqual(
             {item.upstream_name for item in policy.tools
              if item.is_read_route or item.classification == "held_for_canary"}
@@ -3203,17 +3170,9 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-652: ha_get_entity is also retired, so it has no delegated
         # requirement row; the set still lists it as a device-dependent name.
         # HAMCP-730: so are ha_get_device, ha_get_entity_exposure and
-        # ha_get_overview (D10); the internal ha_search is the one kept.
-        self.assertEqual(
-            DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS,
-            {"ha_search"},
-        )
-        for tool in DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS:
-            self.assertEqual(
-                delegated_requirements(tool),
-                ("core.delegated_device_effective_area",),
-            )
-        for tool in DEVICE_DEPENDENT_DELEGATED_TOOLS & RETIRED_DELEGATED_READS:
+        # ha_get_overview (D10). HAMCP-897: ha_search is retired last.
+        self.assertEqual(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS, set())
+        for tool in DEVICE_DEPENDENT_DELEGATED_TOOLS:
             self.assertEqual(delegated_requirements(tool), ())
 
     def test_repository_context_reports_current_exact_catalog(self):
@@ -3251,348 +3210,7 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["expected_delegated_reads"], 0)  # HAMCP-897: the last delegated reads are retired; HAMCP-860: - ha_get_app (native; the connector total holds, 116 + 2); HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17)
         self.assertEqual(counts["expected_connector_total"], 116)  # HAMCP-897: static tools only; HAMCP-690: - run_held_read_canary; HAMCP-730: - 14 retired delegated reads (D10, 2.17: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration, a platform projection that codex-context subtracts since HAMCP-730); HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes
 
-    async def test_missing_dashboard_evidence_withholds_no_kept_delegated_read(self):
-        evidence = [
-            item
-            for item in _core_2026_9_evidence()
-            if item["capability_id"] != "core.dashboard_configuration_read"
-        ]
-        runtime, _source = await Core20269RuntimeTests()._runtime(
-            _snapshot("2026.9.0", evidence=evidence)
-        )
-        registry = load_reviewed_upstream_release_registry()
-        release = registry.by_version["9.2.0"]
-        capture = _capture_for_release(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [
-            captured_by_name[name]
-            for name in review["runtime_catalog"]["runtime_tool_order"]
-        ]
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(),
-            transport=FakeTransport(tools, version="9.2.0"),
-            release_registry=registry,
-            core_runtime=runtime,
-        )
-        server = FastMCP("core-2026-9-partial-evidence-test")
-
-        health = await gateway.initialize(server)
-
-        # HAMCP-437 I2a-D: 9.2.0 marks the retired ha_get_hacs_info
-        # unsupported (HAMCP-290). HAMCP-501 W6 (G1): the internal-only
-        # ha_search is admitted but never registered. HAMCP-730 (D10, 2.17):
-        # ha_config_list_dashboard_resources is a retired delegated read, so
-        # no kept delegated read needs dashboard evidence and none is
-        # Core-withheld beside the retired reads.
-        self.assertNotIn("ha_get_hacs_info", READS_920)
-        self.assertIn("ha_config_list_dashboard_resources", RETIRED_DELEGATED_READS)
-        self.assertEqual(
-            len(registered_tools(server)),
-            len(READS_920) - len(INTERNAL_ONLY_DELEGATED_READS) - len(MATCHED_RETIRED_920 - {"ha_get_hacs_info"}),  # HAMCP-652; HAMCP-730
-            msg=json.dumps(health, sort_keys=True),
-        )
-        self.assertIsNone(registered_tools(server).get("ha_search"))
-        self.assertIn("ha_search", gateway._internal)
-        self.assertIsNone(
-            registered_tools(server).get("ha_config_list_dashboard_resources")
-        )
-        self.assertEqual(health["core_withheld_read_count"], len(MATCHED_RETIRED_920 - {"ha_get_hacs_info"}))  # HAMCP-652: the matched retired reads; HAMCP-730: the dashboard read is one of them
-        self.assertEqual(health["last_discovery_failure_category"], None)
-        self.assertEqual(health["fallback_count"], 0)
-
-    async def test_catalog_withdrawal_and_restoration_are_capability_local(self):
-        runtime, _source = await Core20269RuntimeTests()._runtime(
-            _core_2026_9_snapshot()
-        )
-        # HAMCP-437 I2a-D: the legacy side is the frozen 8.2.0 row (ANSWER
-        # 20261122-0005-01), a reviewed release without a corrected device
-        # adapter, as 8.4.1 was; the corrected side is the shipped 9.2.0 row.
-        # The two rows are joined in a test-only registry; the shipped
-        # registry is never replaced.
-        shipped = load_reviewed_upstream_release_registry()
-        legacy = frozen_signed_reuse.registry().by_version[frozen_signed_reuse.VERSION]
-        registry = replace(
-            shipped, releases=(legacy, shipped.by_version["9.2.0"])
-        )
-        release = registry.by_version[legacy.version]
-        capture = frozen_signed_reuse.capture(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [
-            captured_by_name[name]
-            for name in review["runtime_catalog"]["runtime_tool_order"]
-        ]
-        transport = FakeTransport(tools, version=release.version)
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(),
-            transport=transport,
-            release_registry=registry,
-            core_runtime=runtime,
-        )
-        server = FastMCP("core-2026-9-catalog-test")
-        await gateway.initialize(server)
-        # HAMCP-730 (D10, 2.17): ha_get_state, ha_get_device and
-        # ha_get_overview are retired delegated reads, so ha_get_blueprint
-        # (kept into 2.18) is the read that does not depend on devices and the
-        # internal-only ha_search the one that does.
-        self.assertIsNotNone(
-            registered_tools(server).get("ha_get_blueprint"),
-            msg=json.dumps(gateway.health_snapshot(), sort_keys=True),
-        )
-        self.assertIsNone(registered_tools(server).get("ha_get_overview"))
-        health = gateway.health_snapshot()
-        # HAMCP-290: the retired delegated read is withheld beside the five
-        # device-dependent reads; 25 matched, 5 Core-withheld, 1 retired.
-        self.assertEqual(
-            MATCHED_RETIRED_820,
-            {item.upstream_name for item in legacy.policy.tools if item.is_read_route}
-            & RETIRED_DELEGATED_READS,
-        )  # HAMCP-730
-        self.assertEqual(health["core_withheld_read_count"], len(set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820))  # HAMCP-652: ha_get_entity is both device-dependent and retired
-        self.assertEqual(health["dynamically_exposed_count"], 20 - len(MATCHED_RETIRED_820 - DEVICE_DEPENDENT_DELEGATED_TOOLS))  # HAMCP-652
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + 19, 135)  # HAMCP-860: + native ha_get_app (not in the 8.2.0 catalog); HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide; HAMCP-621: + list_themes
-        self.assertEqual(
-            {item["tool"] for item in health["core_withheld_tools"]},
-            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820,  # HAMCP-652
-        )
-        result = json.loads(
-            await registered_tools(server).get("ha_get_blueprint").run(
-                {"domain": "automation"}
-            )
-        )
-        self.assertTrue(result["success"])
-        self.assertEqual(len(transport.calls), 1)
-        self.assertTrue(
-            all(call[0] != "ha_get_overview" for call in transport.calls)
-        )
-        self.assertIsNone(
-            registered_tools(server).get("ha_get_operation_status")
-        )
-        upstream_generation = gateway._admission_generation
-
-        release = registry.by_version["9.2.0"]
-        capture = _capture_for_release(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        transport.catalog = replace(
-            transport.catalog,
-            server_version="9.2.0",
-            tools=tuple(
-                captured_by_name[name]
-                for name in review["runtime_catalog"]["runtime_tool_order"]
-            ),
-        )
-        restored_health = await gateway.initialize(server)
-        self.assertIsNotNone(
-            registered_tools(server).get("ha_get_blueprint"),
-            msg=json.dumps(restored_health, sort_keys=True),
-        )
-        self.assertIsNone(registered_tools(server).get("ha_get_overview"))
-        self.assertEqual(
-            gateway.health_snapshot()["dynamically_exposed_count"],
-            # HAMCP-437 I2a-D: 9.2.0 marks ha_get_hacs_info unsupported, so
-            # its whole shipped read set is exposed. HAMCP-501 W6 (G1): but
-            # the internal-only ha_search, which is never published.
-            len(READS_920) - len(INTERNAL_ONLY_DELEGATED_READS) - len(MATCHED_RETIRED_920 - {"ha_get_hacs_info"}),  # HAMCP-652
-        )
-        self.assertIsNone(registered_tools(server).get("ha_search"))
-        self.assertIn("ha_search", gateway._internal)
-        self.assertGreater(gateway._admission_generation, upstream_generation)
-        counters = runtime.health_snapshot()["counters"]
-        # HAMCP-290: the retired read is not a Core catalog withdrawal, so
-        # only the five device-dependent reads are counted each way.
-        # HAMCP-652: ha_get_entity is retired too, so four are counted.
-        # HAMCP-730: so are ha_get_device and ha_get_entity_exposure, so two,
-        # and ha_get_overview, so the internal ha_search alone.
-        kept_device_reads = len(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS)
-        self.assertEqual(kept_device_reads, 1)
-        self.assertEqual(counters["catalog_withdrawals"], kept_device_reads)
-        self.assertEqual(counters["catalog_restorations"], kept_device_reads)
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
-    async def test_core_2026_9_device_reads_require_corrected_ha_mcp_release(self):
-        snapshot = _snapshot("2026.9.0", evidence=_evidence())
-        positive_authority = tuple(
-            replace(
-                item,
-                status=CoreAuthorityStatus.POSITIVE,
-                reason_code="synthetic_positive_core_authority",
-            )
-            for item in compiled_exact_authority("2026.9.0")
-        )
-        source = _MutableSource(snapshot)
-        runtime = CoreRuntime()
-        runtime.configure(
-            object(),
-            source=source,
-            authority_provider=lambda _version: positive_authority,
-        )
-        await runtime.reconcile_once("startup")
-        # HAMCP-437 I2a-D: the shipped registry holds only 9.2.0, whose device
-        # adapter is bound. The frozen 8.2.0 row (ANSWER 20261122-0005-01) is
-        # a reviewed release without a corrected device adapter, as 8.4.1 was.
-        registry = frozen_signed_reuse.registry()
-        release = registry.by_version[frozen_signed_reuse.VERSION]
-        capture = frozen_signed_reuse.capture(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [
-            captured_by_name[name]
-            for name in review["runtime_catalog"]["runtime_tool_order"]
-        ]
-        transport = FakeTransport(tools, version=release.version)
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            settings(),
-            transport=transport,
-            release_registry=registry,
-            core_runtime=runtime,
-        )
-        server = FastMCP("core-2026-9-legacy-ha-mcp-test")
-        await gateway.initialize(server)
-
-        # HAMCP-730: ha_get_device, ha_get_state and ha_get_overview are
-        # retired delegated reads.
-        self.assertIsNone(registered_tools(server).get("ha_get_overview"))
-        self.assertIsNotNone(registered_tools(server).get("ha_get_blueprint"))
-        self.assertEqual(
-            {
-                item["tool"] for item in gateway.health_snapshot()["core_withheld_tools"]
-            },
-            set(DEVICE_DEPENDENT_DELEGATED_TOOLS) | MATCHED_RETIRED_820,  # HAMCP-290; HAMCP-652
-        )
-        # HAMCP-437 I2a-D: the same reason code as the 8.4.1 row gave (0305-01 A).
-        self.assertEqual(
-            {
-                item["tool"]: item["reason_codes"]
-                for item in gateway.health_snapshot()["core_withheld_tools"]
-                if item["tool"] in DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS
-            },
-            {
-                tool: ["ha_mcp_child_device_contract_unproven"]
-                for tool in DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS
-            },
-        )
-        # HAMCP-652: ha_get_entity is retired, so it is withheld as a retired
-        # read and no longer counts as a device-dependent catalog withdrawal.
-        # HAMCP-730: ha_get_device, ha_get_entity_exposure and ha_get_overview
-        # are retired too.
-        self.assertEqual(runtime.health_snapshot()["counters"]["catalog_withdrawals"],
-                         len(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS))  # HAMCP-290; HAMCP-652
-        self.assertEqual(transport.calls, [])
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
-    async def test_call_time_device_adapter_drift_fails_before_dispatch(self):
-        runtime, _source = await Core20269RuntimeTests()._runtime(
-            _core_2026_9_snapshot()
-        )
-        registry = load_reviewed_upstream_release_registry()
-        release = registry.by_version["9.2.0"]
-        capture = _capture_for_release(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [
-            captured_by_name[name]
-            for name in review["runtime_catalog"]["runtime_tool_order"]
-        ]
-        transport = FakeTransport(tools, version="9.2.0")
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            internal_search_page.page_settings(settings()),
-            transport=transport,
-            release_registry=registry,
-            core_runtime=runtime,
-        )
-        server = FastMCP("core-2026-9-call-time-drift-test")
-        await gateway.initialize(server)
-        # HAMCP-730: ha_get_device and ha_get_overview are retired delegated
-        # reads, so the device-dependent route under test is the internal
-        # ha_search, reached as a native sub-call page (HAMCP-501 W6).
-        self.assertIsNone(registered_tools(server).get("ha_get_overview"))
-        gateway._internal["ha_search"] = replace(
-            gateway._internal["ha_search"],
-            adapter_version="8.4.1",
-        )
-        value = await internal_search_page.execute_page(gateway, "ha_search")
-
-        self.assertFalse(value["success"])
-        self.assertEqual(value["error_code"], "provider_prohibited")
-        self.assertEqual(len(transport.attempts), 1)
-        self.assertEqual(transport.calls, [])
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
-    async def test_all_device_consumers_preserve_child_and_effective_area_semantics(self):
-        runtime, _source = await Core20269RuntimeTests()._runtime(
-            _core_2026_9_snapshot()
-        )
-        registry = load_reviewed_upstream_release_registry()
-        release = registry.by_version["9.2.0"]
-        capture = _capture_for_release(release)
-        review = _fixture(ROOT / release.artifact_evidence_resource)
-        captured_by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [
-            captured_by_name[name]
-            for name in review["runtime_catalog"]["runtime_tool_order"]
-        ]
-        transport = FakeTransport(tools, version="9.2.0")
-        gateway = UpstreamReadGateway()
-        gateway.configure(
-            # HAMCP-501 W6: the internal ha_search page fails closed on any
-            # redaction (W4 D2), so the endpoint occurs in no reply.
-            internal_search_page.page_settings(settings()),
-            transport=transport,
-            release_registry=registry,
-            core_runtime=runtime,
-        )
-        server = FastMCP("core-2026-9-device-consumer-test")
-        await gateway.initialize(server)
-
-        # HAMCP-437 I2a-D: 9.2.0 rebuilds each read from its reviewed
-        # output-key contract, so each consumer answers with its committed
-        # 9.2.0 receipt (the I2a-T rc3 cases). 9.2.0 withholds device_id from
-        # the overview and search projections, so those prove useful success
-        # only. HAMCP-652 and HAMCP-730 retired the delegated reads that
-        # projected the child device (ha_get_entity, ha_get_device,
-        # ha_get_entity_exposure); the native list_devices serves the child
-        # device and its effective area (HAMCP-592). Imported here because
-        # the rc3 module imports this one.
-        from tests import test_rc3_postcore_regressions as rc3
-
-        cases = rc3.DEVICE_READ_CASES
-        self.assertEqual(set(cases), set(DEVICE_DEPENDENT_DELEGATED_TOOLS) - RETIRED_DELEGATED_READS)  # HAMCP-652: ha_get_entity is retired; HAMCP-730: ha_get_device and ha_get_entity_exposure too
-        for name, (arguments, _receipt, _change) in cases.items():
-            with self.subTest(tool=name):
-                validate(
-                    instance=arguments,
-                    schema=captured_by_name[name]["inputSchema"],
-                )
-                transport.result = rc3.device_read_result(name)
-                tool = registered_tools(server).get(name)
-                if internal_search_page.is_internal_only(name):
-                    # HAMCP-501 W6 (G1): the delegated ha_search is reached
-                    # only as a native sub-call page, never as a published
-                    # read; its own Core requirement still gates it (G2).
-                    self.assertIsNone(tool)
-                    self.assertIsNone(registered_tools(server).get(f"ha_mcp__{name}"))
-                    value = await internal_search_page.execute_page(gateway, name)
-                else:
-                    self.assertIsNotNone(tool)
-                    value = json.loads(await tool.run(dict(arguments)))
-                self.assertTrue(value["success"], value)
-                self.assertEqual(transport.calls[-1][0], name)
-
-        self.assertEqual(len(transport.calls), len(cases))
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
 class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     @staticmethod
     async def _call(
         gateway: AuthenticatedMcpGateway,

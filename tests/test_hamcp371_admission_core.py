@@ -10,9 +10,8 @@ These tests pin the S8 admission core:
   a quarantined attestation, a changed setter descriptor or an unreviewed
   version still refuses;
 * the separate 9.2.0 read-adapter module: its own token, source commit and
-  wire fingerprints, a loader gate that refuses crossed tokens and stale
-  fingerprints, and the gateway helper that sends only 9.2.0-token entries to
-  it (a retired 9.1.2 entry keeps the 9.1 module);
+  wire fingerprints, and a loader gate that refuses crossed tokens and stale
+  fingerprints;
 * ha_get_history on 9.2.0 goes through the S9 module: an offset-free time
   refuses before any upstream call (the time semantics and the closed key set
   are tests/test_hamcp371_history_offsets.py);
@@ -24,44 +23,30 @@ These tests pin the S8 admission core:
 * Q1: the built-in 9.2.0 entry admits with both switches off; with either
   switch on and no signed 9.2.0 row the outcome is asserted and reported.
 
-Loopback peers and committed captures only; every secret is synthetic. The
+Committed captures only; every secret is synthetic. The
 retired 8.6.0 and 9.1.2 releases that 9.2.0 must not trust are the frozen
 copies in tests/support/frozen_foreign_releases.py (byte copies at 0f1adcb5).
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import sys
 import tempfile
 import unittest
-from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-
 from ha_mcp_engineering.clients import ha_mcp_endpoint as endpoint  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission import ha_mcp as readmission  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
-    TRUST_ANCHOR_KEY_ID,
-    SignedReleaseRegistry,
-)
 from ha_mcp_engineering.history_slices import contracts as history_contracts  # noqa: E402
 from ha_mcp_engineering.history_slices import service as history_service  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_1 as reads_9_1  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
 from ha_mcp_engineering.providers.upstream_contracts import load_attestations  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway  # noqa: E402
-from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.signed_registry.models import RegistryValidationError  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     USED_TOOL_ADMISSION_RELEASES,
     UpstreamToolPolicyError,
@@ -70,26 +55,12 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_upstream_tool_policy,
     schema_fingerprint,
 )
-from signed_registry_fixtures import NOW, RegistrySigner  # noqa: E402
 from support import frozen_foreign_releases as foreign  # noqa: E402
-from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
-import test_hamcp319_no_redirect as part1  # noqa: E402
-import test_hamcp319_no_redirect_useful as useful  # noqa: E402
-from support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
 
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 RUNTIME = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 POLICY_920 = RUNTIME / "upstream_tool_policy_9_2_0.json"
 POLICY_912 = foreign.POLICY_912
-REGISTRY_FILE = RUNTIME / "upstream_release_registry.json"  # read by sr/p1_catalog_admission.py
 REGISTRY = load_reviewed_upstream_release_registry()
 FOREIGN = foreign.registry()
 
@@ -106,7 +77,6 @@ ERROR_AGGREGATE = "4ed5b1b4c0aaad0036b4625206e96739b40fc83ec1c944754fef1ed667a10
 HELPERS = "ha_config_list_helpers"
 HISTORY = "ha_get_history"
 BLOCKED = ("ha_manage_backup", "ha_manage_hacs", "ha_report_issue", "ha_set_integration")
-DEADLINE = part1.DEADLINE_SECONDS + 5
 
 
 def _policy(version):
@@ -236,33 +206,6 @@ class ReadAdapterModuleTests(unittest.TestCase):
             reads_9_2.project_result(entry, {}, {})
 
 
-class GatewayHelperTests(unittest.TestCase):
-    def test_helper_selects_the_module_by_the_entry_release(self):
-        # 9.2.0 is shipped; 9.1.2 is the frozen retired release (HAMCP-437
-        # dropped the 9.1.0 loop: no reviewed 9.1.0 release is left).
-        for version, policy, module in (("9.1.2", _foreign_policy("9.1.2"), reads_9_1),
-                                        ("9.2.0", _policy("9.2.0"), reads_9_2)):
-            for entry in policy.tools:
-                with self.subTest(version=version, tool=entry.upstream_name):
-                    expected = (module if (reads_9_1.names_adapter(entry) or reads_9_2.names_adapter(entry))
-                                else reads_9_1)
-                    self.assertIs(gateway_module._reads(entry), expected)
-
-    def test_helper_keeps_the_91_pass_through_for_other_releases(self):
-        # The frozen 8.6.0 release names no 9.x adapter (HAMCP-437 dropped the
-        # 8.5.0 and 7.14.1 loops with those releases).
-        for version in ("8.6.0",):
-            for entry in _foreign_policy(version).tools:
-                with self.subTest(version=version, tool=entry.upstream_name):
-                    self.assertIs(gateway_module._reads(entry), reads_9_1)
-
-    def test_helper_refuses_an_entry_naming_both_releases(self):
-        entry = _policy("9.2.0").by_name["ha_search"]
-        both = replace(entry, argument_restrictions=(reads_9_2.ADAPTER, reads_9_1.ADAPTER_9_1_2))
-        with self.assertRaisesRegex(ValueError, "^read_adapter_release_ambiguous$"):
-            gateway_module._reads(both)
-
-
 class PolicyLoaderRefusalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -308,24 +251,6 @@ class PolicyLoaderRefusalTests(unittest.TestCase):
 
 
 class VersionBoundContractTests(unittest.TestCase):
-    def test_error_adapter_is_version_bound_and_real_core(self):
-        adapter = readmission._error_adapter(ERROR_AGGREGATE, upstream_version="9.2.0")
-        self.assertEqual(adapter.adapter_id, "ha_mcp_error_contract_9_2_0_v1")
-        self.assertEqual(adapter.upstream_versions, frozenset({"9.2.0"}))
-        self.assertEqual(adapter.evidence_class, "real_core_capture")
-        self.assertEqual(readmission._error_adapter(ERROR_AGGREGATE, upstream_version="9.1.2").adapter_id,
-                         "ha_mcp_error_contract_9_1_2_v1")
-        # Never attached by analogy: 9.2.0 never receives a 9.1.x adapter, and
-        # an unreviewed 9.2.x never receives the 9.2.0 adapter.
-        for version in ("9.2.1", "9.1.9"):
-            stray = readmission._error_adapter(ERROR_AGGREGATE, upstream_version=version)
-            self.assertNotEqual(getattr(stray, "adapter_id", None), "ha_mcp_error_contract_9_2_0_v1")
-            if stray is not None:
-                self.assertIsNone(stray.upstream_versions)
-        probes = {(p.probe_id, p.capability_id, p.structured_code, p.shape_fingerprint) for p in adapter.probes}
-        expected = readmission._error_adapter(ERROR_AGGREGATE, upstream_version="9.1.2").probes
-        self.assertEqual(probes, {(p.probe_id, p.capability_id, p.structured_code, p.shape_fingerprint)
-                                  for p in expected})
 
     def test_history_slices_are_not_bound_to_an_upstream_release(self):
         # HAMCP-511: get_history_slices reads Core natively; no ha-mcp
@@ -357,146 +282,6 @@ class YamlReadBindingTests(unittest.TestCase):
                          {"ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file"})
         delegated = {e.exposed_name for e in _policy("9.2.0").tools if e.is_read_route}
         self.assertFalse(set(yaml_reader._SIBLING_TOOLS_BY_VERSION["9.2.0"]) & delegated)
-
-
-def _settings(url, **changes):
-    return replace(part1._settings(url), **{"ha_mcp_release_registry_enabled": False, **changes})
-
-
-async def _gateway(version, tools, handler=None, *, call=None, settings=None, signed=None):
-    peer = RedirectPeer(version=version, form="strict_full", tools=tools, page_size=30,
-                        call_handler=handler)
-    with peer.serve():
-        gateway = UpstreamReadGateway()
-        gateway.configure((settings or _settings)(peer.url), signed_release_registry=signed)
-        try:
-            await asyncio.wait_for(gateway.initialize(FastMCP("x")), DEADLINE)
-            health = gateway.health_snapshot()
-            exposed = frozenset(gateway._registered_tool_registry.snapshot())
-            # HAMCP-501 W6: the internal-only routes, recorded for the caller.
-            peer.internal_routes = frozenset(gateway._internal)
-            result = None
-            if call is not None:
-                _telemetry, token = begin_request("synthetic-hamcp371")
-                try:
-                    tool = gateway._registered_tool_registry.snapshot()[call[0]]
-                    result = json.loads(await asyncio.wait_for(tool.run(deepcopy(call[1])), DEADLINE))
-                finally:
-                    end_request(token)
-        finally:
-            # The signed-registry path keeps a persistent session open.
-            await asyncio.wait_for(gateway._transport.aclose(), DEADLINE)
-    return health, exposed, result, peer
-
-
-def _delegated(version):
-    # HAMCP-501 W6 (G1, as relayed by the architect): the delegated ha_search is
-    # admitted internal-only for the native search page readers, never published.
-    return ({e.exposed_name for e in _policy(version).tools if e.is_read_route}
-            - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS)
-
-
-class GatewaySurfaceTests(unittest.TestCase):
-    def test_920_exposed_surface(self):
-        # HAMCP-437 dropped the equality with the 9.1.2 surface: 9.1.2 is no
-        # longer admitted, so there is no second exposed surface to compare.
-        health, exposed, _result, peer = asyncio.run(_gateway("9.2.0", useful.reviewed_catalog("9.2.0")))
-        self.assertEqual(health["admission_status"], "admitted_exact")
-        self.assertEqual(health["upstream_server_version"], "9.2.0")
-        self.assertEqual(health["reviewed_upstream_version"], "9.2.0")
-        self.assertEqual(peer.calls, [])
-        self.assertFalse(set(BLOCKED) & exposed)
-        self.assertLessEqual(_delegated("9.2.0") - {yaml_reader.TOOL_NAME}, exposed)
-        self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & exposed)
-        self.assertEqual(peer.internal_routes, INTERNAL_ONLY_DELEGATED_READS)
-
-    def test_920_delegated_read_dispatches_through_the_92_module(self):
-        case = useful.NoRedirectUseful._delegated_read_case(None, "9.2.0")
-
-        def handler(name, arguments):
-            self.assertEqual((name, arguments), case.upstream)
-            return deepcopy(case.structured)
-
-        health, _exposed, result, peer = asyncio.run(_gateway(
-            "9.2.0", useful.reviewed_catalog("9.2.0"), handler,
-            call=(case.public_tool, case.public_arguments)))
-        self.assertEqual(health["admission_status"], "admitted_exact")
-        self.assertIs(result.get("success"), True, result)
-        self.assertEqual(result["metadata"]["upstream_version"], "9.2.0")
-        self.assertEqual(result["metadata"]["fallback"], "none")
-        # HAMCP-730: the useful delegated read is the kept ha_get_system_health.
-        self.assertEqual(
-            result["data"]["platform"]["hassio"]["host_os"],
-            case.structured["health_info"]["data"]["hassio"]["info"]["host_os"])
-        self.assertEqual(peer.calls, [case.upstream])
-
-    def test_921_peer_is_refused_with_no_delegated_exposure(self):
-        health, exposed, _result, peer = asyncio.run(_gateway("9.2.1", useful.reviewed_catalog("9.2.0")))
-        self.assertNotEqual(health["admission_status"], "admitted_exact")
-        self.assertNotIn("9.2.1", health["reviewed_supported_versions"])
-        self.assertFalse(_delegated("9.2.0") & exposed)
-        self.assertEqual(peer.calls, [])
-
-
-class SignedRegistrySwitchTests(unittest.TestCase):
-    """Q1 (amended): built-in 9.2.0 admission against each switch, no signed row.
-
-    The positive path (both switches off) must pass. With either switch on and
-    no signed 9.2.0 row the outcome is designed behaviour, asserted here and
-    reported in docs/evidence/hamcp371/s8/registry/README.md.
-    """
-
-    OFF = {"ha_mcp_release_registry_enabled": False, "upstream_trust_registry_enabled": False}
-
-    def admission(self, signed=None, **switches):
-        settings = lambda url: _settings(url, **{**self.OFF, **switches})  # noqa: E731
-        health, exposed, _result, peer = asyncio.run(_gateway(
-            "9.2.0", useful.reviewed_catalog("9.2.0"), settings=settings, signed=signed))
-        self.assertEqual(peer.calls, [])
-        return health, exposed
-
-    def test_positive_path_with_both_switches_off(self):
-        health, exposed = self.admission()
-        self.assertEqual(health["admission_status"], "admitted_exact")
-        self.assertEqual(health["reviewed_upstream_version"], "9.2.0")
-        self.assertEqual(health["compatibility_registry_status"], "compiled_reviewed_release_registry")
-        self.assertLessEqual(_delegated("9.2.0") - {yaml_reader.TOOL_NAME}, exposed)
-
-    def test_release_registry_on_with_a_current_journal_and_no_920_row(self):
-        # Designed: the compiled exact entry is the authority; a current signed
-        # journal without a 9.2.0 row neither admits nor withdraws it.
-        signer = RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID)
-        journal = signer.journal_raw(sequence=1, entries=[], revocations=[])
-
-        async def fetcher(_url, _maximum):
-            return journal
-
-        with tempfile.TemporaryDirectory() as directory:
-            signed = SignedReleaseRegistry(
-                enabled=True, public_key=signer.public_key_base64,
-                cache_path=Path(directory) / "cache.json", fetcher=fetcher, now=lambda: NOW)
-            health, exposed = self.admission(signed, ha_mcp_release_registry_enabled=True)
-        self.assertEqual(health["admission_status"], "admitted_exact")
-        self.assertEqual(health["readmission_authority_source"], "compiled_exact")
-        registry = health["automatic_readmission_registry"]
-        self.assertEqual((registry["enabled"], registry["sequence"], registry["freshness_status"]),
-                         (True, 1, "current"))
-        self.assertLessEqual(_delegated("9.2.0") - {yaml_reader.TOOL_NAME}, exposed)
-
-    def test_release_registry_on_without_a_trust_anchor_fails_closed_at_configure(self):
-        # Designed: an enabled registry with no configured anchor is refused
-        # before any upstream connection.
-        gateway = UpstreamReadGateway()
-        with self.assertRaisesRegex(RegistryValidationError, "^registry_trust_anchor_invalid$"):
-            gateway.configure(_settings("http://127.0.0.1:9/synthetic-path-credential/mcp", ha_mcp_release_registry_enabled=True))
-
-    def test_upstream_trust_registry_on_without_a_signed_920_row(self):
-        # Designed: the read gateway's 9.2.0 admission does not consult the
-        # upstream trust registry (it gates the dashboard provider only).
-        health, exposed = self.admission(upstream_trust_registry_enabled=True)
-        self.assertEqual(health["admission_status"], "admitted_exact")
-        self.assertEqual(health["reviewed_upstream_version"], "9.2.0")
-        self.assertLessEqual(_delegated("9.2.0") - {yaml_reader.TOOL_NAME}, exposed)
 
 
 if __name__ == "__main__":

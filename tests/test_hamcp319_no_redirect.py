@@ -6,10 +6,9 @@ destination counters (``support.ha_mcp_redirect_peer``); no Docker, network or
 Home Assistant access. All secrets and canaries are synthetic.
 
 Matrix test names follow ``test_no_redirect_<client>_<request_type>_<status>_<peer>``.
-For the site-canonical clients (gateway S-a and S-b, dashboard S-c, analysis
-S-d) one test runs every ``Location`` kind; the clients that share S-a through
-their own provider construction (lifecycle) rotate the ``Location`` kind by
-status. HAMCP-638: fan, power and helper no longer have an ha-mcp transport
+For each client (lifecycle S-a, dashboard S-c, analysis S-d) one test runs
+every ``Location`` kind; the read gateway's cells left with it (HAMCP-652), so
+lifecycle now runs the full cross for the S-a transport. HAMCP-638: fan, power and helper no longer have an ha-mcp transport
 (native Core provider), so their 111 matrix cells were removed with the
 mechanism they exercised. HAMCP-644: the operational backup provider is native,
 so its ha-mcp transport row was removed too. ``notifications/cancelled`` and GET
@@ -56,7 +55,6 @@ from ha_mcp_engineering.clients.ha_mcp_endpoint import (  # noqa: E402
     classify_endpoint_form,
     endpoint_snapshot,
     ha_mcp_no_redirect_client_factory,
-    publish_endpoint_snapshot,
     require_selector_agreement,
     selector_refusal_code,
 )
@@ -74,9 +72,6 @@ from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
 )
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     UpstreamDashboardProvider,
-)
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
 )
 from support.loop_timers import long_timers_fired  # noqa: E402
 from support.ha_mcp_redirect_peer import (  # noqa: E402
@@ -112,7 +107,6 @@ REQUEST_SLUGS = {
     "get_stream": "get_stream",
     "get_resumption": "get_resumption",
     "get_reconnect": "get_reconnect",
-    "retained_reconnect": "retained_reconnect",
     "delete": "delete",
 }
 SECRET_SETTINGS = ("synthetic-no-real-token", "synthetic-no-real-secret")
@@ -133,29 +127,6 @@ def _settings(url: str, **overrides) -> Settings:
     )
     values.update(overrides)
     return Settings(**values)
-
-
-def _gateway_transport(url: str, *, retained: bool):
-    gateway = UpstreamReadGateway()
-    gateway.configure(_settings(url))
-    transport = gateway._transport
-    assert isinstance(transport, McpReadGatewayTransport)
-    if not retained:
-        assert transport._retain_session is False
-        return transport
-    # Retention follows ha_mcp_release_registry_enabled, which also needs a
-    # signed trust anchor that has no place in an offline transport test. Build
-    # the retained transport exactly as configure() does
-    # (upstream_read_gateway.py McpReadGatewayTransport construction), over the
-    # snapshot that configure() just published for this generation.
-    retained_transport = McpReadGatewayTransport(
-        publish_endpoint_snapshot(url),
-        timeout_seconds=DEADLINE_SECONDS,
-        client_version="2.4.2-beta.7",
-        retain_session=True,
-    )
-    assert retained_transport._snapshot.generation == transport._snapshot.generation
-    return retained_transport
 
 
 def _dashboard_transport(url: str):
@@ -198,25 +169,13 @@ ANALYSIS_REQUESTS = (
 
 # name -> (builder, kind, request types, full Location cross)
 CLIENTS = {
-    "gateway_isolated": (
-        lambda url: _gateway_transport(url, retained=False),
-        "read",
-        READ_REQUESTS,
-        True,
-    ),
-    "gateway_retained": (
-        lambda url: _gateway_transport(url, retained=True),
-        "read",
-        READ_REQUESTS + ("retained_reconnect",),
-        True,
-    ),
     "dashboard": (_dashboard_transport, "dashboard", READ_REQUESTS, True),
     "analysis": (_dashboard_transport, "analysis", ANALYSIS_REQUESTS, True),
     "lifecycle": (
         _operational_transport(ReviewedOperationalLifecycleProvider),
         "read",
         READ_REQUESTS,
-        False,
+        True,
     ),
 }
 
@@ -271,14 +230,6 @@ async def _drive(client: str, transport, kind: str, request_type: str):
 
     validator = lambda _catalog: None  # noqa: E731 - admission is not under test
     if kind == "read":
-        if request_type == "retained_reconnect":
-            await transport.execute_read(
-                READ_TOOLS[0],
-                {},
-                timeout_seconds=DEADLINE_SECONDS,
-                catalog_validator=validator,
-            )
-            return await transport.discover()
         if request_type in {"tools/call", "get_reconnect", "delete"}:
             return await transport.execute_read(
                 READ_TOOLS[0],
@@ -301,14 +252,10 @@ async def _drive(client: str, transport, kind: str, request_type: str):
 
 async def run_cell(client, request_type, status, location_kind, version, form):
     builder, kind, _requests, _full = CLIENTS[client]
-    occurrence = 1
-    injected_type = request_type
-    if request_type == "retained_reconnect":
-        injected_type, occurrence = "initialize", 2
     peer = RedirectPeer(
         version=version,
         form=form,
-        inject=Injection(injected_type, status, location_kind, occurrence),
+        inject=Injection(request_type, status, location_kind, 1),
         sse_call=request_type == "get_reconnect",
         hold_list_until_get=request_type == "get_stream",
         tool_names=DASHBOARD_TOOLS if kind != "read" else READ_TOOLS,
@@ -336,7 +283,6 @@ async def run_cell(client, request_type, status, location_kind, version, form):
         client=client,
         kind=kind,
         request_type=request_type,
-        injected_type=injected_type,
         status=status,
         location_kind=location_kind,
         location=location,
@@ -376,11 +322,7 @@ class _NoRedirectAssertions:
             # Nothing follows the Location: zero requests of any method.
             self.assertEqual(counters.destination_total(), 0, dict(counters.destination))
             self.assertLessEqual(counters.origin["delete"], 1)
-            phase_count = counters.origin[cell.injected_type]
-            if cell.request_type == "retained_reconnect":
-                self.assertEqual(phase_count, 2)
-            else:
-                self.assertEqual(phase_count, 1)
+            self.assertEqual(counters.origin[cell.request_type], 1)
             if cell.request_type == "delete" and cell.kind != "analysis":
                 # The recorded outcome survives a refused cleanup redirect.
                 self.assertIsNone(cell.error, _category(cell.error))
@@ -394,23 +336,18 @@ class _NoRedirectAssertions:
                 # HAMCP-784c: no long timer (the operation deadline among
                 # them) fired; the refusal did not wait one out.
                 self.assertEqual(cell.long_timers_fired, [])
-                expected_executions = (
-                    1
-                    if cell.request_type in {"retained_reconnect", "delete"}
-                    else 0
-                )
+                expected_executions = 1 if cell.request_type == "delete" else 0
                 self.assertEqual(counters.executions, expected_executions)
-            if cell.injected_type in {"initialize", "notifications/initialized"}:
+            if cell.request_type in {"initialize", "notifications/initialized"}:
                 list_pages = (
                     counters.origin["tools/list:first"]
                     + counters.origin["tools/list:cursor"]
                 )
-                expected_pages = 2 if cell.request_type == "retained_reconnect" else 0
-                self.assertEqual(list_pages, expected_pages)
-            if cell.injected_type == "tools/list:first":
+                self.assertEqual(list_pages, 0)
+            if cell.request_type == "tools/list:first":
                 self.assertEqual(counters.origin["tools/list:cursor"], 0)
                 self.assertEqual(counters.origin["tools/call"], 0)
-            if cell.injected_type == "tools/list:cursor":
+            if cell.request_type == "tools/list:cursor":
                 self.assertEqual(counters.origin["tools/call"], 0)
             if cell.kind == "analysis":
                 gets = sum(
@@ -435,13 +372,6 @@ def _matrix_test(client, request_type, status, version, form):
 
     def test(self):
         async def scenario():
-            if client == "gateway_retained":
-                # Each cell publishes its own generation, and a retained
-                # transport refuses a stale one; run these cells one by one.
-                return [
-                    await run_cell(client, request_type, status, kind, version, form)
-                    for kind in kinds
-                ]
             return await asyncio.gather(
                 *(
                     run_cell(client, request_type, status, kind, version, form)

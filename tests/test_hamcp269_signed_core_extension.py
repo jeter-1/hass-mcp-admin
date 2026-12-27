@@ -19,7 +19,7 @@ import prepare_core_release_registry as prepare
 from core_registry_fixtures import CoreSigner, NOW
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_RUNTIME_CAPABILITY_PROFILES
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
-from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
+from ha_mcp_engineering.signed_registry.journal import ReleaseRegistryOperationalError
 from ha_mcp_engineering.signed_registry import canonical_json
 from support.core_signed_reference_required import signed_reference_required
 

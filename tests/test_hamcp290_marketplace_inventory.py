@@ -9,10 +9,8 @@ on an exact ``unknown_command`` error code, ``hacs/repositories/list`` on the
 same connection.  Every Marketplace and HACS management command is
 unreachable; oversized or malformed stores fail closed with no partial page.
 
-The reviewed ha-mcp ``ha_get_hacs_info`` read is retired (Josh, 2026-11-08):
-the gateway never exposes, aliases or dispatches it on any reviewed release,
-with or without the native route, and a refused native read never falls back
-to it.
+The former ha-mcp ``ha_get_hacs_info`` read is retired (Josh, 2026-11-08): no
+tool serves it, and a refused native read never falls back to it.
 
 Fixtures model Core 2026.11.0 (74cf5a49)
 ``components/marketplace/websocket/repositories.py:28-89`` (25-key
@@ -152,17 +150,8 @@ def error_frame(command_id: int, code, message: str = "Unknown command.") -> str
 
 
 from support.core_signed_reference_required import signed_reference_required  # noqa: E402
-from support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_2_21_LAST,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
+from support.retired_2_21 import RETIRED_2_21_LAST
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
 
 class AdmissionCore:
@@ -943,6 +932,17 @@ class PublicToolTests(ServiceTestCase):
         self.assertFalse(rendered["success"])
         self.assertIn("authority_unavailable", json.dumps(rendered))
 
+    async def test_a_refused_read_names_no_fallback_and_not_the_retired_read(self):
+        unconfigured = mi.MarketplaceInventoryRuntime()
+        with mock.patch.object(public, "MARKETPLACE_INVENTORY", unconfigured):
+            for arguments in ({}, {"query": "x"}, {"limit": 999}):
+                with self.subTest(arguments=arguments):
+                    rendered = await public.registered_tool().run(arguments)
+                    value = json.loads(rendered)
+                    self.assertFalse(value["success"])
+                    self.assertIs(value["metadata"]["fallback_occurred"], False)
+                    self.assertNotIn(RETIRED, rendered)
+
 
 class LoopbackPeer:
     """Disposable loopback Home Assistant WebSocket peer with a command ledger."""
@@ -1388,327 +1388,6 @@ class EndToEndLoopbackTests(LoopbackTestCase):
         self.assertIs(rendered["metadata"]["fallback_occurred"], True)
 
 
-def _retired_entry(reviewed_schema=None, open_world=False):
-    from test_readonly_upstream_gateway import policy_entry
-
-    return policy_entry(RETIRED, reviewed_schema=reviewed_schema, open_world=open_world)
-
-
-def _native_server(name: str):
-    from mcp.server.fastmcp import FastMCP
-
-    server = FastMCP(name)
-    server.add_tool(public.registered_tool().fn, name=TOOL)
-    return server
-
-
-class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
-    """The delegated ``ha_get_hacs_info`` is retired on every reviewed release."""
-
-    def assert_retired(self, gateway, server, *, matched=None):
-        from test_readonly_upstream_gateway import registered_tools
-
-        names = set(registered_tools(server))
-        self.assertNotIn(RETIRED, names)
-        self.assertFalse({name for name in names if name.endswith(RETIRED)})
-        health = gateway.health_snapshot()
-        withheld = {item["tool"]: item for item in health["core_withheld_tools"]}
-        self.assertIn(RETIRED, withheld)
-        self.assertEqual(withheld[RETIRED]["disposition"], "retired_delegated_read")
-        self.assertEqual(withheld[RETIRED]["reason_codes"], ["delegated_read_retired"])
-        self.assertNotIn(RETIRED, {item["upstream_name"] for item in health["collision_mappings"]})
-        self.assertNotIn(RETIRED, health["exposed_tools"])
-        if matched is not None:
-            self.assertEqual(health["exact_matched_automatic_read_count"], matched)
-            self.assertEqual(health["dynamically_exposed_count"], matched - 1)
-        return health
-
-    async def test_retired_read_is_never_exposed_without_a_native_route(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize
-
-        gateway, server, transport = await initialize([_retired_entry()], [catalog_tool(RETIRED)])
-        self.assert_retired(gateway, server, matched=1)
-        self.assertEqual(transport.calls, [])
-
-    async def test_retired_read_is_never_counted_as_a_core_catalog_change(self):
-        # The retired read is reported beside the Core withholdings, but it is
-        # not a Core withdrawal or restoration, so no false Core telemetry.
-        from test_readonly_upstream_gateway import CompositeCoreRuntime, catalog_tool, initialize
-
-        class RecordingCoreRuntime(CompositeCoreRuntime):
-            def __init__(self):
-                super().__init__()
-                self.catalog_changes = []
-
-            def record_catalog_change(self, *, restored, count=1):
-                self.catalog_changes.append((restored, count))
-
-        runtime = RecordingCoreRuntime()
-        gateway, server, transport = await initialize(
-            [_retired_entry()], [catalog_tool(RETIRED)], core_runtime=runtime)
-        self.assert_retired(gateway, server, matched=1)
-        self.assertEqual(runtime.catalog_changes, [])
-        self.assertEqual(runtime.acquire_calls, 0)
-        self.assertEqual(transport.calls, [])
-
-    async def test_retired_read_is_never_exposed_or_aliased_beside_the_native_route(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize, registered_tools
-
-        server = _native_server("hamcp290-native")
-        original = registered_tools(server).get(TOOL)
-        gateway, server, transport = await initialize(
-            [_retired_entry(), ], [catalog_tool(RETIRED)], server=server)
-        self.assertIs(registered_tools(server).get(TOOL), original)
-        health = self.assert_retired(gateway, server, matched=1)
-        self.assertEqual(health["collision_count"], 0)
-        self.assertEqual(transport.calls, [])
-
-    async def test_upstream_tool_advertising_the_native_name_is_never_exposed_in_its_place(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize, policy_entry, registered_tools
-
-        for reviewed in (False, True):
-            with self.subTest(reviewed=reviewed):
-                server = _native_server("hamcp290-impostor")
-                original = registered_tools(server).get(TOOL)
-                # HAMCP-730: ha_get_state is a retired delegated read, so the
-                # kept sibling read is ha_get_system_health (listed into 2.18).
-                entries = [policy_entry("ha_get_system_health")]
-                if reviewed:
-                    # Even a reviewed upstream entry under the native name is
-                    # aliased, never published in the native tool's place.
-                    entries.append(policy_entry(TOOL))
-                gateway, server, transport = await initialize(
-                    entries, [catalog_tool("ha_get_system_health"), catalog_tool(TOOL)], server=server)
-                self.assertIs(registered_tools(server).get(TOOL), original)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
-                self.assertEqual(transport.calls, [])
-
-    def assert_blocked_920(self, gateway, server):
-        """HAMCP-437: the reviewed 9.2.0 policy blocks the retired read as
-        unsupported, so it is never matched, withheld, aliased or exposed."""
-
-        from test_readonly_upstream_gateway import registered_tools
-
-        names = set(registered_tools(server))
-        self.assertNotIn(RETIRED, names)
-        self.assertFalse({name for name in names if name.endswith(RETIRED)})
-        health = gateway.health_snapshot()
-        blocked = {item["upstream_name"]: item["classification"] for item in health["blocked_tools"]}
-        self.assertEqual(blocked.get(RETIRED), "unsupported")
-        self.assertNotIn(RETIRED, {item["tool"] for item in health["core_withheld_tools"]})
-        self.assertNotIn(RETIRED, {item["upstream_name"] for item in health["collision_mappings"]})
-        self.assertNotIn(RETIRED, health["exposed_tools"])
-        return health
-
-    async def test_retired_read_is_withheld_on_the_exact_reviewed_captures(self):
-        # HAMCP-437: re-pinned from the 8.4.3 and 8.5.0 component captures to
-        # the 9.2.0 filesystem-on ("A") and stock ("OFF") captures.
-        from test_readonly_upstream_gateway import registered_tools
-        from support import ha_mcp_920_receipts as receipts_920
-        from support import ha_mcp_920_yaml as yaml920
-
-        harness = _yaml_920_harness(self)
-        version = yaml920.VERSION
-        for label, tools in (("A", receipts_920.yaml_catalog(version)), ("OFF", yaml920.stock_catalog())):
-            for native in (False, True):
-                with self.subTest(version=version, label=label, native=native):
-                    self.assertIn(RETIRED, {tool["name"] for tool in tools})
-                    gateway, transport = await harness.gateway(version, tools)
-                    server = gateway.synthetic_server
-                    if native:
-                        server = _native_server(f"hamcp290-{version}-{label}")
-                        gateway, transport = await _gateway_on(server, version, tools)
-                    health = self.assert_blocked_920(gateway, server)
-                    # HAMCP-652: the delegated ha_config_get_yaml is retired
-                    # (the native reader replaces it), so mode A no longer
-                    # exposes an optional delegated YAML reader either.
-                    optional = 0
-                    # HAMCP-501 W6 (G1): the delegated ha_search is matched
-                    # but admitted internal-only, so it is never exposed.
-                    self.assertIn("ha_search", gateway._internal)
-                    self.assertNotIn("ha_search", health["exposed_tools"])
-                    self.assertEqual(health["dynamically_exposed_count"],
-                                     health["exact_matched_automatic_read_count"]
-                                     - health["core_withheld_read_count"] + optional
-                                     - len(INTERNAL_ONLY_DELEGATED_READS))
-                    # HAMCP-652: every retired delegated read the capture
-                    # carries is recorded as retired, never as a Core withdrawal.
-                    # ha_get_hacs_info is unsupported, ha_get_operation_status is
-                    # held_for_canary and the optional ha_config_get_yaml reader is
-                    # not a policy row, so none is a matched read to withhold; the
-                    # other nine are. HAMCP-730: with the 14 retired in 2.17 (the 11 gap-row
-                    # reads, ha_eval_template, ha_get_overview and ha_get_integration), 23.
-                    # HAMCP-860: with ha_get_app retired in 2.21, 24.
-                    retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
-                    withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 24)
-                    self.assertEqual(health["core_withheld_read_count"], len(withheld))
-                    self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
-                                     withheld)
-                    self.assertEqual({item["disposition"] for item in health["core_withheld_tools"]},
-                                     {"retired_delegated_read"})
-                    self.assertFalse(retired_in_capture & set(health["exposed_tools"]))
-                    if native:
-                        self.assertIsNotNone(registered_tools(server).get(TOOL))
-                    self.assertEqual(transport.sent, [])
-
-    async def test_retired_read_is_withheld_on_the_9_2_0_capture(self):
-        # HAMCP-437: re-pinned from the 9.1.0 catalog evidence to the exact
-        # 9.2.0 stock capture; 9.2.0 also uses per-used-tool admission.
-        from test_readonly_upstream_gateway import initialize, policy_entry, registered_tools
-        from ha_mcp_engineering.providers import upstream_read_gateway as gw
-        from support.ha_mcp_captures import capture
-
-        tools = capture("9.2.0")["tools"]
-        by_name = {tool["name"]: tool for tool in tools}
-        # HAMCP-730: ha_get_state is retired, so the kept read is ha_get_system_health.
-        names = (RETIRED, "ha_get_system_health")
-
-        def entries():
-            return [policy_entry(name, reviewed_schema=by_name[name]["inputSchema"],
-                                 open_world=bool(by_name[name]["annotations"].get("openWorldHint")))
-                    for name in names]
-
-        reviewed = {
-            "version": "9.2.0", "reviewed_version": "9.2.0",
-            "reviewed_descriptions": {name: by_name[name]["description"] for name in names},
-            "reviewed_runtime_annotations": {name: by_name[name]["annotations"] for name in names},
-            "reviewed_output_schemas": {name: by_name[name]["outputSchema"] for name in names},
-        }
-        # HAMCP-319 (Codex F1 on PR #406): used-tool runtime admission binds each
-        # used tool, not the catalog order, so this synthetic two-entry subset
-        # policy reaches the retirement decision with no test-scoped lift. Its
-        # observed order differs from the full-catalog evidence fingerprint,
-        # which proves that order is not what admits or withholds here.
-        from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint
-
-        subset_order = [tool["name"] for tool in tools if tool["name"] in names]
-        self.assertNotEqual(
-            schema_fingerprint(subset_order),
-            gw.EXACT_RUNTIME_TOOL_ORDER_FINGERPRINTS["9.2.0"],
-        )
-        self.assertIn("9.2.0", gw.USED_TOOL_ADMISSION_RELEASES)
-        for native in (False, True):
-            with self.subTest(native=native):
-                server = _native_server("hamcp290-9.2.0") if native else None
-                gateway, server, transport = await initialize(entries(), tools, server=server, **reviewed)
-                self.assertEqual(gateway.health_snapshot()["quarantine_reason_counts"], {})
-                self.assert_retired(gateway, server, matched=2)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
-                self.assertEqual(transport.calls, [])
-        # Non-vacuous: without the retirement this exact descriptor is admitted.
-        with mock.patch.object(gw, "RETIRED_DELEGATED_READS", frozenset()):
-            _gateway, server, _transport = await initialize(entries(), tools, **reviewed)
-        self.assertIsNotNone(registered_tools(server).get(RETIRED))
-
-    async def test_a_previously_admitted_route_is_refused_at_dispatch(self):
-        """Defence in depth: the lowest dispatch point refuses a retired read."""
-
-        from test_readonly_upstream_gateway import catalog_tool, initialize, registered_tools
-        from ha_mcp_engineering.providers import upstream_read_gateway as gw
-
-        with mock.patch.object(gw, "RETIRED_DELEGATED_READS", frozenset()):
-            gateway, server, transport = await initialize([_retired_entry()], [catalog_tool(RETIRED)])
-        route = registered_tools(server).get(RETIRED)
-        self.assertIsNotNone(route)
-        value = json.loads(await route.run({"entity_id": "sun.sun"}))
-        self.assertFalse(value["success"])
-        self.assertEqual(value["error_code"], "provider_prohibited")
-        self.assertEqual(transport.calls, [])
-        health = gateway.health_snapshot()
-        self.assertEqual(health["prohibited_delegation_attempts"], 1)
-        self.assertEqual(health["fallback_count"], 0)
-
-    async def test_direct_provider_call_to_the_retired_read_is_refused(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize, schema
-
-        entry = _retired_entry()
-        gateway, _server, transport = await initialize([entry], [catalog_tool(RETIRED)])
-        value = json.loads(await gateway.execute(
-            exposed_name=RETIRED, arguments={"entity_id": "sun.sun"}, reviewed_schema=schema(),
-            policy_entry=entry, admission_generation=gateway.health_snapshot().get("admission_generation", 0),
-            contract_fingerprint="not-admitted",
-        ))
-        self.assertEqual(value["error_code"], "provider_prohibited")
-        self.assertEqual(transport.calls, [])
-
-    async def test_refused_native_read_never_falls_back_upstream(self):
-        from test_readonly_upstream_gateway import catalog_tool, initialize, registered_tools
-
-        server = _native_server("hamcp290-no-fallback")
-        gateway, server, transport = await initialize(
-            [_retired_entry()], [catalog_tool(RETIRED)], server=server)
-        unconfigured = mi.MarketplaceInventoryRuntime()
-        with mock.patch.object(public, "MARKETPLACE_INVENTORY", unconfigured):
-            for arguments in ({}, {"query": "x"}, {"limit": 999}):
-                with self.subTest(arguments=arguments):
-                    rendered = await public.registered_tool().run(arguments)
-                    value = json.loads(rendered)
-                    self.assertFalse(value["success"])
-                    self.assertIs(value["metadata"]["fallback_occurred"], False)
-                    self.assertNotIn(RETIRED, rendered)
-        self.assertEqual(transport.calls, [])
-        self.assertIsNone(registered_tools(server).get(RETIRED))
-        health = gateway.health_snapshot()
-        self.assertEqual(health["fallback_count"], 0)
-        self.assertEqual(health["dynamically_exposed_count"], 0)
-
-
-class YamlHarnessCleanupTests(unittest.TestCase):
-    """The 9.2.0 YAML harness that two retirement tests build ends with them."""
-
-    def test_the_9_2_0_reply_patch_ends_with_the_test(self):
-        # HAMCP-437: the patch outlived these tests and failed
-        # test_hamcp319_yaml's 8.5.0 positives when a unit shard ran this
-        # module first.
-        import test_hamcp162_yaml_admission as yaml_admission
-        from support import ha_mcp_920_yaml as yaml920
-
-        before = yaml_admission.yaml_response
-        self.assertIsNot(before, yaml920.yaml_response)
-        names = ("test_retired_read_is_withheld_on_the_exact_reviewed_captures",)
-        result = unittest.TestResult()
-        unittest.TestSuite(GatewayRetirementTests(name) for name in names).run(result)
-        self.assertEqual(result.testsRun, 1)
-        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
-        self.assertIs(yaml_admission.yaml_response, before)
-
-
-def _yaml_920_harness(case):
-    """``ha_mcp_920_yaml.Harness``, set up with its cleanups registered on ``case``.
-
-    The harness never runs as a test, so cleanups left on it never run: its
-    9.2.0 YAML reply patch then outlived ``case`` and gave later 8.x YAML tests
-    in the same process 9.2.0-shaped replies.
-    """
-    from support import ha_mcp_920_yaml as yaml920
-
-    harness = yaml920.Harness()
-    harness.addCleanup = case.addCleanup
-    harness.setUp()
-    return harness
-
-
-async def _gateway_on(server, version, tools):
-    """``test_hamcp162_yaml_admission.Harness.gateway`` (Mode A) on ``server``."""
-
-    from dataclasses import replace
-
-    import test_hamcp162_yaml_admission as yaml_admission
-    import test_ha_mcp_production_readmission as signed
-    from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-
-    transport = yaml_admission.RaceTransport(tools, version)
-    gateway = UpstreamReadGateway()
-    configured = replace(
-        signed._settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-        upstream_dashboard_mcp_url="http://synthetic-provider:9583/synthetic-path-credential/mcp",
-    )
-    gateway.configure(configured, transport=transport)
-    await gateway.initialize(server)
-    return gateway, transport
-
-
 class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import tests.test_ha_core_2026_9_integration as core9
@@ -1717,11 +1396,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
         self.runtime, _source = await core9.Core20269RuntimeTests()._runtime(
             _snapshot("2026.8.1", evidence=_evidence())
         )
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_gateway_refuses_with_pending_admission_before_the_app(self):
         import tests.test_hamcp069a_entity_metadata_readmission as readmission
@@ -1749,11 +1423,6 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def publish(self, entry=None):
         return await self._publish(self, entry)
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_shipped_reference_set_withholds(self):
         import tests.test_hamcp069a_entity_metadata_readmission as readmission
