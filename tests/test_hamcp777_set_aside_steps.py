@@ -8,6 +8,7 @@ and count what is sent; nothing here talks to a Home Assistant.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 import dataclasses
 from datetime import datetime, timedelta
@@ -35,10 +36,10 @@ from ha_mcp_engineering.f3_runtime.runtime import (
     publish_set_aside_locks,
 )
 from ha_mcp_engineering.governance.runtime import GovernanceRuntime
-from ha_mcp_engineering.governance.set_aside import SetAsideUnproven
 from ha_mcp_engineering.governance.storage import move_to_quarantine
 from ha_mcp_engineering.governance.task_storage import (
     ExecutionTaskRepository,
+    ExecutionTaskStorageError,
 )
 
 DAY = timedelta(hours=24)
@@ -486,7 +487,7 @@ class _TimedSteps(_SetAside):
                     self.at(self.sent_at + timedelta(seconds=60))
                     try:
                         service = self.start(root)
-                    except SetAsideUnproven:
+                    except ExecutionTaskStorageError:
                         # No governed change runs at all then.
                         continue
                     await self.sweep(service, self.clock(), "startup")
@@ -558,7 +559,7 @@ class _TimedSteps(_SetAside):
                     self.at(self.ended_at + timedelta(seconds=5))
                     try:
                         service = self.start(root)
-                    except SetAsideUnproven:
+                    except ExecutionTaskStorageError:
                         self.assertIsNotNone(change)
                         continue
                     stored = self.rows(service)
@@ -618,7 +619,22 @@ class _Reload(_SetAside, timed.settlement._OperationalChild):
 
 
 class ReloadTests(_TimedSteps, _Reload):
-    pass
+    async def test_locks_that_would_need_the_provider_are_not_proven(self):
+        """The start asks nobody: a plan that cannot say it alone is unproven."""
+
+        await self.make()
+        root = self.damaged_copy("task")
+
+        async def asks(*_args, **_kwargs):
+            await asyncio.sleep(0)
+
+        with (
+            patch.object(F3RuntimeIntegration, "_prepare", asks),
+            self.assertRaisesRegex(
+                ExecutionTaskStorageError,
+                "^the locks of a plan cannot be rebuilt now$"),
+        ):
+            self.start(root)
 
 
 class AddonRestartTests(_Lifecycle):

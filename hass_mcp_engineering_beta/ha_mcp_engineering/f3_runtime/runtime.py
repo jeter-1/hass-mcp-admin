@@ -58,7 +58,6 @@ from ..f3.contracts import (
 from ..governance.set_aside import (
     MissingRecord,
     SetAsideChange,
-    SetAsideUnproven,
     StartSurvey,
     changes_with_a_missing_record,
     prove_locks,
@@ -3991,16 +3990,17 @@ class F3RuntimeIntegration:
                 _prepared, requests, _sequence_hash = done.value
             else:
                 preparation.close()
-                raise SetAsideUnproven("the locks of a plan cannot be rebuilt now")
-            if (
+                requests = None
+            if requests is not None and (
                 self._complete_lock_hash(plan, tuple(requests))
                 != steps[0]["complete_lock_request_hash"]
             ):
                 return None
-        except SetAsideUnproven:
-            raise
         except Exception:  # noqa: BLE001 - the rows or the declaration decide
             return None
+        if requests is None:
+            raise ExecutionTaskStorageError(
+                "the locks of a plan cannot be rebuilt now")
         return {item.key: item.mode.value for item in requests}
 
     @staticmethod

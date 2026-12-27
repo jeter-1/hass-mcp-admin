@@ -100,7 +100,7 @@ class SurveyCase(StoreCase):
         return survey.changes[self.bad.plan_id]
 
     def assert_unproven(self, reason: str, **options) -> None:
-        with self.assertRaises(set_aside.SetAsideUnproven) as caught:
+        with self.assertRaises(ExecutionTaskStorageError) as caught:
             self.survey(**options)
         self.assertEqual(reason, str(caught.exception))
 
@@ -386,11 +386,6 @@ class UnclearTests(SurveyCase):
             set_aside, "_read_tasks", side_effect=PermissionError("synthetic")
         ):
             self.assert_unproven("a record folder cannot be read")
-
-    def test_the_refusal_is_one_that_keeps_the_server_open(self):
-        self.assertTrue(
-            issubclass(set_aside.SetAsideUnproven, ExecutionTaskStorageError)
-        )
 
 
 if __name__ == "__main__":

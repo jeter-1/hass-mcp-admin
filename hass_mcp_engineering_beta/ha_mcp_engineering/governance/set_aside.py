@@ -2,8 +2,9 @@
 
 One damaged record takes its own change out of use, and only when it is proven
 which locks that change can still need. Everything here reads; no file is
-written, moved or deleted. What cannot be proven raises ``SetAsideUnproven``,
-and the server then opens with all governed changes off.
+written, moved or deleted. What cannot be proven raises
+``ExecutionTaskStorageError``, and the server then opens with all governed
+changes off.
 
 Import this module lazily from ``governance.runtime``: it reads the step
 records of the F3 runtime, which itself imports this package.
@@ -62,10 +63,6 @@ _UNREADABLE = (
     AttributeError,
     RecursionError,
 )
-
-
-class SetAsideUnproven(ExecutionTaskStorageError):
-    """It is not proven which locks a damaged change can still need."""
 
 
 @dataclass(frozen=True)
@@ -163,9 +160,9 @@ def _read_plans(root: Path, found: _Findings, sensitive: tuple[str, ...]) -> Non
         for path in _files(folder, "*.json"):
             plan_id = path.stem
             if PLAN_ID.fullmatch(plan_id) is None:
-                raise SetAsideUnproven("a plan record has no valid file name")
+                raise ExecutionTaskStorageError("a plan record has no valid file name")
             if plan_id in found.plans:
-                raise SetAsideUnproven("a plan is stored in two places")
+                raise ExecutionTaskStorageError("a plan is stored in two places")
             found.plans[plan_id] = path
             try:
                 value = _json_file(path)
@@ -194,7 +191,7 @@ def _read_tasks(root: Path, found: _Findings) -> None:
     for path in _files(folder, "*.json"):
         named = _TASK_FILE.fullmatch(path.name)
         if named is None:
-            raise SetAsideUnproven("a task record has no valid file name")
+            raise ExecutionTaskStorageError("a task record has no valid file name")
         plan_id, task_id = named.groups()
         found.tasks.setdefault(plan_id, set()).add(task_id)
         found.live_tasks[task_id] = plan_id
@@ -209,7 +206,7 @@ def _read_tasks(root: Path, found: _Findings) -> None:
     for path in _files(folder / "quarantine", "*.corrupt"):
         named = _QUARANTINED_TASK.fullmatch(path.name)
         if named is None:
-            raise SetAsideUnproven("a quarantined task record has no valid name")
+            raise ExecutionTaskStorageError("a quarantined task record has no valid name")
         # Also beside a live file: every read of the task refuses it by then.
         plan_id, task_id = named.groups()
         found.tasks.setdefault(plan_id, set()).add(task_id)
@@ -244,19 +241,19 @@ def _read_manifests(root: Path, bad: set[str]) -> dict[str, list[dict[str, Any]]
             if path.name != f"{manifest['public_task']['task_id']}.manifest.json":
                 raise ValueError
         except _UNREADABLE:
-            raise SetAsideUnproven("an execution manifest cannot be read") from None
+            raise ExecutionTaskStorageError("an execution manifest cannot be read") from None
         if plan_ids & bad:
             if len(plan_ids) != 1:
-                raise SetAsideUnproven("an execution manifest names two plans")
+                raise ExecutionTaskStorageError("an execution manifest names two plans")
             manifests.setdefault(plan_ids.pop(), []).append(manifest)
     journal = folder / ".initialization.json"
     if journal.exists():
         try:
             plan_ids = _plan_ids_of(_hashed(journal))
         except _UNREADABLE:
-            raise SetAsideUnproven("the initialization journal cannot be read") from None
+            raise ExecutionTaskStorageError("the initialization journal cannot be read") from None
         if plan_ids & bad:
-            raise SetAsideUnproven("the initialization journal names a damaged change")
+            raise ExecutionTaskStorageError("the initialization journal names a damaged change")
     return manifests
 
 
@@ -273,7 +270,7 @@ def survey_records(
         bad = found.bad_plans | found.bad_tasks
         manifests = _read_manifests(folder, bad) if bad else {}
     except OSError as exc:
-        raise SetAsideUnproven("a record folder cannot be read") from exc
+        raise ExecutionTaskStorageError("a record folder cannot be read") from exc
     changes = {
         plan_id: _damaged_change(plan_id, found, manifests.get(plan_id, []))
         for plan_id in sorted(bad)
@@ -291,17 +288,17 @@ def _damaged_change(
 ) -> SetAsideChange:
     task_ids = found.tasks.get(plan_id, set())
     if len(task_ids) > 1 or len(manifests) > 1:
-        raise SetAsideUnproven("a damaged change has two tasks")
+        raise ExecutionTaskStorageError("a damaged change has two tasks")
     if task_ids and not manifests:
-        raise SetAsideUnproven("a damaged change has a task and no manifest")
+        raise ExecutionTaskStorageError("a damaged change has a task and no manifest")
     if manifests:
         task_id = manifests[0]["public_task"]["task_id"]
         if not task_ids:
-            raise SetAsideUnproven("a damaged change has lost its task")
+            raise ExecutionTaskStorageError("a damaged change has lost its task")
         if task_ids != {task_id}:
-            raise SetAsideUnproven("task and manifest of a damaged change differ")
+            raise ExecutionTaskStorageError("task and manifest of a damaged change differ")
         if plan_id not in found.bad_plans and plan_id not in found.plans:
-            raise SetAsideUnproven("a damaged change has lost its plan")
+            raise ExecutionTaskStorageError("a damaged change has lost its plan")
     return SetAsideChange(
         plan_id=plan_id,
         plan_bad=plan_id in found.bad_plans,
@@ -388,7 +385,7 @@ def _proven_locks(
     steps = change.declarations
     hashes = {step["complete_lock_request_hash"] for step in steps}
     if len(hashes) != 1:
-        raise SetAsideUnproven("the steps of a damaged change name different locks")
+        raise ExecutionTaskStorageError("the steps of a damaged change name different locks")
     if _finished(change, children):
         return {}
     expected = hashes.pop()
@@ -410,7 +407,7 @@ def _proven_locks(
                 == expected
             ):
                 return locks
-    raise SetAsideUnproven("the locks of a damaged change are not proven")
+    raise ExecutionTaskStorageError("the locks of a damaged change are not proven")
 
 
 def prove_locks(
@@ -436,12 +433,12 @@ def prove_locks(
         steps = change.declarations
         by_id = {step["child_id"]: step for step in steps}
         if any(row.task_id not in by_id for row in own):
-            raise SetAsideUnproven("a stored lock belongs to no known step")
+            raise ExecutionTaskStorageError("a stored lock belongs to no known step")
         if not steps:
             continue
         for step in steps:
             if children.declaration(step["child_id"]) != step:
-                raise SetAsideUnproven("a step of a damaged change differs")
+                raise ExecutionTaskStorageError("a step of a damaged change differs")
         locks = _proven_locks(change, children, own, rebuild)
         records = {child_id: children.get(child_id) for child_id in by_id}
         for child_id, step in by_id.items():
@@ -535,7 +532,7 @@ def changes_with_a_missing_record(
                 stored_lock_hash(step["plan_contract_version"], own)
                 != step["complete_lock_request_hash"]
             ):
-                raise SetAsideUnproven("a sent step has lost its record and its locks")
+                raise ExecutionTaskStorageError("a sent step has lost its record and its locks")
         stopped = any(
             record is not None
             and record.terminal
