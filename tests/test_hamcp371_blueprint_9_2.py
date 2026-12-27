@@ -34,6 +34,7 @@ from ha_mcp_engineering.providers import upstream_blueprint  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_blueprint as bp_9_2  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
 from tests.support.process_isolation import Guard, restore_after_class  # noqa: E402
+from tests.support.retired_2_21 import lift_last_retirements_for_module
 
 INJECTED = "hamcp371_injected_key"
 LIST_ARGS = {"domain": "automation"}
@@ -65,7 +66,8 @@ def _receipts():
 
     out = {}
     for profile in ("A", "B"):
-        calls = {c["id"]: rec for c, rec in replay.public_calls(f"{profile}/9.2.0")}
+        calls = {c["id"]: rec for c, rec in replay.public_calls(
+            f"{profile}/9.2.0", also=("ha_get_blueprint",))}
         result = calls["r12-blueprints"]["exchange"]["response"]["result"]
         out[profile] = (result, result["structuredContent"])
     return out
@@ -90,6 +92,7 @@ _BEFORE = None
 
 
 def setUpModule():
+    lift_last_retirements_for_module()
     global _BEFORE
     _BEFORE = Guard().capture()
 

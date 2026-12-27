@@ -37,6 +37,14 @@ this entry with its Evidence, release CI, catalog and rollback.
   2.4.2-beta.25 only (owner decision D190b): it needs `status: drained`, this
   count at 0 and no damaged or set-aside record. Otherwise restore the whole
   add-on backup made before the update; see `OBSERVABILITY.md`.
+- Engineering no longer contacts ha-mcp at start, for health or in any tool. The
+  last delegated reads `ha_get_blueprint` and `ha_get_system_health` are retired
+  (use `get_blueprint` and `get_system_health`), and so is the internal ha-mcp
+  route behind `ha_search`. All 116 tools are native, none is delegated. One case
+  is left until HAMCP-898: a plan or task stored earlier with ha-mcp as its
+  provider (HAMCP-897, HAMCP-675, HAMCP-731).
+- Health reports ha-mcp as `retired`, not as a failure. A start no longer waits
+  up to 20 seconds for ha-mcp (HAMCP-897).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

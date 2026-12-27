@@ -67,7 +67,11 @@ from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
     McpReadCatalog,
     McpReadResult,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
+from support.retired_2_21 import (  # noqa: E402
+    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08), so exposure pins below drop by one.
 # HAMCP-652: the reads retired by HAMCP-290/652 that a reviewed catalog lists as
@@ -93,9 +97,6 @@ RETIRED_COUNT_EXCEPT_HACS = RETIRED_COUNT - 1
 # automatic read there; it matches ha_get_integration as a read (HAMCP-730)
 # and ha_get_app as a read (HAMCP-860).
 RETIRED_COUNT_920 = RETIRED_COUNT_EXCEPT_HACS + 2
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-)
 # HAMCP-501 W6 (G1, as relayed by the architect): the delegated ha_search is
 # admitted internal-only on every reviewed release (the native ha_search
 # replaces it), so it is matched but never dynamically exposed.
@@ -150,6 +151,11 @@ from support.automatic_readmission import (  # noqa: E402
     ReferenceContractAdapter,
     run_contract_suite,
 )
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 
 class _ProductionHarness:

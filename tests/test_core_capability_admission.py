@@ -39,11 +39,22 @@ from ha_mcp_engineering.ha_core_readmission.registry import (
     CORE_REGISTRY_URL, CoreReleaseRegistry)
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_core_readmission.routes import (
-    DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS, delegated_provider_compatibility,
-    delegated_requirements)
+    DEVICE_DEPENDENT_DELEGATED_TOOLS,
+    delegated_provider_compatibility,
+    delegated_requirements,
+)
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import (
     capability_evidence_for_probes)
+from support.retired_2_21 import (
+    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
+    lift_last_retirements_for_module,
+)
+
+
+def setUpModule():
+    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
+    lift_last_retirements_for_module()
 
 UNLISTED = "2099.1.0"
 FIELDS = ("profile_id", "profile_version", "adapter_id", "contract_fingerprint")

@@ -1,16 +1,11 @@
-"""HAMCP-652: the exact-image acceptance checks, driven on the real reviewed 9.2.0 shapes.
+"""HAMCP-652, HAMCP-897: the exact-image acceptance on the real reviewed 9.2.0 shapes.
 
-The strict-full lane failed (acceptance_result_not_pass) with no assertion text.
-Reading the script against the real 9.2.0 catalog found the cause: with the
-optional ``ha_config_get_yaml`` reader retired, ``optional_exposed`` became empty,
-so ``prohibited_optional`` (every optional name not exposed) contained the
-reader's own name, which is also the Engineering-native tool the lane advertises,
-and "a prohibited optional file sibling became callable" fired.
-
-These tests run the real check functions on the real policy, the real static
-tool names and the real accounted optional names; nothing is a fake. The last
-tests run the script in a fresh isolated interpreter to prove that a failing check
-prints its name, bounded observed and expected values, and no secret.
+The lane asks a running Engineering image for every read ha-mcp once served and
+expects each one refused. These tests derive that list with the script's own
+function from the real policy, the real static tool names and the real optional
+names; nothing is a fake. The last tests run the script in a fresh isolated
+interpreter to prove that a failing check prints its name, bounded observed and
+expected values, and no secret.
 """
 
 from __future__ import annotations
@@ -34,10 +29,6 @@ acceptance = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(acceptance)
 
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
-    INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_DELEGATED_READS,
-)
 from ha_mcp_engineering.tools import ENGINEERING_STATIC_TOOL_NAMES  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     load_reviewed_upstream_release_registry,
@@ -56,134 +47,38 @@ OPTIONAL_ON_WIRE = frozenset(
 )
 
 
-class Surface:
-    """The lane's derived expectation for 9.2.0, exactly as inspect_engineering derives it."""
+class FormerDelegatedNames(unittest.TestCase):
+    """HAMCP-897: the lane must ask for every former name, under the name that was on the wire."""
 
-    def __init__(self):
-        expectation = acceptance.engineering_expectation(
-            acceptance.SERVER_VERSION, current_static_names=BASE
-        )
-        self.expectation = expectation
-        automatic = {entry.exposed_name for entry in POLICY.tools if entry.is_read_route}
-        self.retired = acceptance.retired_exposed_names(POLICY, expectation.retired_upstream)
-        automatic -= self.retired
-        automatic -= acceptance.internal_only_exposed_names(
-            POLICY, expectation.internal_only_upstream
-        )
-        self.automatic = automatic
-        self.wire = acceptance.automatic_wire_names(automatic, set(BASE))
-        self.exposed, self.prohibited = acceptance.optional_reader_split(
-            VERSION, OPTIONAL_ON_WIRE
-        )
-        self.optional_wire = acceptance.optional_wire_names(self.exposed, set(BASE))
-
-    def names(self):
-        return set(BASE) | set(self.wire.values()) | set(self.optional_wire)
-
-    def check(self, names, prohibited=None):
-        acceptance.check_advertised_names(
-            names,
-            base_names=set(BASE),
-            automatic_wire=frozenset(self.wire.values()),
-            optional_wire=self.optional_wire,
-            prohibited_optional=self.prohibited if prohibited is None else prohibited,
-            retired=self.retired,
-            retired_upstream=self.expectation.retired_upstream,
-        )
-
-
-class RealNinetwoShapes(unittest.TestCase):
-    def setUp(self):
-        self.surface = Surface()
-
-    def test_the_real_9_2_0_numbers(self):
-        # HAMCP-730 (2.17): 9 retired reads matched in 2.16 plus 14 in 2.17 (the 11 gap-row
-        # reads, ha_eval_template, ha_get_overview and ha_get_integration); HAMCP-860 (2.21):
-        # plus ha_get_app; 2 stay delegated.
-        self.assertEqual(len(self.surface.retired), 24)
-        self.assertEqual(len(self.surface.automatic), 2)
-        self.assertEqual(
-            self.surface.retired & set(BASE) | (set(RETIRED_DELEGATED_READS) & set(BASE)),
-            {"ha_get_skill_guide", "ha_config_get_yaml", "ha_get_app"},
-        )
-        self.assertEqual(self.surface.wire, {name: name for name in self.surface.automatic})
+    def test_the_real_9_2_0_list(self):
+        names = acceptance.former_delegated_names(POLICY, OPTIONAL_ON_WIRE, BASE)
+        reads = {entry.exposed_name for entry in POLICY.tools if entry.is_read_route}
+        # 27 policy reads plus the five optional filesystem tools of the fs-on peer.
+        self.assertEqual(len(reads), 27)
         self.assertEqual(OPTIONAL_ON_WIRE, SIBLINGS | {YAML_READER})
-
-    def test_the_optional_split_exposes_nothing_and_prohibits_only_the_file_siblings(self):
-        self.assertEqual(self.surface.exposed, frozenset())
-        self.assertEqual(self.surface.prohibited, SIBLINGS)
-        self.assertNotIn(YAML_READER, self.surface.prohibited)
-
-    def test_the_real_advertised_catalog_passes_every_advertised_name_check(self):
-        names = self.surface.names()
-        self.assertIn(YAML_READER, names)  # the native tool
-        self.assertIn("ha_get_skill_guide", names)  # the native tool
-        self.surface.check(names)
-
-    def test_the_defect_regression_the_unfixed_prohibited_set_fails_on_the_native_reader(self):
-        # What 350fd157..2f7b388d computed: every optional name not exposed.
-        unfixed = frozenset(OPTIONAL_ON_WIRE - self.surface.exposed)
-        with self.assertRaises(acceptance.AcceptanceFailure) as raised:
-            self.surface.check(self.surface.names(), prohibited=unfixed)
-        self.assertEqual(str(raised.exception), "a prohibited optional file sibling became callable")
-        self.assertEqual(raised.exception.observed, [YAML_READER])
-
-    def test_every_retired_name_and_alias_and_sibling_is_refused_when_advertised(self):
-        names = self.surface.names()
-        extras = (
-            {name for name in RETIRED_DELEGATED_READS if name not in BASE}
-            | {f"{acceptance.ALIAS_PREFIX}{name}" for name in RETIRED_DELEGATED_READS}
-            | set(SIBLINGS)
+        self.assertEqual(len(names), 32)
+        self.assertEqual(list(names), sorted(set(names)))
+        native_owned = {"ha_config_get_yaml", "ha_get_app", "ha_get_skill_guide", "ha_search"}
+        self.assertEqual((reads | OPTIONAL_ON_WIRE) & BASE, native_owned)
+        self.assertEqual(
+            set(names),
+            ((reads | OPTIONAL_ON_WIRE) - native_owned)
+            | {f"{acceptance.ALIAS_PREFIX}{name}" for name in native_owned},
         )
-        for extra in sorted(extras):
-            with self.subTest(extra=extra):
-                with self.assertRaises(acceptance.AcceptanceFailure) as raised:
-                    self.surface.check(names | {extra})
-                observed = raised.exception.observed
-                found = observed["unexpected"] if isinstance(observed, dict) else observed
-                self.assertIn(extra, found)
 
-    def test_a_missing_or_unexpected_tool_names_both_sides(self):
-        names = self.surface.names()
-        with self.assertRaises(acceptance.AcceptanceFailure) as raised:
-            self.surface.check(names | {"ha_unreviewed_tool"})
-        self.assertEqual(str(raised.exception), "unexpected tool exposed")
-        self.assertEqual(raised.exception.observed, {"unexpected": ["ha_unreviewed_tool"]})
-        self.assertEqual(raised.exception.expected, {"missing": []})
-        with self.assertRaises(acceptance.AcceptanceFailure) as raised:
-            self.surface.check(names - {"ha_get_blueprint"})
-        self.assertEqual(raised.exception.expected, {"missing": ["ha_get_blueprint"]})
+    def test_no_name_of_an_engineering_tool_is_ever_asked_for(self):
+        for optional in (OPTIONAL_ON_WIRE, frozenset()):
+            with self.subTest(optional=sorted(optional)):
+                names = acceptance.former_delegated_names(POLICY, optional, BASE)
+                self.assertEqual(set(names) & BASE, set())
 
-    def test_the_6_read_calls_cover_exactly_the_exposed_set(self):
-        calls = {
-            name
-            for name in {
-                **acceptance.DELEGATED_READ_CALLS,
-                **acceptance.DELEGATED_READ_CALL_OVERRIDES_BY_VERSION.get(VERSION, {}),
-            }
-            if name in self.surface.automatic
-        }
-        errors = {
-            expected["tool"]
-            for expected in acceptance.UPSTREAM_ERROR_CALLS.values()
-            if expected["tool"] in self.surface.automatic
-            and (
-                expected.get("reviewed_versions") is None
-                or VERSION in expected["reviewed_versions"]
-            )
-        }
-        acceptance.require_equal(
-            calls | errors, self.surface.automatic, "the harness does not exercise every read"
+    def test_the_fs_off_peer_leaves_out_only_the_optional_names(self):
+        names = set(acceptance.former_delegated_names(POLICY, OPTIONAL_ON_WIRE, BASE))
+        without = set(acceptance.former_delegated_names(POLICY, frozenset(), BASE))
+        self.assertEqual(
+            names - without, SIBLINGS | {f"{acceptance.ALIAS_PREFIX}{YAML_READER}"}
         )
-        self.assertEqual(self.surface.automatic & set(INTERNAL_ONLY_DELEGATED_READS), set())
-
-
-class RunUsesTheSplit(unittest.TestCase):
-    def test_run_passes_the_split_prohibited_set_to_the_engineering_inspection(self):
-        source = (ROOT / "scripts" / "exact_image_read_gateway_acceptance.py").read_text(encoding="utf-8")
-        self.assertIn("optional_exposed, prohibited_optional = optional_reader_split(", source)
-        self.assertIn("prohibited_optional=prohibited_optional,", source)
-        self.assertNotIn("prohibited_optional=optional_on_wire - optional_exposed", source)
+        self.assertEqual(without - names, set())
 
 
 class BoundedFailureReport(unittest.TestCase):

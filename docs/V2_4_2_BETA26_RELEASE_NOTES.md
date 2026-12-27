@@ -18,9 +18,8 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
-Nothing is published or deployed. Until the removal units land, this branch
-still uses ha-mcp as 2.4.2-beta.25 does, except where an item below says
-otherwise.
+Nothing is published or deployed. The code for ha-mcp is still in the source
+until units H2 to H4 land; what still uses it is stated below.
 
 ## Items
 
@@ -62,6 +61,21 @@ Each item is listed by its own pull request; the others are pending.
 - **Plans made before the update** keep the way they were made with. One that you
   approved but did not apply still goes through ha-mcp. Making a new plan is
   simpler.
+
+### No more calls to ha-mcp (unit H1: HAMCP-731, HAMCP-675, HAMCP-897 in part)
+
+- **Engineering does its own work.** It no longer contacts ha-mcp when it starts,
+  for its health or in any tool. All 116 tools are Engineering's own.
+- **Two tools are gone.** Use `get_blueprint` instead of `ha_get_blueprint`, and
+  `get_system_health` instead of `ha_get_system_health`. Start a new session in
+  your AI client after the update so that it loads the new tool list.
+- **Health says `retired`.** The three ha-mcp blocks in `get_server_health` hold
+  only that word. It is not an error, and it does not matter whether an ha-mcp
+  address is still set.
+- **A faster start.** Engineering no longer waits up to 20 seconds for ha-mcp.
+- **One exception, until unit H3 has landed.** A plan that an older version made
+  with ha-mcp and that is not finished still goes there. An old plan to restart
+  ha-mcp itself is refused; make a new one.
 
 ## Known limitations
 

@@ -617,6 +617,7 @@ class WiringTests(unittest.TestCase):
         import tempfile
 
         from ha_mcp_engineering import application
+        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
         from test_beta_observability import settings
 
         directory = tempfile.TemporaryDirectory()
@@ -626,7 +627,7 @@ class WiringTests(unittest.TestCase):
         native, delegated, yaml = [], [], []
         with patch.object(script_config, "script_dependency_reader",
                           side_effect=lambda **kw: native.append(kw)), \
-                patch.object(application.UPSTREAM_READ_GATEWAY, "script_dependency_reader",
+                patch.object(UpstreamReadGateway, "script_dependency_reader",
                              side_effect=lambda **kw: delegated.append(kw)), \
                 patch.object(config_files, "native_yaml_config_reader",
                              side_effect=lambda **kw: yaml.append(kw)):
