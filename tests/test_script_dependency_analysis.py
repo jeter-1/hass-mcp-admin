@@ -1,15 +1,12 @@
 """Synthetic script collection, admitted-route and execution-isolation regressions."""
 
 import asyncio
-from dataclasses import replace
-import json
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
-from mcp.server.fastmcp import FastMCP
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
@@ -20,21 +17,8 @@ from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
 from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.governance.helper_dependency import build_helper_dependency_risk_binding
-from ha_mcp_engineering.ha_core_readmission.routes import (
-    DELEGATED_CORE_REQUIREMENTS,
-    RETIRED_DELEGATED_READS,
-)
-from ha_mcp_engineering.providers import upstream_read_gateway as gw
-from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-from ha_mcp_engineering.request_context import begin_request, end_request, current_telemetry
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 from tests import test_entity_dependency_analysis as dependency_fixtures
 from tests.test_entity_dependency_analysis import FakeProvider, finding, scan
-from tests.support import ha_mcp_920_receipts
-from tests.support.parent_request import enter_authorized_parent
-from tests.test_readonly_upstream_gateway import (
-    CompositeCoreRuntime, FakeTransport, catalog_tool, initialize, policy_entry, schema, settings,
-)
 
 
 def registry(entity="script.renamed", key="original", **kwargs):
@@ -416,196 +400,6 @@ class ScriptIndexTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(index.snapshot.findings)
 
 
-class ScriptGatewayTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        # HAMCP-510: production reads run inside a parent request with Core
-        # dispatch authority; the no-parent refusal has its own tests.
-        self.parent = enter_authorized_parent(self)
-        # HAMCP-730 (D10, 2.17): ha_config_get_script is a retired delegated
-        # read, so the gateway's own script reader is withheld (production
-        # dependency analysis reads scripts through the native
-        # script_config.script_dependency_reader). The reader stays in source
-        # until it is removed; these tests keep its guards pinned with the
-        # retirement lifted for this one route and its pre-2.17 Core
-        # requirement row restored.
-        # test_retired_script_read_withholds_the_gateway_reader runs unpatched.
-        for lifted in (
-            patch.object(
-                gw,
-                "RETIRED_DELEGATED_READS",
-                gw.RETIRED_DELEGATED_READS - {"ha_config_get_script"},
-            ),
-            patch.dict(
-                DELEGATED_CORE_REQUIREMENTS,
-                {"ha_config_get_script": ("core.basic_websocket_read",)},
-            ),
-        ):
-            lifted.start()
-            self.addCleanup(lifted.stop)
-
-    async def gateway(self, payload=None, core=None):
-        entry = policy_entry("ha_config_get_script", reviewed_schema=schema("script_id"))
-        tool = catalog_tool("ha_config_get_script", reviewed_schema=schema("script_id"))
-        transport = FakeTransport([tool], result={"structuredContent": payload or response()["data"], "isError": False})
-        gateway, server, transport = await initialize([entry], [tool], transport=transport, core_runtime=core)
-        return gateway, server, transport
-
-    async def test_fixed_read_uses_existing_admission_and_audit(self):
-        core = CompositeCoreRuntime()
-        gateway, _server, transport = await self.gateway(core=core)
-        audit = Mock()
-        result = await gateway.script_dependency_reader(audit=audit).read("script.renamed")
-        self.assertTrue(result["success"])
-        self.assertEqual(transport.calls[0][:2], ("ha_config_get_script", {"script_id": "script.renamed"}))
-        self.assertEqual(core.finish_calls, 1)
-        self.assertEqual(audit.write.call_args.args[0]["provider"], "upstream_read_gateway")
-        self.assertIs(current_telemetry(), self.parent)
-
-    async def test_redacted_or_truncated_configuration_is_not_exact_evidence(self):
-        for body in ({"sequence": [], "password": "synthetic-private-password"}, {"sequence": [], "description": "x" * 25000}):
-            gateway, _server, _transport = await self.gateway(response(body=body)["data"])
-            result = await gateway.script_dependency_reader().read("script.renamed")
-            self.assertTrue(result.get("success") is False or result["metadata"]["completeness"] != "complete")
-            self.assertNotIn("synthetic-private-password", json.dumps(result))
-
-    async def test_catalog_drift_refuses_and_retires_capture(self):
-        gateway, _server, transport = await self.gateway()
-        reader = gateway.script_dependency_reader()
-        altered = dict(transport.catalog.tools[0], inputSchema=schema("wrong"))
-        transport.catalog = replace(transport.catalog, tools=(altered,))
-        result = await reader.read("script.renamed")
-        self.assertFalse(result["success"])
-        self.assertFalse(transport.calls)
-        self.assertFalse(reader.current())
-
-    async def test_parent_authority_failure_and_invalid_ids_cannot_dispatch(self):
-        gateway, _server, transport = await self.gateway()
-        reader = gateway.script_dependency_reader()
-        for identity in ("../script.foo", "script.foo/bar", "script.", "light.foo", "script." + "a" * 122, "script." + "a" * 128):
-            self.assertFalse((await reader.read(identity))["success"])
-        telemetry, token = begin_request()
-        telemetry.core_dispatch_authorizer = lambda: False
-        try:
-            self.assertFalse((await reader.read("script.renamed"))["success"])
-            self.assertIs(current_telemetry(), telemetry)
-        finally:
-            end_request(token)
-        self.assertFalse(transport.calls)
-
-    async def test_core_retirement_withholds_cached_route(self):
-        core = CompositeCoreRuntime()
-        gateway, _server, transport = await self.gateway(core=core)
-        reader = gateway.script_dependency_reader()
-        core.active = False
-        self.assertFalse(reader.current())
-        self.assertFalse((await reader.read("script.renamed"))["success"])
-        self.assertFalse(transport.calls)
-
-    async def test_manager_retirement_during_catalog_negotiation_prevents_dispatch(self):
-        core = CompositeCoreRuntime()
-        gateway, _server, transport = await self.gateway(core=core)
-        active = True
-        original = transport.execute_read
-
-        async def delayed(*args, **kwargs):
-            nonlocal active
-            active = False
-            return await original(*args, **kwargs)
-
-        transport.execute_read = delayed
-        telemetry, token = begin_request()
-        telemetry.core_dispatch_authorizer = lambda: active
-        try:
-            result = await gateway.script_dependency_reader().read("script.renamed")
-            self.assertFalse(result["success"])
-        finally:
-            end_request(token)
-        self.assertFalse(transport.calls)
-        self.assertEqual(core.consume_calls, 0)
-        self.assertEqual(core.release_calls, 1)
-
-    async def test_retained_transport_cannot_dispatch_after_owner_cancellation(self):
-        core = CompositeCoreRuntime()
-        gateway, _server, transport = await self.gateway(core=core)
-        started = asyncio.Event()
-        original = transport.execute_read
-
-        async def delayed(*args, **kwargs):
-            started.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                # A retained transport worker tries to continue after cancellation.
-                return await original(*args, **kwargs)
-
-        transport.execute_read = delayed
-        task = asyncio.create_task(gateway.script_dependency_reader().read("script.renamed"))
-        await started.wait()
-        task.cancel()
-        result = await task
-        self.assertFalse(result["success"])
-        self.assertFalse(transport.calls)
-        self.assertEqual(core.consume_calls, 0)
-        self.assertEqual(core.release_calls, 1)
-
-    async def test_unconfigured_gateway_never_supplies_a_reader(self):
-        self.assertIsNone(UpstreamReadGateway().script_dependency_reader())
-
-    async def test_retired_script_read_withholds_the_gateway_reader(self):
-        # HAMCP-730: with the real retired set, the reviewed 9.2.0 catalog
-        # supplies no gateway script reader and nothing is dispatched.
-        with patch.object(gw, "RETIRED_DELEGATED_READS", RETIRED_DELEGATED_READS):
-            self.assertIn("ha_config_get_script", gw.RETIRED_DELEGATED_READS)
-            DELEGATED_CORE_REQUIREMENTS.pop("ha_config_get_script")
-            gateway, transport = await self.reviewed_920_gateway()
-            self.assertIsNone(gateway.script_dependency_reader())
-        self.assertEqual(transport.calls, [])
-
-    async def reviewed_920_gateway(self):
-        compiled = load_reviewed_upstream_release_registry()
-        release = compiled.by_version["9.2.0"]
-        capture = json.loads((ROOT / release.capture_resource).read_text())
-        review = json.loads((ROOT / "docs/evidence/upstream-read-compatibility/ha-mcp-9.2.0-contract-review.json").read_text())
-        by_name = {item["name"]: item for item in capture["tools"]}
-        tools = [by_name[name] for name in review["runtime_catalog"]["runtime_tool_order"]]
-        # 9.2.0 rebuilds reads from its reviewed output-key contract, so the
-        # upstream answer is the committed HAMCP-371 ha_config_get_script
-        # receipt carrying this module's synthetic script body.
-        script = ha_mcp_920_receipts.result("r06-script")
-        content = dict(script["structuredContent"], **response()["data"])
-        transport = FakeTransport(tools, version="9.2.0",
-                                  result=ha_mcp_920_receipts.with_content(script, content))
-        # The shared fixture host "upstream" is a known secret, and the 9.2.0
-        # rebuild adds the "upstream_warnings_replaced" counter, so an
-        # unmodified-script read under that host fails closed on redaction.
-        # This case uses a fixture host that no read field contains.
-        fixture_settings = replace(settings(), upstream_dashboard_mcp_url=(
-            "http://synthetic-ha-mcp-host:9583/synthetic-upstream-secret/mcp"))
-        gateway = UpstreamReadGateway()
-        gateway.configure(fixture_settings, release_registry=compiled, transport=transport)
-        await gateway.initialize(FastMCP("script-920-fixture"))
-        return gateway, transport
-
-    async def test_actual_reviewed_920_catalog_and_contract_supply_internal_read(self):
-        gateway, transport = await self.reviewed_920_gateway()
-        reader = gateway.script_dependency_reader()
-        self.assertIsNotNone(reader)
-        result = await reader.read("script.renamed")
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["metadata"]["upstream_version"], "9.2.0")
-        self.assertEqual([call[0] for call in transport.calls], ["ha_config_get_script"])
-
-    async def test_audit_failure_restores_request_context_and_settles_core(self):
-        core = CompositeCoreRuntime()
-        gateway, _server, _transport = await self.gateway(core=core)
-        audit = Mock()
-        audit.write.side_effect = RuntimeError("synthetic audit failure")
-        with self.assertRaises(RuntimeError):
-            await gateway.script_dependency_reader(audit=audit).read("script.renamed")
-        self.assertIs(current_telemetry(), self.parent)
-        self.assertEqual(core.finish_calls, 1)
-
-
 class DisposableScriptFixtureTests(unittest.IsolatedAsyncioTestCase):
     async def test_files_round_trip_and_existing_configuration_refusal(self):
         from scripts.real_ha_contract_tests import _script_dependency_files
@@ -642,15 +436,12 @@ class DisposableScriptFixtureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((root / ".script-dependency-contract-original.yaml").read_bytes(), original)
             self.assertEqual(config_file.read_bytes(), b"unexpected: change\n")
 
-    async def test_read_capture_blocks_writes_and_every_upstream_read(self):
-        # HAMCP-592 (Q-I): the lane reads stored scripts natively, so the
-        # capture forwards no upstream read, ha_config_get_script included.
+    async def test_read_capture_blocks_writes_and_unreviewed_reads(self):
         from scripts.real_ha_contract_tests import _ScriptDependencyReadCapture
-        rest, websocket, transport = Mock(), Mock(), Mock()
+        rest, websocket = Mock(), Mock()
         rest.request = AsyncMock(return_value=[])
         websocket.command = AsyncMock(return_value=[])
-        transport.execute_read = AsyncMock(return_value={})
-        capture = _ScriptDependencyReadCapture(rest, websocket, transport)
+        capture = _ScriptDependencyReadCapture(rest, websocket)
         await capture.request("GET", "/states")
         await capture.command({"type": "config/entity_registry/list"})
         await capture.command({"type": "config/entity_registry/get_entries", "entity_ids": ["script.fixture"]})
@@ -661,22 +452,16 @@ class DisposableScriptFixtureTests(unittest.IsolatedAsyncioTestCase):
                              "entity_ids": ["script.fixture", "script.other"]}),
             capture.command({"type": "config/entity_registry/get_entries", "entity_ids": ["script.fixture"],
                              "extra": True}),
-            capture.execute_read("ha_config_get_script", {"script_id": "script.fixture"},
-                                 timeout_seconds=5, catalog_validator=Mock(), before_dispatch=Mock()),
-            capture.execute_read("ha_call_service", {"script_id": "script.fixture"}),
         ):
             with self.assertRaises(AssertionError):
                 await operation
         self.assertEqual(rest.request.await_count, 1)
         self.assertEqual(websocket.command.await_count, 2)
-        transport.execute_read.assert_not_awaited()
-        self.assertEqual(len(capture.violations), 6)
+        self.assertEqual(len(capture.violations), 4)
         self.assertEqual(capture.calls, [
             ("rest", "GET", "/states"),
             ("websocket", "config/entity_registry/list"),
             ("websocket", "config/entity_registry/get_entries", "script.fixture"),
-            ("upstream", "ha_config_get_script"),
-            ("upstream", "other"),
         ])
 
     async def test_disposable_package_cleanup_targets_only_absent_captured_entity(self):

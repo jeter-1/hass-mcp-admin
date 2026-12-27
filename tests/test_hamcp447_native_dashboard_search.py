@@ -33,7 +33,6 @@ from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantTimeou
 from ha_mcp_engineering.governance import dashboard_metadata  # noqa: E402
 from ha_mcp_engineering.governance.dashboard_metadata import URL_PATH_PATTERN  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
 from ha_mcp_engineering.sanitization import TRUNCATION_SUFFIX  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
@@ -500,7 +499,7 @@ class EngineTests(e3.World):
         self.core.unavailable = {c.DASHBOARD}
         error = await self.refused("source_unavailable", {"query": "kitchen", "search_types": ["dashboard"]})
         self.assertEqual(error.details, {"reason": "source_unavailable", "source": "core_authority"})
-        self.assertEqual((self.calls, self.pages), ([], []))
+        self.assertEqual(self.calls, [])
         result = await self.go(query="kitchen", search_types=["automation"])
         self.assertNotIn("dashboards", result)
 
@@ -542,10 +541,6 @@ class RequirementTests(unittest.TestCase):
 
 
 class Row25Tests(unittest.TestCase):
-    HELPER = {"entity_id": "sensor.synthetic_template", "helper_type": "template", "name": "Synthetic",
-              "score": 100, "match_in_name": True, "match_in_config": False, "match_in_references": False}
-    ENTITY = {"friendly_name": "Synthetic", "score": 100, "match_in_name": True, "match_in_config": False,
-              "match_in_references": False}
 
     def test_row_25_admits_the_three_names_and_not_the_bodies(self):
         admitted = k.ROWS["ha_search"].admitted
@@ -553,46 +548,9 @@ class Row25Tests(unittest.TestCase):
         self.assertFalse({"config", "options_withheld", "filename", "icon", "require_admin",
                           "show_in_sidebar", "mode", "views", "id"} & admitted)
 
-    def test_a_flow_helper_row_carries_a_string_entry_id(self):
-        self.assertTrue(subcalls._row_valid("helper", self.HELPER))
-        self.assertTrue(subcalls._row_valid("helper", {**self.HELPER, "entry_id": "01JSYNTHETIC"}))
-        for bad in (7, None, ["01J"], True):
-            with self.subTest(entry_id=bad):
-                self.assertFalse(subcalls._row_valid("helper", {**self.HELPER, "entry_id": bad}))
-
-    def test_a_sub_call_row_with_a_dashboard_name_is_drift(self):
-        self.assertTrue(subcalls._row_valid("helper", self.HELPER))
-        for name in ("url_path", "title"):
-            with self.subTest(name=name):
-                self.assertFalse(subcalls._row_valid("helper", {**self.HELPER, name: "synthetic-board"}))
-
-    def test_the_retired_entity_sub_calls_have_no_row_shape(self):
-        # HAMCP-537: automation, script and scene bodies come from the
-        # configuration files, so no sub-call row of those types is valid.
-        rows = {"automation": {**self.ENTITY, "entity_id": "automation.synthetic"},
-                "script": {**self.ENTITY, "entity_id": "script.synthetic", "script_id": "synthetic"},
-                "scene": {**self.ENTITY, "entity_id": "scene.synthetic", "scene_id": "synthetic"}}
-        for search_type, row in rows.items():
-            with self.subTest(search_type=search_type):
-                for table in (subcalls.SUBCALL_TYPES, subcalls.BUCKETS, subcalls._ROW_KEYS):
-                    self.assertNotIn(search_type, table)
-                with self.assertRaises(KeyError):
-                    subcalls._row_valid(search_type, row)
-                with self.assertRaises(ValueError):
-                    subcalls.page_arguments(search_type, "synthetic", True, 0, subcalls.PAGE_SIZE_LADDER[0])
-                # A delegated page that fills their bucket is still refused.
-                self.assertIn(search_type + "s", gateway._SEARCH_PAGE_BUCKETS)
-
-    def test_dashboards_are_not_a_sub_call(self):
-        for table in (subcalls.SUBCALL_TYPES, subcalls.BUCKETS, subcalls.ROW_BYTES, subcalls._ROW_KEYS,
-                      subcalls.BODY_TYPES):
-            self.assertNotIn("dashboard", table)
-        with self.assertRaises(ValueError):
-            subcalls.page_arguments("dashboard", "synthetic", True, 0, subcalls.PAGE_SIZE_LADDER[0])
+    def test_dashboards_are_not_a_withheld_name_bucket(self):
         with self.assertRaises(ValueError):
             k.bucket_withheld_names({"dashboards": []}, "dashboards")
-        # A delegated page that carries dashboard rows is still refused.
-        self.assertIn("dashboards", gateway._SEARCH_PAGE_BUCKETS)
 
 
 if __name__ == "__main__":

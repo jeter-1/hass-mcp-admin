@@ -28,12 +28,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
-from ha_mcp_engineering.ha_mcp_readmission.ha_mcp import (  # noqa: E402
+from ha_mcp_release_matching import (  # noqa: E402
     _profile_for_release,
     _signed_matching_capabilities,
 )
-from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
+from ha_mcp_engineering.signed_registry.journal import (  # noqa: E402
     MAX_AUTHORITY_CHAIN_ENVELOPES,
     MAX_CACHE_BYTES,
     MAX_REVOCATION_SOURCE_ENVELOPES,

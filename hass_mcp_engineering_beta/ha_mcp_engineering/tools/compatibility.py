@@ -99,7 +99,7 @@ from ..trace_normalization import (
 from ..tool_framework import run_structured, timing_since
 from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
-from ..providers.upstream_device_projection import (
+from ..registry_pairs import (
     CONNECTION_FORMATS,
     IDENTIFIER_FORMATS,
     project_registry_pairs,

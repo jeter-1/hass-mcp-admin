@@ -2,8 +2,7 @@
 
 Design r2 (D1-FF, D2-C, D3-C, D4-FF stored objects only, D5-FF, D6-C). These
 tests build the real dependency index with the HAMCP-212 script reader and the
-HAMCP-264 YAML reader route of ``UpstreamReadGateway`` over a synthetic
-transport, then run the real integrity service. They prove:
+HAMCP-264 YAML reader over synthetic sources, then run the real integrity service. They prove:
 
 * loaded, stored and YAML-only scripts are consumed once each, with the
   ``entity_dependency_analysis`` call precedence, inside their own budgets;

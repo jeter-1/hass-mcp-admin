@@ -17,22 +17,16 @@ import ast
 import asyncio
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
-import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
-from mcp.shared._httpx_utils import create_mcp_http_client  # noqa: E402
 
 from ha_mcp_engineering.application import validate_settings  # noqa: E402
-from ha_mcp_engineering.clients import upstream_read as upstream_read_module  # noqa: E402
 from ha_mcp_engineering.clients.ha_mcp_endpoint import (  # noqa: E402
-    ENDPOINT_REFUSAL_CODES,
     LEGACY,
     STRICT_FULL,
     UPSTREAM_CATALOG_MODE_UNADMITTED,
@@ -55,20 +49,8 @@ from ha_mcp_engineering.clients.upstream_read import McpReadGatewayTransport  # 
 from ha_mcp_engineering.configuration import (  # noqa: E402
     parse_upstream_dashboard_endpoint,
 )
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    UpstreamReadGateway,
-)
 from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
-from test_hamcp319_no_redirect import (  # noqa: E402
-    CLIENTS,
-    DASHBOARD_TOOLS,
-    DEADLINE_SECONDS,
-    READ_TOOLS,
-    _drive,
-    _settings,
-    _sinks,
-    capture_all_logs,
-)
+from test_hamcp319_no_redirect import DEADLINE_SECONDS, READ_TOOLS, _settings  # noqa: E402
 
 HOST = "http://ha-mcp.invalid:9583"
 B = f"{HOST}/private_synthetictoken123"
@@ -430,201 +412,8 @@ class SelectorAgreementUnitTests(unittest.TestCase):
         self.assertEqual(caught.exception.category, UPSTREAM_REDIRECT_REFUSED)
 
 
-def _loopback_suffix(value: str) -> tuple[str | None, str]:
-    """Split a design row into (host override, value after the authority)."""
-
-    for prefix, host in (
-        ("http://ha-mcp.invalid:9583", None),
-        ("http://HA-MCP.invalid:9583", "LOCALHOST"),
-    ):
-        if value.startswith(prefix):
-            return host, value[len(prefix):]
-    raise ValueError("row has no loopback form")
-
-
-LOOPBACK_ROWS = tuple(
-    (row, value, code)
-    for row, value, accepted, form, _rule, code in ROWS
-    if accepted and form == LEGACY and ":80/" not in value
-)
-SITES = ("gateway_isolated", "gateway_retained", "dashboard", "analysis")
-
-
-async def _run_value(client: str, value: str, version: str):
-    builder, kind, _requests, _full = CLIENTS[client]
-    host, suffix = _loopback_suffix(value)
-    peer = RedirectPeer(
-        version=version,
-        form="raw",
-        raw_suffix=suffix,
-        host=host,
-        tool_names=DASHBOARD_TOOLS if kind != "read" else READ_TOOLS,
-    )
-    with peer.serve():
-        transport = builder(peer.url)
-        result = error = None
-        try:
-            request_type = "tools/call" if kind == "read" else "tools/list:first"
-            result = await asyncio.wait_for(
-                _drive(client, transport, kind, request_type), DEADLINE_SECONDS + 5
-            )
-        except Exception as exc:  # noqa: BLE001 - recorded outcome
-            error = exc
-        finally:
-            closer = getattr(transport, "aclose", None)
-            if callable(closer):
-                try:
-                    await closer()
-                except Exception:  # noqa: BLE001
-                    pass
-    return SimpleNamespace(
-        client=client,
-        kind=kind,
-        url=peer.url,
-        result=result,
-        error=error,
-        counters=peer.counters,
-    )
-
-
-def _list_pages(counters) -> int:
-    return counters.origin["tools/list:first"] + counters.origin["tools/list:cursor"]
-
-
-class LegacyValueOn92Tests(unittest.TestCase):
-    """Section 8.1 item 2: each legacy row on a 9.2.0 peer, every site."""
-
-    def _run_all(self, version: str):
-        async def scenario():
-            outcomes = []
-            for client in SITES:
-                for row, value, code in LOOPBACK_ROWS:
-                    outcome = await _run_value(client, value, version)
-                    outcomes.append((row, value, code, outcome))
-            return outcomes
-
-        with capture_all_logs() as capture:
-            outcomes = asyncio.run(scenario())
-        return outcomes, capture.lines
-
-    def test_920_legacy_form_refused_before_list(self):
-        outcomes, logs = self._run_all("9.2.0")
-        for row, value, code, cell in outcomes:
-            label = f"{cell.client}/row{row}/{value!r}"
-            with self.subTest(cell=label):
-                # The configuration itself is still accepted (DC2).
-                self.assertIsNotNone(parse_upstream_dashboard_endpoint(value))
-                counters = cell.counters
-                self.assertEqual(counters.destination_total(), 0)
-                self.assertEqual(_list_pages(counters), 0)
-                self.assertEqual(counters.origin["tools/call"], 0)
-                self.assertEqual(counters.executions, 0)
-                self.assertIsInstance(cell.error, DashboardTransportError)
-                if "\t" in value:
-                    # httpx refuses to build the request: a bounded transport
-                    # failure with zero requests at all.
-                    self.assertEqual(counters.origin_total(), 0)
-                    self.assertNotIn(cell.error.category, {STRICT_FULL})
-                else:
-                    self.assertEqual(counters.origin["initialize"], 1)
-                    self.assertEqual(cell.error.category, code)
-                    self.assertFalse(cell.error.retryable)
-                values = _sinks(cell.error, cell.result) + logs
-                for sink in values:
-                    self.assertNotIn(value, sink)
-                    self.assertNotIn(cell.url, sink)
-                    self.assertNotIn("synthetictoken123", sink)
-                    self.assertNotIn("synthetic-upstream-secret", sink)
-
-    def test_920_strict_rows_admitted(self):
-        async def scenario():
-            outcomes = []
-            for client in SITES:
-                outcomes.append(await _run_value(client, f"{B}/catalog/full", "9.2.0"))
-                outcomes.append(
-                    await _run_value(client, f"{B}/catalog/full?x=1", "9.2.0")
-                )
-            return outcomes
-
-        for cell in asyncio.run(scenario()):
-            with self.subTest(client=cell.client):
-                self.assertEqual(cell.counters.destination_total(), 0)
-                self.assertGreaterEqual(_list_pages(cell.counters), 1)
-                if cell.error is not None:
-                    self.assertNotIn(
-                        getattr(cell.error, "category", None), ENDPOINT_REFUSAL_CODES
-                    )
-                if cell.kind in {"read", "dashboard"}:
-                    self.assertIsNone(cell.error, repr(cell.error))
-
-
-class _DriftingFactory:
-    """Wrap the factory so a hook ahead of ours rewrites the request URL."""
-
-    def __init__(self, real, mode: str):
-        self.real = real
-        self.mode = mode
-
-    def __call__(self, binding, **kwargs):
-        if self.mode == "sdk_default":
-            # A session whose client carries no binding at all.
-            return create_mcp_http_client
-        inner = self.real(binding, **kwargs)
-
-        def factory(headers=None, timeout=None, auth=None):
-            client = inner(headers=headers, timeout=timeout, auth=auth)
-
-            async def drift(request: httpx.Request) -> None:
-                request.url = request.url.copy_with(path=request.url.path + "/drift")
-
-            hooks = client.event_hooks
-            hooks["request"].insert(0, drift)
-            client.event_hooks = hooks
-            return client
-
-        return factory
-
-
 class TransportBindingTests(unittest.TestCase):
     """Section 8.2: URL drift, missing binding and generation change."""
-
-    def _run(self, mode: str, version: str):
-        async def scenario():
-            peer = RedirectPeer(version=version, form="strict_full", tool_names=READ_TOOLS)
-            with peer.serve():
-                transport = CLIENTS["gateway_isolated"][0](peer.url)
-                error = None
-                with patch.object(
-                    upstream_read_module,
-                    "ha_mcp_no_redirect_client_factory",
-                    _DriftingFactory(ha_mcp_no_redirect_client_factory, mode),
-                ):
-                    try:
-                        await transport.discover()
-                    except Exception as exc:  # noqa: BLE001
-                        error = exc
-                return error, peer.counters
-
-        return asyncio.run(scenario())
-
-    def test_url_drift_refused_before_send(self):
-        for version in ("9.2.0",):
-            with self.subTest(version=version):
-                error, counters = self._run("drift", version)
-                self.assertIsInstance(error, DashboardTransportError)
-                self.assertEqual(error.category, UPSTREAM_ENDPOINT_REJECTED)
-                self.assertEqual(counters.origin_total(), 0)
-                self.assertEqual(counters.destination_total(), 0)
-
-    def test_session_without_binding_refused_before_list(self):
-        for version in ("9.2.0",):
-            with self.subTest(version=version):
-                error, counters = self._run("sdk_default", version)
-                self.assertIsInstance(error, DashboardTransportError)
-                self.assertEqual(error.category, UPSTREAM_ENDPOINT_REJECTED)
-                self.assertEqual(_list_pages(counters), 0)
-                self.assertEqual(counters.origin["tools/call"], 0)
-                self.assertEqual(counters.destination_total(), 0)
 
     def test_generation_change_closes_retained_worker(self):
         async def scenario():
@@ -683,21 +472,6 @@ class TransportBindingTests(unittest.TestCase):
                     self.assertEqual(peer.counters.destination_total(), 0)
 
         asyncio.run(scenario())
-
-    def test_gateway_reconfigure_abandons_previous_transport(self):
-        gateway = UpstreamReadGateway()
-        gateway.configure(_settings(f"{B}/catalog/full"))
-        previous = gateway._transport
-        first_generation = previous._snapshot.generation
-        calls = []
-        previous.abandon = lambda: calls.append("abandon")
-        gateway.configure(_settings(f"{B}/catalog/full?x=1"))
-        self.assertIsNot(gateway._transport, previous)
-        self.assertEqual(calls, ["abandon"])
-        current = gateway._transport._snapshot
-        self.assertGreater(current.generation, first_generation)
-        self.assertTrue(snapshot_is_current(current))
-        self.assertFalse(snapshot_is_current(previous._snapshot))
 
 
 def _streamable_calls() -> list[tuple[Path, ast.Call, list[ast.AST]]]:

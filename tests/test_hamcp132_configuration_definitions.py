@@ -36,6 +36,10 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import contracts as c  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
+from ha_mcp_engineering.search.config_files import (  # noqa: E402
+    DEFINITION_YAML_PATHS,
+    NATIVE_YAML_READER_PURPOSES,
+)
 from ha_mcp_engineering.configuration_definitions import credentials  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import diagnosis  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import schemas as s  # noqa: E402
@@ -58,14 +62,8 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    DEFINITION_YAML_PATHS,
-    YAML_CONFIG_PATHS,
-    YAML_READER_PURPOSES,
-    UpstreamReadGateway,
-)
 from ha_mcp_engineering.recorder_settings.projection import gateway_envelope  # noqa: E402
-from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.tools import configuration_definitions as public  # noqa: E402
 from ha_mcp_engineering.tools import get_registered_server, registered_tools  # noqa: E402
@@ -1633,7 +1631,7 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 c.entries_payload(domain)
         self.assertEqual(DEFINITION_YAML_PATHS, frozenset({*DEFINITION_PATHS, "homeassistant.packages", "homeassistant"}))
-        self.assertEqual(YAML_READER_PURPOSES["configuration_definitions"],
+        self.assertEqual(NATIVE_YAML_READER_PURPOSES["configuration_definitions"],
                          (DEFINITION_YAML_PATHS, "configuration_definitions_yaml_read"))
         self.assertTrue(DEFINITION_YAML_PATHS.isdisjoint({"recorder", "http", "secrets", "auth"}))
 
@@ -1862,12 +1860,11 @@ async def serve_through_gateway(arguments, yaml_values=None, core_values=None, *
     return response.text, json.loads(response.json()["result"]["content"][0]["text"]), audit
 
 
-from support import ha_mcp_920_yaml as yaml920  # noqa: E402  (HAMCP-437)
 from support.parent_request import enter_authorized_parent  # noqa: E402  (HAMCP-510)
 
 
-class DefinitionReaderPurposeTests(yaml920.Harness):
-    """The gateway's ``configuration_definitions`` YAML purpose: its own fixed paths only."""
+class DefinitionReaderPurposeTests(unittest.IsolatedAsyncioTestCase):
+    """The reader's ``configuration_definitions`` purpose: its own fixed paths only."""
 
     def setUp(self):
         super().setUp()

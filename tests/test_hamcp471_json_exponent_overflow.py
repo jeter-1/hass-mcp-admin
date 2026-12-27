@@ -24,8 +24,7 @@ from ha_mcp_engineering.audit_baseline import capture_contracts, validation  # n
 from ha_mcp_engineering.clients import logbook  # noqa: E402
 from ha_mcp_engineering.dashboard_analysis import contracts as dashboard_contracts  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSource  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission import registry  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
+from ha_mcp_engineering.signed_registry import journal as registry  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader  # noqa: E402
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
@@ -138,15 +137,6 @@ class PureDecoderTests(unittest.TestCase):
                     self.assertEqual(raised.exception.args, ("synthetic_error",))
                     self.assertIsInstance(raised.exception.__cause__, upstream_tool_policy.UpstreamToolPolicyError)
                     self.assertEqual(raised.exception.__cause__.args, ("policy_nonfinite_json_constant",))
-
-    def test_reviewed_upstream_error_payload_refuses_overflow_text(self):
-        for number in OVERFLOWS:
-            with self.subTest(number=number):
-                self.assertIsNone(
-                    gateway._reviewed_upstream_error_payload(
-                        {"content": [{"type": "text", "text": document(number)}]}
-                    )
-                )
 
     def test_finite_floats_still_decode(self):
         text = '{"success":true,"nested":{"value":1.5e300,"small":-2.5e-300,"plain":0.25}}'

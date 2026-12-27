@@ -251,7 +251,7 @@ class DomainReferenceInAPackage(unittest.TestCase):
                 self.assertIn("include_not_read:1", result.limitations)
 
 
-class PackageGap(gap766.yaml920.Harness):
+class PackageGap(unittest.IsolatedAsyncioTestCase):
     """The 766 gap over the real reader."""
 
     def setUp(self):

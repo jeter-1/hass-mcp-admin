@@ -176,8 +176,8 @@ class UnstoredTokenTests(_OneStep):
         plan_id, task_id, child_id = await self.stopped(kind, tokens=False)
         rows = len(self.mine(child_id))
         await self.settle(plan_id, task_id, column)
-        # Today's own rule still settles contracts 1 and 2 while the task exists.
-        released = column == "plan" and kind != "helper"
+        # The task's own end is the proof, for every contract (HAMCP-880).
+        released = column == "plan"
         self.assert_ended(child_id, locks=0 if released else rows)
         self.assert_counts(0 if released else 1)
         if kind == "script":

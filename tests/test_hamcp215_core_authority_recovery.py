@@ -22,8 +22,6 @@ from tests import test_ha_core_2026_9_integration as core_tests
 from tests import test_rc3_postcore_regressions as rc3
 from tests import test_dependency_build_authority as dependency_tests
 from tests import test_core_update_continuity as continuity_tests
-import tests.test_hamcp162_yaml_admission as yaml_tests
-from support import ha_mcp_920_yaml as yaml920  # HAMCP-437
 from ha_mcp_engineering.clients.rest import HomeAssistantRestClient
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
@@ -43,15 +41,6 @@ from ha_mcp_engineering.ha_core_readmission.runtime import (
 from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSource
 from tests.support.core_gate import reconcile_through_gate
 from tests.test_beta_observability import preserve_create_application_state
-from tests.support.retired_2_21 import (
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 
 LOGGER = "ha_mcp_engineering.core_authority"
@@ -103,28 +92,6 @@ class _FlakySource(core_tests._MutableSource):
 
 def _events(records, event):
     return [record for record in records if getattr(record, "event", None) == event]
-
-
-# HAMCP-290: the retired delegated read is never a Core catalog withdrawal or
-# restoration. HAMCP-437: the reviewed 9.2.0 policy blocks it as unsupported,
-# so it is never matched and never recorded beside the 28 Core withholdings.
-CORE_WITHHELD_920 = 3  # HAMCP-860: 4 -> 3, ha_get_app retired in 2.21 is listed, not withdrawn; HAMCP-730: 18 -> 4, the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 are listed, not withdrawn; HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
-CORE_WITHHELD_LISTED_920 = 27  # HAMCP-860: 3 withdrawn + 24 listed; HAMCP-730: 4 withdrawn + 23 listed as delegated_read_retired; HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
-
-
-def assert_retired_reads_blocked(case, gateway):
-    blocked = {item["upstream_name"]: item["classification"]
-               for item in gateway.health_snapshot()["blocked_tools"]}
-    for name in RETIRED_DELEGATED_READS:
-        # HAMCP-652: only the HACS read is blocked by the 9.2.0 policy; the
-        # other retired names are withheld as delegated_read_retired.
-        if name == "ha_get_hacs_info":
-            case.assertEqual(blocked.get(name), "unsupported")
-        case.assertNotIn(name, yaml_tests.Harness.exposed(gateway))
-
-
-def _withheld_names(gateway):
-    return frozenset(item["tool"] for item in gateway.health_snapshot()["core_withheld_tools"])
 
 
 class _Hold:
@@ -1477,18 +1444,11 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
     async def reproduce_live_incident_state(self, fault):
         """Boot, 25 successful supervisor wakes, then one failed attempt.
 
-        The production delegated catalog (the reviewed ha-mcp 9.2.0
-        filesystem-on capture, whose Core-dependent tools include
-        ``ha_config_get_yaml``; HAMCP-437) and the
-        dependency index are attached, as in the add-on. The wakes are
+        The dependency index is attached, as in the add-on. The wakes are
         event-driven, not 300 s intervals: the counters cannot tell the two
         apart, so this reproduces the counters, not the live timing.
         """
         await self.boot()
-        yaml_tests.Harness.setUp(self)
-        yaml920.patch_replies(self)
-        gateway, transport = await yaml920.gateway(self, mode="A", core_runtime=self.core)
-        self.core.register_reconciliation_listener(gateway.request_core_reconciliation)
         dependency = DependencyAnalysisRuntime()
         dependency.configure(HomeAssistantRestClient(self.settings),
                              HomeAssistantWebSocketClient(self.settings),
@@ -1505,8 +1465,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         else:
             self.network.monitors[-1].disconnect.set()  # P2: socket closes, reprobe fails
         delay = await self.release(CORE_RECOVERY_RETRY_BASE_SECONDS)
-        await gateway.initialize(gateway.synthetic_server)  # the gateway's rebuild
-        return delay, gateway, transport, dependency.require().index
+        return delay, dependency.require().index
 
     async def test_live_incident_state_recovers_automatically(self):
         # Reproduces every live counter in design Part 1 except lease
@@ -1514,7 +1473,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         for fault in ("probe", "socket"):
             with self.subTest(fault=fault):
                 await self.fresh_core()
-                delay, gateway, transport, index = await self.reproduce_live_incident_state(fault)
+                delay, index = await self.reproduce_live_incident_state(fault)
                 health = self.core.health_snapshot()
                 counters = health["counters"]
                 # The live health state at 17:49Z.
@@ -1529,15 +1488,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                         "authority_restorations")},
                     {"verification_attempts": 27, "verification_successes": 26,
                      "verification_failures": 1, "retirements": 1, "reprobes": 26,
-                     "catalog_withdrawals": CORE_WITHHELD_920, "catalog_restorations": 0,  # HAMCP-437
+                     "catalog_withdrawals": 0, "catalog_restorations": 0,  # HAMCP-652: no delegated catalog
                      "authority_restorations": 0})
-                catalog = gateway.health_snapshot()
-                self.assertEqual(len(catalog["core_withheld_tools"]), CORE_WITHHELD_LISTED_920)  # HAMCP-437
-                assert_retired_reads_blocked(self, gateway)
-                # HAMCP-652: retirement outranks the Core outage state.
-                self.assertEqual(catalog["optional_tools"][yaml_tests.TOOL],
-                                 "withheld:delegated_read_retired")
-                self.assertEqual(transport.sent, [])
                 self.assertTrue(index.invalidated)
                 self.assertEqual(index._invalidation_reason, "core_authority_changed")
                 recovery = self.assert_bounded_projection()
@@ -1548,15 +1500,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(recovery["last_failure_reason"],
                                  "core_lifecycle_monitor_unavailable")
                 await self.recover_through_confirmation(None, delay=delay)
-                await gateway.initialize(gateway.synthetic_server)
                 self.assertEqual(self.recovery()["recovery_state"], "restored")
                 self.assertEqual(self.counters()["recovery_confirmations"],
                                  CORE_RECOVERY_CONFIRMATIONS)
-                self.assertEqual(self.counters()["catalog_restorations"], CORE_WITHHELD_920)  # HAMCP-437
-                # HAMCP-652: only the nine matched retired reads stay withheld.
-                self.assertTrue(_withheld_names(gateway) <= RETIRED_DELEGATED_READS)
-                self.assertEqual(len(_withheld_names(gateway)), CORE_WITHHELD_LISTED_920 - CORE_WITHHELD_920)
-                assert_retired_reads_blocked(self, gateway)
                 self.assert_authority_round_trip()
 
     async def test_flapping_requires_more_spaced_confirmations_and_does_not_toggle(self):

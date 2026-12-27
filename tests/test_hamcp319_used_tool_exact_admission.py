@@ -15,9 +15,9 @@ they vary with the deployment and the operator's live policy state. 9.2.0
 publishes no ``_meta.ha_mcp`` at all, so a 9.2.0 descriptor that gains one is
 a change.
 
-Families: the read gateway's read routes (automatic reads and the adapter
-reads), the dashboard provider (getter read path, best-practices guide and
-setter) and the optional YAML reader. The typed power/fan/helper providers
+Families: the dashboard provider (getter read path, best-practices guide and
+setter). The read gateway's routes and the YAML reader were families until
+HAMCP-652 removed the gateway. The typed power/fan/helper providers
 were a family until HAMCP-638: they now dispatch natively to Core and use no
 ha-mcp tool, so their exact-admission cases are gone and one test pins that
 they declare no used upstream tool.
@@ -25,7 +25,6 @@ Descriptors are the committed 9.2.0 captures under docs/evidence; nothing is
 contacted.
 """
 from copy import deepcopy
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -39,21 +38,12 @@ from ha_mcp_engineering.providers.upstream_yaml_reader import TOOL_NAME as YAML_
 from ha_mcp_engineering.upstream_tool_policy import (
     load_reviewed_upstream_release_registry,
 )
-import test_hamcp162_yaml_admission as adm
 from test_hamcp319_dashboard import (
     GETTER, GUIDE, SETTER, DashboardPeer, Harness as DashboardHarness,
 )
 from test_hamcp319_typed_writes import FAMILIES
-from tests.support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 # HAMCP-371 (SB used-tool ruling): every case also runs on exact 9.2.0, against
 # the committed 9.2.0 standalone filesystem-on tools/list (WIRE_920).
@@ -64,11 +54,8 @@ VERSIONS = ('9.2.0',)
 # their keys as listed dead branches (ANSWER 0305-01 B), so the scope test pins
 # the source set and checks only the reviewed rows.
 SHIPPED_EXACT_RELEASES = frozenset({'8.5.0', '9.1.0', '9.1.2', '9.2.0'})
-WIRE_920 = ROOT / 'docs/evidence/hamcp371/s8/profiles-2/out/standalone-9.2.0-fs-on/observation.json'
 REGISTRY = load_reviewed_upstream_release_registry()
 EXTRA = 'ha_synthetic_unreviewed_extra'
-# The blueprint adapter exposes its upstream tool under a reviewed name.
-EXPOSED_AS = {'ha_manage_blueprints': 'ha_get_blueprint'}
 
 
 def policy_read_routes(version):
@@ -77,7 +64,7 @@ def policy_read_routes(version):
 
 
 def used_reads(version):
-    """Every read route the gateway may dispatch for this release.
+    """Every read route of this release that is not retired (HAMCP-897: none).
 
     HAMCP-290: a retired delegated read (ha_get_hacs_info) is never exposed or
     dispatched, so it is not used.
@@ -182,11 +169,9 @@ class Scope(unittest.TestCase):
         # retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview
         # (HAMCP-684) and ha_get_integration (HAMCP-685/669) are no longer used
         # either. HAMCP-860: nor is ha_get_app (served natively).
-        expected_reads = {
-            'ha_get_system_health',
-            'ha_manage_blueprints', 'ha_search',
-        }
-        self.assertEqual(set(used_reads('9.2.0')), expected_reads)
+        # HAMCP-897: the last three (ha_get_system_health, ha_manage_blueprints
+        # and ha_search) are retired too, so no delegated read is used any more.
+        self.assertEqual(used_reads('9.2.0'), [])
         # HAMCP-290: ha_get_hacs_info is retired (never exposed or
         # dispatched); 9.2.0 classifies it unsupported.
         self.assertEqual(RETIRED_DELEGATED_READS, frozenset({
@@ -203,196 +188,14 @@ class Scope(unittest.TestCase):
             'ha_eval_template',  # HAMCP-730 (eval gate)
             'ha_get_overview',  # HAMCP-730 (HAMCP-684)
             'ha_get_integration',  # HAMCP-730 (HAMCP-685/669)
-            'ha_get_app'}))  # HAMCP-860 (native ha_get_app)
+            'ha_get_app',  # HAMCP-860 (native ha_get_app)
+            'ha_get_blueprint', 'ha_get_system_health',
+            'ha_manage_blueprints', 'ha_search'}))  # HAMCP-897
         # HAMCP-652: the policy still lists the retired reads as routes.
-        self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
-        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 24)  # HAMCP-860: 23 -> 24 (ha_get_app); HAMCP-730: 9 -> 23 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
+        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 27)  # HAMCP-897: 24 -> 27; HAMCP-860: 23 -> 24 (ha_get_app); HAMCP-730: 9 -> 23 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
         self.assertEqual(YAML_TOOL, 'ha_config_get_yaml')
-
-
-# ---------------------------------------------------------------------------
-# Read gateway: automatic reads and adapter reads.
-# ---------------------------------------------------------------------------
-def gateway_catalog(version):
-    if version != '9.2.0':
-        raise AssertionError(f'no reviewed wire catalog for {version}')
-    return deepcopy(json.loads(WIRE_920.read_text(encoding='utf-8'))['tools_list_pages'][0]['response']['result']['tools'])
-
-
-class ReadGatewayExactAdmission(adm.Harness):
-    # HAMCP-501 W6 (G1, as relayed by the architect): the delegated ha_search
-    # is admitted internal-only (gateway._internal) and never published. The
-    # exact-admission checks below compare every routed read, published or
-    # internal, so a drifted, missing or duplicate ha_search still withholds
-    # its route.
-    @staticmethod
-    def routed(gateway):
-        return set(gateway._registered_tool_registry.snapshot()) | set(gateway._internal)
-
-    async def baseline(self, version):
-        gateway, transport = await self.gateway(version, gateway_catalog(version))
-        published = self.exposed(gateway)
-        self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & published)
-        self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        exposed = self.routed(gateway)
-        for name in used_reads(version):
-            self.assertIn(EXPOSED_AS.get(name, name), exposed)
-        self.assertFalse(RETIRED_DELEGATED_READS & exposed)
-        self.assertEqual(transport.sent, [])
-        return exposed
-
-    async def test_each_field_class_change_fails_closed(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            for field, change in FIELD_CHANGES.items():
-                with self.subTest(version=version, field=field):
-                    gateway, transport = await self.gateway(
-                        version, changed(gateway_catalog(version), 'ha_get_system_health', change))
-                    self.assertEqual(self.routed(gateway), base - {'ha_get_system_health'})
-                    self.assertEqual(transport.sent, [])
-
-    async def test_title_only_change_fails_closed_for_every_used_read(self):
-        # Title is compared only through the whole-descriptor runtime hash.
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            for name in used_reads(version):
-                with self.subTest(version=version, tool=name):
-                    gateway, transport = await self.gateway(
-                        version, changed(gateway_catalog(version), name, _set_title))
-                    self.assertEqual(self.routed(gateway), base - {EXPOSED_AS.get(name, name)})
-                    self.assertEqual(transport.sent, [])
-
-    async def test_missing_used_read_fails_closed(self):
-        for version in VERSIONS:
-            for name in ('ha_get_system_health', 'ha_manage_blueprints'):
-                with self.subTest(version=version, tool=name):
-                    gateway, transport = await self.gateway(
-                        version, without(gateway_catalog(version), name))
-                    self.assertNotIn(EXPOSED_AS.get(name, name), self.routed(gateway))
-                    self.assertEqual(transport.sent, [])
-                    # Codex F1: only the missing used read is withheld; the
-                    # rest is not quarantined by its absence.
-                    base = await self.baseline(version)
-                    self.assertEqual(self.routed(gateway), base - {EXPOSED_AS.get(name, name)})
-
-    async def test_duplicate_used_read_fails_closed(self):
-        for version in VERSIONS:
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(
-                    version, duplicated(gateway_catalog(version), 'ha_get_system_health'))
-                self.assertNotIn('ha_get_system_health', self.routed(gateway))
-                self.assertEqual(transport.sent, [])
-
-    async def test_extra_unused_tool_is_tolerated_and_not_exposed(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(
-                    version, with_extra(gateway_catalog(version)))
-                self.assertEqual(self.routed(gateway), base)
-                self.assertNotIn(EXTRA, self.routed(gateway))
-                self.assertEqual(transport.sent, [])
-
-    async def test_changed_unused_reviewed_tool_is_tolerated_and_not_exposed(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            with self.subTest(version=version):
-                gateway, _transport = await self.gateway(
-                    version, changed(gateway_catalog(version), SETTER, _set_title))
-                self.assertEqual(self.routed(gateway), base)
-                self.assertNotIn(SETTER, self.routed(gateway))
-
-
-    # Codex F1 (PR #406 verdict 6731785026): on the strict-full releases
-    # neither the catalog order nor the presence of an unused tool is a
-    # runtime admission condition. Only the used tools are bound, each
-    # exactly. The strict full-catalog comparison stays in the CI exact-image
-    # lanes.
-    def stock_reads(self, version):
-        return {EXPOSED_AS.get(name, name) for name in used_reads(version)}
-
-    def assert_exact_exposure(self, version, exposed, base):
-        self.assertEqual(exposed, base)
-        self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 3)  # HAMCP-860: 4 -> 3, the delegated ha_get_app is retired (native ha_get_app); HAMCP-730: 18 -> 4, the 11 delegated reads retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669); HAMCP-652: retired delegated reads (D74)
-        self.assertNotIn(EXTRA, exposed)
-
-    async def test_reordered_catalog_is_admitted(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            self.assertEqual(len(base), 3)  # HAMCP-860: 4 -> 3, the delegated ha_get_app is retired (native ha_get_app); HAMCP-730: 18 -> 4, the 11 delegated reads retired in 2.17 (D10), ha_eval_template (eval gate), ha_get_overview (HAMCP-684) and ha_get_integration (HAMCP-685/669); HAMCP-652: retired delegated reads (D74)
-            self.assertNotIn(YAML_TOOL, base)  # HAMCP-652: the delegated YAML reader is retired
-            tools = gateway_catalog(version)
-            variants = {
-                'reversed': list(reversed(tools)),
-                'name_sorted': sorted(tools, key=lambda tool: tool['name']),
-                'rotated': tools[1:] + tools[:1],
-                'two_used_reads_swapped': _swap(tools, 'ha_get_system_health', 'ha_search'),
-            }
-            for label, reordered in variants.items():
-                with self.subTest(version=version, variant=label):
-                    self.assertNotEqual([t['name'] for t in reordered], [t['name'] for t in tools])
-                    gateway, transport = await self.gateway(version, reordered)
-                    self.assert_exact_exposure(version, self.routed(gateway), base)
-                    self.assertEqual(transport.sent, [])
-
-    async def test_unused_tool_removal_is_admitted(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            names = {tool['name'] for tool in gateway_catalog(version)}
-            for name in ('ha_restart', 'ha_get_hacs_info'):
-                if name not in names:
-                    continue
-                with self.subTest(version=version, removed=name):
-                    gateway, transport = await self.gateway(
-                        version, without(gateway_catalog(version), name))
-                    self.assert_exact_exposure(version, self.routed(gateway), base)
-                    self.assertEqual(transport.sent, [])
-
-    async def test_extra_unused_tool_interspersed_is_admitted(self):
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            tools = gateway_catalog(version)
-            for position in (0, len(tools) // 2, len(tools)):
-                with self.subTest(version=version, position=position):
-                    extra = deepcopy(next(t for t in tools if t['name'] == 'ha_get_system_health'))
-                    extra['name'] = EXTRA
-                    gateway, transport = await self.gateway(
-                        version, tools[:position] + [extra] + tools[position:])
-                    self.assert_exact_exposure(version, self.routed(gateway), base)
-                    self.assertEqual(transport.sent, [])
-
-    async def test_reordered_catalog_still_refuses_changed_missing_duplicate(self):
-        """Lifting order does not lift the per-used-tool checks."""
-        for version in VERSIONS:
-            base = await self.baseline(version)
-            cases = {
-                'changed': changed(gateway_catalog(version), 'ha_get_system_health', _set_description),
-                'missing': without(gateway_catalog(version), 'ha_get_system_health'),
-                'duplicate': duplicated(gateway_catalog(version), 'ha_get_system_health'),
-            }
-            for label, tools in cases.items():
-                with self.subTest(version=version, case=label):
-                    gateway, transport = await self.gateway(version, list(reversed(tools)))
-                    exposed = self.routed(gateway)
-                    self.assertNotIn('ha_get_system_health', exposed)
-                    self.assertEqual(transport.sent, [])
-                    if label == 'duplicate':
-                        # Strict-full: a duplicate reviewed name blocks
-                        # every stock read (HAMCP-319 sections 4 and 8.2).
-                        self.assertLessEqual(exposed, {YAML_TOOL})
-                    else:
-                        self.assertEqual(exposed, base - {'ha_get_system_health'})
-
-
-def _swap(tools, first, second):
-    tools = deepcopy(list(tools))
-    names = [tool['name'] for tool in tools]
-    i, j = names.index(first), names.index(second)
-    tools[i], tools[j] = tools[j], tools[i]
-    return tools
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +210,7 @@ class NativeControlsUseNoUpstreamTool(unittest.TestCase):
     fails closed, extra or changed unused tool tolerated, extra tool never
     dispatched). The providers no longer read a catalog or name an upstream
     tool, so there is no used descriptor to compare; the same checks still run
-    for the read gateway, dashboard and YAML reader above and below.
+    for the dashboard provider below.
     """
 
     def test_providers_declare_no_upstream_tool_catalog_or_authority(self):
@@ -496,57 +299,6 @@ class DashboardExactAdmission(DashboardHarness):
                                   else changed(peer.tools, 'ha_call_service', _set_title))
                     await self.assert_read_admitted(peer)
                     self.assertNotIn(EXTRA, peer.names())
-
-
-# ---------------------------------------------------------------------------
-# Optional YAML reader (siblings are unused, prohibited and never routed).
-# ---------------------------------------------------------------------------
-class YamlReaderExactAdmission(adm.Harness):
-    async def stock(self, version):
-        gateway, _transport = await self.gateway(version, without(gateway_catalog(version), YAML_TOOL))
-        return self.exposed(gateway)
-
-    async def test_exact_reader_admitted(self):
-        for version in VERSIONS:
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(version, gateway_catalog(version))
-                # HAMCP-652: the retired optional reader is never published.
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')
-                self.assertNotIn(YAML_TOOL, self.exposed(gateway))
-                self.assertEqual(transport.sent, [])
-
-    async def test_each_field_class_change_fails_closed(self):
-        for version in VERSIONS:
-            stock = await self.stock(version)
-            for field, change in FIELD_CHANGES.items():
-                with self.subTest(version=version, field=field):
-                    gateway, transport = await self.gateway(
-                        version, changed(gateway_catalog(version), YAML_TOOL, change))
-                    self.assertTrue(self.optional(gateway)[YAML_TOOL].startswith('quarantined:'),
-                                    self.optional(gateway))
-                    self.assertEqual(self.exposed(gateway), stock)
-                    self.assertEqual(transport.sent, [])
-
-    async def test_missing_or_duplicate_reader_fails_closed(self):
-        for version in VERSIONS:
-            stock = await self.stock(version)
-            for label, edit, state in (
-                    ('missing', without, 'optional_absent'),
-                    ('duplicate', duplicated, 'quarantined:optional_descriptor_duplicate')):
-                with self.subTest(version=version, case=label):
-                    gateway, transport = await self.gateway(
-                        version, edit(gateway_catalog(version), YAML_TOOL))
-                    self.assertEqual(self.optional(gateway)[YAML_TOOL], state)
-                    self.assertEqual(self.exposed(gateway), stock)
-                    self.assertEqual(transport.sent, [])
-
-    async def test_extra_unused_tool_is_tolerated_and_not_exposed(self):
-        for version in VERSIONS:
-            with self.subTest(version=version):
-                gateway, _transport = await self.gateway(
-                    version, with_extra(gateway_catalog(version), template=YAML_TOOL))
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')  # HAMCP-652
-                self.assertNotIn(EXTRA, self.exposed(gateway))
 
 
 if __name__ == '__main__':

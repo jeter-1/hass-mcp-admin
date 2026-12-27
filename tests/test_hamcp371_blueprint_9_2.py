@@ -1,18 +1,11 @@
 """HAMCP-371 D5-B: the 9.2.0 blueprint read refuses unreviewed keys under ``data``.
 
 ``upstream_reads_9_2_blueprint.validate`` is reached from one exact-9.2.0 gate
-in ``upstream_blueprint.validate_result``, which the gateway now calls with the
-policy entry. These tests cover:
+in ``upstream_blueprint.validate_result``. These tests cover:
 
 * the module: the reviewed list and get key sets, refusal of any other key
   under ``data``, ``config`` and ``yaml`` left open, and no payload mutation;
-* the real gateway, with the stock 9.2.0 registry capture and the
-  committed ``r12-blueprints`` receipts (profile A without the component,
-  profile B with it) plus a synthetic get-mode answer per profile: on 9.2.0 a
-  key injected under ``data`` is refused as ``invalid_response`` in list and
-  get mode (HAMCP-437: the 9.1.2 and 8.5.0 pass-through cases are retired);
-* the top-level case: a key at the payload top level, outside ``data``, is
-  not covered by D5-B and passes unchanged on 9.2.0 (HAMCP-402 owns it).
+* the shared gate: only the exact 9.2.0 binding calls the module.
 
 Get mode has no 9.2.0 receipt: its answers here are synthetic, shaped from the
 source review recorded in the module docstring. Synthetic values only; no
@@ -21,7 +14,6 @@ endpoint is contacted.
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -33,15 +25,12 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 from ha_mcp_engineering.providers import upstream_blueprint  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_blueprint as bp_9_2  # noqa: E402
 import test_hamcp371_real_core_replay as replay  # noqa: E402
-from tests.support.process_isolation import Guard, restore_after_class  # noqa: E402
-from tests.support.retired_2_21 import lift_last_retirements_for_module
+from tests.support.process_isolation import Guard  # noqa: E402
 
 INJECTED = "hamcp371_injected_key"
 LIST_ARGS = {"domain": "automation"}
 PATH = "homeassistant/motion_light.yaml"
 GET_ARGS = {"domain": "automation", "path": PATH}
-# HAMCP-437: only 9.2.0 is admitted (D1); the 9.1.2 and 8.5.0 comparisons are retired.
-VERSIONS = ("9.2.0",)
 
 
 def _get_answer(component: bool) -> dict:
@@ -67,7 +56,7 @@ def _receipts():
     out = {}
     for profile in ("A", "B"):
         calls = {c["id"]: rec for c, rec in replay.public_calls(
-            f"{profile}/9.2.0", also=("ha_get_blueprint",))}
+            f"{profile}/9.2.0")}
         result = calls["r12-blueprints"]["exchange"]["response"]["result"]
         out[profile] = (result, result["structuredContent"])
     return out
@@ -79,12 +68,6 @@ def _under(content: dict, value="x") -> dict:
     return copy
 
 
-def _top(content: dict) -> dict:
-    copy = deepcopy(content)
-    copy[INJECTED] = "x"
-    return copy
-
-
 # HAMCP-371 (ruling 2026-11-16 08:18, T1 item 3): every gateway this module builds
 # publishes the capability catalog; each class and test restores what it changed,
 # and the module proves the process-wide state after it equals the state before.
@@ -92,7 +75,6 @@ _BEFORE = None
 
 
 def setUpModule():
-    lift_last_retirements_for_module()
     global _BEFORE
     _BEFORE = Guard().capture()
 
@@ -177,64 +159,6 @@ class SharedGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blueprint_read_response_key_unreviewed"):
             upstream_blueprint.validate_result(
                 _under(_receipts()["A"][1]), LIST_ARGS, self.entry("9.2.0"))
-
-
-class GatewayReplay(unittest.TestCase):
-    """The real gateway on the 9.2.0 stock registry capture."""
-
-    @classmethod
-    def setUpClass(cls):
-        restore_after_class(cls)
-        cls.receipts = _receipts()
-        cls.results = {}
-        for version in VERSIONS:
-            cases, keys = [], []
-            for profile, (result, content) in cls.receipts.items():
-                get = _get_answer(profile == "B")
-                for name, args, payload in (
-                        ("list", LIST_ARGS, content), ("list_under", LIST_ARGS, _under(content)),
-                        ("list_top", LIST_ARGS, _top(content)),
-                        ("get", GET_ARGS, get), ("get_under", GET_ARGS, _under(get)),
-                        ("get_top", GET_ARGS, _top(get))):
-                    cases.append(("ha_get_blueprint", args, replay._with(result, payload)))
-                    keys.append((profile, name))
-            outputs = replay.replay(version, cases)
-            cls.results[version] = dict(zip(keys, outputs))
-
-    def out(self, version, profile, name):
-        return self.results[version][(profile, name)]
-
-    def test_the_reviewed_answers_pass_on_9_2_0(self):
-        for version in VERSIONS:
-            for profile in ("A", "B"):
-                for name, action in (("list", "list"), ("get", "get")):
-                    with self.subTest(version=version, profile=profile, mode=name):
-                        out, sent = self.out(version, profile, name)
-                        self.assertIs(out["success"], True, out.get("details"))
-                        self.assertEqual(sent[0][1]["action"], action)
-
-    def test_a_key_under_data_is_refused_on_9_2_0(self):
-        for profile in ("A", "B"):
-            for name in ("list_under", "get_under"):
-                with self.subTest(profile=profile, mode=name):
-                    out, sent = self.out("9.2.0", profile, name)
-                    self.assertIs(out["success"], False)
-                    self.assertEqual(out["details"]["failure_category"], "invalid_response")
-                    self.assertEqual(len(sent), 1)
-                    self.assertNotIn(INJECTED, json.dumps(out))
-
-    def test_the_top_level_case_is_unchanged_on_9_2_0(self):
-        # Outside ``data``; D5-B does not cover it (HAMCP-402). The answer passes
-        # with the same keys the unchanged gateway has always returned for it.
-        for profile in ("A", "B"):
-            content = self.receipts[profile][1]
-            answers = {"list_top": _top(content), "get_top": _top(_get_answer(profile == "B"))}
-            for name, answer in answers.items():
-                with self.subTest(profile=profile, mode=name):
-                    out, _sent = self.out("9.2.0", profile, name)
-                    self.assertIs(out["success"], True, out.get("details"))
-                    self.assertIn(INJECTED, out["data"])
-                    self.assertEqual(sorted(out["data"]), sorted(answer))
 
 
 if __name__ == "__main__":

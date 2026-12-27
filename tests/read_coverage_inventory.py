@@ -9,7 +9,7 @@ paths:
 * ``tool_catalog``: the static client-visible catalog (``CAPABILITIES`` and
   ``BETA_NATIVE_CAPABILITIES``) plus every reviewed ha-mcp tool policy and the
   compiled special read adapters behind the one public endpoint;
-* ``reader_purposes``: the purpose-bound internal readers of the read gateway;
+* ``reader_purposes``: the purpose-bound native configuration file readers;
 * ``core_profiles``: every compiled Core capability profile
   (``CORE_RUNTIME_CAPABILITY_PROFILES``);
 * ``provider_registry``: the routing, direct-read, analytical-policy and
@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import inspect
 import json
 from pathlib import Path
 import re
@@ -129,14 +128,11 @@ def _tool_catalog() -> dict[str, Any]:
 
 
 def _reader_purposes() -> dict[str, Any]:
-    from ha_mcp_engineering.providers import upstream_read_gateway as gateway
+    from ha_mcp_engineering.search import config_files
 
     items: dict[str, Any] = {}
-    for purpose, (paths, event) in gateway.YAML_READER_PURPOSES.items():
+    for purpose, (paths, event) in config_files.NATIVE_YAML_READER_PURPOSES.items():
         items["yaml_reader:" + purpose] = {"paths": sorted(paths), "audit_event": event}
-    for name, member in inspect.getmembers(gateway.UpstreamReadGateway, inspect.isfunction):
-        if name.endswith("_reader") and not name.startswith("_"):
-            items["gateway_reader:" + name] = str(inspect.signature(member))
     return items
 
 

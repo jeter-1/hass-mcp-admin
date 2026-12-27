@@ -1,8 +1,6 @@
 """HAMCP-162 H4: one screen for every string the reader can emit.
 
-- Codex's H4 reproductions (five key shapes at each supported ha-mcp
-  version, 9.2.0 since HAMCP-437, through the real pinned MCP ClientSession), the 199/200/201
-  opaque-key boundary, nested/list and unlisted-marker-wrapped keys,
+- Codex's H4 reproductions, the 199/200/201 opaque-key boundary, nested/list and unlisted-marker-wrapped keys,
   lowercase PEM keys, and the encoded, uppercase and value controls.
 - A1 (architect review): header-less base64 bodies wrapped by newlines or
   spaces under an innocent key, the wrapped 199/200/201 boundary, and the
@@ -11,12 +9,9 @@
   (the rules registered in ``SCANNER_REGISTRY``, which is the execution
   path, with the shared sanitizer expanded into its segment and serialized
   rules and its known-secret rule) in every output position
-  (``OUTPUT_POSITIONS``). Each case runs through ``screen`` directly and
-  end to end through the gateway at 9.2.0 (HAMCP-437; was 8.5.0 and
-  8.4.3): over a real MCP client session to the Engineering server and a
-  real ClientSession to a synthetic ha-mcp peer, and through the in-memory
-  transport. The needle never
-  appears in the serialized response.
+  (``OUTPUT_POSITIONS``). Each case runs through ``screen`` directly.
+  The end-to-end properties of the native tool are in
+  ``test_hamcp652_native_yaml_screen``.
 - The coverage test (M1): every registered rule x every position is a
   matrix cell and every matrix cell names a registered rule; proof tests
   show that an unmatrixed registered rule and an unregistered matrixed rule
@@ -28,20 +23,18 @@
   contains literal secret-shaped text.
 
 Every synthetic secret is built at runtime by ``hamcp162_synthetic``.
-Synthetic peers only; no live Home Assistant, no real credential.
+No live Home Assistant, no real credential.
 """
 
 import ast
 from collections import Counter
-from contextlib import ExitStack
-from copy import deepcopy
-from dataclasses import dataclass, fields as dataclass_fields, replace
+from dataclasses import dataclass, fields as dataclass_fields
 import inspect
 import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable
+from typing import Callable
 import unittest
 from unittest.mock import patch
 
@@ -52,26 +45,16 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 import hamcp162_synthetic as syn  # noqa: E402
 import test_hamcp162_yaml_reader as T  # noqa: E402
 from ha_mcp_engineering import sanitization as S  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as G  # noqa: E402
+from ha_mcp_engineering.models.responses import FailureResponse, SuccessResponse  # noqa: E402
 
 y = T.y
 ry = T.ry  # HAMCP-642: the screen, the registry and seal live here
-
-# Each gateway publishes its catalog into the process-wide capability catalog.
-# The shared per-test reset (tests/support/process_isolation.py) restores it
-# after every test, so later modules see the static catalog only.
 
 KNOWN = syn.needle("matrixconfigured")  # the configured ha_token
 MATTER_DIGITS = "3141-5926-535"
 
 
-def nest(context: tuple[str, ...], leaf: Any) -> Any:
-    for key in reversed(context):
-        leaf = {key: leaf}
-    return leaf
-
-
-def serialized(result: Any) -> str:
+def serialized(result) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -250,158 +233,9 @@ D12_RESIDUALS = frozenset({("key_text", "value"), ("key_text", "list_item")})
 # The positions: how a string reaches each one end to end.
 
 
-@dataclass
-class Injection:
-    yaml_path: str = "sensor.value"
-    upstream: Any = "ordinary"
-    failure: bool = False
-
-
-def _success_field(field: str, how: str):
-    def inject(stack: ExitStack, planted: Any, injection: Injection) -> None:
-        real = G.SuccessResponse.as_dict
-
-        def as_dict(self):
-            body = real(self)
-            if how == "set":
-                body[field] = planted
-            elif how == "append":
-                body[field] = [*body[field], planted]
-            else:
-                body[field] = {**body[field], "injected": planted}
-            return body
-
-        stack.enter_context(patch.object(G.SuccessResponse, "as_dict", as_dict))
-    return inject
-
-
-def _failure_field(field: str, how: str):
-    def inject(stack: ExitStack, planted: Any, injection: Injection) -> None:
-        injection.failure = True
-        real = G.FailureResponse.as_dict
-
-        def as_dict(self):
-            body = real(self)
-            if how == "set":
-                body[field] = planted
-            else:
-                body[field] = {**body[field], "injected": planted}
-            return body
-
-        stack.enter_context(patch.object(G.FailureResponse, "as_dict", as_dict))
-    return inject
-
-
-def _upstream(build):
-    def inject(stack: ExitStack, rule: Rule, injection: Injection) -> None:
-        build(rule, injection)
-    inject.upstream = True
-    return inject
-
-
-def _value(rule, injection):
-    injection.upstream = nest(rule.context + ("leaf",), rule.text)
-
-
-def _list_item(rule, injection):
-    injection.upstream = nest(rule.context + ("items",), [rule.text])
-
-
-def _key(rule, injection):
-    injection.upstream = nest(rule.context, {rule.text: 1})
-
-
-def _reference_name(rule, injection):
-    injection.upstream = nest(rule.context + ("holder",), "!secret " + rule.text)
-
-
-def _yaml_path(rule, injection):
-    injection.yaml_path = ".".join(("sensor",) + rule.context + (rule.text,))
-
-
-def _include_path(rule, injection):
-    injection.yaml_path = ".".join(("sensor",) + rule.context + (rule.text,))
-    injection.upstream = "!include extra.yaml"
-
-
-def _envelope(stack, planted, injection):
-    stack.enter_context(patch.object(y, "SOURCE", planted))
-
-
-def _limitation(stack, planted, injection):
-    stack.enter_context(patch.object(y, "DISCLOSURE_LIMITATIONS", (planted,)))
-
-
-def _redaction(stack, planted, injection):
-    real = y.seal
-
-    def seal(value, known_secrets, vocabulary=frozenset()):
-        if "redaction" in value:
-            value = deepcopy(value)
-            value["redaction"]["categories"] = [*value["redaction"]["categories"], planted]
-        return real(value, known_secrets, vocabulary)
-
-    stack.enter_context(patch.object(y, "seal", seal))
-
-
-def _request_id(stack, planted, injection):
-    stack.enter_context(patch.object(G, "current_request_id", lambda: planted))
-
-
-INJECTORS: dict[str, Callable] = {
-    "value": _upstream(_value),
-    "list_item": _upstream(_list_item),
-    "key": _upstream(_key),
-    "reference_name": _upstream(_reference_name),
-    "yaml_path": _upstream(_yaml_path),
-    "include_path": _upstream(_include_path),
-    "envelope": _envelope,
-    "limitation": _limitation,
-    "redaction": _redaction,
-    "operation": _success_field("operation", "set"),
-    "summary": _success_field("summary", "set"),
-    "warning": _success_field("warnings", "append"),
-    "metadata": _success_field("metadata", "add"),
-    "timing": _success_field("timing", "add"),
-    "request_id": _request_id,
-    "status": _success_field("success", "set"),
-    "error": _failure_field("error", "set"),
-    "error_code": _failure_field("error_code", "set"),
-    "message": _failure_field("message", "set"),
-    "details": _failure_field("details", "add"),
-    "retryable": _failure_field("retryable", "set"),
-}
-
-
 def unit_path(rule: Rule, position: str) -> tuple[str, ...]:
     # A reference name's context is the key above its holder.
     return rule.context + (("holder",) if position == "reference_name" else ())
-
-
-def prepare(stack: ExitStack, rule: Rule, position: str) -> Injection:
-    injection = Injection()
-    inject = INJECTORS[position]
-    if getattr(inject, "upstream", False):
-        inject(stack, rule, injection)
-    else:
-        inject(stack, nest(rule.context, rule.text), injection)
-    return injection
-
-
-def reply(injection: Injection, args: dict) -> dict:
-    if injection.failure:
-        error = {"code": "CONFIG_INVALID", "message": "synthetic failure"}
-        return {"isError": True, "content": [
-            {"type": "text", "text": json.dumps({"success": False, "error": error})}]}
-    return T.ok(T.payload(deepcopy(injection.upstream), args["yaml_path"]))
-
-
-def known_settings():
-    return replace(T._settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-                   ha_token=KNOWN)
-
-
-TOOL = T.TOOL
 
 
 # ---------------------------------------------------------------------------
@@ -567,37 +401,6 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(screened.category, y.REDACTION_CATEGORIES)
         self.assertEqual(cases, len(RULES) * len(y.OUTPUT_POSITIONS))
 
-    async def _matrix(self, run, set_reply):
-        cases, outcomes = 0, {}
-        for rule in RULES:
-            for position in sorted(y.OUTPUT_POSITIONS):
-                with self.subTest(rule=rule.name, position=position), ExitStack() as stack:
-                    injection = prepare(stack, rule, position)
-                    set_reply(lambda args, i=injection: reply(i, args))
-                    result = await run({"yaml_path": injection.yaml_path})
-                    text = serialized(result)
-                    cases += 1
-                    if (rule.name, position) in D12_RESIDUALS:
-                        self.assertIs(result.get("success"), True)
-                        self.assertIn(rule.needle, text)
-                        continue
-                    self.assertTrue(absent(rule.needle, text), (rule.name, position))
-                    if position != "status":
-                        # A planted status is screened in place (a string or,
-                        # with a key context, a mapping), never the needle.
-                        self.assertIn(result.get("success"), (True, False))
-                    outcomes.setdefault(position, set()).add(result.get("success") is True)
-        self.assertEqual(cases, len(RULES) * len(y.OUTPUT_POSITIONS))
-        return outcomes
-
-    def assert_useful(self, outcomes):
-        # Redaction is not refusal: a planted string on a success path is
-        # replaced and the read still succeeds.
-        for position in ("value", "list_item", "key", "reference_name", "include_path",
-                         "envelope", "limitation", "redaction", "operation", "summary",
-                         "warning", "metadata", "timing", "request_id"):
-            self.assertIn(True, outcomes[position], position)
-
 
 # ---------------------------------------------------------------------------
 # Coverage: the matrix dimensions equal what the code enumerates.
@@ -623,18 +426,17 @@ def code_positions() -> set[str]:
         y._KEY_POSITIONS) | set(y._VALUE_POSITIONS)
 
 
-# The positions every matrix case runs in (each has an end-to-end injector).
+# The positions every matrix case runs in.
 MATRIX_POSITIONS = tuple(sorted(y.OUTPUT_POSITIONS))
 
 
 class CoverageTests(unittest.TestCase):
     def test_positions_from_the_code_are_all_in_the_matrix(self):
         self.assertLessEqual(code_positions(), set(y.OUTPUT_POSITIONS))
-        self.assertEqual(set(INJECTORS), set(y.OUTPUT_POSITIONS))
-        self.assertEqual(len(INJECTORS), 21)
+        self.assertEqual(len(y.OUTPUT_POSITIONS), 21)
 
-    def test_every_gateway_response_field_has_a_position(self):
-        for model in (G.SuccessResponse, G.FailureResponse):
+    def test_every_response_field_has_a_position(self):
+        for model in (SuccessResponse, FailureResponse):
             for field in dataclass_fields(model):
                 with self.subTest(model=model.__name__, field=field.name):
                     self.assertIn(field.name, y.FIELD_POSITIONS)

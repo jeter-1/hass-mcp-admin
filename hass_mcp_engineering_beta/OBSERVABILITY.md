@@ -1927,18 +1927,30 @@ An undo, an add-on update, start, stop or options change, and every other hold
 stay until an administrator releases them. Every release of a hold is written
 to the audit log as `f3_conflict_hold_release_recorded`, also if the log
 refused at first. One release can appear in both the old and the new form, and
-twice after a crash; it is never missing.
+twice after a crash; it is never missing. An entry the log refused is counted in
+`terminal_obligations_pending` at once (HAMCP-892), not only at the next pass.
 
-**When the plan or the task record is gone.** Finished plans are removed after
-90 days. A sent child without its plan or task goes to manual review like any
-other. A change of an `input_boolean` state or of a dashboard can never be an
+**Which old records are removed (HAMCP-878).** Each start removes ended plans
+and tasks older than 90 days, but not those that something still needs: a lock,
+a held lock, a step that is not finished, or an audit entry that is owed. They
+go at the first start that finds nothing needing them any more. So an administrator can
+still recheck and release a held change after 90 days. If the start cannot read
+one of the lists that say what is needed, it removes nothing and logs
+`governance_retention_skipped`. The clean-up is the last step of a start, and a
+start that leaves governed changes refused removes nothing.
+
+**When the plan or the task record is gone.** Earlier versions removed a plan
+after 90 days also while its lock was held, and damage can lose one. A sent
+child without its plan or task goes to manual review like any other. A change of an `input_boolean` state or of a dashboard can never be an
 undo, so its own lock is released; the five operations above follow their
 24 hours; everything else stays held, because it may be an undo. A multi-step
 undo holds every key, `home_assistant:core` included, so all other governed
 changes are then refused with `lock_conflict`: look for that held undo first.
-**Nobody can clear a hold whose plan is gone (HAMCP-878).** Clear a
-manual-review hold before its plan is 90 days old. A child that was never sent
-ends as `cancelled_pre_dispatch` and gives its own locks back. If it cannot be
+**Nobody can clear a hold whose plan is already gone.** The way back is the
+whole add-on backup from before the loss. A child that was never sent ends as
+`cancelled_pre_dispatch` and gives its own locks back. Since HAMCP-880 this
+includes a backup, a reload and the restarts that stopped between taking their
+lock and storing it. If it cannot be
 proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
 and it can block unrelated changes; it does not stop a start.
 

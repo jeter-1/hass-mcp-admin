@@ -33,6 +33,11 @@ from test_hamcp592_registry_reads import RegistryTestCase, types  # noqa: E402
 
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
+from ha_mcp_engineering.registry_pairs import (  # noqa: E402
+    CONNECTION_FORMATS,
+    IDENTIFIER_FORMATS,
+    project_registry_pairs,
+)
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 DEVICE_LIST = "config/device_registry/list"
@@ -48,6 +53,82 @@ FULL_KEYS = SUMMARY_KEYS | {
     "name_by_user", "default_name", "hw_version", "serial_number", "labels",
     "config_entries", "connections", "identifiers", "entities", "entity_count",
 }
+
+
+# HAMCP-652: moved here with the pair allowlist, from the test of the removed
+# delegated device read. A pair passes only with a listed name and an exact value.
+CONNECTION_POSITIVES = [
+    ["mac", "aa:bb:cc:dd:ee:21"],
+    ["bluetooth", "AA:BB:CC:DD:EE:22"],
+    ["zigbee", "00:11:22:33:44:55:66:23"],
+    ["upnp", "uuid:12345678-90ab-cdef-1234-567890abcd24"],
+    ["ieee", "0x00124b0000000025"],
+    ["ieee", "00:12:4b:00:00:00:00:26"],
+]
+IDENTIFIER_POSITIVES = [
+    ["zha", "00:11:22:33:44:55:66:31"],
+    ["zwave_js", "3967641190-32"],
+    ["zwave_js", "3967641190-32-1"],
+    ["zwave_js", "3967641190-32-271:4098:52"],
+    ["matter", "deviceid_0123456789ABCDEF-00000000000000C3-MatterNodeDevice"],
+    ["matter", "deviceid_0123456789ABCDEF-00000000000000C3-4"],
+    ["mqtt", "zigbee2mqtt_0x00124b0000000035"],
+    ["mqtt", "zigbee2mqtt_bridge_0x00124b0000000036"],
+    ["hassio", "core"],
+    ["hassio", "supervisor"],
+    ["hassio", "host"],
+    ["hassio", "OS"],
+]
+# Every one is withheld, both as a connection and as an identifier. CANARY marks
+# a value that may appear nowhere in the reply.
+PAIR_NEGATIVES = [
+    # Names of Thread, Zigbee and other credentials
+    ["network_key", "CANARY-network"],
+    ["pskc", "CANARY-pskc"],
+    ["active_dataset_tlvs", "CANARY-tlvs"],
+    ["dataset", "CANARY-dataset"],
+    ["zha_network_key", "CANARY-zha-network"],
+    ["mac_key", "CANARY-mac-key"],
+    ["api_key", "CANARY-api-key"],
+    ["thread_credential", "CANARY-thread"],
+    ["password", "CANARY-password"],
+    # A listed name in another case or with more text, and a value that would pass
+    ["MAC", "de:ad:be:ef:00:01"],
+    ["Zha", "de:ad:be:ef:00:00:00:02"],
+    ["mac_", "de:ad:be:ef:00:03"],
+    ["zha_group", "de:ad:be:ef:00:00:00:04"],
+    # A listed name and a value in another form
+    ["mac", "CANARY-mac"],
+    ["mac", "DE:AD:BE:EF:00:05"],
+    ["mac", "de:ad:be:ef:00:05 CANARY"],
+    ["mac", "CANARY de:ad:be:ef:00:05"],
+    ["mac", ""],
+    ["bluetooth", "DE:AD:BE:EF:00"],
+    ["zigbee", "de:ad:be:ef:00:00:06"],
+    ["zha", "de:ad:be:ef:00:00:06"],
+    ["upnp", "uuid:CANARY"],
+    ["ieee", "0xCANARY"],
+    ["mqtt", "home/CANARY"],
+    ["matter", "serial_CANARY"],
+    ["zwave_js", "3967641190-77-g1"],
+    ["hassio", "a0d7b954_CANARY"],
+    ["hassio", "mount_synthetic77"],
+    # Not a pair of two texts
+    ["CANARY-one"],
+    ["mac", "de:ad:be:ef:00:07", "CANARY-three"],
+    [7, "CANARY-number"],
+    ["mac", 8],
+    [None, "CANARY-null"],
+    ["mac", None],
+    [["CANARY-nested"], "aa:bb:cc:dd:ee:41"],
+    ["mac", ["de:ad:be:ef:00:08"]],
+    [{"k": "CANARY-object"}, "aa:bb:cc:dd:ee:42"],
+    ["mac", {"k": "CANARY-object"}],
+    {"k": "CANARY", "l": "CANARY"},
+    "CANARY-text",
+    7,
+    None,
+]
 
 
 def core_device(device_id, *, identifiers=(), connections=(), manufacturer="Synthetic",
@@ -318,6 +399,39 @@ class DeviceFullTests(RegistryTestCase):
                 row = reply["data"]["devices"][0]
                 self.assertEqual(row[name], [])
                 self.assertEqual(row["registry_pairs_withheld"][name], 1)
+
+    async def test_every_reviewed_pair_form_passes_and_every_other_is_withheld(self):
+        device = core_device("synthetic-pairs") | {
+            "connections": CONNECTION_POSITIVES + PAIR_NEGATIVES,
+            "identifiers": IDENTIFIER_POSITIVES + PAIR_NEGATIVES}
+        reply, _ = await listed({DEVICE_LIST: [device], ENTITY_LIST: []}, detail_level="full")
+        row = reply["data"]["devices"][0]
+        self.assertEqual(row["connections"], CONNECTION_POSITIVES)
+        self.assertEqual(row["identifiers"], IDENTIFIER_POSITIVES)
+        self.assertEqual(row["registry_pairs_withheld"],
+                         {"connections": len(PAIR_NEGATIVES), "identifiers": len(PAIR_NEGATIVES)})
+        self.assertNotIn("CANARY", str(reply))
+
+    async def test_each_withheld_pair_is_withheld_alone(self):
+        for pair in PAIR_NEGATIVES:
+            for formats in (CONNECTION_FORMATS, IDENTIFIER_FORMATS):
+                with self.subTest(pair=pair):
+                    self.assertEqual(project_registry_pairs([pair], formats), ([], 1))
+
+    async def test_only_the_first_64_pairs_are_looked_at(self):
+        macs = [["mac", f"aa:bb:cc:dd:ee:{index:02x}"] for index in range(66)]
+        zha = [["zha", f"00:11:22:33:44:55:66:{index:02x}"] for index in range(66)]
+        for count, withheld in ((64, None), (65, 1), (66, 2)):
+            with self.subTest(count=count):
+                device = core_device("synthetic-many", connections=macs[:count],
+                                     identifiers=zha[:count])
+                reply, _ = await listed({DEVICE_LIST: [device], ENTITY_LIST: []},
+                                        detail_level="full")
+                row = reply["data"]["devices"][0]
+                self.assertEqual(row["connections"], macs[:64])
+                self.assertEqual(row["identifiers"], zha[:64])
+                self.assertEqual(row.get("registry_pairs_withheld"), withheld and {
+                    "connections": withheld, "identifiers": withheld})
 
     async def test_a_child_row_names_its_single_config_entry(self):
         child = core_device("synthetic-child", parent="synthetic-hub")

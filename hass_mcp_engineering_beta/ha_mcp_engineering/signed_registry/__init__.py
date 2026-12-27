@@ -1,6 +1,6 @@
 """Bounded signed compatibility-registry verification primitives.
 
-The ha-mcp readmission path imports these data-only models and validators during
+The Core readmission path imports these data-only models and validators during
 startup and admission. Signed data may select only already compiled profiles
 and adapters; it cannot supply executable behavior or new reachability.
 """
