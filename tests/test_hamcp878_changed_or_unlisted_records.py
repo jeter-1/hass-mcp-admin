@@ -350,7 +350,11 @@ class PlanInQuarantineTests(_Ended):
 
 class DamagedPlanAtAStartTests(damaged._Served):
     async def test_its_old_task_stays(self):
-        """Both kinds of plan, through three real starts."""
+        """Both kinds of plan, through three real starts.
+
+        HAMCP-777: the damaged plan is set aside where it is. It counts as
+        still stored, so its task stays too, until the plan is whole again.
+        """
 
         await self.finished_and_sent(age_hours=2400)
         task = damaged._one(self.root, f".{self.finished_task}.json")
@@ -363,15 +367,22 @@ class DamagedPlanAtAStartTests(damaged._Served):
         for folder in (self.root, self.root / "operational-administration-v3"):
             with self.subTest(folder.name):
                 self.restore()
+                whole = found.read_bytes()
                 found.unlink()
                 plan = folder / found.name
                 damaged._corrupt(plan)
                 for _start in range(damaged.STARTS):
                     self.assertIs(True, await self.served(ready))
-                    self.assertFalse(plan.exists())
-                    self.assertEqual(1, len(list(
-                        (folder / "quarantine").glob(f"{plan.stem}.*.corrupt"))))
-                    self.assertTrue(task.exists())
+                    self.assertEqual(
+                        (True, True), (plan.exists(), task.exists()))
+                    self.assertEqual([], list(
+                        (folder / "quarantine").glob(f"{plan.stem}.*.corrupt")))
+                # Control: with the plan back, a start removes both.
+                plan.unlink()
+                found.write_bytes(whole)
+                self.assertIs(True, await self.served(ready))
+                self.assertEqual(
+                    (False, False), (found.exists(), task.exists()))
 
 
 class PlanNamedByAnUndoTests(governed_rollback.RollbackTests):
