@@ -951,7 +951,12 @@ class _ExitMask:
         shown now. Without ``paths`` the caller knows that it holds none."""
 
         if len(text) < secret_set.MIN_LENGTH:
-            return text, text
+            # Too short for a secret or a token, not for a configured path:
+            # that one can be short once its percent signs are undone.
+            if not paths:
+                return text, text
+            before = secret_paths.redact_tree(text)
+            return before, before
         bare = spaceless(text) if len(text) > 4_096 else "".join(text.split())
         known = False
         for secret in self.compact:

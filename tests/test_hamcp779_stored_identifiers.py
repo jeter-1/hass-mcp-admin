@@ -262,6 +262,24 @@ class AcknowledgementTests(StoredCase):
         self.serve()
         self.assertEqual(self.state(), "acknowledged")
 
+    async def test_a_reason_that_only_the_new_finder_reads_is_refused(self):
+        self.configure(KNOWN)
+        await self.open(STORES["acknowledged"], start=False)
+        view, before = self.view(), files(self.store)
+        for find, text in FINDS.items():
+            # A line break is refused earlier, for its shape.
+            reason = "Made-up reason " + " ".join(text.split())
+            with self.subTest(find=find):
+                done = self.service.acknowledge_governance_record(
+                    **self.record, action="acknowledge", classification="historical_record",
+                    reason=reason, record_fingerprint=view["record_fingerprint"],
+                    principal=self.ADMIN,
+                )
+                self.assertEqual(done["refusal_reason"], "reason_contains_sensitive_value", done)
+                self.assertFalse(holds(json.dumps(done), find), done)
+                self.assertEqual(files(self.store), before)
+        self.assertEqual(self.view(), view)
+
 
 class HelperPlanTests(helper_house(hamcp285_fixtures)):
     """The accepted limit: evidence that names a token-shaped automation is

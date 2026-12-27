@@ -159,12 +159,27 @@ class BaselineTests(unittest.TestCase):
                 # Judged text is compared with a hash: it keeps its bytes.
                 kept += bool(secrets)
                 self.assertEqual(judge.value, stored[0], name)
+            else:
+                # What the release hid a part of is shown with every find hidden.
+                self.assertEqual(judge.value, rescanned.value, name)
+                for secret in secrets:
+                    self.assertNotIn(secret, judge.value, name)
             if strict[1] and judged.value != S.MARKER_COLLISION:
                 self.assertEqual(judged.value, clean(text).value, name)
             # Shown text hides every find, judged or not.
             for secret in secrets:
                 self.assertNotIn(secret, rescanned.value, name)
         self.assertGreater(kept, 10)
+
+    def test_a_judged_text_the_release_hid_shows_no_rest_of_a_secret(self) -> None:
+        for text, hidden in (
+            ("password=" + ACCESS + "tail3made", "password=[REDACTED:token]"),
+            ("password=short3made and " + GITHUB, "password=[REDACTED:password] and [REDACTED:token]"),
+        ):
+            with self.subTest(hidden=hidden):
+                judge = S.rescan_stored_plan(text, known_secrets=(ACCESS,), judge=True)
+                self.assertTrue(judge.redaction_categories)
+                self.assertEqual(judge.value, hidden)
 
     def test_random_mixtures(self) -> None:
         chosen = random.Random(779)

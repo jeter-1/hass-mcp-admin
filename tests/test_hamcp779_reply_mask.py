@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import html
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -30,7 +31,7 @@ from ha_mcp_engineering import approval_web, secret_paths, secret_set  # noqa: E
 from ha_mcp_engineering.models import responses  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json, shown  # noqa: E402
 from ha_mcp_engineering.tools import governance as tools  # noqa: E402
-from ha_mcp_engineering.tools.compatibility import stored_config_hash  # noqa: E402
+from ha_mcp_engineering.tools.compatibility import _as_shown, stored_config_hash  # noqa: E402
 
 SHA256 = "ab32164bf0f56b544b294e21dc7e2bb9cb07b3eb80d3a2855df4a6082adb97a8"
 BASELINE = (ROOT / "tests/fixtures/hamcp779_reply_baseline.json").read_bytes()
@@ -240,6 +241,73 @@ class TreeTests(ReplyCase):
                     bare = squashed(reply.replace("\\n", "").replace("\\t", ""))
                     for start in range(len(squashed(secret)) - 7):
                         self.assertNotIn(squashed(secret)[start:start + 8], bare)
+
+
+class ShortPathTests(ReplyCase):
+    """A configured path can be shorter, as it reads, than any other secret."""
+
+    def configure(self, encoded: str) -> None:
+        self.addCleanup(secret_paths.reset)
+        secret_paths.configure(f"http://synthetic.invalid/{encoded}/mcp")
+
+    # The path as the setting spells it -> as it reads: two to seven characters.
+    SHORT_PATHS = {
+        "%41%42%43": "/ABC", "%41%3C%42": "/A<B", "%C3%A9%C3%A8": "/\u00e9\u00e8",
+        "%41%42%43%44%45%46": "/ABCDEF",
+        **{f"%41%{ord(char):02X}%42": f"/A{char}B" for char in "\b\t\n\f\r"},
+    }
+
+    def test_it_is_hidden_as_value_key_and_list_item(self) -> None:
+        for encoded, text in self.SHORT_PATHS.items():
+            self.assertLess(len(text), secret_set.MIN_LENGTH)
+            self.configure(encoded)
+            for place, body, hidden in (
+                ("value", {"value": text, "plain": "ABC"}, {"value": MARKER, "plain": "ABC"}),
+                ("key", {"value": {text: "x"}}, {"value": {MARKER: "x"}}),
+                ("list item", {"value": [text, 7]}, {"value": [MARKER, 7]}),
+            ):
+                with self.subTest(text=text, place=place, read="shown"):
+                    self.assertEqual(shown(body), hidden)
+                with self.subTest(text=text, place=place, read="reply"):
+                    self.assertEqual(json.loads(dump_json(body)), hidden)
+                # A page of rows is measured by this text.
+                with self.subTest(text=text, place=place, read="measured"):
+                    self.assertEqual(_as_shown(body, "value"), hidden)
+
+    def test_two_keys_that_become_one_are_not_merged(self) -> None:
+        self.configure("%41%42%43")
+        reply = json.loads(dump_json({"/ABC": "first", "/%41%42%43": "second"}))
+        self.assertEqual(reply, MARKER)
+
+    def test_the_approval_page_hides_it_and_says_so(self) -> None:
+        empty = {"state": "absent"}
+        for encoded, text in self.SHORT_PATHS.items():
+            self.configure(encoded)
+            snapshot = {"state": "value", "value": text}
+            with self.subTest(text=text, read="a value is hidden"):
+                self.assertTrue(approval_web._hides_a_value(snapshot))
+            with self.subTest(text=text, read="snapshot"):
+                page = html.unescape(approval_web._render_projection_snapshot(snapshot))
+                self.assertIn(MARKER, page)
+                self.assertNotIn(json.dumps(text, ensure_ascii=False), page)
+            with self.subTest(text=text, read="path"):
+                path = "/" + text.replace("/", "~1")
+                self.assertEqual(approval_web._shown_path(path), ("/" + MARKER, True))
+            with self.subTest(text=text, read="page"):
+                page = approval_web._render_complete_dashboard_projection([{
+                    "operation_id": "made-up", "operation": "replace", "path": "/title",
+                    "previous": empty, "proposed": snapshot,
+                }])
+                self.assertNotIn("displayed completely", page)
+
+    def test_other_short_texts_are_returned_themselves(self) -> None:
+        self.configure("%41%42%43")
+        for text in ("", "x", "ABC", "/AB", "/abc", "a: b"):
+            with self.subTest(text=text):
+                self.assertIs(shown(text), text)
+                self.assertFalse(approval_web._hides_a_value({"state": "value", "value": text}))
+        body = {"alias": "lamp", "n": [1, "on"]}
+        self.assertIs(shown(body), body)
 
 
 class LockKeyTests(ReplyCase):

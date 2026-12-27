@@ -29,6 +29,7 @@ import test_typed_power as power_support  # noqa: E402
 from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
 
+OTHER = {**HEADERS, "X-Remote-User-Id": "ha-user-2"}
 LATE, HELD = "Made9-Up-Target-Name", "ghp_Ab3dEf6hAb3dEf6hAb3dEf6h"
 MARKED = "automation:[REDACTED"
 
@@ -151,6 +152,26 @@ class F3HoldPageTests(StoredCase):
             done = await self.decide(client, HELD, third)
             self.assertEqual(done.status_code, 200, done.text[-900:])
             self.assertEqual((await self.decide(client, HELD, third)).status_code, 400)
+
+    async def test_the_page_of_one_administrator_is_no_answer_of_another(self):
+        before = files(self.store)
+        async with self.panel() as client:
+            _page, form = await self.show(self.plain, client)
+            row = self.runtime_row(self.plain)
+            path = f"/f3/{self.children[self.plain]['child_id']}/reconcile"
+            given = {**form, "action": "retain_hold"}
+            with patch.object(self.runtime, "reconcile_child") as asked:
+                refused = await client.post(path, data=given, headers=OTHER)
+            self.assertEqual(refused.status_code, 400)
+            asked.assert_not_called()
+            self.assertEqual(files(self.store), before)
+            self.assertEqual(self.runtime_row(self.plain), row)
+            # That administrator decides from an own page.
+            page = await client.get(
+                f"/f3/{self.children[self.plain]['child_id']}", headers=OTHER)
+            given = {**fields(page.text), "action": "retain_hold"}
+            done = await client.post(path, data=given, headers=OTHER)
+            self.assertEqual(done.status_code, 200, done.text[-900:])
 
     async def test_the_runtime_gets_the_true_holds_once(self):
         given = []
@@ -307,6 +328,23 @@ class _TypedPages:
         # One press uses the token up, also a refused one.
         self.assertEqual((await client.post(path, data=second)).status_code, 400)
         self.assertEqual(len(self.service.locks.records()), 1)
+
+
+    async def test_the_page_of_one_administrator_is_no_answer_of_another(self):
+        request = await self.held_task()
+        client = self.panel()
+        path = f"/typed/{self.kind}/{request.task_id}/release"
+        _page, form = await self.show(client, request.task_id)
+        with patch.object(self.service, "release_hold") as asked:
+            refused = await client.post(path, data=form, headers=OTHER)
+        self.assertEqual(refused.status_code, 400)
+        asked.assert_not_called()
+        self.assertEqual(len(self.service.locks.records()), 1)
+        # That administrator releases it from an own page.
+        page = await client.get(f"/typed/{self.kind}/{request.task_id}", headers=OTHER)
+        done = await client.post(path, data=fields(page.text), headers=OTHER)
+        self.assertEqual(done.status_code, 200, done.text[-900:])
+        self.assertEqual(self.service.locks.records(), ())
 
 
 class FanHoldPageTests(_TypedPages, fan_support.ObservingFixture):

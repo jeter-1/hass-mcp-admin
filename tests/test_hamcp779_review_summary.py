@@ -23,9 +23,10 @@ from unittest.mock import patch  # noqa: E402
 
 from hamcp779_stored_support import FINDS, STORES, StoredCase, holds  # noqa: E402
 
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.approval_web import (  # noqa: E402
     _bounded_dashboard_review, _bounded_operation_summaries, _render_operation_summaries,
-    _render_review,
+    _render_complete_dashboard_projection, _render_review, _shown_path,
 )
 from ha_mcp_engineering.f3_dashboard.constants import MAX_DESCRIPTION_CHARS  # noqa: E402
 from ha_mcp_engineering.governance.semantic_projection import projection_hash  # noqa: E402
@@ -205,6 +206,43 @@ class ProjectionTests(SummaryCase):
                 review = self.summary(changed)["dashboard_review"]
                 self.assertEqual(review["approval_projection"], stored)
                 self.hidden(review["description"], find)
+
+
+class PathTests(unittest.TestCase):
+    """The path of a change, where a ``/`` in a key is ``~1`` and a ``~`` is ``~0``."""
+
+    def shown(self, path: str, *secrets: str) -> tuple[str, bool]:
+        self.addCleanup(secret_set.reset)
+        secret_set.configure(secrets)
+        page = _render_complete_dashboard_projection([{
+            "operation_id": "made-up", "operation": "replace", "path": path,
+            "previous": {"state": "absent"}, "proposed": {"state": "absent"},
+        }])
+        text, hidden = _shown_path(path)
+        self.assertIn(f"<th>Exact path</th><td><code>{text}</code>", page)
+        self.assertEqual("displayed completely" in page, not hidden)
+        for secret in secrets:
+            for form in (secret, secret.replace("~", "~0").replace("/", "~1")):
+                self.assertNotIn(form, page)
+        return text, hidden
+
+    def test_a_secret_with_a_slash_or_a_tilde_is_hidden_in_its_key(self):
+        for part in ("secret~1part", "secret~0part"):
+            with self.subTest(part=part):
+                self.assertEqual(
+                    self.shown("/views/0/cards/0/" + part, "secret/part", "secret~part"),
+                    ("/views/0/cards/0/[REDACTED:token]", True),
+                )
+
+    def test_two_readings_that_hide_different_text_hide_the_whole_path(self):
+        self.assertEqual(
+            self.shown("/views/0/cards/0/secret~1part", "views/0/cards", "secret/part"),
+            ("[REDACTED:token]", True),
+        )
+
+    def test_a_path_without_a_secret_is_shown_as_it_is(self):
+        path = "/views/0/cards/0/other~1part~0x"
+        self.assertEqual(self.shown(path, "secret/part"), (path, False))
 
 
 class MaskedFieldTests(SummaryCase):
