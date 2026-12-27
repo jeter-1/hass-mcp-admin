@@ -307,11 +307,13 @@ class PlanInQuarantineTests(_Ended):
                 before = sorted(tasks.root.glob("*.json"))
                 self.assertIn(self.task_path, before)
                 folder.rename(folder.with_name("away"))
-                folder.write_text("not a folder", encoding="utf-8")
-                self.service.run_retention_cleanup()
-                self.assertEqual(before, sorted(tasks.root.glob("*.json")))
-                folder.unlink()
-                folder.with_name("away").rename(folder)
+                try:
+                    folder.write_text("not a folder", encoding="utf-8")
+                    self.service.run_retention_cleanup()
+                    self.assertEqual(before, sorted(tasks.root.glob("*.json")))
+                finally:
+                    folder.unlink(missing_ok=True)
+                    folder.with_name("away").rename(folder)
         self.assert_the_next_one_removes_both()
 
     async def test_the_folders_are_listed_once_and_after_the_plans(self):
