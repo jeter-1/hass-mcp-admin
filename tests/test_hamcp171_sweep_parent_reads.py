@@ -21,6 +21,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
+    ExecutionTaskStorageError,
+)
 from tests.test_dev14_configuration_plans import (  # noqa: E402
     ConfigurationPlanTestCase,
 )
@@ -147,14 +150,32 @@ class SweepParentReadTests(ConfigurationPlanTestCase):
             await self.runtime.recover_once("periodic")
         self.assertEqual([], reads)
         self.assertEqual(calls_before, len(self.gateway.calls))
-        with self.assertRaises(GovernanceError) as error:
-            await self.service.async_health_summary()
+        # Health answers and names the damaged record (HAMCP-829).
+        health = await self.service.async_health_summary()
+        self.assertEqual("degraded", health["status"])
+        self.assertEqual(1, health["damaged_record_count"])
         self.assertEqual(
-            error.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+            [{
+                "kind": "execution_task",
+                "id": task.task_id,
+                "state": "unusable",
+            }],
+            health["damaged_records"],
         )
-        self.assertNotEqual(
-            error.exception.details.get("reason"), "health_snapshot_superseded"
+        self.assertEqual(
+            [task.plan_id],
+            [row["plan_id"] for row in health["projection_failures"]],
         )
+        # A read of the record itself is still refused, each time.
+        for _ in range(2):
+            with self.assertRaises(GovernanceError) as error:
+                self.service.get_execution_task(task.task_id)
+            self.assertEqual(
+                error.exception.code, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+            )
+        with self.assertRaises(ExecutionTaskStorageError):
+            await self.service.apply(task.plan_id, task.plan_hash)
+        self.assertEqual(calls_before, len(self.gateway.calls))
 
 
 if __name__ == "__main__":
