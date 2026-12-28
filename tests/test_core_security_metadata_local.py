@@ -289,7 +289,7 @@ class Orchestration(unittest.TestCase):
             out = root / ".artifacts" / "run"
             argv = ["--mode", "local", "--pull", "never", "--journal", "journal",
                     "--source-archive", "archive", "--run-dir", str(out), *memory_args]
-            with patch.dict(os.environ, {"REAL_HA_UPSTREAM_IMAGE": "stale"}, clear=True), \
+            with patch.dict(os.environ, {}, clear=True), \
                  patch.object(lane, "ROOT", root), \
                  patch.object(lane, "command", side_effect=command), \
                  patch.object(lane, "inputs", return_value=({}, reference, {"manifest_sha256": "m" * 64,
@@ -322,10 +322,9 @@ class Orchestration(unittest.TestCase):
                     self.assertFalse(resources)
                     self.assertFalse(any(c[:2] == ("docker", "run") for c in calls))
                     return
-                self.assertNotIn("REAL_HA_UPSTREAM_IMAGE", os.environ)
             self.assertFalse(resources)
             runs = [c for c in calls if c[:2] == ("docker", "run")]
-            self.assertLessEqual(len(runs), 1)  # Core only: never an upstream container.
+            self.assertLessEqual(len(runs), 1)  # Core only: never a second container.
             for call in runs:
                 self.assertEqual(call[call.index("--pull") + 1], "never")
                 self.assertIn("127.0.0.1:18123:8123", call)
@@ -408,7 +407,6 @@ class RunningIdentity(unittest.IsolatedAsyncioTestCase):
     async def test_wrong_running_core_version_refuses_before_acceptance(self):
         import real_ha_contract_tests as harness
         with tempfile.TemporaryDirectory() as directory, lane.diagnostics.lane("security_metadata"), \
-                patch.object(harness, "UPSTREAM_IMAGE", ""), \
                 patch.object(harness, "bootstrap_disposable_admin", new=AsyncMock(return_value="synthetic-token")), \
                 patch.object(harness, "wait_for_runtime_ready", new=AsyncMock(return_value={"version": "2026.10.3"})), \
                 patch.object(acceptance, "run", new=AsyncMock()) as accept:
@@ -416,18 +414,6 @@ class RunningIdentity(unittest.IsolatedAsyncioTestCase):
                 await lane.exercise(Path(directory), {}, "core", "run", "2g")
             self.assertEqual(caught.exception._local_lane_check, ("image_verify", "running_identity"))
             accept.assert_not_called()
-
-    async def test_configured_upstream_refuses(self):
-        import real_ha_contract_tests as harness
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(harness, "UPSTREAM_IMAGE", "repo@sha256:synthetic"), \
-                patch.object(harness, "bootstrap_disposable_admin", new=AsyncMock(return_value="synthetic-token")), \
-                patch.object(acceptance, "run", new=AsyncMock()) as accept:
-            with self.assertRaisesRegex(lane.Refusal, "upstream_not_expected"):
-                await lane.exercise(Path(directory), {}, "core", "run", "2g")
-            accept.assert_not_called()
-
-
 
 
 def admin_current_user():

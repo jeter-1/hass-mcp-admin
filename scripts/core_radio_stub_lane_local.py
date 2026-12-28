@@ -268,8 +268,6 @@ async def exercise(run_dir, entry, spec, core_image, run_id, core_memory, record
     with diagnostics.check("auth", "bootstrap"):
         token = await harness.bootstrap_disposable_admin()
     configured = replace(harness.settings(token), audit_path=str(run_dir / "audit.jsonl"))
-    if configured.upstream_dashboard_mcp_url:
-        raise Refusal("upstream_not_expected")
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     with diagnostics.check("core_boot", "runtime_ready"):
         await harness.wait_for_runtime_ready(HomeAssistantRestClient(configured))
@@ -336,7 +334,7 @@ def _main(argv=None):
     stub_identity = {radio: verify_stub(stub_dirs[radio], spec["stubs"][radio]) for radio in stub_dirs}
     if ci:
         entry, reference, sources = a1.ci_inputs(ctx, args.source_archive)
-        core_image, fixture_image = a1.LANE_HOST.ci_images(ctx, upstream=False)
+        core_image, fixture_image = a1.LANE_HOST.ci_images(ctx)
         a1.LANE_HOST.block_metadata()
     else:
         entry, reference, sources = a1.inputs(args.journal, args.source_archive)
@@ -367,9 +365,6 @@ def _main(argv=None):
         HA_CONTRACT_LANE=LANE, HA_FIXTURE_WRITER_IMAGE=fixture_image,
         HA_CONTRACT_CONTAINER=CORE, HA_CONTRACT_NETWORK=NETWORK, REAL_HA_EXPECTED_VERSION=version)
     os.environ.pop("REAL_HA_URL", None)
-    for name in ("REAL_HA_UPSTREAM_IMAGE", "REAL_HA_UPSTREAM_VERSION",
-                 "REAL_HA_UPSTREAM_CONTAINER", "REAL_HA_UPSTREAM_PORT"):
-        os.environ.pop(name, None)
     result = {"model": "core-radio-stub-local-evidence-v1", "group": "thread_matter_topology",
               "scenario": "radio_stub", "result": "WITHHELD", "started_utc": utc(), "source_commit": revision,
               "journal_sha256": a1.JOURNAL_SHA256, "core_version": version,

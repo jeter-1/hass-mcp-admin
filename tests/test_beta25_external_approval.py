@@ -19,7 +19,6 @@ from approval_identity_support import admin_verifier  # noqa: E402
 import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.application import _serve, validate_settings  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
@@ -815,7 +814,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

@@ -23,7 +23,6 @@ from tests import test_rc3_postcore_regressions as rc3
 from tests import test_dependency_build_authority as dependency_tests
 from tests import test_core_update_continuity as continuity_tests
 from ha_mcp_engineering.clients.rest import HomeAssistantRestClient
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
 from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
 from ha_mcp_engineering.errors import HomeAssistantUnavailableError
@@ -1662,7 +1661,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

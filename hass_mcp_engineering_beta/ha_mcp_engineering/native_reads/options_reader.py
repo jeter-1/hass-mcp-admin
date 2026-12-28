@@ -11,9 +11,9 @@ config-flow helper's options from the same read; since HAMCP-580 (release
 2.18.0, Josh's D54) the dependency index builds a UI template helper's
 configuration from it (``dependency.ui_template_helpers``). It
 reverses the "``.storage`` is denied" rule (RCG-020, HAMCP-162 L1) for THIS
-file and THIS purpose only: ``search.config_files._floor_denies`` and
-``upstream_yaml_reader._L2_SEGMENTS`` are unchanged, so every other reader
-and every other path still refuses ``.storage``.
+file and THIS purpose only: ``search.config_files._floor_denies`` is
+unchanged, so every other reader and every other path still refuses
+``.storage``.
 
 What is read. One file, named by constants here (:func:`read_entry_options`
 takes no path): ``<base>/.storage/core.config_entries`` for the first base of

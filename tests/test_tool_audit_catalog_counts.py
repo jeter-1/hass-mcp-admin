@@ -84,12 +84,13 @@ class ToolAuditCatalogCountTests(unittest.TestCase):
         self.counts = context_counts()
         self.static = ENGINEERING_STATIC_TOOL_COUNT
         self.total = self.counts["expected_connector_total"]
-        self.delegated = self.counts["expected_delegated_reads"]
+        # HAMCP-652: no read is delegated to ha-mcp any more.
+        self.delegated = 0
         self.text = (ROOT / "TOOL_AUDIT.md").read_text(encoding="utf-8")
 
     def test_registration_counts_are_consistent(self):
         self.assertEqual(self.counts["static_registered"], self.static)
-        self.assertEqual(self.static + self.delegated, self.total)
+        self.assertEqual(self.static, self.total)
 
     def test_release_sections_state_the_release_totals(self):
         self.assertGreaterEqual(len(release_sections(self.text, RELEASE)), 2)

@@ -45,7 +45,6 @@ from typing import Any, Callable
 from ..clients import HomeAssistantRestClient
 from ..clients.paths import rest_path
 from ..clients.single_read import SINGLE_READ
-from ..configuration import parse_upstream_dashboard_endpoint
 from ..errors import HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError
 from ..request_context import current_telemetry
 from ..sanitization import sanitize_untrusted_data
@@ -261,16 +260,11 @@ class NativeHistoryReader:
 def reader_factory(settings: Any) -> Callable[[], NativeHistoryReader]:
     """A new reader per call over one shared REST client; no I/O here.
 
-    The redaction set is the one the gateway's response sanitizer used on
-    the delegated route: the add-on access secret, the Core token and the
-    upstream endpoint's secret values.
+    The redaction set is the add-on access secret and the Core token.
     """
 
-    endpoint = parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
     secrets = tuple(dict.fromkeys(
-        value for value in (settings.access_secret, settings.ha_token,
-                            *(endpoint.secret_values if endpoint else ()))
-        if value
+        value for value in (settings.access_secret, settings.ha_token) if value
     ))
     client = HomeAssistantRestClient(settings)
     return lambda: NativeHistoryReader(client, known_secrets=secrets)

@@ -26,6 +26,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     BUDGET, ID_SECRET, SECRET, Base, registry_row, state,
 )
@@ -35,8 +36,6 @@ from ha_mcp_engineering.errors import ErrorCode, GovernanceError, HomeAssistantA
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_1_entities as twin_projection  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2_keys as twin_keys  # noqa: E402
 from ha_mcp_engineering.search import configs, engine  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
@@ -651,7 +650,7 @@ class ParityTests(unittest.TestCase):
     }
 
     def test_every_admitted_key_has_a_place(self):
-        self.assertEqual(set(self.PLACES), twin_keys.ROWS["ha_get_overview"].admitted)
+        self.assertEqual(set(self.PLACES), ha_mcp_920.admitted("ha_get_overview"))
 
     @classmethod
     def places(cls):
@@ -936,7 +935,7 @@ class RegistrationTests(unittest.TestCase):
                                 if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
         weakened = {
             "other_capability": {"capability": other_capability},
-            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
             "other_provider": {"preferred_provider": "ha_mcp"},
             "fallback_provider": {"fallback_providers": ("ha_mcp",)},
             "direct_fallback": {"explicit_direct_fallback_allowed": True},
@@ -945,11 +944,6 @@ class RegistrationTests(unittest.TestCase):
             decision = dataclasses.replace(allowed, **change)
             with self.subTest(change=label), patch.object(routing, "routing_for_tool", return_value=decision):
                 self.assertFalse(routing.native_list_policy_allows_read(OVERVIEW.name))
-
-    def test_the_delegated_twin_stays(self):
-        # C8 and B8: the twin's projection and key set stay in source; HAMCP-730 retires the read in 2.17 (HAMCP-684).
-        self.assertIn("ha_get_overview", twin_projection.PROJECTIONS)
-        self.assertIn("ha_get_overview", twin_keys.ROWS)
 
 
 class CoreRowTests(unittest.TestCase):

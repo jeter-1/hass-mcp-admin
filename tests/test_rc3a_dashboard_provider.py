@@ -1,46 +1,35 @@
 import hashlib
-import io
 import json
-import logging
 from pathlib import Path
 import socket
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
-
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 
-from ha_mcp_engineering.application import validate_settings  # noqa: E402
-from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import (  # noqa: E402
     Settings,
-    parse_upstream_dashboard_endpoint,
 )
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError,
-    ConfigurationError,
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ha_mcp_engineering.logging_config import JsonFormatter, log_event  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
     DIRECT_HA_READ_POLICIES,
     DIRECT_HA_TOOL_EXCEPTIONS,
     routing_for_tool,
 )
-from ha_mcp_engineering.providers.standard_mcp import StandardHaMcpGateway  # noqa: E402
 from ha_mcp_engineering.providers.dashboard_results import (
     _engineering_config_hash,
     _upstream_config_hash,
 )
-from ha_mcp_engineering.sanitization import sanitize_untrusted_data  # noqa: E402
 from ha_mcp_engineering.request_context import end_request  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
@@ -48,10 +37,6 @@ from hamcp640_support import SECRET as SYNTHETIC_CORE_SECRET  # noqa: E402
 from hamcp640_support import Socket, begin_core_request, native_dashboard, row  # noqa: E402
 
 
-SECRET_URL = (
-    "http://home-assistant-mcp:9583/"
-    "synthetic-upstream-dashboard-secret-path/mcp"
-)
 ACCESS_SECRET = "synthetic-engineering-access-secret-value"
 HA_TOKEN = "synthetic-supervisor-token-value"
 # HAMCP-437: the reviewed peer is ha-mcp 9.2.0 (was the retired 7.13.0
@@ -60,7 +45,6 @@ DASHBOARD_VERSION = "9.2.0"
 
 
 def settings(
-    upstream_url=SECRET_URL,
     *,
     response_size_limit=60_000,
     audit_path="audit.jsonl",
@@ -75,88 +59,12 @@ def settings(
         rate_limit_burst=25,
         destructive_services=frozenset(),
         response_size_limit=response_size_limit,
-        upstream_dashboard_mcp_url=upstream_url,
     )
-
-
-class ConfigurationAndRedactionTests(unittest.TestCase):
-    def test_provider_unconfigured_is_allowed(self):
-        self.assertIsNone(parse_upstream_dashboard_endpoint(""))
-        validate_settings(settings(""))
-
-    def test_valid_configured_endpoint_is_secret_bearing(self):
-        endpoint = parse_upstream_dashboard_endpoint(SECRET_URL)
-        self.assertIsNotNone(endpoint)
-        self.assertTrue(endpoint.credential_present)
-        self.assertNotIn(SECRET_URL, repr(endpoint))
-        self.assertNotIn("synthetic-upstream", repr(endpoint))
-
-    def test_malformed_endpoint_fails_without_echoing_value(self):
-        malformed = "ftp://user:malformed-secret@example.invalid/path"
-        with self.assertRaises(ValueError) as caught:
-            parse_upstream_dashboard_endpoint(malformed)
-        self.assertNotIn(malformed, str(caught.exception))
-        with self.assertRaises(ConfigurationError) as configured:
-            validate_settings(settings(malformed))
-        self.assertNotIn(malformed, json.dumps(configured.exception.details))
-
-    def test_endpoint_without_secret_bearing_component_is_rejected(self):
-        with self.assertRaises(ValueError):
-            parse_upstream_dashboard_endpoint("http://ha-mcp:9583/mcp")
-
-    def test_settings_repr_excludes_endpoint(self):
-        self.assertNotIn(SECRET_URL, repr(settings()))
-
-    def test_secret_url_key_uses_existing_redaction_framework(self):
-        result = sanitize_untrusted_data(
-            {"upstream_dashboard_mcp_url": SECRET_URL}
-        )
-        self.assertNotIn(SECRET_URL, json.dumps(result.value))
-        self.assertEqual(
-            result.value["upstream_dashboard_mcp_url"], "[REDACTED:token]"
-        )
-
-    def test_secret_url_absent_from_logs_and_settings_repr(self):
-        # HAMCP-898: the ha-mcp dashboard provider is deleted; the address is
-        # still an option until HAMCP-899, so the log path still withholds it.
-        stream = io.StringIO()
-        handler = logging.StreamHandler(stream)
-        handler.setFormatter(JsonFormatter())
-        logger = logging.getLogger("ha_mcp_engineering.rc3a_test")
-        logger.handlers = [handler]
-        logger.setLevel(logging.INFO)
-        logger.propagate = False
-        log_event(
-            logger,
-            logging.ERROR,
-            "provider_failed",
-            "Dashboard provider failed.",
-            context={"failure_category": "connection_failed"},
-            secret=SECRET_URL,
-        )
-        encoded = stream.getvalue() + repr(settings())
-        self.assertIn("provider_failed", encoded)
-        self.assertNotIn(SECRET_URL, encoded)
-        self.assertNotIn("synthetic-upstream-dashboard-secret-path", encoded)
-
-    def test_secret_url_absent_from_audit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            audit = AuditLogger(
-                str(Path(directory) / "audit.jsonl"), ACCESS_SECRET
-            )
-            safe = audit.sanitize(
-                {
-                    "event": "provider_test",
-                    "upstream_dashboard_mcp_url": SECRET_URL,
-                }
-            )
-        self.assertNotIn(SECRET_URL, json.dumps(safe))
 
 
 class CapabilityAndAllowlistTests(unittest.IsolatedAsyncioTestCase):
 
     def test_existing_provider_boundaries_are_unchanged(self):
-        self.assertFalse(StandardHaMcpGateway().available)
         self.assertNotIn("list_dashboards", DIRECT_HA_TOOL_EXCEPTIONS)
         self.assertNotIn("get_dashboard_config", DIRECT_HA_READ_POLICIES)
         for name in ("call_service", "reload_domain", "upsert_automation"):

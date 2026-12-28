@@ -179,7 +179,7 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
         )
         self.assertEqual(
             call_service["metadata"]["routing"]["provider"],
-            "standard_ha_mcp",
+            "none",
         )
         upsert, _ = self.assert_enforcement(
             "upsert_automation",
@@ -562,15 +562,15 @@ class McpOutcomeClassificationTests(unittest.TestCase):
         expected_capabilities = {
             "call_service": {
                 "enforcement": "provider_unavailable",
-                "routing": "standard_mcp_preferred",
-                "provider": "standard_ha_mcp",
+                "routing": "unavailable",
+                "provider": None,
                 "fallback": "none",
                 "direct_write_allowed": False,
             },
             "reload_domain": {
                 "enforcement": "provider_unavailable",
-                "routing": "standard_mcp_preferred",
-                "provider": "standard_ha_mcp",
+                "routing": "unavailable",
+                "provider": None,
                 "fallback": "none",
                 "direct_write_allowed": False,
             },

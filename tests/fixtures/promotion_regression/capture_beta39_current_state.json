@@ -7,7 +7,7 @@
   },
   "capture_schema_version": 1,
   "manifest_version": 2,
-  "manifest_digest": "sha256:37978db33de17ff68093f6b5a7143fc663064f15ee9eef0ebfb641a6eba63071",
+  "manifest_digest": "sha256:1d1ca07be798701f289d7cb444ae1e0009416a4cd1fe3def641d467fa190e867",
   "captured_at": "2026-08-19T12:00:00Z",
   "captured_by": "synthetic offline fixture maintainer",
   "session_id": "fixture-beta39-current-state-v2",
@@ -49,16 +49,6 @@
         "data.home_assistant.rest_status": "connected",
         "data.home_assistant.websocket_status": "connected",
         "data.home_assistant.version": "2026.8.1",
-        "data.upstream_read_gateway.compatibility_status": "exact",
-        "data.upstream_read_gateway.admission_status": "admitted_exact",
-        "data.upstream_read_gateway.dynamically_exposed_count": 25,
-        "data.upstream_read_gateway.fallback_count": 0,
-        "data.upstream_read_gateway.direct_ha_fallback_allowed": false,
-        "data.upstream_read_gateway.writes_allowed": false,
-        "data.upstream_dashboard.ordinary_dashboard_read_route.fallback": "none",
-        "data.upstream_dashboard.governed_dashboard_write_route.fallback": "none",
-        "data.upstream_dashboard.governed_dashboard_write_route.direct_home_assistant_fallback": false,
-        "data.upstream_dashboard.writes_allowed": false,
         "data.provider_routing.fallback_attempts": 0,
         "data.provider_routing.fallback_successes": 0,
         "data.provider_routing.prohibited_fallback_attempts": 0,
@@ -148,20 +138,6 @@
       },
       "absent_paths": []
     },
-    "delegated_overview_read": {
-      "observation_id": "delegated_overview_read",
-      "tool": "ha_get_overview",
-      "arguments": {},
-      "status": "captured",
-      "evidence": {
-        "success": true,
-        "metadata.provider": "upstream_read_gateway",
-        "metadata.classification": "automatic_read",
-        "metadata.fallback": "none",
-        "metadata.fallback_occurred": false
-      },
-      "absent_paths": []
-    },
     "dashboard_map_read": {
       "observation_id": "dashboard_map_read",
       "tool": "get_dashboard_config",
@@ -170,9 +146,7 @@
       "evidence": {
         "success": true,
         "data.url_path": "map",
-        "data.configuration_returned": true,
-        "metadata.provider": "upstream_dashboard",
-        "metadata.upstream_dispatch_occurred": true
+        "data.configuration_returned": true
       },
       "absent_paths": []
     },

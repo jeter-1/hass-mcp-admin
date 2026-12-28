@@ -59,7 +59,7 @@ class ThreadCredentialSanitizerTests(unittest.TestCase):
 
     def test_sanitizer_thread_credential_category(self):
         from ha_mcp_engineering import sanitization
-        from ha_mcp_engineering.providers.upstream_yaml_reader import REDACTION_CATEGORIES
+        from ha_mcp_engineering.search.yaml_redaction import REDACTION_CATEGORIES
 
         marker = "[REDACTED:thread_credential]"
         # The reader's closed category set carries the new category, so a YAML

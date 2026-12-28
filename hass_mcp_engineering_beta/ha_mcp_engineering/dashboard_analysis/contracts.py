@@ -8,10 +8,7 @@ import re
 from itertools import accumulate
 
 from ..bulk_executor import run_bulk
-from ..clients.ha_mcp_endpoint import OPERATOR_MESSAGES as _ENDPOINT_OPERATOR_MESSAGES
 from ..errors import ErrorCode, GovernanceError
-
-_OPERATOR_TEXTS = frozenset(_ENDPOINT_OPERATOR_MESSAGES.values())
 
 MODEL = "dashboard-integrity-v1"
 REQUIREMENTS = ("core.dashboard_configuration_read", "core.basic_rest_read",
@@ -78,7 +75,7 @@ CAPACITY_LIMITS = {
 class AnalysisError(GovernanceError):
     """A fixed reason, never provider text, argument values or exception details."""
 
-    def __init__(self, reason, *, operator_remediation=None, limit=None, retry_after=None):
+    def __init__(self, reason, *, limit=None, retry_after=None):
         reason = reason if reason in REASONS else "source_unavailable"
         code = (ErrorCode.INVALID_REQUEST if reason == "invalid_arguments" else
                 ErrorCode.INVALID_CURSOR if reason in {"invalid_cursor", "snapshot_expired"} else
@@ -88,10 +85,6 @@ class AnalysisError(GovernanceError):
                 ErrorCode.PROVIDER_UNAVAILABLE if reason == "upstream_redirect_refused" else
                 ErrorCode.ANALYSIS_UNAVAILABLE)
         details = {"reason": reason}
-        # HAMCP-319 section 3.3: only a fixed ha-mcp endpoint operator constant
-        # may ride along (never interpolated, never provider text).
-        if operator_remediation is not None and operator_remediation in _OPERATOR_TEXTS:
-            details["operator_remediation"] = operator_remediation
         if reason == "capacity_busy" and limit in CAPACITY_LIMITS:
             details.update(limit=limit, retry_after_seconds=max(1, math.ceil(retry_after)),
                            retry_guidance=CAPACITY_LIMITS[limit])

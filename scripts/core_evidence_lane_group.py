@@ -28,10 +28,10 @@ from marketplace_read_contract_acceptance import ExternalDependencyUnavailable
 
 # The fixed group-to-harness map: each group's process(es), with the names each one owns.
 HARNESSES = {
-    "helper_value": ((core_helper_value_local, ("CORE", "UPSTREAM")),),
+    "helper_value": ((core_helper_value_local, ("CORE",)),),
     "marketplace_read": ((core_marketplace_read_local, ("CORE",)),),
     "security_metadata": ((core_security_metadata_local, ("CORE",)),),
-    "device_configuration_entity": ((core_device_configuration_local, ("CORE", "UPSTREAM", "STUB")),),
+    "device_configuration_entity": ((core_device_configuration_local, ("CORE", "STUB")),),
     "scene_create_delete": ((core_created_object_local, None),),
     "created_helper_delete": ((core_created_object_local, None),),
     "storage_helper_configuration": ((core_created_object_local, None),),

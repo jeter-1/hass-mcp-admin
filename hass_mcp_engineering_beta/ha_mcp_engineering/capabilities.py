@@ -67,8 +67,8 @@ CAPABILITIES: tuple[dict[str, Any], ...] = (
     {
         "tool": "call_service", "category": "execution", "status": "deprecated",
         "risk": "physical_action", "operation_class": "provider_unavailable",
-        "enforcement": "provider_unavailable", "routing": "standard_mcp_preferred",
-        "provider": "standard_ha_mcp", "fallback": "none", "direct_write_allowed": False,
+        "enforcement": "provider_unavailable", "routing": "unavailable",
+        "provider": None, "fallback": "none", "direct_write_allowed": False,
     },
     {
         "tool": "delete_automation", "category": "configuration", "status": "deprecated",
@@ -78,8 +78,8 @@ CAPABILITIES: tuple[dict[str, Any], ...] = (
     {
         "tool": "reload_domain", "category": "execution", "status": "deprecated",
         "risk": "infrastructure", "operation_class": "provider_unavailable",
-        "enforcement": "provider_unavailable", "routing": "standard_mcp_preferred",
-        "provider": "standard_ha_mcp", "fallback": "none", "direct_write_allowed": False,
+        "enforcement": "provider_unavailable", "routing": "unavailable",
+        "provider": None, "fallback": "none", "direct_write_allowed": False,
     },
 )
 
@@ -1183,7 +1183,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "required_semantics": "One exact dashboard, bounded literal references, potential configured controls and frozen sanitized pages.",
         "standard_ha_mcp_coverage": "exact_dashboard_read_only", "direct_ha_coverage": "states_and_entity_registry_only",
         "selected_provider": "engineering", "fallback_policy": "none", "completeness": "explicit_per_dimension_gaps",
-        "security_justification": "Three existing Core profiles plus admitted upstream identity; no refresh, retry, writes or dashboard fallback.",
+        "security_justification": "Three existing Core profiles; no refresh, retry, writes or dashboard fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "dashboard-integrity-v1",
     },
     {
@@ -1273,7 +1273,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_default_unprovable",
-        "security_justification": "Fixed reads: the admitted YAML reader at recorder and homeassistant paths, recorder/info and batched admin recorder/entity_options/get; allowlist projection; db_url and credentials never returned; no settings, purge or fallback.",
+        "security_justification": "Fixed reads: the native YAML reader at recorder and homeassistant paths, recorder/info and batched admin recorder/entity_options/get; allowlist projection; db_url and credentials never returned; no settings, purge or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "recorder-settings-read-v1",
     },
     {
@@ -1291,7 +1291,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_definition_unaddressable",
-        "security_justification": "Fixed reads: the admitted YAML reader at fixed definition paths, GET /api/states (availability only), GET /api/config (components), config/entity_registry/list, entity/source, config_entries/get for a closed domain set and manifest/get ha_mcp_tools; allowlist projection; db_url, credentials and secret references never returned; no component command, flow, reload or fallback.",
+        "security_justification": "Fixed reads: the native YAML reader at fixed definition paths, GET /api/states (availability only), GET /api/config (components), config/entity_registry/list, entity/source, config_entries/get for a closed domain set and manifest/get ha_mcp_tools; allowlist projection; db_url, credentials and secret references never returned; no component command, flow, reload or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "configuration-definitions-read-v1",
     },
     {
@@ -1814,33 +1814,63 @@ def ha_mcp_retired_status() -> dict[str, Any]:
     return {"status": "retired"}
 
 
-_REVIEWED_DELEGATED_READ_NAMES: frozenset[str] | None = None
-
-
-def reviewed_delegated_read_names() -> frozenset[str]:
-    """Names any reviewed ha-mcp release may publish as a delegated read.
-
-    HAMCP-408 (HAAC-E051): names only, so a call to a delegated read that is
-    not currently published can be refused truthfully. It grants nothing:
-    routing and dispatch still require the current admitted capability.
-    """
-
-    global _REVIEWED_DELEGATED_READ_NAMES
-    if _REVIEWED_DELEGATED_READ_NAMES is None:
-        from .upstream_tool_policy import load_reviewed_upstream_release_registry
-
-        try:
-            releases = load_reviewed_upstream_release_registry().by_version.values()
-        except Exception:
-            releases = ()
-        _REVIEWED_DELEGATED_READ_NAMES = frozenset(
-            name
-            for release in releases
-            for entry in release.policy.tools
-            if entry.is_read_route
-            for name in (entry.exposed_name, "ha_mcp__" + entry.upstream_name)
-        )
-    return _REVIEWED_DELEGATED_READ_NAMES
+# HAMCP-899: the delegated reads of the last admitted ha-mcp release (9.2.0), by
+# every name a client could call them by, less the names that are native tools.
+# ha-mcp is retired, so this list is fixed; it only words a refusal and grants
+# nothing (HAMCP-408, HAAC-E051).
+FORMER_DELEGATED_READ_NAMES = frozenset({
+    "ha_config_get_automation",
+    "ha_config_get_calendar_events",
+    "ha_config_get_category",
+    "ha_config_get_label",
+    "ha_config_get_scene",
+    "ha_config_get_script",
+    "ha_config_list_dashboard_resources",
+    "ha_config_list_groups",
+    "ha_config_list_helpers",
+    "ha_eval_template",
+    "ha_get_automation_traces",
+    "ha_get_blueprint",
+    "ha_get_device",
+    "ha_get_entity",
+    "ha_get_entity_exposure",
+    "ha_get_history",
+    "ha_get_integration",
+    "ha_get_overview",
+    "ha_get_state",
+    "ha_get_system_health",
+    "ha_get_todo",
+    "ha_get_zone",
+    "ha_list_floors_areas",
+    "ha_list_services",
+    "ha_mcp__ha_config_get_automation",
+    "ha_mcp__ha_config_get_calendar_events",
+    "ha_mcp__ha_config_get_category",
+    "ha_mcp__ha_config_get_label",
+    "ha_mcp__ha_config_get_scene",
+    "ha_mcp__ha_config_get_script",
+    "ha_mcp__ha_config_list_dashboard_resources",
+    "ha_mcp__ha_config_list_groups",
+    "ha_mcp__ha_config_list_helpers",
+    "ha_mcp__ha_eval_template",
+    "ha_mcp__ha_get_app",
+    "ha_mcp__ha_get_automation_traces",
+    "ha_mcp__ha_get_device",
+    "ha_mcp__ha_get_entity",
+    "ha_mcp__ha_get_entity_exposure",
+    "ha_mcp__ha_get_history",
+    "ha_mcp__ha_get_integration",
+    "ha_mcp__ha_get_overview",
+    "ha_mcp__ha_get_skill_guide",
+    "ha_mcp__ha_get_state",
+    "ha_mcp__ha_get_system_health",
+    "ha_mcp__ha_get_todo",
+    "ha_mcp__ha_get_zone",
+    "ha_mcp__ha_list_floors_areas",
+    "ha_mcp__ha_list_services",
+    "ha_mcp__ha_manage_blueprints",
+    "ha_mcp__ha_search",
+})
 
 
 def build_server_metadata(*, ha_url: str, runtime_mode: str, ha_connection: dict[str, Any]) -> dict[str, Any]:
@@ -1999,7 +2029,7 @@ def build_capability_catalog(
             len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
         ),
         "dynamic_upstream_count": 0,
-        "status_values": ["native", "transitional", "delegated", "deprecated", "beta_native", "planned", "unavailable"],
+        "status_values": ["native", "transitional", "deprecated", "beta_native", "planned", "unavailable"],
     }
 
 

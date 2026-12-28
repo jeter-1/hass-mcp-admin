@@ -1,5 +1,8 @@
 # ha-mcp capability-scoped automatic-readmission acceptance
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). Nothing here can be run or accepted any more.
+> See [No tool is delegated to ha-mcp](SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 This is the operational acceptance plan for ADR-023. It is not a release
 declaration, deployment authorization, registry-signing procedure, or approval
 to access a household Home Assistant installation.

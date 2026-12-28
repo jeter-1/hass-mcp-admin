@@ -95,8 +95,8 @@ NOT_FOUND = "configuration_delete_target_not_found"
 STALE = "stale_target_state"
 BASIS_PROTECTED_EFFECT = "delete_removes_protected_effect"
 BASIS_PROTECTED_DEPENDENCY = "delete_protected_dependency"
-# The lane's own dependency index has no script reader (production wires the
-# reviewed ha-mcp one in application.py), so script consumer evidence is
+# The lane's own dependency index has no script reader (production wires one
+# in application.py), so script consumer evidence is
 # unavailable by construction. Since HAMCP-394 (release 2.11.0 Lane C GO,
 # 2026-11-27) a script-only gap is disclosed but never elevates a delete: the
 # lane asserts the gap by its code and asserts that it binds no protected

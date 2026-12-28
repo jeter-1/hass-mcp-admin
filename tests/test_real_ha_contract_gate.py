@@ -279,38 +279,6 @@ class RealHomeAssistantDev14GateTests(unittest.TestCase):
         )
         return matches[0]
 
-    def test_upstream_gateway_url_uses_engineering_strict_form(self):
-        from ha_mcp_engineering.clients import ha_mcp_endpoint
-
-        base = (
-            f"http://127.0.0.1:{self.contract.UPSTREAM_PORT}"
-            f"{self.contract.UPSTREAM_SECRET_PATH}"
-        )
-        strict = self.contract.upstream_gateway_url("9.2.0")
-        self.assertEqual(strict, base + "/catalog/full")
-        legacy = self.contract.upstream_gateway_url("8.5.0")
-        self.assertEqual(legacy, base)
-        # Engineering's own constants, not a local copy of the version set.
-        self.assertIs(
-            self.contract.STRICT_FULL_SELECTOR_RELEASES,
-            ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES,
-        )
-        for version in ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES:
-            self.assertTrue(self.contract.upstream_gateway_url(version).endswith(
-                ha_mcp_endpoint.EXPECTED_SELECTOR_SUFFIX
-            ))
-        for version, expected in (("9.2.0", strict), ("8.5.0", legacy)):
-            with patch.object(self.contract, "UPSTREAM_IMAGE", "image"), \
-                    patch.object(self.contract, "UPSTREAM_VERSION", version):
-                self.assertEqual(
-                    self.contract.settings("token").upstream_dashboard_mcp_url,
-                    expected,
-                )
-        with patch.object(self.contract, "UPSTREAM_IMAGE", ""):
-            self.assertEqual(
-                self.contract.settings("token").upstream_dashboard_mcp_url, ""
-            )
-
     def test_real_resource_gateway_is_wired_to_real_clients(self):
         assignments = assigned_constructor_names(self.tree)
         gateway_calls = calls_under(self.tree, "ConfigurationResourceGateway")
@@ -1281,19 +1249,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
                 "ghcr.io/home-assistant/home-assistant:" + version + "@"
                 + core_lane_bindings.reviewed_lane_binding(version).image_index_digest,
             )
-        # Every Core slot is paired with ha_mcp.current only (9.2.0 since HAMCP-437).
+        # HAMCP-899: no row pairs a Core with a second MCP server.
         for row in matrix:
-            self.assertEqual(row["ha_mcp_version"], "9.2.0")
-            self.assertEqual(
-                row["ha_mcp_image"],
-                "ghcr.io/homeassistant-ai/ha-mcp:9.2.0@"
-                "sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba",
-            )
-            self.assertEqual(row["ha_mcp_source_commit"], "51e3aac788482a081807591cd5d58d07dc4e540b")
-            self.assertEqual(
-                row["ha_mcp_source_sha256"],
-                "82ce384c9cd09db2b6a81233f44dd61d6f07a80082bc1b8e34aed49ac3f53f6f",
-            )
+            self.assertFalse([key for key in row if key.startswith("ha_mcp")])
             self.assertEqual(row["lane"], "ha-" + row["ha_version"].replace(".", "-"))
         self.assertEqual(job["env"]["HA_CONTRACT_VERSION"], "${{ matrix.ha_version }}")
         self.assertEqual(job["env"]["HA_CONTRACT_IMAGE"], "${{ matrix.ha_image }}")
@@ -1305,11 +1263,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             "sha256:1476924357b46e80735c13e94232ba5c853cac052e9df4bb28d50fa56348097b",
         )
         self.assertNotIn(job["env"]["HA_FIXTURE_WRITER_IMAGE"], [row["ha_image"] for row in matrix])
-        self.assertEqual(
-            job["env"]["REAL_HA_UPSTREAM_IMAGE"],
-            "${{ matrix.ha_mcp_image }}",
-        )
-        self.assertEqual(job["env"]["REAL_HA_UPSTREAM_VERSION"], "${{ matrix.ha_mcp_version }}")
+        self.assertFalse([name for name in job["env"] if "UPSTREAM" in name])
         self.assertEqual(job["env"]["HA_CONTRACT_NETWORK"], "beta-rc2-contract-${{ matrix.lane }}")
         scripts = [
             str(step["run"])
@@ -1326,21 +1280,10 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             step
             for step in job["steps"]
             if step.get("name")
-            == "Prepare exact source and disposable migration configuration"
+            == "Prepare disposable migration configuration"
         )
         startup_script = str(preparation["run"])
-        # HAMCP-586: the exact archive is fetched by the bounded, cached helper step
-        # before preparation, which still checks the pinned digest itself.
-        fetch = next(
-            step
-            for step in job["steps"]
-            if step.get("name") == "Fetch exact ha-mcp source archive"
-        )
-        self.assertLess(job["steps"].index(fetch), job["steps"].index(preparation))
-        self.assertIn("legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT", str(fetch["run"]))
         self.assertNotIn("codeload.github.com", startup_script)
-        self.assertIn("$REAL_HA_UPSTREAM_SOURCE_SHA256", startup_script)
-        self.assertNotIn("tar.gz/refs/tags/v8.2.0", startup_script)
         self.assertIn(
             "script: !include scripts.yaml",
             startup_script,
@@ -1350,7 +1293,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn("input_boolean: {}", startup_script)
         self.assertIn("input_number: {}", startup_script)
         self.assertIn("beta23_device_fixture", startup_script)
-        self.assertIn("custom_components/ha_mcp_tools", startup_script)
+        self.assertNotIn("ha_mcp_tools", startup_script)
         self.assertIn(
             'docker network create --driver bridge "$HA_CONTRACT_NETWORK"',
             startup_script,
@@ -1408,7 +1351,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertEqual(cleanup["if"], "always()")
         cleanup_script = str(cleanup["run"])
         for container in (
-            "REAL_HA_UPSTREAM_CONTAINER",
             "HA_CONTRACT_CONTAINER",
             "HA_WRITER_CONTAINER",
         ):
@@ -1525,7 +1467,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         for contract in (
             "config/device_registry/list",
             "config/entity_registry/list",
-            "ha_mcp_tools/device_get",
             '"service": "turn_on"',
             '"service": "turn_off"',
             # HAMCP-200: the direct-target readback binds the entity through the path guard.
@@ -1546,7 +1487,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         # HAMCP-652: the lane starts no ha-mcp peer and compares no delegated lookup.
         self.assertNotIn("_start_exact_upstream", call_names)
         for scenario in (
-            "component_lookup",
             "dependency_index",
             "direct_device_target",
             "impact_analysis",
@@ -1610,11 +1550,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('metadata.get("fallback") == "none"', source)
         self.assertIn('"lovelace/config/save"', source)
 
-        upstream_start = self.functions["_start_exact_upstream"]
-        upstream_source = ast.get_source_segment(self.source, upstream_start) or ""
-        self.assertIn('handle.write("MCP_HEALTHZ=true\\n")', upstream_source)
-        self.assertIn('f"http://127.0.0.1:{UPSTREAM_PORT}/healthz"', upstream_source)
-        self.assertNotIn("_call_exact_upstream_tool", upstream_source)
+        # HAMCP-899: the runner has no code left that could start a peer.
+        self.assertNotIn("_start_exact_upstream", self.functions)
+        self.assertNotIn("UPSTREAM_IMAGE", self.source)
 
     def native_search_call(self, tool, *, authority="synthetic-authority"):
         core = SimpleNamespace(
@@ -1778,7 +1716,6 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         child = self.functions["_run_core_2026_9_child_contract"]
         child_source = ast.get_source_segment(self.source, child) or ""
         self.assertIn("binding = _core_binding(EXPECTED_HA_VERSION)", child_source)
-        self.assertIn("UPSTREAM_VERSION == binding.child_consumer", child_source)
         self.assertIn('if binding.child_consumer in {"8.5.0", "9.2.0"}:\n'
                       "            await _run_script_dependency_contract(", child_source)
         self.assertIn("schema=_expected_device_registry_schema()", child_source)

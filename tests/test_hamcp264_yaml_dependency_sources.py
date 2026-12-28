@@ -775,9 +775,7 @@ class ApplicationWiringTests(unittest.TestCase):
 def tearDownModule():
     # HAMCP-288: ApplicationWiringTests calls create_application, which installs
     # the process-wide secret-path redaction; reset it for the next module.
-    from ha_mcp_engineering import secret_paths
 
-    secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

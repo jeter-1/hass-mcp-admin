@@ -32,7 +32,6 @@ assert production_spec.loader is not None
 production_spec.loader.exec_module(production_server)
 
 from ha_mcp_engineering.application import create_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
@@ -56,7 +55,6 @@ from ha_mcp_engineering.integrity import CONFIGURATION_INTEGRITY_ANALYSIS  # noq
 from ha_mcp_engineering.integrity.models import IntegrityAnalysisOutput  # noqa: E402
 from ha_mcp_engineering.incident import INCIDENT_CORRELATION  # noqa: E402
 from ha_mcp_engineering.incident.models import IncidentAnalysisOutput  # noqa: E402
-from ha_mcp_engineering.providers import CANONICAL_DISPATCHER, StandardHaMcpGateway  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
 from ha_mcp_engineering.providers.dashboard_results import _engineering_config_hash
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
@@ -452,7 +450,6 @@ class AddonIsolationTests(unittest.TestCase):
             "providers/base.py",
             "providers/models.py",
             "providers/routing.py",
-            "providers/standard_mcp.py",
             "providers/direct_ha.py",
             "providers/core_dashboard.py",
             "providers/dashboard_results.py",
@@ -688,7 +685,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertEqual(beta_catalog["delete_automation"]["enforcement"], "prohibited")
         for name in ("call_service", "reload_domain"):
             self.assertEqual(beta_catalog[name]["enforcement"], "provider_unavailable")
-            self.assertEqual(beta_catalog[name]["provider"], "standard_ha_mcp")
+            self.assertIsNone(beta_catalog[name]["provider"])
             self.assertEqual(beta_catalog[name]["fallback"], "none")
         counts = Counter(item["status"] for item in CAPABILITIES)
         self.assertEqual(
@@ -1456,12 +1453,8 @@ class BetaApplicationTests(unittest.TestCase):
             [("GET", "/states/sensor.facilitated"), ("GET", "/config")],
         )
 
-    def test_entity_search_routes_direct_via_real_mcp_when_standard_is_unavailable(self):
+    def test_entity_search_routes_direct_via_real_mcp(self):
         request_id = "direct-search-provider-integration-123"
-        gateway = StandardHaMcpGateway()
-        self.assertFalse(gateway.available)
-        previous = CANONICAL_DISPATCHER.standard_provider
-        CANONICAL_DISPATCHER.standard_provider = gateway
         states = [
             {
                 "entity_id": "cover.garage",
@@ -1469,20 +1462,15 @@ class BetaApplicationTests(unittest.TestCase):
                 "attributes": {"friendly_name": "Garage Door", "arbitrary": "omit"},
             }
         ]
-        try:
-            with patch.object(gateway, "fetch", new=AsyncMock()) as standard, patch.object(
-                compatibility, "rest", new=AsyncMock(return_value=states)
-            ) as direct:
-                response, call = self.rpc(
-                    "tools/call",
-                    {
-                        "name": "search_entities",
-                        "arguments": {"query": "garage", "domain": "cover", "limit": 10},
-                    },
-                    request_id=request_id,
-                )
-        finally:
-            CANONICAL_DISPATCHER.standard_provider = previous
+        with patch.object(compatibility, "rest", new=AsyncMock(return_value=states)) as direct:
+            response, call = self.rpc(
+                "tools/call",
+                {
+                    "name": "search_entities",
+                    "arguments": {"query": "garage", "domain": "cover", "limit": 10},
+                },
+                request_id=request_id,
+            )
         payload = json.loads(call["result"]["content"][0]["text"])
         self.assertEqual(response.status_code, 200)
         self.assertTrue(payload["success"])
@@ -1497,7 +1485,6 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertNotEqual(payload.get("error_code"), "provider_unavailable")
         self.assertEqual(payload["request_id"], request_id)
         direct.assert_awaited_once_with("GET", "/states")
-        standard.assert_not_awaited()
 
     def test_system_log_payload_is_sanitized_before_response_logging_and_audit(self):
         request_id = "beta11-system-log-audit-123"
@@ -2324,7 +2311,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

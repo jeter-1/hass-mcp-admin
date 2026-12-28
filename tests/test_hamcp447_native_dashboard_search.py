@@ -25,6 +25,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.support import ha_mcp_920  # noqa: E402
 # Imported as modules, so their test cases are not collected twice.
 from tests import test_hamcp481_core_reads as cr  # noqa: E402
 from tests import test_hamcp481_native_search_engine as e3  # noqa: E402
@@ -33,7 +34,6 @@ from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantTimeou
 from ha_mcp_engineering.governance import dashboard_metadata  # noqa: E402
 from ha_mcp_engineering.governance.dashboard_metadata import URL_PATH_PATTERN  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
 from ha_mcp_engineering.sanitization import TRUNCATION_SUFFIX  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search import dashboards, reply, scoring, subcalls  # noqa: E402
@@ -543,14 +543,10 @@ class RequirementTests(unittest.TestCase):
 class Row25Tests(unittest.TestCase):
 
     def test_row_25_admits_the_three_names_and_not_the_bodies(self):
-        admitted = k.ROWS["ha_search"].admitted
+        admitted = ha_mcp_920.admitted("ha_search")
         self.assertLessEqual({"entry_id", "url_path", "title"}, admitted)
         self.assertFalse({"config", "options_withheld", "filename", "icon", "require_admin",
                           "show_in_sidebar", "mode", "views", "id"} & admitted)
-
-    def test_dashboards_are_not_a_withheld_name_bucket(self):
-        with self.assertRaises(ValueError):
-            k.bucket_withheld_names({"dashboards": []}, "dashboards")
 
 
 if __name__ == "__main__":

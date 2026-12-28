@@ -444,9 +444,9 @@ class WorkflowTests(unittest.TestCase):
         remove = self.step("Sanitize and remove disposable Home Assistant")
         self.assertEqual(remove["if"], "always()")
         lines = remove["run"].splitlines()
-        self.assertEqual(lines[4], 'python3 -I -S scripts/core_evidence_host.py remove-owned-dir '
+        self.assertEqual(lines[3], 'python3 -I -S scripts/core_evidence_host.py remove-owned-dir '
                                    '--directory "$REAL_HA_CONTRACT_DIR"')
-        self.assertEqual(lines[5], 'docker network rm "$HA_CONTRACT_NETWORK" >/dev/null 2>&1 || true')
+        self.assertEqual(lines[4], 'docker network rm "$HA_CONTRACT_NETWORK" >/dev/null 2>&1 || true')
         # The helper's Actions argv for these exact arguments is the former command.
         args = host.argparse.Namespace(command="stage", mode="600", source="S", destination="D")
         self.assertEqual(host.actions_argv(args), ["sudo", "install", "-m", "600", "S", "D"])

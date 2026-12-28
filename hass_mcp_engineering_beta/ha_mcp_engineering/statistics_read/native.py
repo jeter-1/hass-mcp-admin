@@ -285,11 +285,6 @@ class StatisticsReader:
 def known_secrets_for(settings: Any) -> tuple[str, ...]:
     """The redaction set of the history slices reader (HAMCP-511)."""
 
-    from ..configuration import parse_upstream_dashboard_endpoint
-
-    endpoint = parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
     return tuple(dict.fromkeys(
-        value for value in (settings.access_secret, settings.ha_token,
-                            *(endpoint.secret_values if endpoint else ()))
-        if value
+        value for value in (settings.access_secret, settings.ha_token) if value
     ))

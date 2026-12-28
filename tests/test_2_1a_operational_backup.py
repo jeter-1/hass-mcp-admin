@@ -226,7 +226,7 @@ class FakeOperationalGateway:
             )
         if self.mode == "rejected":
             raise OperationalGatewayError(
-                "backup_rejected", dispatched=True
+                "operation_rejected", dispatched=True
             )
         if self.mode == "failed":
             raise OperationalGatewayError("backup_failed", dispatched=True)

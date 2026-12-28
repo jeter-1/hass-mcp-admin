@@ -365,7 +365,6 @@ class RunningIdentity(unittest.IsolatedAsyncioTestCase):
     async def exercise(self, observed):
         import real_ha_contract_tests as harness
         with tempfile.TemporaryDirectory() as directory, lane.diagnostics.lane("thread_matter_topology"), \
-                patch.object(harness, "UPSTREAM_IMAGE", ""), \
                 patch.object(harness, "bootstrap_disposable_admin", new=AsyncMock(return_value="synthetic-token")), \
                 patch.object(harness, "wait_for_runtime_ready", new=AsyncMock(return_value=observed)), \
                 patch.object(acceptance, "run", new=AsyncMock()) as accept:
@@ -677,7 +676,7 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core, self.runtime = RadioCore(), LeaseRuntime()
         self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
-                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+                                          websocket_url="ws://127.0.0.1:9/ws")
         self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
         search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
         search.start()
@@ -825,7 +824,7 @@ class EntryRadioStep(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core, self.runtime = RadioCore(), LeaseRuntime()
         self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
-                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+                                          websocket_url="ws://127.0.0.1:9/ws")
         self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
         search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
         search.start()

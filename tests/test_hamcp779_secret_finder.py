@@ -29,7 +29,7 @@ from hamcp779_finder_corpus import (  # noqa: E402
 )
 
 from ha_mcp_engineering import sanitization as S  # noqa: E402
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/hamcp779_finder_baseline.json"
 FIXTURE_SHA256 = "ddc5d99af6ad96b245c36706d7f819604325e75d96e5abeb8f58ae5bb41af9e7"
@@ -39,7 +39,6 @@ WRAPPED = "Zq9-made-up-\n access-secret"
 
 
 def reset() -> None:
-    secret_paths.reset()
     secret_set.reset()
 
 
