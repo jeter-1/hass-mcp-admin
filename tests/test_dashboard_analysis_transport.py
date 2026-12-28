@@ -143,6 +143,7 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     payload = {"id": incoming["id"], "type": "result", "success": True,
                                "result": self.registry}
+                    payload.update(getattr(self, "registry_override", {}))
                     raw = json.dumps(payload)
                     size = getattr(self, "registry_wire_bytes", len(raw))
                     await ws.send_str(raw + " " * max(0, size - len(raw)))
@@ -329,6 +330,29 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.reason, "authority_drift")
         self.assertEqual(self.calls, ["websocket"])
 
+    async def test_version_drift_after_login_prevents_registry_command(self):
+        self.auth['ha_version'] = '2026.9.5'
+        async with self.client.collection("2026.9.4", self.authorize, self.budget) as peer:
+            with self.assertRaises(c.AnalysisError) as error:
+                await peer.read("registry")
+        self.assertEqual(error.exception.reason, "authority_drift")
+        self.assertEqual(self.calls, ["websocket", "auth"])
+
+    async def test_a_registry_answer_that_is_not_the_answer_is_refused(self):
+        async with self.client.collection("2026.9.4", self.authorize, CollectionBudget()) as peer:
+            self.assertEqual(await peer.read("registry"), self.registry)
+        for name, override in (
+            ("other id", {"id": 2}),
+            ("other type", {"type": "event"}),
+            ("error beside a result", {"error": {"code": "unknown_error"}}),
+        ):
+            with self.subTest(name):
+                self.registry_override = override
+                async with self.client.collection("2026.9.4", self.authorize, CollectionBudget()) as peer:
+                    with self.assertRaises(c.AnalysisError) as error:
+                        await peer.read("registry")
+                self.assertEqual(error.exception.reason, "malformed_response")
+
     async def test_deadline_no_retry_and_closes(self):
         # Production computes the real per-read deadline; the peer holds the
         # request and the captured asyncio.timeout is expired only after the
@@ -411,11 +435,26 @@ class BudgetTests(unittest.TestCase):
         now = [0]
         budget = CollectionBudget(clock=lambda: now[0])
         budget.charge(c.TOTAL_BYTES)
-        with self.assertRaises(c.AnalysisError):
+        with self.assertRaises(c.AnalysisError) as error:
             budget.charge(1)
-        now[0] = 40
-        with self.assertRaises(c.AnalysisError):
+        self.assertEqual(error.exception.reason, "response_limit")
+        # A used-up budget stays used up, also while there is time left.
+        with self.assertRaises(c.AnalysisError) as error:
             budget.remaining()
+        self.assertEqual(error.exception.reason, "response_limit")
+        now[0] = 40
+        with self.assertRaises(c.AnalysisError) as error:
+            budget.remaining()
+        self.assertEqual(error.exception.reason, "timeout")
+
+    def test_the_deadline_alone_ends_the_budget(self):
+        now = [0]
+        budget = CollectionBudget(clock=lambda: now[0])
+        self.assertEqual(budget.remaining(), min(c.READ_SECONDS, c.COLLECTION_SECONDS))
+        now[0] = c.COLLECTION_SECONDS
+        with self.assertRaises(c.AnalysisError) as error:
+            budget.remaining()
+        self.assertEqual(error.exception.reason, "timeout")
 
 
 if __name__ == '__main__':

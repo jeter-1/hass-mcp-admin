@@ -99,6 +99,25 @@ class NoContact:
         return call
 
 
+class CoreRestarting:
+    """Core inside an open restart window: nothing of it can be read."""
+
+    def __init__(self, since: datetime) -> None:
+        self.since = since
+
+    def health_projection(self) -> dict:
+        return {
+            "recovery": {
+                "recovery_state": "retrying",
+                "retired_at": self.since.isoformat(),
+                "last_restored_at": None,
+            }
+        }
+
+    def route_status(self, _requirements) -> dict:
+        return {"available": False}
+
+
 class FixtureProvenanceTests(unittest.TestCase):
     def test_fixture_bytes_match_the_shipped_writers(self):
         for version, (tag, commit) in SOURCES.items():
@@ -141,13 +160,18 @@ class Store:
         self.version = version
         self.record = RECORDS[version][operation]
         self.root = Path(case.temp.name)
-        shutil.rmtree(self.root / "plans")
-        shutil.copytree(
-            FIXTURES / version / operation / state / "plans", self.root / "plans"
-        )
+        self.source = FIXTURES / version / operation / state / "plans"
         self.clock = case.clock
-        self.clock.value = datetime.fromisoformat(self.record["clock"])
         self.contacts = NoContact()
+        self.reset()
+
+    def reset(self) -> None:
+        """The shipped store as it was written, and a process start."""
+
+        shutil.rmtree(self.root / "plans")
+        (self.root / "stored-audit.jsonl").unlink(missing_ok=True)
+        shutil.copytree(self.source, self.root / "plans")
+        self.clock.value = datetime.fromisoformat(self.record["clock"])
         self.start()
 
     def start(self) -> None:
@@ -202,6 +226,11 @@ class Store:
     def task(self) -> dict:
         return self.service.get_execution_task(self.record["task_id"])
 
+    def core_restarts(self) -> None:
+        """Open a Core restart window that stays open."""
+
+        self.runtime.core_runtime = CoreRestarting(self.clock.value)
+
     def locks(self) -> list[str]:
         return sorted(item.key for item in self.runtime.locks.records())
 
@@ -221,7 +250,7 @@ class HealthWithoutTheServiceTests(unittest.TestCase):
         self.assertEqual(operational["lifecycle_provider"], {"status": "retired"})
 
 
-class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
+class StoredHaMcpPlanCase(unittest.IsolatedAsyncioTestCase):
     async def each(self, states, body, *, begin: bool = True) -> None:
         """Run ``body`` on every shipped store; no run may contact a provider."""
 
@@ -246,11 +275,15 @@ class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             caught.exception.code, ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE
         )
-        self.assertEqual(caught.exception.details["reason"], reason(operation))
+        self.assertEqual(caught.exception.details.get("reason"), reason(operation))
         self.assertEqual(
-            caught.exception.details["resource_id"], store.record["plan_id"]
+            caught.exception.details.get("resource_id"), store.record["plan_id"]
         )
+        # Its provider is gone: the same call can never succeed later.
+        self.assertFalse(caught.exception.retryable)
 
+
+class StoredHaMcpPlanTests(StoredHaMcpPlanCase):
     async def test_every_stored_plan_still_loads_and_lists(self):
         self.assertEqual(
             OPERATIONS["dashboard_save"], PRE_NATIVE_DASHBOARD_PROVIDER
@@ -299,6 +332,7 @@ class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
                 caught.exception.details,
                 {"resource_id": store.record["plan_id"], "reason": reason(operation)},
             )
+            self.assertFalse(caught.exception.retryable)
             self.assertEqual(store.files(), before)
             # A service without the execution runtime takes its own apply path.
             store.service.f3_runtime = None
@@ -353,7 +387,17 @@ class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
                 # Its claim is still live; a second apply cannot send either.
                 self.assertGreaterEqual(len(store.locks()), 2)
                 await self.assert_refused(operation, store)
-                await store.sweep(30)
+                waits = []
+                for seconds in (0, 30):
+                    await store.sweep(seconds)
+                    row = store.runtime.children.runtime(store.record["child_id"])
+                    waits.append(
+                        (row["reconciliation_result"], row["backoff_seconds"])
+                    )
+                # Looked at, and left alone for 30 and then 60 seconds.
+                self.assertEqual(
+                    waits, [("observation_pending", 30), ("observation_pending", 60)]
+                )
                 await store.sweep(1900)
             child = store.child()
             self.assertTrue(child.terminal)
@@ -455,14 +499,7 @@ class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
         async def body(operation, _state, store):
             files = store.files()
             for owner, step in steps:
-                shutil.rmtree(store.root / "plans")
-                (store.root / "stored-audit.jsonl").unlink(missing_ok=True)
-                shutil.copytree(
-                    FIXTURES / store.version / operation / "sent" / "plans",
-                    store.root / "plans",
-                )
-                store.clock.value = datetime.fromisoformat(store.record["clock"])
-                store.start()
+                store.reset()
                 self.assertEqual(
                     store.files(), files, "every step starts from the same store"
                 )
@@ -535,6 +572,178 @@ class StoredHaMcpPlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.locks(), [])
 
         await self.each(("sent",), body, begin=False)
+
+
+class CoreRestartWindowTests(StoredHaMcpPlanCase):
+    """A Core restart window holds back a read. These plans are never read.
+
+    So the window may neither keep their locks nor answer for them.
+    """
+
+    async def test_the_window_does_not_keep_an_overdue_sent_plan_open(self):
+        async def body(operation, _state, store):
+            store.core_restarts()
+            locks = store.locks()
+            await store.sweep(1)
+            await store.sweep(store.seconds_to_deadline() - 1)
+            self.assertFalse(store.child().terminal)
+            self.assertEqual(store.locks(), locks)
+            await store.sweep(301)
+            self.assertEqual(
+                store.child().normalized_outcome, "manual_review_required"
+            )
+            self.assertEqual(store.child().dispatch_count, 1)
+            self.assertEqual(store.task()["state"], "manual_review_required")
+            await store.sweep(301)
+            if operation in ("dashboard_save", "full_backup"):
+                self.assertEqual(store.locks(), [])
+            else:
+                self.assertTrue(
+                    all(r.conflict_hold for r in store.runtime.locks.records())
+                )
+            # The window was open all the time.
+            self.assertTrue(store.runtime._core_is_away(
+                store.runtime.children.declaration(store.record["child_id"])
+            ))
+
+        await self.each(("sent",), body)
+
+    async def test_the_window_changes_nothing_before_the_deadline(self):
+        # The same looks, waits and cursor as without a window.
+        async def body(_operation, _state, store):
+            seen = []
+            for window in (False, True):
+                store.reset()
+                await store.begin()
+                if window:
+                    store.core_restarts()
+                steps = []
+                for seconds in (1, 1, 30, 60):
+                    await store.sweep(seconds)
+                    row = store.runtime.children.runtime(store.record["child_id"])
+                    steps.append((
+                        row["reconciliation_result"],
+                        row["backoff_seconds"],
+                        store.child().terminal,
+                        store.locks(),
+                        store.runtime.children.active_recovery_cursor(),
+                        store.runtime.children.active_recovery_checkpoint(),
+                    ))
+                seen.append(steps)
+            self.assertEqual(seen[1], seen[0])
+            self.assertEqual(
+                seen[1][-1][4]["public_task_id"], store.record["task_id"]
+            )
+            self.assertTrue(seen[1][-1][3])
+
+        await self.each(("sent",), body)
+
+    async def test_an_unreadable_plan_waits_and_does_not_stop_the_pass(self):
+        # Two shipped stores in one: the save of each version, one of them
+        # overdue and one whose plan file is lost. A damaged file is another
+        # case: it stops the pass earlier, in _publish_recorded_intents.
+        versions = tuple(SOURCES)
+        for overdue, lost in (versions, versions[::-1]):
+            with self.subTest(overdue=overdue, lost=lost):
+                case = f3.F3OperationalActivationTests()
+                await case.asyncSetUp()
+                try:
+                    store = Store(case, overdue, "dashboard_save", "sent")
+                    other = RECORDS[lost]["dashboard_save"]
+                    plans = store.root / "plans"
+                    source = FIXTURES / lost / "dashboard_save/sent/plans"
+                    for path in source.rglob("*.json"):
+                        # One store has one lock file: that of the overdue save.
+                        if path.name != "state.json":
+                            shutil.copyfile(path, plans / path.relative_to(source))
+                    await store.begin()
+                    store.core_restarts()
+                    (
+                        plans
+                        / "operational-administration-v3"
+                        / f"{other['plan_id']}.json"
+                    ).unlink()
+                    store.start()
+                    store.core_restarts()
+                    children = store.runtime.children
+                    before = children.get(other["child_id"]).to_dict()
+                    await store.sweep(store.seconds_to_deadline() + 1)
+                    await store.sweep(301)
+                    self.assertEqual(
+                        store.child().normalized_outcome, "manual_review_required"
+                    )
+                    self.assertEqual(store.locks(), [])
+                    # The other was not tried, and is not passed either.
+                    self.assertEqual(
+                        children.get(other["child_id"]).to_dict(), before
+                    )
+                    declaration = children.declaration(other["child_id"])
+                    now = store.clock.value
+                    self.assertTrue(store.runtime._waits_for_core(
+                        declaration, children.get(other["child_id"]), now=now
+                    ))
+                    self.assertFalse(
+                        store.runtime._still_waits(declaration, now=now)
+                    )
+                    self.assertEqual(store.runtime._readiness_faults, {})
+                    self.assertEqual(store.contacts.calls, [])
+                finally:
+                    await case.asyncTearDown()
+
+    async def test_a_manual_read_is_refused_by_name_and_not_for_a_retry(self):
+        async def body(operation, _state, store):
+            store.core_restarts()
+            children = store.runtime.children
+            child_id = store.record["child_id"]
+            row = children.runtime(child_id)
+            before = store.files()
+            for action in ("rerun_observation", "rerun_verification"):
+                with self.assertRaises(GovernanceError) as caught:
+                    await store.runtime.reconcile_child(
+                        child_id=child_id,
+                        action=action,
+                        record_generation=row["record_generation"],
+                        prepared_hash=children.declaration(child_id)[
+                            "prepared_operation_hash"
+                        ],
+                        hold_generation_binding=",".join(
+                            f"{item['key']}:{item['generation']}"
+                            for item in row["selective_hold_tokens"]
+                        ),
+                        authorized_principal="home_assistant_admin_ingress:synthetic",
+                    )
+                self.assertEqual(
+                    caught.exception.code,
+                    ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+                )
+                self.assertEqual(
+                    caught.exception.details.get("reason"), reason(operation)
+                )
+                self.assertFalse(caught.exception.retryable)
+            self.assertEqual(store.files(), before)
+
+        await self.each(("sent",), body)
+
+
+class OtherRefusalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_same_code_without_a_retired_provider_can_be_retried(self):
+        case = f3.F3OperationalActivationTests()
+        await case.asyncSetUp()
+        self.addAsyncCleanup(case.asyncTearDown)
+        store = Store(case, "beta19", "dashboard_save", "approved")
+        plan = store.service.repository.get(store.record["plan_id"])
+        # The same place in the runtime, but the plan carries no identity; and
+        # a service without the client that an option change needs.
+        plan.operational.baseline.pop("dashboard_operational_identity")
+        with self.assertRaises(GovernanceError) as no_identity:
+            store.runtime._dashboard_provider_identity(plan)
+        with self.assertRaises(GovernanceError) as no_client:
+            await store.service._input_select_planning_read("input_select.sample")
+        for caught in (no_identity, no_client):
+            self.assertEqual(
+                caught.exception.code, ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE
+            )
+            self.assertTrue(caught.exception.retryable)
 
 
 class DriftedPolicyPlanTests(unittest.IsolatedAsyncioTestCase):
