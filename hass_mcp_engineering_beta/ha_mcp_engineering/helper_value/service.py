@@ -18,6 +18,7 @@ from ..fan.service import FanService
 from ..ha_core_readmission.typed_operations import operation_profile
 from ..providers.upstream_helper_value import HelperProvider
 from ..request_context import current_telemetry
+from ..sanitization import marker_like_text
 from .adapter import EFFECTS, HelperAdapter, prepare_record
 from .contracts import FAMILY, PROVIDER, HelperRefusal, HelperRequest, desired, digest, verification_basis
 from .safety import (CONFIRMATION, CONFIRMATION_EVIDENCE_UNAVAILABLE, CONFIRMATION_REASONS,
@@ -189,6 +190,10 @@ class HelperService(FanService):
             notes["safety"] = {"evaluated": False, "reason": "value_already_current"}
             notes["gate"] = "not_evaluated_value_already_current"
             return
+        if request.key == ("input_text", "set_value") and marker_like_text(request.value):
+            # HAMCP-779: a hidden text read back from a reply is no value. Here
+            # and not in ``checked()``, which also reads the stored requests.
+            raise HelperRefusal("helper_value_is_redaction_marker")
         try:
             safety = assess(await self.dependency_reader(request.entity_id))
         except Exception as exc:

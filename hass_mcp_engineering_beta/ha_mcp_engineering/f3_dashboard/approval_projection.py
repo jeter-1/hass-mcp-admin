@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
-from ..sanitization import record_marker_collision_refusal, sanitize_untrusted_data
+from ..sanitization import record_marker_collision_refusal, sanitize_stored_record
 from .constants import (
     CANONICAL_OPERATION_ID,
     MAX_DASHBOARD_APPROVAL_PROJECTION_BYTES,
@@ -319,7 +319,7 @@ def validate_dashboard_approval_projection(
             reason="approval_projection_binding_mismatch",
             constraint="projection_hash",
         )
-    sanitation = sanitize_untrusted_data(projection, known_secrets=known_secrets)
+    sanitation = sanitize_stored_record(projection, known_secrets=known_secrets)
     if sanitation.failed_closed or sanitation.redaction_applied:
         record_marker_collision_refusal(sanitation)
         raise _failure(

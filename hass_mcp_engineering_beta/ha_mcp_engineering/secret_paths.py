@@ -47,8 +47,10 @@ of the path ha-mcp generates by default (``/private_`` and 22 token
 characters). Two groups of functions, on purpose:
 
 * exact value only, as before: ``spans``, ``redact``, ``contains`` and
-  ``fragments``. The shared sanitizer and the checks of stored records use
-  these, so the shape never changes a verdict on a record that exists;
+  ``fragments``. The verdict on a record that is stored already rests on
+  these, so the shape never changes it;
+* the shape: ``generated_spans``, which the shared sanitizer adds to what it
+  hides in new and outgoing text;
 * exact value and shape: ``redact_tree`` (a reply), ``redact_lines`` and
   ``RedactingStream`` (the process log), ``contains_bytes`` and
   ``mask_bytes`` (every HTTP response).
@@ -288,6 +290,22 @@ def _ended_shapes(value: str, found: list[tuple[int, int]]) -> list[tuple[int, i
 
 def _shape_spans(value: str) -> list[tuple[int, int]]:
     return [(start, stop) for _first, start, stop, _last in _shapes(value)]
+
+
+def generated_spans(value: str, hidden: list[tuple[int, int]] = ()) -> list[tuple[int, int]]:
+    """The generated ha-mcp paths of ``value``, whether or not a value is
+    configured, also one whose token ends where a ``hidden`` part begins.
+
+    For the finder of the shared sanitizer (HAMCP-859). It never decides
+    about a record that is stored already.
+    """
+
+    if _PUBLIC_PREFIX not in value and "%" not in value and "\\" not in value:
+        return []
+    found = _shape_spans(value)
+    if hidden:
+        found.extend(shape[1:3] for shape in _ended_shapes(value, hidden))
+    return found
 
 
 def _bases(parts: list[str]) -> list[list[str]]:
@@ -650,10 +668,9 @@ def spans(
     text before or after it (the stream guard bounding a long line), which
     is evidence of a cut at the first line's start or the last line's end.
 
-    Only the configured value is found. The shared sanitizer and the checks
-    of stored records read this, and the generated shape must not change
-    their verdict on a record that exists (HAMCP-859); ``_outgoing`` adds the
-    shape. A span that overlaps a generated path covers it whole
+    Only the configured value is found. The verdict on a record that is
+    stored already rests on this, and the generated shape must not change it
+    (HAMCP-859); ``generated_spans`` and ``_outgoing`` add the shape. A span that overlaps a generated path covers it whole
     (``_widened``): what is left of the path would not be recognized later.
     """
 
@@ -787,9 +804,15 @@ def redact_tree(value: Any) -> Any:
     """``value`` with every string and mapping key as it may leave
     (``_outgoing``); other values kept."""
 
-    if _STATE.text is None and not _may_hold_shape(value):
+    if not may_change(value):
         return value
     return _redact_tree(value, 0)
+
+
+def may_change(value: Any) -> bool:
+    """False only when ``redact_tree`` keeps every string of ``value``."""
+
+    return _STATE.text is not None or _may_hold_shape(value)
 
 
 def _may_hold_shape(value: Any) -> bool:

@@ -14,7 +14,7 @@ import hashlib
 import json
 from typing import Any
 
-from ..sanitization import sanitize_untrusted_data
+from ..sanitization import sanitize_stored_record
 from .normalize import stable_hash
 
 
@@ -110,7 +110,7 @@ def _review_snapshot(
         (segment for segment in reversed(path) if isinstance(segment, str)),
         "value",
     )
-    inspected = sanitize_untrusted_data(
+    inspected = sanitize_stored_record(
         {last_key: value},
         known_secrets=known_secrets,
     )

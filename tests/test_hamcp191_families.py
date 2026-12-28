@@ -730,11 +730,11 @@ class OperationalCreationGateTests(FamilyAssertions, unittest.IsolatedAsyncioTes
             **gateways,
         )
 
-    async def assert_refused(self, call):
+    async def assert_refused(self, call, reason="plan_contains_prohibited_sensitive_data"):
         with self.assertRaises(GovernanceError) as raised:
             await call
         self.assertNotIn(self.access, json.dumps(raised.exception.details, default=str))
-        self.assertEqual(raised.exception.details.get("reason"), "plan_contains_prohibited_sensitive_data")
+        self.assertEqual(raised.exception.details.get("reason"), reason)
         self.assertEqual(self.repository.list(), [])
 
     async def test_backup_plan(self):
@@ -744,7 +744,7 @@ class OperationalCreationGateTests(FamilyAssertions, unittest.IsolatedAsyncioTes
         await self.assert_refused(service.create_backup_plan(backup_name="Nightly safe backup", title=self.wrapped))
         await self.assert_refused(service.create_backup_plan(
             backup_name="Nightly safe backup", description="Before " + FORGED,
-        ))
+        ), "plan_contains_text_like_a_redaction_marker")
         created = await service.create_backup_plan(
             backup_name="Nightly safe backup", caller_context={"ticket": "HAMCP-191", "note": self.wrapped},
         )
