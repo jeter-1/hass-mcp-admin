@@ -67,6 +67,8 @@ After the update:
   longer accepted.
 - **Counters can jump.** The counts of sent changes were too low. They can go from 0
   to a real number.
+- **Open: how long a start takes.** The times of this version against 2.4.2-beta.25,
+  measured on a made-up house, are not in yet. A real house was not measured.
 
 ## Items
 
@@ -321,7 +323,7 @@ Engineering accepts.
   the plan can keep saying `verification_required`. Nothing more is sent, and no
   lock stays.
 - **Open: waits for F1b, and for the owner's decision on this limit. A record that is
-  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; it answers again once the file can be read.
+  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; once the file can be read, it answers again, and it names that plan as damaged until the next start.
   - 2.20.0 is 2.4.2-beta.25.
   - **The same rule holds for a damaged task record** of an older change that has no
     stored list of steps: no further change is made until you restart the add-on
