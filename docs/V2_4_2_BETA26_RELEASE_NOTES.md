@@ -315,7 +315,7 @@ Engineering accepts.
   - a configured secret of fewer than 8 characters, when it arrives with whitespace
     inside;
   - a token that is not configured here, when it arrives with whitespace inside:
-    all of it or a part can stay visible;
+    all of it or a part can stay visible. 2.4.2-beta.25 has the same limit;
   - an `sk-` value of an unknown form, or one directly after `-` or `_`, without a
     label;
   - a token whose own characters run into the text after it;
@@ -351,7 +351,7 @@ Engineering accepts.
 - **Some reads can still say "complete" too early (HAMCP-908).** A name or
   `unique_id` that is given as a reference is reported as not found or unmatched. An
   `!include` that is itself a name under `homeassistant` hides packages.
-- **`ha_search` searches the raw text of dashboards and helpers.** So it can find a
+- **`ha_search` searches the raw text of dashboards and helpers (HAMCP-909).** So it can find a
   record by text that the reply then hides.
 - **`last_failure_category` and `last_operational_failure_category` stay empty** for
   most governed changes. `verification_failures` counts plans that ask for a
