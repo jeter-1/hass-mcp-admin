@@ -88,6 +88,44 @@ After the restore and the start, recovery goes on from the restored records.
 Nothing that was sent is sent again. A change that was sent more than 24 hours
 ago and was never confirmed ends in manual review, and its locks are released.
 
+## A stop in the middle of a change
+
+HAMCP-882, HAMCP-883, HAMCP-911. The process can stop at any point of a change
+with one or more steps. The next start marks its plan as failed, because it
+cannot yet know what happened. Recovery then reads the step records:
+
+- A step that may have been sent is only read, never sent again.
+- A step that was not sent goes out once if the approval was used before the
+  stop and has not ended. Right before that the plan says `applying` again, so
+  nothing is sent while the stored plan says failed. A plan that failed for any
+  other reason sends nothing.
+- The locks of the stopped process run out after two minutes. With the pause
+  between two tries of recovery, the first step goes out within about three and
+  a half minutes after the start. Then each pass sends one step, every 30
+  seconds. An approval near its end can run out part way.
+- If the approval ends, or a step is refused or fails, the rest is not sent. The
+  plan then needs a manual review. Its steps say `applied_verified`, `failed` or
+  `pending`, and the task lists the completed ones. The locks are given up when
+  the outcome of every sent step is known.
+- A verified step gives up its own locks before the next step of the same
+  change starts. An undo is left to the normal recovery of locks.
+- When every step was verified but the stop came before the plan was saved, the
+  next start corrects the plan. It first writes the audit event
+  `f3_plan_result_corrected`, then saves the plan as an uninterrupted change
+  would have. It reads nothing from Home Assistant and sends nothing. While the
+  audit log is off or refuses the entry, the plan stays as it is and a later
+  start tries again. A plan whose records do not prove every step stays as it
+  is. An undo of the corrected plan needs its own approval, as always.
+
+**A step record that disappears.** If the record of a step is gone when its send
+fails, the change may have been sent. Its locks stay, and new governed changes
+are refused while the record is missing. When the record is back, the change
+settles by itself, normally within an hour. The way back is an add-on backup
+with that record in it. Restore an add-on backup only when more than 24 hours
+have passed since that backup finished. If not, stop the add-on and wait before
+you restore. The add-on starts by itself after a restore. Never delete a lock or
+another stored record.
+
 ## Operational stop
 
 The test helper was last observed ON in the failed RC5 receipt. Offline tests

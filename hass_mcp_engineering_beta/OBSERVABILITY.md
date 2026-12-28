@@ -1965,6 +1965,12 @@ lock and storing it. If it cannot be
 proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
 and it can block unrelated changes; it does not stop a start.
 
+**A plan that said "failed" although every step was verified (HAMCP-883).** The
+next start corrects it and writes `f3_plan_result_corrected` to the audit log
+first, with the plan's status and outcome before and after. Nothing is read from
+Home Assistant and nothing is sent. The whole behavior after a stop is in
+`docs/GOVERNED_EXECUTION_RECOVERY.md`, "A stop in the middle of a change".
+
 **A stored record that a start cannot read (HAMCP-879).** One corrupt plan or
 task record that the start needs no longer stops it. The server opens with every
 governed change and every new direct control write refused; reads work, and
