@@ -321,10 +321,8 @@ Engineering accepts.
   the plan can keep saying `verification_required`. Nothing more is sent, and no
   lock stays.
 - **Open: waits for F1b, and for the owner's decision on this limit. A record that is
-  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 does not start again after such damage.
-  - 2.20.0 is 2.4.2-beta.25. There is one exception to the last sentence: when the
-    plan file holds the whole record of another plan, that version can start and
-    write into the other plan's record.
+  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 does not start again after most such damage; if the file holds another plan's record, it starts and can write into that other plan's record.
+  - 2.20.0 is 2.4.2-beta.25.
   - **The same rule holds for a damaged task record** of an older change that has no
     stored list of steps: no further change is made until you restart the add-on
     once, and if this stays, restore the whole add-on backup from before the damage.
