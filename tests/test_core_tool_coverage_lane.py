@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import call as mock_call, patch
@@ -742,6 +743,49 @@ class FakeSupervised:
                 await asyncio.Event().wait()
         finally:
             self.running = False
+
+
+class LaneComposition(unittest.TestCase):
+    """The real composition; the other cases here replace ``governance_runtime``.
+
+    The lane itself runs in CI only, so a parameter that
+    ``GovernanceRuntime.configure`` loses must fail here first.
+    """
+
+    def test_the_lane_composes_the_real_governance_runtime(self):
+        from ha_mcp_engineering.configuration import Settings
+        from ha_mcp_engineering.governance.runtime import GOVERNANCE
+        from ha_mcp_engineering.tools import governance as governance_tools
+
+        core_runtime = object()
+        with tempfile.TemporaryDirectory() as directory:
+            configured = Settings(
+                ha_url="http://127.0.0.1:1",
+                ha_token="lane-token",
+                access_secret="lane-access-secret",
+                port=8100,
+                audit_path=str(Path(directory) / "elsewhere.jsonl"),
+                rate_limit_per_minute=120,
+                rate_limit_burst=20,
+                destructive_services=frozenset(),
+                governance_path=str(Path(directory) / "elsewhere"),
+            )
+            with lane.governance_runtime(
+                configured, core_runtime, Path(directory)
+            ) as service:
+                self.assertIs(governance_tools.GOVERNANCE.require(), service)
+                self.assertEqual(
+                    lane.LANE_RUNTIME_SNAPSHOT,
+                    service.lifecycle_gateway.runtime_snapshot(),
+                )
+                provider = service.dashboard_gateway.provider
+                self.assertEqual(
+                    "GovernedDashboardProvider", type(provider).__name__
+                )
+                self.assertIs(core_runtime, service.f3_runtime.core_runtime)
+                self.assertTrue((Path(directory) / "governance").is_dir())
+                self.assertFalse((Path(directory) / "elsewhere").exists())
+        self.assertIs(governance_tools.GOVERNANCE, GOVERNANCE)
 
 
 class RecoveryPass(unittest.IsolatedAsyncioTestCase):
