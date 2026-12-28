@@ -851,6 +851,8 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertIn("access_secret", reply["details"]["redaction"]["classes"])
 
     async def test_secret_marker_wins_when_both_are_usable(self):
+        # HAMCP-726: the known-secret set is process-wide; clear what an earlier module left.
+        secret_set.reset()
         # The known word ``password`` is in the rule's ``[REDACTED:password]``
         # but in neither fallback marker, so the reply is the first one.
         # On the serialized paths ``assword`` is the known word; the message
