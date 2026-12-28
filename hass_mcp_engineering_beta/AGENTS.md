@@ -13,10 +13,11 @@ runtime and is security-sensitive.
   or fallback reachability.
 - Preserve bounded output, sanitization, redaction, audit attribution, and
   governance/external-approval boundaries.
-- Treat the Engineering MCP as the supported client-facing endpoint. Reviewed
-  `ha-mcp` tools are internal capability providers selected through explicit
-  admission and routing; they are not a second client-facing server and cannot
-  self-authorize, silently fall back, or bypass provider attribution.
+- Treat the Engineering MCP as the supported client-facing endpoint. Since
+  2.21.0 no tool is delegated to `ha-mcp`. An internal provider is selected
+  through explicit admission and routing; it is not a second client-facing
+  server and cannot self-authorize, silently fall back, or bypass provider
+  attribution.
 - Preserve hard technical refusal when exact target, operation, arguments,
   authority, provider contract, stale-state protection, concurrency safety,
   one-dispatch ownership, or verification cannot be established. Do not use a

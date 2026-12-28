@@ -16,8 +16,9 @@ instructions still apply; this file takes precedence if guidance conflicts.
   authority, provider drift, unsafe concurrency, duplicate dispatch, and
   unverifiable execution.
 - Test the supported single-endpoint topology: client-visible Engineering
-  capabilities may use reviewed internal `ha-mcp` providers, but catalog,
-  routing, attribution, admission, and no-fallback behavior must remain aligned.
+  capabilities use internal providers of Engineering's own and never `ha-mcp`;
+  catalog, routing, attribution, admission, and no-fallback behavior must remain
+  aligned.
 - Include stable-v1 compatibility checks when a shared development surface could
   affect it.
 - Use deterministic, offline fixtures and disposable repositories. Offline means
