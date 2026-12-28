@@ -31,8 +31,10 @@ from ha_mcp_engineering.f3.operational_models import (
     CAPABILITY_IDENTITIES,
     CONTROLLED_RELOAD,
     CREATE_FULL_BACKUP,
+    LEGACY_PROVIDER_IDENTITIES,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
     PROVIDER_CONTRACT_MODELS,
+    PROVIDER_IDENTITIES,
     PROVIDER_OPERATIONS,
     RELOAD_PROVIDER_TARGETS,
     RESTART_ADDON,
@@ -41,6 +43,7 @@ from ha_mcp_engineering.f3.operational_models import (
     SET_INPUT_BOOLEAN_STATE,
     SUPPORTED_OPERATIONS,
     OperationalPreparationRequest,
+    accepted_providers,
     canonical_json,
     recompute_operational_prepared_hash,
     stable_hash,
@@ -216,6 +219,29 @@ class OperationalCapabilityAndPreparationTests(unittest.IsolatedAsyncioTestCase)
                 mutate(context)
                 with self.assertRaises((OperationalAdapterError, ValueError, AttributeError)):
                     await prepare_context(context)
+
+    async def test_only_the_provider_of_today_is_accepted(self):
+        retired = set(LEGACY_PROVIDER_IDENTITIES.values())
+        for operation in SUPPORTED_OPERATIONS:
+            with self.subTest(operation=operation):
+                self.assertEqual(
+                    accepted_providers(operation), (PROVIDER_IDENTITIES[operation],)
+                )
+                self.assertFalse(retired & set(accepted_providers(operation)))
+
+    async def test_a_plan_with_the_retired_provider_name_is_not_prepared(self):
+        for operation, retired in LEGACY_PROVIDER_IDENTITIES.items():
+            with self.subTest(operation=operation):
+                context = make_context(self.root / operation, operation)
+                # The same plan prepares with the name of today.
+                await prepare_context(context)
+                context.plan.operational.provider = retired
+                with self.assertRaises(OperationalAdapterError) as caught:
+                    await prepare_context(context)
+                self.assertEqual(
+                    caught.exception.category, "provider_identity_mismatch"
+                )
+                self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
     async def test_provider_slug_is_explicit_evidence_not_endpoint_inference(self):
         context = make_context(self.root, CREATE_FULL_BACKUP)

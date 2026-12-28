@@ -620,6 +620,7 @@ def _refuse_ha_mcp_plan(plan: Any) -> None:
         raise GovernanceError(
             ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
             details={"resource_id": plan.plan_id, "reason": reason},
+            retryable=False,
         )
 
 
@@ -6914,7 +6915,7 @@ class F3RuntimeIntegration:
         window closes; any other waits up to that deadline.
         """
 
-        return bool(
+        if not (
             record is not None
             and not record.terminal
             and record.dispatch_intent is not None
@@ -6927,7 +6928,16 @@ class F3RuntimeIntegration:
                 )
                 or self._terminal_parent_readback_family(declaration, record)
             )
-        )
+        ):
+            return False
+        try:
+            # HAMCP-898: no read is left for a plan of the retired provider,
+            # so there is nothing it could wait for.
+            return _ha_mcp_plan_reason(
+                self.service._load_for_projection(declaration["plan_id"])
+            ) is None
+        except Exception:  # noqa: BLE001 - doubt changes nothing: it waits
+            return True
 
     def _unsent_waits_for_core(self, plan: Any, task: Any) -> bool:
         """HAMCP-742/797: whether an unsent child's recovery waits for Core.
@@ -6956,7 +6966,9 @@ class F3RuntimeIntegration:
             record = self.children.get(declaration["child_id"])
             if self._active_recovery_mode(record) != _RECOVERY_MODE_PRE_INTENT:
                 # HAMCP-898: a plan of the retired provider is never read, so
-                # recovery settles it without Core.
+                # recovery settles it without Core. Checked here as well: for
+                # a plan that cannot be loaded ``_waits_for_core`` says "it
+                # waits", and the cursor must not pass such a child.
                 return self._waits_for_core(
                     declaration, record, now=now
                 ) and _ha_mcp_plan_reason(

@@ -288,7 +288,8 @@ class OperationalLifecycleGateway:
         """Baseline evidence for a new plan, or fresh evidence for a plan.
 
         ``provider`` is the provider a plan was made with; ``None`` plans
-        anew. A name other than the operation's provider is refused.
+        anew. The add-on operations refuse a name other than their own
+        provider; a reload and a Core restart do not look at the name.
         ``changes`` is the caller's options change list; only
         ``set_addon_options`` takes it, and only when planning anew.
         ``before_validation`` (options only) sees the read baseline before
