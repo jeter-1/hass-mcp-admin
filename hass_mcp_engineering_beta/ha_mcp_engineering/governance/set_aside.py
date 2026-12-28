@@ -150,7 +150,10 @@ def _files(folder: Path, pattern: str) -> list[Path]:
 def _holds_a_known_secret(
     value: Any, sensitive_values: tuple[str, ...], memo: SegmentMemo
 ) -> bool:
-    """The check that ``ChangePlanRepository.save`` would refuse this plan by."""
+    """The check that ``ChangePlanRepository.save`` would refuse this plan by.
+
+    The secret set must be complete before the survey and stay the same during it.
+    """
 
     if not sensitive_values:
         return False

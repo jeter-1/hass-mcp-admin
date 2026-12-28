@@ -83,6 +83,44 @@ class F3AdapterIsolationTests(unittest.TestCase):
                     )
                 )
 
+    def test_the_start_survey_takes_only_the_lock_row_parts_of_f3(self):
+        # HAMCP-777: set_aside.py is left out of the test above. It judges stored
+        # records at the start and must never be able to send, so what it takes from
+        # the F3 packages is closed here, wherever in the file the import stands.
+        package = "ha_mcp_engineering.governance"
+        source = (RUNTIME / "governance" / "set_aside.py").read_text(encoding="utf-8")
+        taken: set[tuple[str, str]] = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                taken.update((alias.name, "") for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = importlib.util.resolve_name(
+                    "." * node.level + (node.module or ""), package
+                )
+                taken.update((module, alias.name) for alias in node.names)
+        from_f3 = {
+            (module, name)
+            for module, name in taken
+            if any(part.startswith("f3") for part in (*module.split("."), name))
+        }
+        self.assertEqual(
+            from_f3,
+            {
+                ("ha_mcp_engineering.f3.contracts", "LockMode"),
+                ("ha_mcp_engineering.f3.contracts", "LockRequest"),
+                ("ha_mcp_engineering.f3.contracts", "LockScope"),
+                ("ha_mcp_engineering.f3.locks", "LockReservation"),
+                ("ha_mcp_engineering.f3.locks", "SetAsideLocks"),
+                ("ha_mcp_engineering.f3.locks", "SetAsideStep"),
+                ("ha_mcp_engineering.f3.locks", "normalize_lock_requests"),
+                ("ha_mcp_engineering.f3.models", "LockRecord"),
+                ("ha_mcp_engineering.f3_runtime.repository", "CHILD_EXECUTION_NAMESPACE"),
+                ("ha_mcp_engineering.f3_runtime.repository", "ChildExecutionRepository"),
+                ("ha_mcp_engineering.f3_runtime.repository", "canonical_hash"),
+                ("ha_mcp_engineering.f3_runtime.repository", "declared_record_operation"),
+            },
+        )
+
     def test_source_tool_and_schema_contract_has_only_approved_dashboard_additions(self):
         local_tools = registered_tools(get_registered_server())
         self.assertEqual(len(CAPABILITIES), 25)
