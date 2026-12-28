@@ -11394,9 +11394,25 @@ class F3RuntimeIntegration:
                 raise GovernanceError(
                     ErrorCode.EXECUTION_TASK_INVALID_STATE
                 ) from exc
-            self._release_decided_hold(declaration, record, authority)
+            try:
+                self._release_decided_hold(declaration, record, authority)
+                concluded = self._conclude_hold_release(declaration, record)
+            except LockStorageError:
+                # HAMCP-878: decided and stored, but no lock write succeeded
+                # while the rows were gone. The stored authority makes the
+                # next sweep finish it; the child's record says no result yet.
+                self._note_owed_release(declaration, record)
+                self._audit_reconciliation_action(
+                    task=task,
+                    declaration=declaration,
+                    action=action,
+                    authorized_principal=authorized_principal,
+                    result="hold_release_decided",
+                )
+                self.service._task_audit(task, "hold_release_decided", "success")
+                return {"status": "hold_release_decided", "child_id": child_id}
             # A refused audit write leaves the event owed to the next sweep.
-            if not self._conclude_hold_release(declaration, record):
+            if not concluded:
                 self._note_owed_release(declaration, record)
             outcome = "hold_released_after_verified_resolution"
         elif action == "create_governed_rollback_plan":

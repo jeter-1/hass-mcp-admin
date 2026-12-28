@@ -168,7 +168,10 @@ records prove that it is safe:
   `home_assistant:core` needs its plan to show that it is not an undo.
 
 If the release is not offered, the page says why. While both records are stored,
-the earlier actions of the page are used.
+the earlier actions of the page are used. If the server cannot write or read the
+lock file after such a release was decided, the answer is **Lock release not
+finished**: the decision is stored, the lock may still protect its target, and
+the server tries again by itself.
 
 The server asks Home Assistant nothing and changes nothing there. It first writes
 the audit event `f3_hold_release_decided`, with the full lock rows and the proof.

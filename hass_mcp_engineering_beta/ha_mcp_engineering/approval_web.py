@@ -930,6 +930,20 @@ class IngressApprovalApplication:
                 ),
                 409,
             )
+        if result.get("status") == "hold_release_decided":
+            return self._response(
+                _page(
+                    "Lock release not finished",
+                    "<p>The release is decided and stored. The server could not "
+                    "confirm that the lock is gone from its storage, so the lock "
+                    "may still protect its target.</p>"
+                    "<p>The server tries again by itself. Look at the list again "
+                    "later: the step is listed until its release is finished.</p>"
+                    f'<p><a href="{escape(f"{prefix}/f3", quote=True)}">'
+                    "Return to F3 reconciliation</a></p>",
+                    prefix=prefix,
+                )
+            )
         return self._response(
             _page(
                 "Reconciliation recorded",
