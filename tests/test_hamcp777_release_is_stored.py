@@ -19,6 +19,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from tests import test_hamcp192_observing_fix as fan
 from tests import test_hamcp797_release_audit as audit
 from tests import test_hamcp797_unpromoted_hold as unpromoted
 
@@ -199,6 +200,39 @@ class PromotionTests(_Stored):
     def refused(stage):
         if stage == "after_state_replace":
             raise OSError(errno.EIO, "synthetic")
+
+
+class FanReleaseTests(fan.HoldReleaseExactlyOnceTests):
+    async def test_the_release_time_follows_a_write_that_succeeded(self):
+        for how in FAILURES:
+            for file in ("as it is", "the old one"):
+                with self.subTest(how=how, file=file):
+                    writes = self.transport.writes
+                    request = await self.held_task()
+                    store = self.service.locks
+                    old = store.state_path.read_bytes()
+                    with writes_fail(store, how):
+                        with self.assertRaises(LockStorageError):
+                            await self.decide(request)
+                        for _ in range(3):
+                            self.clock.advance(30)
+                            await self.service.recover_once()
+                    release = self.service._load_release(request.task_id)
+                    self.assertIsNone(release["released_at"])
+                    self.assertFalse(release["audit_recorded"])
+                    self.assertEqual([], [
+                        item for item in self.release_entries()
+                        if item["task_id"] == request.task_id])
+                    if file == "the old one":
+                        store.state_path.write_bytes(old)
+                    self.service = self.build()
+                    await self.assert_settled_once(
+                        request, self.service, dispatches=writes + 1)
+
+
+for _name in dir(fan.HoldReleaseExactlyOnceTests):
+    if _name.startswith("test_"):
+        setattr(FanReleaseTests, _name, None)
 
 
 class ConfirmTests(unittest.TestCase):
