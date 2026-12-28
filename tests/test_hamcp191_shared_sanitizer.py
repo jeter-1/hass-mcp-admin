@@ -549,6 +549,7 @@ ENTRY_POINTS = frozenset(
     {
         "sanitize_untrusted_data", "rescan_stored_plan", "redact_data", "redact_untrusted_text",
         "sanitize_log_lines", "screen_plan_content",
+        "sanitize_stored_record",
     }
 )
 
@@ -587,9 +588,11 @@ SANITIZER_SITES = {
     ("dashboard_analysis/rules.py", "custom_card_type", "sanitize_untrusted_data"): (1, "identifier"),
     ("dependency/bounded_sources.py", "_shown", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/extraction.py", "_bounded", "redact_data"): (1, "analysis"),
-    ("dependency/models.py", "_bounded_evidence_text", "sanitize_untrusted_data"): (1, "analysis"),
-    ("dependency/models.py", "_bounded_evidence_loss", "sanitize_untrusted_data"): (1, "analysis"),
-    ("dependency/models.py", "_digest_own_path_context", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-779: a record that is stored keeps the text it was stored with, so
+    # its writer and its reader use the rules it was written under.
+    ("dependency/models.py", "_bounded_evidence_text", "sanitize_stored_record"): (1, "analysis"),
+    ("dependency/models.py", "_bounded_evidence_loss", "sanitize_stored_record"): (1, "analysis"),
+    ("dependency/models.py", "_digest_own_path_context", "sanitize_stored_record"): (1, "analysis"),
     ("dependency/provider.py", "DirectHaDependencyProvider._scan_sources", "redact_data"): (2, "analysis"),
     ("dependency/provider.py", "_bounded_provider_identity", "redact_data"): (1, "analysis"),
     ("dependency/provider.py", "_EffectDisplayFilter._clean", "redact_data"): (1, "analysis"),
@@ -598,14 +601,15 @@ SANITIZER_SITES = {
     ("dependency/script_sources.py", "select_script_candidates", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/service.py", "_exit_text", "sanitize_untrusted_data"): (1, "analysis"),
     ("entity_reconciliation/service.py", "EntityReconciliationService._finish", "sanitize_untrusted_data"): (1, "analysis"),
-    ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_untrusted_data"): (1, "governance"),
+    ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_stored_record"): (1, "governance"),
     ("governance/config_validation.py", "normalize_configuration_validation", "sanitize_untrusted_data"): (2, "governance"),
     ("governance/operational_lifecycle.py", "OperationalLifecycleGateway.configuration_validation", "sanitize_untrusted_data"): (1, "governance"),
     # HAMCP-253 R1-M2: screens stored inspection metadata before projection.
     ("governance/record_inspection.py", "_Screen.open", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "rescan_stored_plan"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "sanitize_untrusted_data"): (1, "governance"),
-    ("governance/semantic_projection.py", "_review_snapshot", "sanitize_untrusted_data"): (1, "governance"),
+    ("governance/resources.py", "persistence_safety_errors", "sanitize_stored_record"): (1, "governance"),
+    ("governance/semantic_projection.py", "_review_snapshot", "sanitize_stored_record"): (1, "governance"),
     # HAMCP-738 D1a: the public view's body is _public_steps; _public runs it.
     ("governance/service.py", "ChangeGovernanceService._public_steps", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._public_plan_observability_projection", "rescan_stored_plan"): (1, "governance"),

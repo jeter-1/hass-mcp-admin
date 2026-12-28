@@ -1,0 +1,217 @@
+{
+"commit": "a1ccce956e40f664f93d22c04e7101c9ffcbb7fe",
+"fingerprints": {
+"acknowledged": {
+"change_plan:681415936d0d41989435f3cb5988ffba": "dc7065e7fa1f88af1c25e70624b6579ec176b032ce23430d27863639f46f01ec"
+},
+"automation_v1/generated_path": {
+"change_plan:6434a4cbc30443c6a5a09bba1713a0f3": "ec5e1d174fba3ffef6f52cb012aa81518447048d96b57f0916158eb388466b82"
+},
+"automation_v1/github": {
+"change_plan:e93eeea7338343ea9b58ed6e0cceea1d": "c720e9e55ddf9a3e8407cd249353ed94c44111f40880bf2b69c52a102c72aa4a"
+},
+"automation_v1/wrapped": {
+"change_plan:eebbddacf19d448595049a8b0fc4f250": "06b9dc6bf3d365d4828f9619b410e1f98b69c671d8173fa206218e7d977bdb18"
+},
+"checked": {
+"change_plan:2dfe6d81df6a4d6b82cc3fbd5ea8f434": "f8028b3e0bfe1152c60318639ef9981785009d6481baef3f4c6b38327f4d0e36",
+"change_plan:810a65b5d1cb4b52b4635d342753cf2b": "fa30bb08863ba7fa97b13189dc8b8ac86cc45f64673f0229cbb043e74b20db67",
+"change_plan:b798726f56b64eb59a35322aafc36b7a": "2a4dea0f51537f4a5ff13411aaf7ad89583a153bc8f59f9b3e9bc018681271ef",
+"execution_task:06a1496917eb4c3dab823fcafd2af11e": "08ee5aa19ef2ed8e491b5953e3b0069d1be3aab75eda558dc621b85df3eb9d01",
+"execution_task:0df2c8e539414a0787fd547d133b77b1": "11f456cb2ac298db2ba835efffc007275eef5fc67f22fa2a1546ae91cf802705",
+"execution_task:3ddc612dcbab43b39a4e8ba7c8af2449": "206894bed64869ce3a16b73d8266cec6c00b1843b6c27cb259c261793d73d2e4"
+},
+"configuration": {
+"change_plan:1734b6ad2824459a85754fa22fdf4a49": "c4b3111a86ca3c907c7d3b4f15b1007fc8349e9a18ac4f2908b6eae34eea98ff",
+"change_plan:19a8b84ae0a44870a963953e7589329e": "efd192aaf177ef4f5bb40c49347775d53d28afbdf7086321e42671d113bb5e73",
+"change_plan:1ef41aa240dc42d0a399d614113d3f68": "f4a36cec59e43b51d0c494962de5167282b49d2291092a4a8127cd4c5c743176",
+"change_plan:2d7846b80b074597870fff58c3d96ca3": "65d2e3033611590864d67211a1eb6b75def0bf75284d8edd246372e03cba4788",
+"change_plan:329dcf8b6b1d40f7ab729f15178d3569": "989b1d78b3c61a0f63ead381d4267d7882cfd9a38a0feccd20683960f82e41f0",
+"change_plan:3dc3f37e8f7a4a86ae035fd70d4cedf9": "e22de15eeb3a2782582bd4f3513c4a774b6f3afce9dc4551f477d6613ec22164",
+"change_plan:49478a0947b04013a8c5970f9d7ecc77": "975ff5701970dd28ad2b144919da26356c1db4eb65a1b106aa85975ceb6b87a1",
+"change_plan:51fddfe33ded476da247b3740037aa36": "70a74f30b3fa190a995fab8349d1777e17e7649a3d95d7a613956f2f355c79ba",
+"change_plan:55ecd51df2314c2787f5fbeb31378edc": "c032732259aa1d92cb25dba641f1e0c40640da63e54c7d98a0988eaadb769695",
+"change_plan:5722926ab53145d58dfe598d8e1268d8": "10e2ac0182779b8b8d811f920d94fada88e607acc284dfda04e89515bb28b46b",
+"change_plan:593ffe638df540439e63cbad125bb17c": "57ac4a5983481addf5915e465b928f17106d7e6dc2d2eb06576a8fc9fa12ea63",
+"change_plan:59ed21656bd74d9ab2b9c0565c2d1c5f": "e240f1c21609a751086c32e648324c2b88d153d5d5b6854e91ac9e4bbcf847a1",
+"change_plan:5c135b54e84b47168d15809d0d5b63f8": "1c5d50b1b0bca714e0e9147dfc4f65f336b9757fab65e31afaed315eb4563abb",
+"change_plan:5c27c128edb34a9586d5c4bccd7cbc85": "8070815685671e6e5f3a6892403726153809ebd5bf82b9674137765b721da1c9",
+"change_plan:6118a661753a472fa0d04b22e70b1f7d": "de3006bcc22c56fe777f26f60550df353e34994b0795c20c582c0999b45c1792",
+"change_plan:6ce0dfad109247f3ab3af036a409ccf1": "e9a372ef881ee41f8fd198d1489197ae2d58d5048b05575844f56036dfe9eb18",
+"change_plan:7357119502c84ac695cf381c89916e19": "e7434f582e3315e57504225a6d039c901f6c38e479e63835b24b39e47d3aef89",
+"change_plan:74d794c0390c48a48616b8b8fc4ee2f5": "e9e38677ba1651c63fdaea7484d8229cbc2caa643483b4157f2f4198fcf2b59f",
+"change_plan:7ac00056271b4578847c87e6261443ed": "9431ee9900d1a7ce7eb014fd6bfa1544c5e64785ec21b690e2a2c3ca6cb9ba55",
+"change_plan:8574221bebb3490eaf5a48651677bbef": "bcbcdc80d06b27a23d517792b3ae7d4eed574eb3ab02113e21712ec83f87b071",
+"change_plan:8b590fbdee094797b72871381d2be044": "3dcdd8e5c61d31d4e370ce823c32e04460ec5475dd6201dbd4f23fe7cec4bd0c",
+"change_plan:b700b22ce535438fa709ceda141138e4": "d188e7d1f08fb9b819948fe21bbb0a9b7b7669b09fd9696369e163c37312164f",
+"change_plan:d247b16a00024c8d994e3cfe127d9bec": "5fe6dcccc2828eea222548b5e853656f2ebc139f8ef982e9b57bc6bf44fa4126",
+"change_plan:d29fde146bb14299926b31ac0a1d5ba9": "2bad6492172b160486e55060648c2b4ba36700a4dce2011fcf1e127d28458aab",
+"change_plan:f1b2014786f544edac542119f4d91e51": "d5c9fcc27748d00649bf4c944aa71c9d27c481d9682302ea57c1fae9e910094c",
+"change_plan:f7ca5d2932554aa5bb2269b6bbff3a41": "1cea48a47e07ab16e670cc3d2e1fa2e24adba35a718292d5684d404995f1f21b",
+"change_plan:fe98e5e58b004e1aa361ef6bec66988d": "32b19e490fcf3631174e81fc2ac09d3fb7a0db673cde387924b1b5f29b134742",
+"execution_task:06bb80cbcdb2474a9f1991c99dc06bcb": "773c4f176bd8a614fae86e4b5ea377e92d0455c8b7ad6d8bb07a643287edc673",
+"execution_task:0ab7a39b5c344b18bc6b5bec9aea7f99": "425233aab2ffa16936fd1a0ddb405bac206f4d5097067194c2ca35b519638569",
+"execution_task:54832930289747a4b4c96af786d39835": "b0d38d6a4fabfa2f1d4468a5cb3644e34ce7057679d8f5e8d925d25d9138efc0",
+"execution_task:601f3519cdb34ab48321ae161649a529": "cbc9076319586b199625e53e9511c327751a3887d222040bd329f65b9d5d5ec6",
+"execution_task:6c36238db2ff471890697b7b1cf4c93e": "aabb7456f2fc9e219232e17f1f54b91b305a53413d4a4964157d0fdf478e6a5e",
+"execution_task:73b2b8b3f4f5468bacca787fd971f50b": "5252e236131ff26f3a3b09096e875885a201a531471c6878e5f38afa97c24cd4",
+"execution_task:e6e33d5aec7c4d6e884d172524f97867": "8c7253c9d5035b392fdd16ac42dd7daa6c8eb88eb45ed926124ec211356e7a60",
+"execution_task:ea55d8923a71474aa2c049f5d7daf60f": "becebdb1628c3d5d818477cfafdde28300ce72c99586442d5f6ad18dcac7e366",
+"execution_task:ecaed0bf102e46a8951d3ed4f4a54067": "ed167537c5f078e60ec0e2152b1786193c10a84759148e2c88c6ee67052f8f87",
+"execution_task:ef22e1428b804d18a517ae4e09044ea7": "1f0dde0c4646f05184ed1621a8c1f81c204458c826a2ec9f40629f97ad93d506",
+"execution_task:fc60363677fb4668a6f741a3eded6dc4": "0f78d4194344f033cc4461fb95f8f18cc30b0fa5b6b183d19fac54757bed7ce9",
+"execution_task:ffb8a090d7ba47ba990fbe05a9223d0e": "a8a9c62cef88e630f3ec6b3e92db94b62222d91576d0801e98dad276c31057a3"
+},
+"dashboard/generated_path": {
+"change_plan:59986d84777746eb9dffbabcebd8f87b": "a7437f5837dd3e41739f85e5e87ab0581db07d858b8e863600470ccf71907d4e"
+},
+"dashboard/github": {
+"change_plan:d1da0ac8c5824264b6f2b38e27b5ad00": "ca92c1e255f763c493812e1c8b421d4aff3ea16c10eb3e56522ae8ce60e1e8bb"
+},
+"dashboard/github_fine": {
+"change_plan:5a1cf369013a474cb2a43dc44462ae54": "6001a3a806bffe071b51dfa213e9045fa324882fbae032e6ed4d86fdd3736788"
+},
+"dashboard/phrase_joined": {
+"change_plan:8408b552f74f40679b979fb3bd63222a": "ada93b17a775d93964edd3a73b445d532f4cc37d8e3097355eac2a5574bcddec"
+},
+"dashboard/phrase_wrapped": {
+"change_plan:53fa56a394d24e73b55f9e6dc0de36ac": "f874a8d58ecd4104327d7e2567ed8e34cf1906ad343f3a54b83451d8e56e292e"
+},
+"dashboard/sk": {
+"change_plan:269ecffb8dd948528afb16b1b4a1e72b": "95736116a0401d1d7ec1d4e2b733ca5eaa50af666ca331f3c0b4e8eb17eb6cd5"
+},
+"dashboard/sk_project": {
+"change_plan:0941fd36cc8b4704a37b86431ec9024c": "3443019559f3e2fb9563c5ff85e6d45aaf8f6b2c0bfbb6efeb9852c6c9928b18"
+},
+"dashboard/wrapped": {
+"change_plan:fd8cc71a23514c5daf17ff8694d4529f": "509a71f124ac9350b81892cf2e3bee5cf0dcd02845966207202f06faa6dac9a7"
+},
+"dashboard/wrapped_spaces": {
+"change_plan:da6b6db0b0754178be60ba08707d6e80": "4564c5d98f1fe12887b43c378c8cdb874d5ee5bb52ee9772486b0f0124de508e"
+},
+"held": {
+"change_plan:0ca1b7fbed944170b710f36600a1f148": "6b504f378107ec05bdf9b8164b3b1d8e0b75a9fd624894ecd10bba0d1c394988",
+"change_plan:26441cae3f9947698b83ad744c569bf5": "cefe0bd3054d10d0b87a9c7a8493976ccc1fa9b10a5ff12bb29a3afaf61b6b25",
+"change_plan:2b48a333c7e64de2802351f850d76bdb": "891840c4a55ebdf09ce39e1591c41d0e3192154876ee568013fbbca1ce42c1ea",
+"change_plan:d6d40e66b5554c1eae1722b9e62743ae": "7cedce15f47a83f589ec17659f79e7234ed63ca9a9e38356ccc9bba644f0138c",
+"change_plan:f3d7c4faeba5452c99a7ed7145a1820c": "768ce1e4f33620581097c19fb7ec60ca4ef55e231a9eecc1c63847f5f3a2ec68",
+"execution_task:00d0804aa40b4b178ada00d2d72ad27b": "e912a46b19ab8f002d10322fb2aba327bdbaf6221b2e4709d395aadd2dfc3fd9",
+"execution_task:58c21c19d9b5468f8684ec0f2315f948": "0aab098c115ca766740b0d96dd75235f7447bf29559ae12911872cd25d008390",
+"execution_task:f06f4734c2d74fcfb769be5cf52d3588": "14a5e2ea6a5b2b91ec6db2b58ebef105351cb4e9869d55ee0b850c4ef5f4b284",
+"execution_task:fa3c9aa3b3614c01aba0bdd2275facd5": "9504130d61289c639b500b011670c362871cb81f421f0d1acce01e9b19f31d61"
+},
+"helper/github": {
+"change_plan:17965f8a7d1a4c2aa8e570df3469748f": "c9fe650ee25af545da4208f3cf7f953aa39945c00d75342fd512cefe735fc344"
+},
+"helper/plain": {
+"change_plan:036b66e43c214ee6a62e5269cfde47d6": "303d3ca1b37a16045f091868a241905caa35b8d3b21d37436a6bd6dd8b18bdb7"
+},
+"longer": {
+"change_plan:681415936d0d41989435f3cb5988ffba": "eeeac5cd51c9f77f8bbd695e3e57b38a0bf2a68b4a5d93ed6a9b3d19a1fd88e7"
+}
+},
+"generator": "tests/generate_hamcp779_inspection_views.py",
+"rejected": {
+"files": {
+"351fd94c2ae3418aae819abd9ae337fc.json": "{\"applied_at\":null,\"apply_request_id\":null,\"approval\":{\"approval_expires_at\":null,\"approval_kind\":\"apply\",\"approval_note\":null,\"approved_at\":null,\"approver_principal\":\"home_assistant_admin_ingress:made-up\",\"approving_caller_id\":null,\"authority_version\":3,\"bound_plan_hash\":\"6b7cb262bc010bf1dae3b76c126e098aca751f50d1a5e153eaf6ad3577719389\",\"bundle_state\":\"rejected\",\"challenge_expires_at\":\"2026-01-01T01:00:00+00:00\",\"challenge_id\":\"fhocl1vmYjopoJIqQjMvzFIVLjF3m6A3\",\"challenge_operation\":\"update_automation\",\"challenge_plan_version\":1,\"challenge_requested_at\":\"2026-01-01T00:00:00+00:00\",\"challenge_risk_level\":\"low\",\"challenge_target_id\":\"porch\",\"challenge_target_type\":\"automation\",\"channel\":\"home_assistant_ingress\",\"consumed_at\":null,\"csrf_digest\":null,\"csrf_issued_at\":null,\"policy_class\":\"standard_admin\",\"policy_decision_hash\":\"7186deff4200e3003f80bd7ec7fa3ded29db9a6b7323bd806a0b3042054ab5c9\",\"principal_separation_enforced\":true,\"request_note\":null,\"state\":\"rejected\"},\"caller_context\":{},\"created_at\":\"2026-01-01T00:00:00+00:00\",\"current_config\":{\"action\":[{\"data\":{\"message\":\"Motion\"},\"service\":\"notify.mobile_app\"}],\"alias\":\"Porch light\",\"condition\":[],\"description\":\"Original\",\"id\":\"porch\",\"mode\":\"single\",\"trigger\":[{\"entity_id\":\"binary_sensor.motion\",\"platform\":\"state\"}]},\"current_state_fingerprint\":\"a7b9d701a62745e32c46ed10e7d9525e7ef4c43b1c7de231c721b526754d702c\",\"description\":\"Governed test update\",\"dry_run_results\":{\"changed_fields\":[{\"after\":\"Original updated\",\"before\":\"Original\",\"change_type\":\"modified\",\"field\":\"description\"}],\"has_changes\":true,\"meaningful_change_count\":1,\"unchanged_fields\":[\"actions\",\"alias\",\"mode\",\"triggers\"]},\"events\":[{\"caller_id\":\"caller-test\",\"duration_ms\":null,\"error_code\":null,\"event\":\"change_plan_created\",\"request_id\":\"governance-request-123\",\"result_status\":\"success\",\"timestamp\":\"2026-01-01T00:00:00+00:00\"},{\"caller_id\":\"caller-test\",\"duration_ms\":null,\"error_code\":null,\"event\":\"external_approval_requested\",\"request_id\":\"governance-request-123\",\"result_status\":\"success\",\"timestamp\":\"2026-01-01T00:00:00+00:00\"},{\"caller_id\":\"caller-test\",\"duration_ms\":null,\"error_code\":null,\"event\":\"external_approval_viewed\",\"request_id\":\"governance-request-123\",\"result_status\":\"success\",\"timestamp\":\"2026-01-01T00:00:00+00:00\"},{\"caller_id\":\"caller-test\",\"duration_ms\":null,\"error_code\":\"change_plan_rejected\",\"event\":\"external_approval_rejected\",\"request_id\":\"governance-request-123\",\"result_status\":\"rejected\",\"timestamp\":\"2026-01-01T00:00:00+00:00\"}],\"expires_at\":\"2026-01-01T02:00:00+00:00\",\"failure_information\":null,\"normalization_version\":3,\"normalized_current_config\":{\"action\":[{\"data\":{\"message\":\"Motion\"},\"service\":\"notify.mobile_app\"}],\"alias\":\"Porch light\",\"description\":\"Original\",\"mode\":\"single\",\"trigger\":[{\"entity_id\":\"binary_sensor.motion\",\"platform\":\"state\"}]},\"normalized_proposed_config\":{\"action\":[{\"data\":{\"message\":\"Motion\"},\"service\":\"notify.mobile_app\"}],\"alias\":\"Porch light\",\"description\":\"Original updated\",\"mode\":\"single\",\"trigger\":[{\"entity_id\":\"binary_sensor.motion\",\"platform\":\"state\"}]},\"operation\":\"update_automation\",\"plan_id\":\"351fd94c2ae3418aae819abd9ae337fc\",\"plan_version\":1,\"policy_decision\":{\"physical_consequence\":\"none\",\"policy_class\":\"standard_admin\",\"policy_decision_hash\":\"7186deff4200e3003f80bd7ec7fa3ded29db9a6b7323bd806a0b3042054ab5c9\",\"policy_subject_hash\":\"5098cbf954645209c30b2455fbb0b93eee9aafbaa5fb6750a494802f3e7b897e\",\"policy_version\":\"f2-v3\",\"reason_codes\":[\"standard_configuration_policy\",\"supported_configuration_change\"],\"required_acknowledgements\":[\"plan_approval\"],\"risk_delta\":\"low\"},\"post_apply_fingerprint\":null,\"proposed_config\":{\"action\":[{\"data\":{\"message\":\"Motion\"},\"service\":\"notify.mobile_app\"}],\"alias\":\"Porch light\",\"condition\":[],\"description\":\"Original updated\",\"mode\":\"single\",\"trigger\":[{\"entity_id\":\"binary_sensor.motion\",\"platform\":\"state\"}]},\"proposed_config_hash\":\"bd06c41637e1b49202a136c1a7533cdadd01fa54cb545d5ea663ffce83e2eb17\",\"requested_by\":\"caller-test\",\"risk\":{\"apply_allowed\":true,\"evidence\":[],\"level\":\"low\",\"reasons\":[\"Only low-impact metadata, logging, notification text, or minor timing changed\"],\"warnings\":[]},\"rollback\":{\"approved_at\":null,\"available\":false,\"expected_current_fingerprint\":null,\"failure_code\":null,\"request_id\":null,\"requested_at\":null,\"rolled_back_at\":null,\"status\":\"not_yet_available\"},\"snapshot\":null,\"status\":\"rejected\",\"target\":{\"target_id\":\"porch\",\"target_type\":\"automation\"},\"title\":\"Update porch automation\",\"updated_at\":\"2026-01-01T00:00:00+00:00\",\"validation_results\":{\"errors\":[],\"valid\":true},\"verification\":{\"actual_fingerprint\":null,\"checked_at\":null,\"config_check_status\":null,\"desired_fingerprint\":null,\"duration_ms\":null,\"mismatch_fields\":[],\"status\":\"not_run\"},\"warnings\":[]}",
+"hamcp253-record-acknowledgement-v1/acknowledgements.json": "{\"events\":[{\"body\":{\"action\":\"acknowledge\",\"classification\":\"historical_record\",\"entry_type\":\"decision\",\"principal\":\"home_assistant_admin_ingress:made-up\",\"reason\":\"Made-up reason\",\"record_fingerprint\":\"876590632079d7d9f4e7bd3d8d4d0f2e80071cc9b53f784f85cdba526afcff3a\",\"record_id\":\"351fd94c2ae3418aae819abd9ae337fc\",\"record_kind\":\"change_plan\",\"recorded_at\":\"2026-01-01T00:00:00+00:00\"},\"hash\":\"6f7e0ff9adb887c2c7475f91496bf2c4797852bd9a9e31a9f731ac6e611a47c7\",\"previous\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"sequence\":1},{\"body\":{\"audit_event_id\":\"421f3be31de044a5e9b48111799851bdd1da5bda51caa6377a63a6c8c0bfccaf\",\"decision_sequence\":1,\"entry_type\":\"audit_completion\",\"outcome\":\"recorded\",\"recorded_at\":\"2026-01-01T00:00:00+00:00\"},\"hash\":\"5642a6ca82d9b206e1a727c83167dc703ca41fc51de0b532bde048a9eb59fe6b\",\"previous\":\"6f7e0ff9adb887c2c7475f91496bf2c4797852bd9a9e31a9f731ac6e611a47c7\",\"sequence\":2}],\"model\":\"hamcp253-record-acknowledgement-v1\"}"
+},
+"mark": {
+"action": "acknowledge",
+"audit_recorded": true,
+"classification": "historical_record",
+"execution_eligibility_changed": false,
+"home_assistant_calls": 0,
+"ledger_sequence": 1,
+"record_fingerprint": "876590632079d7d9f4e7bd3d8d4d0f2e80071cc9b53f784f85cdba526afcff3a",
+"record_id": "351fd94c2ae3418aae819abd9ae337fc",
+"record_kind": "change_plan",
+"record_written": false,
+"refusal_reason": null,
+"status": "acknowledged"
+},
+"now": "2026-01-01T00:00:00+00:00",
+"plans": {
+"rejected": {
+"plan_id": "351fd94c2ae3418aae819abd9ae337fc"
+}
+},
+"view": {
+"acknowledgeable": true,
+"acknowledgement": {
+"audit_pending": false,
+"classification": null,
+"history_count": 0,
+"ledger_status": "ok",
+"recorded_at": null,
+"state": "unacknowledged"
+},
+"approval": {
+"approval_kind": "apply",
+"authority_version": 3,
+"bundle_state": "rejected",
+"consumed": false,
+"state": "rejected"
+},
+"approval_event_count": 2,
+"approval_event_sequence": [
+"external_approval_requested",
+"external_approval_viewed"
+],
+"approval_events_truncated": false,
+"contract_version": 1,
+"created_at": "2026-01-01T00:00:00+00:00",
+"event_count": 4,
+"event_sequence_digest": "ed4b1e919650cf39366d29884781e3b5aaaf44c08ff2e2500bf1fb484750bda1",
+"events": [
+{
+"error_code": null,
+"event": "change_plan_created",
+"order": 1,
+"result_status": "success"
+},
+{
+"error_code": null,
+"event": "external_approval_requested",
+"order": 2,
+"result_status": "success"
+},
+{
+"error_code": null,
+"event": "external_approval_viewed",
+"order": 3,
+"result_status": "success"
+},
+{
+"error_code": "change_plan_rejected",
+"event": "unrecognized_value",
+"order": 4,
+"result_status": "rejected"
+}
+],
+"events_truncated": false,
+"expires_at": "2026-01-01T02:00:00+00:00",
+"failure": {
+"category": null,
+"category_model": "hamcp198-projection-failure-category-v1",
+"execution_outcome": null,
+"projection_failed": false,
+"reason_code": null
+},
+"inspection_model": "hamcp253-governance-record-inspection-v1",
+"payload_included": false,
+"plan_family": "configuration_change",
+"policy_class": "standard_admin",
+"readable": true,
+"record_fingerprint": "876590632079d7d9f4e7bd3d8d4d0f2e80071cc9b53f784f85cdba526afcff3a",
+"record_id": "351fd94c2ae3418aae819abd9ae337fc",
+"record_kind": "change_plan",
+"record_type": "update_automation",
+"status": "rejected",
+"stored_identity": "matches_request",
+"terminal": true,
+"unreadable_fields": [],
+"updated_at": "2026-01-01T00:00:00+00:00"
+}
+}
+}
