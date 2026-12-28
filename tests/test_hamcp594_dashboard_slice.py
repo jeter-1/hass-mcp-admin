@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
 from ha_mcp_engineering.providers.core_dashboard import CORE_DASHBOARD  # noqa: E402
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
+from ha_mcp_engineering.providers.dashboard_results import (
     _engineering_config_hash,
     _upstream_config_hash,
 )

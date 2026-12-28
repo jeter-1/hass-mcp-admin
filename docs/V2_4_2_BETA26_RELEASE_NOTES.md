@@ -58,9 +58,8 @@ Each item is listed by its own pull request; the others are pending.
 - **A wrong argument is refused.** The tool used to ignore an argument it does
   not know, so a request with `action: stop` made a plan to restart. Now it is
   refused and no plan is made.
-- **Plans made before the update** keep the way they were made with. One that you
-  approved but did not apply still goes through ha-mcp. Making a new plan is
-  simpler.
+- **Plans made before the update** through ha-mcp are refused; make a new one.
+  See unit H3 below.
 
 ### No more calls to ha-mcp (unit H1: HAMCP-731, HAMCP-675, HAMCP-897 in part)
 
@@ -73,9 +72,6 @@ Each item is listed by its own pull request; the others are pending.
   only that word. It is not an error, and it does not matter whether an ha-mcp
   address is still set.
 - **A faster start.** Engineering no longer waits up to 20 seconds for ha-mcp.
-- **One exception, until unit H3 has landed.** A plan that an older version made
-  with ha-mcp and that is not finished still goes there. An old plan to restart
-  ha-mcp itself is refused; make a new one.
 
 ### The old read path is deleted (unit H2: HAMCP-652 in part, HAMCP-877)
 
@@ -86,6 +82,19 @@ Each item is listed by its own pull request; the others are pending.
 - **Each call stands alone.** With that option on, later calls of a session used
   the first call's record and could pass an outdated Core check. That mode is
   gone.
+
+### Old plans that were made with ha-mcp (unit H3: HAMCP-652 in part, HAMCP-898, HAMCP-826, HAMCP-559, HAMCP-470)
+
+- **You can still read them.** Plans and tasks that an older version made with
+  ha-mcp stay in the list and in the audit record.
+- **They are not carried out any more.** Approving or applying one is refused and
+  nothing is sent. Make a new plan for the same change.
+- **One that had been sent, but was not confirmed,** goes to manual review. Check
+  the result in Home Assistant yourself. The target of a backup, a reload or a
+  restart is free again 24 hours after the send; that of a dashboard at once.
+- **One name is corrected.** `list_capabilities` names `core_dashboard` as the
+  provider of `create_dashboard_update_plan`. It has saved that way since
+  2.4.2-beta.20; only the label was old.
 
 ## Known limitations
 

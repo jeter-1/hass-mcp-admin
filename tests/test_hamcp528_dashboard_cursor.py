@@ -10,10 +10,7 @@ synthetic.
 
 from __future__ import annotations
 
-import ast
 from dataclasses import replace
-import hashlib
-import inspect
 import json
 from pathlib import Path
 import sys
@@ -30,32 +27,21 @@ from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CURSOR_TTL_SECONDS, CursorCodec  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
+from ha_mcp_engineering.providers.dashboard_results import (
     DASHBOARD_LIST_CURSORS,
     RESPONSE_ENVELOPE_RESERVE,
-    UPSTREAM_DASHBOARD,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
 from hamcp640_support import SECRET as ACCESS_SECRET  # noqa: E402
 from hamcp640_support import Socket, begin_core_request, native_dashboard  # noqa: E402
-from test_rc3a_dashboard_provider import FakeTransport, settings  # noqa: E402
 
 
 # A walk that has not ended by now never will (a mutant guard).
 MAX_WALK_PAGES = 1000
 
 
-# The sha256 of ``UpstreamDashboardProvider.list_dashboards``'s source. At the
-# 2.12.0 base (release/2.12.0 a8768b28) it was
-# fa719fc97515532cdaad789397401125764ac9d373b8d27232eb7342bcfc8e04. HAMCP-641
-# changed exactly one expression: the reply no longer carries the retired
-# upstream provider-authority record (``provider_authority=None``), since the
-# governed dashboard path no longer reads through ha-mcp.
-LIST_DASHBOARDS_SOURCE_SHA256 = (
-    "64847b3adc42b9076a2b0d550ee1f038717f6768d3cd670f6a723eb7123453ee"
-)
 LIST_COMMAND = {"type": "lovelace/dashboards/list"}
 
 # The page warnings, one per reason the page was cut (review
@@ -92,10 +78,6 @@ def dashboard(index, *, title=None, pad=0):
         "show_in_sidebar": bool(index % 2),
         "require_admin": False,
     }
-
-
-def payload(rows):
-    return {"success": True, "action": "list", "dashboards": list(rows), "count": len(rows)}
 
 
 class DashboardHarness(unittest.IsolatedAsyncioTestCase):
@@ -373,26 +355,7 @@ class DashboardPageEvidenceTests(DashboardHarness):
 
 
 class PrereadUnchangedTests(unittest.IsolatedAsyncioTestCase):
-    """The governed preread's provider method is byte-identical (HAMCP-528)."""
-
-    async def asyncTearDown(self):
-        UPSTREAM_DASHBOARD.configure(settings(""))
-
-    def test_list_dashboards_source_is_byte_identical(self):
-        path = BETA / "ha_mcp_engineering" / "providers" / "upstream_dashboard.py"
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        provider = next(
-            node for node in tree.body
-            if isinstance(node, ast.ClassDef) and node.name == "UpstreamDashboardProvider")
-        method = next(
-            node for node in provider.body
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "list_dashboards")
-        segment = ast.get_source_segment(source, method)
-        self.assertEqual(hashlib.sha256(segment.encode("utf-8")).hexdigest(), LIST_DASHBOARDS_SOURCE_SHA256)
-        self.assertEqual(
-            list(inspect.signature(UPSTREAM_DASHBOARD.list_dashboards).parameters),
-            ["limit", "response_limit"])
+    """No governed path lists dashboards through a provider (HAMCP-528, HAMCP-641)."""
 
     def test_the_preread_caller_still_calls_list_dashboards(self):
         # HAMCP-641: the governed preread reads Core's own storage dashboard and
@@ -404,17 +367,6 @@ class PrereadUnchangedTests(unittest.IsolatedAsyncioTestCase):
         reader = (BETA / "ha_mcp_engineering" / "dashboard_analysis/dependency_reader.py").read_text(
             encoding="utf-8")
         self.assertNotIn(".list_dashboards(", reader)
-
-    async def test_list_dashboards_keeps_its_unpaged_reply(self):
-        rows = [dashboard(index) for index in (3, 1, 2)]
-        UPSTREAM_DASHBOARD.configure(settings(), transport=FakeTransport(payload=payload(rows)))
-        result = await UPSTREAM_DASHBOARD.list_dashboards(limit=2, response_limit=60_000)
-        self.assertEqual(list(result.data), ["count", "dashboards", "truncated"])
-        self.assertEqual(result.data["count"], 2)
-        self.assertIs(result.data["truncated"], True)
-        self.assertEqual(
-            [row["url_path"] for row in result.data["dashboards"]],
-            ["synthetic-board-0001", "synthetic-board-0002"])
 
 
 class DashboardEnvelopeReserveTests(unittest.IsolatedAsyncioTestCase):

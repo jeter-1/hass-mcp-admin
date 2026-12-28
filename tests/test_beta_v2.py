@@ -2,9 +2,7 @@ import asyncio
 from collections import Counter
 from contextlib import redirect_stderr
 import copy
-from dataclasses import replace
 import importlib.util
-import inspect
 import io
 import json
 import logging
@@ -59,25 +57,10 @@ from ha_mcp_engineering.integrity.models import IntegrityAnalysisOutput  # noqa:
 from ha_mcp_engineering.incident import INCIDENT_CORRELATION  # noqa: E402
 from ha_mcp_engineering.incident.models import IncidentAnalysisOutput  # noqa: E402
 from ha_mcp_engineering.providers import CANONICAL_DISPATCHER, StandardHaMcpGateway  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    McpDashboardHandshake,
-    McpDashboardRead,
-    REQUIRED_DASHBOARD_TOOL,
-)
-from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
-    McpReadResult,
-)
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UPSTREAM_DASHBOARD,
-    _engineering_config_hash,
-    _upstream_config_hash,
-)
+from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
+from ha_mcp_engineering.providers.dashboard_results import _engineering_config_hash
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleGateway,
-)
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    APP_READ_TOOL,
-    ReviewedOperationalLifecycleProvider,
 )
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SupervisorSelfAddonIdentity,
@@ -135,73 +118,6 @@ class FakeSession:
 
     def request(self, *args, **kwargs):
         return FakeResponse(self.status, self.body)
-
-
-class FakeDashboardMcpTransport:
-    def __init__(self):
-        self.calls = []
-        reviewed_tool = json.loads(
-            (
-                BETA_DIR
-                / "ha_mcp_engineering"
-                / "providers"
-                / "contracts"
-                / "ha_mcp_7_13_dashboard_read_v1.json"
-            ).read_text(encoding="utf-8")
-        )
-        self.handshake = McpDashboardHandshake(
-            protocol_version="2025-03-26",
-            server_name="ha-mcp",
-            server_version="7.13.0",
-            tools=(reviewed_tool,),
-            connection_latency_ms=1.5,
-        )
-
-    async def discover(self):
-        return self.handshake
-
-    async def execute_dashboard_read(self, arguments, validator):
-        validator(self.handshake)
-        self.calls.append(dict(arguments))
-        if arguments.get("list_only"):
-            payload = {
-                "success": True,
-                "action": "list",
-                "dashboards": [
-                    {
-                        "id": "fixture_dashboard",
-                        "url_path": "fixture-dashboard",
-                        "title": "Fixture dashboard",
-                        "show_in_sidebar": True,
-                        "require_admin": False,
-                    }
-                ],
-                "count": 1,
-            }
-        else:
-            config = {
-                "views": [
-                    {
-                        "title": "Fixture",
-                        "cards": [{"type": "entities"}],
-                    }
-                ]
-            }
-            payload = {
-                "success": True,
-                "action": "get",
-                "url_path": arguments["url_path"],
-                "config": config,
-                "config_hash": _upstream_config_hash(config),
-            }
-        return McpDashboardRead(
-            handshake=self.handshake,
-            call_result={
-                "content": [{"type": "text", "text": json.dumps(payload)}],
-                "isError": False,
-            },
-            tool_call_latency_ms=1.0,
-        )
 
 
 def beta_settings(audit_path: str) -> Settings:
@@ -519,7 +435,6 @@ class AddonIsolationTests(unittest.TestCase):
             "routing.py",
             "clients/rest.py",
             "clients/websocket.py",
-            "clients/mcp.py",
             "configuration.py",
             "models/responses.py",
             "models/failures.py",
@@ -539,7 +454,8 @@ class AddonIsolationTests(unittest.TestCase):
             "providers/routing.py",
             "providers/standard_mcp.py",
             "providers/direct_ha.py",
-            "providers/upstream_dashboard.py",
+            "providers/core_dashboard.py",
+            "providers/dashboard_results.py",
             "dependency/models.py",
             "dependency/extraction.py",
             "dependency/provider.py",
@@ -1087,11 +1003,6 @@ class BetaApplicationTests(unittest.TestCase):
             set(dashboard_descriptors),
             {"list_dashboards", "get_dashboard_config"},
         )
-        # Registration is invariant: an unconfigured/unavailable provider must
-        # fail calls safely, never make its public tools disappear.
-        provider_health = UPSTREAM_DASHBOARD.health_snapshot()
-        self.assertFalse(provider_health["configured"])
-        self.assertEqual(provider_health["capability_status"], "unconfigured")
         self.assertEqual(
             set(
                 dashboard_descriptors["list_dashboards"]["inputSchema"][
@@ -1826,59 +1737,8 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(plan_read["properties"]["page_size"]["maximum"], 100)
 
     def test_missing_addon_proposal_audit_is_bounded_domain_outcome(self):
-        # HAMCP-437 I2a-D: the reviewed 9.2.0 catalog (the 7.14.2 row is
-        # retired); the empty inventory carries the structured envelope.
-        from tests.test_hamcp401_lifecycle_9_2_0 import catalog_920
-
-        inventory = {
-            "success": True,
-            "addons": [],
-            "summary": {
-                "total_installed": 0,
-                "running": 0,
-                "stopped": 0,
-                "updates_available": 0,
-            },
-        }
-
-        class MissingAddonTransport:
-            def __init__(self):
-                self.catalog = catalog_920()
-                self.calls = []
-
-            async def discover(self):
-                return self.catalog
-
-            async def execute_read(
-                self,
-                tool_name,
-                arguments,
-                *,
-                timeout_seconds,
-                catalog_validator,
-                before_dispatch=None,
-            ):
-                del timeout_seconds
-                catalog_validator(self.catalog)
-                if before_dispatch is not None:
-                    prepared = before_dispatch()
-                    if inspect.isawaitable(prepared):
-                        await prepared
-                self.calls.append((tool_name, copy.deepcopy(arguments)))
-                return McpReadResult(
-                    protocol_version=self.catalog.protocol_version,
-                    server_name=self.catalog.server_name,
-                    server_version=self.catalog.server_version,
-                    call_result={
-                        "content": [
-                            {"type": "text", "text": json.dumps(inventory)}
-                        ],
-                        "structuredContent": copy.deepcopy(inventory),
-                        "isError": False,
-                    },
-                    connection_latency_ms=1.0,
-                    tool_call_latency_ms=1.0,
-                )
+        # HAMCP-898: Supervisor answers that it does not know the add-on.
+        from tests.test_hamcp809_addon_lifecycle import FakeSupervisor
 
         async def self_identity():
             return SupervisorSelfAddonIdentity(
@@ -1890,29 +1750,15 @@ class BetaApplicationTests(unittest.TestCase):
 
         service = GOVERNANCE.require()
         previous_gateway = service.lifecycle_gateway
-        transport = MissingAddonTransport()
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            replace(
-                beta_settings(
-                    str(Path(self.tempdir.name) / "audit.jsonl")
-                ),
-                upstream_dashboard_mcp_url=(
-                    "http://ha-mcp:9583/"
-                    "synthetic-fastmcp-dashboard-secret/mcp"
-                ),
-            ),
-            transport=transport,
-        )
-        asyncio.run(provider.probe("restart_addon"))
+        supervisor = FakeSupervisor({})
         service.lifecycle_gateway = OperationalLifecycleGateway(
-            provider,
             None,
             None,
             configuration_validator=AsyncMock(),
             runtime_snapshot=lambda: {},
             process_instance_id="missing-addon-process",
             self_addon_identity_resolver=self_identity,
+            addons=supervisor_addons.SupervisorAddonClient(transport=supervisor),
         )
         self.addCleanup(
             setattr,
@@ -1934,11 +1780,6 @@ class BetaApplicationTests(unittest.TestCase):
         approvals_before = {
             key: governance_before[key] for key in approval_keys
         }
-        provider_before = copy.deepcopy(
-            governance_before["operational_administration"][
-                "lifecycle_provider"
-            ]
-        )
         restart_counters_before = copy.deepcopy(
             governance_before["operational_administration"][
                 "operations"
@@ -1976,7 +1817,7 @@ class BetaApplicationTests(unittest.TestCase):
         )
         coverage = payload["metadata"]["source_coverage"][0]
         self.assertEqual(
-            coverage["provider"], "upstream_operational_lifecycle"
+            coverage["provider"], supervisor_addons.PROVIDER_ID
         )
         self.assertEqual(
             coverage["source_type"], "installed_addon_inventory"
@@ -1988,16 +1829,9 @@ class BetaApplicationTests(unittest.TestCase):
         )
         self.assertTrue(coverage["upstream_attempted"])
         self.assertFalse(coverage["fallback_occurred"])
-        self.assertTrue(payload["timing"]["upstream_attempted"])
-        self.assertEqual(payload["timing"]["upstream_request_count"], 1)
         self.assertEqual(
-            transport.calls,
-            [
-                (
-                    APP_READ_TOOL,
-                    {"source": "installed", "include_stats": False},
-                )
-            ],
+            [(r.method, r.route_key, r.values) for r in supervisor.requests],
+            [("GET", "info", ("ha_mcp",))],
         )
 
         _, health_call = self.rpc(
@@ -2012,9 +1846,10 @@ class BetaApplicationTests(unittest.TestCase):
             health_call["result"]["content"][0]["text"]
         )["data"]
         governance_after = health["governance"]
-        provider_after = governance_after[
-            "operational_administration"
-        ]["lifecycle_provider"]
+        self.assertEqual(
+            governance_after["operational_administration"]["lifecycle_provider"],
+            {"status": "retired"},
+        )
         metrics_after = METRICS.snapshot()
         self.assertEqual(
             health["domain_outcome_counts"].get(
@@ -2032,32 +1867,6 @@ class BetaApplicationTests(unittest.TestCase):
             routing_failures_before,
         )
         self.assertEqual(
-            provider_after["failure_counts"],
-            provider_before["failure_counts"],
-        )
-        self.assertEqual(
-            provider_after["operational_status"],
-            provider_before["operational_status"],
-        )
-        self.assertTrue(provider_after["configured"])
-        self.assertEqual(
-            provider_after["selected_compatibility_entry_id"],
-            provider_before["selected_compatibility_entry_id"],
-        )
-        self.assertEqual(
-            provider_after["observed_upstream_version"],
-            provider_before["observed_upstream_version"],
-        )
-        self.assertEqual(
-            provider_after["domain_outcome_counts"].get(
-                "addon_not_found", 0
-            )
-            - provider_before["domain_outcome_counts"].get(
-                "addon_not_found", 0
-            ),
-            1,
-        )
-        self.assertEqual(
             governance_after["total_plans"],
             governance_before["total_plans"],
         )
@@ -2066,14 +1875,6 @@ class BetaApplicationTests(unittest.TestCase):
                 key: governance_after[key] for key in approval_keys
             },
             approvals_before,
-        )
-        self.assertEqual(
-            provider_after["dispatch_counts"],
-            provider_before["dispatch_counts"],
-        )
-        self.assertEqual(
-            provider_after["fallback_count"],
-            provider_before["fallback_count"],
         )
         self.assertEqual(
             governance_after["operational_administration"][

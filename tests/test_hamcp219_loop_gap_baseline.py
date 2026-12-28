@@ -6,15 +6,16 @@ before the window and, where collection stays enabled, the loop thread's
 major-collection CPU in that same gap. The baseline's contribution is capped,
 so every bound stays at or below 350 ms whatever the runner reports.
 
-HAMCP-784 moved all six event-loop responsiveness bodies off heartbeats
+HAMCP-784 moved all event-loop responsiveness bodies off heartbeats
 (architect rulings 2026-12-17): alarmo and the continuation to loop-turn
-accounting, baseline, catalog, native and upstream to the off-loop proof,
+accounting, baseline, catalog and native to the off-loop proof,
 each with ``support.loop_turns.SleepGuard``. No body keeps a heartbeat, so the
 heartbeat file-access check (PR #321 review 1, M1) and its probe are retired.
 Every body must still reject a 400 ms loop stall, including when every
 baseline reports an arbitrarily noisy runner; the HAMCP-208 review 1 probe
 covers three bodies byte for byte, and ``support/loop_stall_probe.py``
-applies the same stall to all six.
+applies the same stall to all five. The sixth, upstream, measured the ha-mcp
+dashboard read and went with it (HAMCP-898).
 Details in ``support/loop_gap.py`` and ``support/loop_turns.py``.
 """
 import ast
@@ -39,7 +40,7 @@ PATH = [str(ROOT), str(ROOT / "tests"), str(ROOT / "hass_mcp_engineering_beta")]
 RUN_PROBE = ("import runpy, sys; sys.path[0:0] = sys.argv[1:4]; sys.argv[:] = sys.argv[4:]; "
              "runpy.run_path(sys.argv[0], run_name='__main__')")
 VERDICT = re.compile(r"^LOOP_STALL_PROBE (\w+) STALL \[([^\]]*)\] NOISY (True|False) BODY_PASSED (True|False)$", re.M)
-BODIES = ("alarmo", "baseline", "continuation", "catalog", "native", "upstream")
+BODIES = ("alarmo", "baseline", "continuation", "catalog", "native")
 # HAMCP-784 (architect rulings 2026-12-17): every body is converted to
 # loop-turn accounting or an off-loop proof and has no heartbeat. Each names
 # the helper modules it measures through; the partition and no-heartbeat
@@ -51,7 +52,6 @@ LOOP_TURN_BODIES = {
     "continuation": ("support.loop_turns",),
     "catalog": ("support.loop_turns",),
     "native": ("support.loop_turns",),
-    "upstream": ("support.loop_turns",),
 }
 
 

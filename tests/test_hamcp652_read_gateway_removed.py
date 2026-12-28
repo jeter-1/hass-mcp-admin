@@ -8,6 +8,7 @@ a name that was deleted.
 from __future__ import annotations
 
 import ast
+import base64
 import json
 from pathlib import Path
 import sys
@@ -19,12 +20,17 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 PACKAGE = "ha_mcp_engineering"
 sys.path[:0] = [str(BETA), str(ROOT)]
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
+    Ed25519PrivateKey,
+)
+
 from ha_mcp_engineering import application, upstream_tool_policy  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     build_capability_catalog,
     capability_for_tool,
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
+from ha_mcp_engineering.health import HealthRegistry  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import registered_tools  # noqa: E402
 from ha_mcp_engineering.providers.upstream_reads_9_2 import PUBLIC_SCHEMAS  # noqa: E402
 from ha_mcp_engineering.search import public_schema  # noqa: E402
@@ -32,6 +38,16 @@ from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E40
 
 OPTION = "ha_mcp_release_registry_enabled"
 SYNTHETIC_KEY = "synthetic-hamcp652-not-a-key"
+# Missing, malformed and valid: what the option's key could be before 2.21.0.
+KEYS = {
+    "missing": "",
+    "malformed": SYNTHETIC_KEY,
+    "valid": base64.b64encode(
+        Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+        .public_key()
+        .public_bytes_raw()
+    ).decode("ascii"),
+}
 FORMER_CATEGORY = "upstream_read_gateway"
 
 DELETED_MODULES = frozenset({
@@ -41,8 +57,25 @@ DELETED_MODULES = frozenset({
     f"{PACKAGE}.ha_mcp_readmission.ha_mcp",
     f"{PACKAGE}.ha_mcp_readmission.coordinator",
     f"{PACKAGE}.ha_mcp_readmission.registry",
+    # HAMCP-898: the ha-mcp client and the two providers that used it.
+    f"{PACKAGE}.providers.upstream_dashboard",
+    f"{PACKAGE}.providers.operational_lifecycle",
+    f"{PACKAGE}.clients.mcp",
+    f"{PACKAGE}.clients.upstream_read",
 })
 DELETED_NAMES = {
+    f"{PACKAGE}.clients": frozenset({
+        "DashboardTransportError", "McpDashboardHandshake", "McpDashboardRead",
+        "McpDashboardTransport",
+    }),
+    f"{PACKAGE}.clients.dashboard_analysis": frozenset({
+        "bounded_mcp_read",
+    }),
+    f"{PACKAGE}.clients.ha_mcp_endpoint": frozenset({
+        "NoRedirectBinding", "UpstreamEndpointRefused",
+        "ha_mcp_no_redirect_client_factory", "require_selector_agreement",
+        "publish_endpoint_snapshot", "endpoint_snapshot",
+    }),
     f"{PACKAGE}.capabilities": frozenset({"delegated_tools_admitted"}),
     f"{PACKAGE}.mcp_sdk_compatibility": frozenset({
         "install_bounded_stateful_session_manager",
@@ -66,7 +99,7 @@ def tearDownModule():
     secret_set.reset()
 
 
-def _settings(option_on: bool) -> Settings:
+def _settings(option_on: bool, key: str = "") -> Settings:
     return Settings(
         ha_url="http://synthetic-ha.invalid",
         ha_token="synthetic-token",
@@ -77,7 +110,7 @@ def _settings(option_on: bool) -> Settings:
         rate_limit_burst=10,
         destructive_services=frozenset(),
         ha_mcp_release_registry_enabled=option_on,
-        ha_mcp_release_registry_public_key=SYNTHETIC_KEY if option_on else None,
+        ha_mcp_release_registry_public_key=key,
     )
 
 
@@ -106,16 +139,33 @@ class RetiredOptionTests(unittest.TestCase):
         return served, events
 
     def test_the_option_left_on_is_named_once_and_does_not_stop_the_start(self):
-        # The key is not a valid key: nobody reads it any more.
-        settings = _settings(True)
-        served, events = self.start(settings)
-        self.assertEqual(served, [settings])
-        named = [event for event in events if event[1] == "retired_option_ignored"]
-        self.assertEqual(len(named), 1)
-        level, _event, _message, fields = named[0]
-        self.assertEqual(level, application.logging.WARNING)
-        self.assertEqual(fields, {"context": {"option": OPTION}})
-        self.assertNotIn(SYNTHETIC_KEY, json.dumps(events, default=str))
+        # Nobody reads the key any more, so none of the three changes anything.
+        for case, key in KEYS.items():
+            with self.subTest(key=case):
+                settings = _settings(True, key)
+                served, events = self.start(settings)
+                self.assertEqual(served, [settings])
+                named = [
+                    event for event in events if event[1] == "retired_option_ignored"
+                ]
+                self.assertEqual(len(named), 1)
+                level, _event, _message, fields = named[0]
+                self.assertEqual(level, application.logging.WARNING)
+                self.assertEqual(fields, {"context": {"option": OPTION}})
+                if key:
+                    self.assertNotIn(key, json.dumps(events, default=str))
+
+    def test_health_says_retired_whether_the_option_is_on_or_off(self):
+        cases = [("off", _settings(False))]
+        cases += [(case, _settings(True, key)) for case, key in KEYS.items()]
+        for case, settings in cases:
+            with self.subTest(case=case):
+                health = HealthRegistry()
+                health.configure(settings, None, None)
+                snapshot = health.snapshot({"checked": False, "status": "not_checked"})
+                for block in ("upstream_read_gateway", "delegated_tools"):
+                    self.assertEqual(snapshot[block], {"status": "retired"}, block)
+                self.assertEqual(snapshot["dynamic_upstream_tool_count"], 0)
 
     def test_the_option_left_off_is_not_mentioned(self):
         served, events = self.start(_settings(False))
@@ -221,6 +271,12 @@ class DeletedImportTests(unittest.TestCase):
              f"{PACKAGE}.providers.upstream_read_gateway"),
             ("from ..providers.upstream_read_gateway import X",
              f"{PACKAGE}.providers.upstream_read_gateway"),
+            ("from ..providers import operational_lifecycle",
+             f"{PACKAGE}.providers.operational_lifecycle"),
+            ("from ..clients import McpDashboardTransport",
+             f"{PACKAGE}.clients.McpDashboardTransport"),
+            ("from ..clients.ha_mcp_endpoint import NoRedirectBinding",
+             f"{PACKAGE}.clients.ha_mcp_endpoint.NoRedirectBinding"),
             (f"import {PACKAGE}.ha_mcp_readmission.registry",
              f"{PACKAGE}.ha_mcp_readmission.registry"),
             (f"from {PACKAGE}.search.subcalls import scan as s",
@@ -232,6 +288,9 @@ class DeletedImportTests(unittest.TestCase):
                 self.assertEqual(deleted_imports(source, package), [expected])
         self.assertEqual(
             deleted_imports("from ..search.subcalls import body_match_unsafe", package), [])
+        # The gateway of the same name under ``governance`` stays.
+        self.assertEqual(deleted_imports(
+            "from ..governance.operational_lifecycle import X", package), [])
 
 
 if __name__ == "__main__":

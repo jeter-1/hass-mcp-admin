@@ -10,7 +10,6 @@ import asyncio
 import json
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 import unittest
 
 
@@ -18,10 +17,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA_DIR))
 
+from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
-    UPSTREAM_PROVIDER_CONTRACT_FIELDS,
     LifecycleGatewayError,
     OperationalLifecycleGateway,
+)
+from ha_mcp_engineering.governance.service import (  # noqa: E402
+    ChangeGovernanceService,
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
@@ -105,56 +107,6 @@ class FakeSupervisor:
         return [(r.template, r.values) for r in self.requests if r.method == "POST"]
 
 
-LEGACY_EVIDENCE = {
-    field: f"synthetic-{field}" for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-} | {
-    "provider": LEGACY_PROVIDER,
-    "argument_constraints": {
-        "action": "restart",
-        "other_actions_allowed": False,
-        "arbitrary_arguments_allowed": False,
-    },
-}
-UPSTREAM_BINDING = {
-    "status": "bound",
-    "slug": UPSTREAM_SLUG,
-    "name": "Synthetic ha-mcp",
-    "installed_version": "7.0.0",
-    "repository": "abcd1234",
-    "endpoint_host": UPSTREAM_HOST,
-    "identity_source": "configured_endpoint_supervisor_dns_and_reviewed_admission",
-    "inventory_arguments": {"source": "installed", "include_stats": False},
-    "admission_evidence": dict(LEGACY_EVIDENCE),
-}
-
-
-class LegacyProvider:
-    """The reviewed ha-mcp provider; records that it was used."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-
-    async def probe(self, operation: str):
-        self.calls.append(("probe", operation))
-        return SimpleNamespace(as_dict=lambda: dict(LEGACY_EVIDENCE))
-
-    async def get_addon(self, slug: str):
-        self.calls.append(("get_addon", slug))
-        upstream = slug == UPSTREAM_SLUG
-        return {
-            "slug": slug,
-            "name": "Synthetic ha-mcp" if upstream else f"Synthetic {slug}",
-            "version": "7.0.0" if upstream else "1.0.0",
-            "repository": "abcd1234" if upstream else "local",
-            "state": "started",
-            "upstream_addon_identity": dict(UPSTREAM_BINDING),
-        }
-
-    async def restart_addon(self, slug: str, *, before_dispatch):
-        self.calls.append(("restart_addon", slug))
-        raise AssertionError("legacy dispatch is not under test here")
-
-
 def run(coro):
     return asyncio.run(coro)
 
@@ -162,7 +114,6 @@ def run(coro):
 def gateway(
     supervisor: FakeSupervisor | None,
     *,
-    legacy: LegacyProvider | None = None,
     self_identity: SupervisorSelfAddonIdentity | None = SELF,
     process_instance_id: str = "synthetic-hamcp809-process",
     runtime: dict | None = None,
@@ -176,7 +127,6 @@ def gateway(
         raise AssertionError("add-on planning never validates configuration")
 
     return OperationalLifecycleGateway(
-        legacy,  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]
         configuration_validator=no_validation,
@@ -194,9 +144,8 @@ def gateway(
 class NativeRestartPlanningTests(unittest.TestCase):
     def test_new_plan_for_another_addon_binds_the_native_provider(self):
         supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        legacy = LegacyProvider()
         evidence = run(
-            gateway(supervisor, legacy=legacy).planning_evidence(
+            gateway(supervisor).planning_evidence(
                 "restart_addon", "core_vlc"
             )
         )
@@ -223,7 +172,6 @@ class NativeRestartPlanningTests(unittest.TestCase):
             },
         )
         self.assertNotIn("upstream_addon_identity", baseline)
-        self.assertEqual(legacy.calls, [])
         self.assertEqual(supervisor.posts, [])
         self.assertNotIn("synthetic-hamcp809-lifecycle-secret", json.dumps(evidence))
 
@@ -236,45 +184,35 @@ class NativeRestartPlanningTests(unittest.TestCase):
         )
         self.assertEqual(evidence["provider"]["provider"], sa.PROVIDER_ID)
 
-    def test_legacy_plan_keeps_the_legacy_provider(self):
-        """A plan persisted by beta.23 names the ha-mcp provider (ruling)."""
+    def test_another_provider_hint_is_refused_without_a_read(self):
+        """HAMCP-898: the provider of an old ha-mcp plan is refused by name."""
 
-        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        legacy = LegacyProvider()
-        evidence = run(
-            gateway(supervisor, legacy=legacy).planning_evidence(
-                "restart_addon", "core_vlc", provider=LEGACY_PROVIDER
-            )
-        )
-        self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
-        self.assertIn(("get_addon", "core_vlc"), legacy.calls)
-        self.assertEqual(supervisor.requests, [])
-
-    def test_unknown_provider_hint_is_refused_without_a_read(self):
-        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        legacy = LegacyProvider()
-        with self.assertRaises(LifecycleGatewayError) as caught:
-            run(
-                gateway(supervisor, legacy=legacy).planning_evidence(
-                    "restart_addon", "core_vlc", provider="other_provider"
+        for hint in (LEGACY_PROVIDER, "other_provider"):
+            with self.subTest(hint=hint):
+                supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(
+                        gateway(supervisor).planning_evidence(
+                            "restart_addon", "core_vlc", provider=hint
+                        )
+                    )
+                self.assertEqual(
+                    caught.exception.category, "provider_identity_mismatch"
                 )
-            )
-        self.assertEqual(caught.exception.category, "provider_identity_mismatch")
-        self.assertEqual((supervisor.requests, legacy.calls), ([], []))
+                self.assertFalse(caught.exception.dispatched)
+                self.assertEqual(supervisor.requests, [])
 
-    def test_without_a_native_client_restart_stays_legacy(self):
-        legacy = LegacyProvider()
-        evidence = run(
-            gateway(None, legacy=legacy).planning_evidence(
-                "restart_addon", "core_vlc"
-            )
-        )
-        self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
+    def test_without_a_native_client_a_restart_is_unavailable(self):
+        for slug in ("core_vlc", UPSTREAM_SLUG):
+            with self.subTest(slug=slug):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(gateway(None).planning_evidence("restart_addon", slug))
+                self.assertEqual(caught.exception.category, "provider_unavailable")
 
     def test_native_hint_without_a_native_client_is_unavailable(self):
         with self.assertRaises(LifecycleGatewayError) as caught:
             run(
-                gateway(None, legacy=LegacyProvider()).planning_evidence(
+                gateway(None).planning_evidence(
                     "restart_addon", "core_vlc", provider=sa.PROVIDER_ID
                 )
             )
@@ -286,26 +224,13 @@ class UpstreamAddonIsAnOrdinaryTargetTests(unittest.TestCase):
 
     def test_a_new_plan_for_the_upstream_addon_is_native(self):
         supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
-        legacy = LegacyProvider()
         evidence = run(
-            gateway(supervisor, legacy=legacy).planning_evidence(
+            gateway(supervisor).planning_evidence(
                 "restart_addon", UPSTREAM_SLUG
             )
         )
         self.assertEqual(evidence["provider"], sa.provider_evidence("restart"))
         self.assertEqual(evidence["baseline"]["target_class"], "other_addon")
-        self.assertEqual(legacy.calls, [])
-
-    def test_without_the_native_client_the_legacy_provider_plans_it(self):
-        legacy = LegacyProvider()
-        evidence = run(
-            gateway(None, legacy=legacy).planning_evidence(
-                "restart_addon", UPSTREAM_SLUG
-            )
-        )
-        self.assertEqual(evidence["provider"]["provider"], LEGACY_PROVIDER)
-        self.assertEqual(evidence["baseline"]["target_class"], "upstream_ha_mcp_addon")
-        self.assertIn(("get_addon", UPSTREAM_SLUG), legacy.calls)
 
 
 class NativeRestartRefusalTests(unittest.TestCase):
@@ -319,6 +244,17 @@ class NativeRestartRefusalTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.category, "self_addon_identity_unavailable")
         self.assertEqual(supervisor.requests, [])
+
+    def test_no_supervisor_client_is_refused_before_the_self_identity_is_asked(self):
+        for hint in (None, sa.PROVIDER_ID):
+            with self.subTest(hint=hint):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(
+                        gateway(None, self_identity=None).planning_evidence(
+                            "restart_addon", "core_vlc", provider=hint
+                        )
+                    )
+                self.assertEqual(caught.exception.category, "provider_unavailable")
 
     def test_self_targets_are_refused_on_the_slug_path(self):
         supervisor = FakeSupervisor({SELF.slug: info(SELF.slug)})
@@ -382,22 +318,9 @@ class NativeRestartDispatchTests(unittest.TestCase):
         self.assertEqual(result.response["provider"], sa.PROVIDER_ID)
         self.assertEqual(len(result.response["response_evidence_hash"]), 64)
 
-    def test_legacy_hint_dispatches_through_the_legacy_provider(self):
-        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        legacy = LegacyProvider()
-        with self.assertRaises(AssertionError):
-            run(
-                gateway(supervisor, legacy=legacy).dispatch_addon_restart(
-                    "core_vlc", before_dispatch=lambda: None,
-                    provider=LEGACY_PROVIDER,
-                )
-            )
-        self.assertEqual(legacy.calls, [("restart_addon", "core_vlc")])
-        self.assertEqual(supervisor.requests, [])
-
     def test_dispatch_without_a_hint_is_refused(self):
         supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        for hint in (None, "other_provider"):
+        for hint in (None, LEGACY_PROVIDER, "other_provider"):
             with self.subTest(hint=hint):
                 with self.assertRaises(LifecycleGatewayError) as caught:
                     run(
@@ -507,6 +430,29 @@ class NativeRestartVerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["mismatch_fields"], ["addon_identity"])
 
+    def test_evidence_of_another_provider_is_refused_without_a_read(self):
+        # A plan stored with ha-mcp has no read-back through Supervisor.
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        supervisor.requests.clear()
+        for evidence in (
+            {**sa.provider_evidence("restart"), "provider": LEGACY_PROVIDER},
+            {},
+            None,
+        ):
+            with self.subTest(evidence=evidence):
+                with self.assertRaises(LifecycleGatewayError) as caught:
+                    run(gateway(supervisor).verify_addon_restart(
+                        "core_vlc",
+                        baseline=baseline,
+                        provider_response_received=True,
+                        provider_evidence=evidence,
+                    ))
+                self.assertEqual(
+                    caught.exception.category, "provider_identity_mismatch")
+                self.assertTrue(caught.exception.dispatched)
+        self.assertEqual(supervisor.requests, [])
+
     def test_unreachable_supervisor_is_pending_without_a_resend(self):
         supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
         baseline = self.baseline(supervisor)
@@ -546,6 +492,15 @@ def self_supervisor() -> FakeSupervisor:
     return supervisor
 
 
+class LifecycleErrorCodeTests(unittest.TestCase):
+    def test_known_response_mismatch_maps_to_contract_error(self):
+        self.assertEqual(
+            ChangeGovernanceService._lifecycle_error_code(
+                "addon_response_contract_mismatch", dispatched=False),
+            ErrorCode.OPERATIONAL_CONTRACT_MISMATCH,
+        )
+
+
 class SelfRestartTargetTests(unittest.TestCase):
     """D54: ``self`` or the bound own slug is the self-restart, nothing else."""
 
@@ -562,7 +517,7 @@ class SelfRestartTargetTests(unittest.TestCase):
         )
         self.assertEqual(supervisor.requests, [])
 
-    def test_without_a_native_client_self_stays_on_the_legacy_path(self):
+    def test_without_a_native_client_self_has_no_restart_target(self):
         for target in ("self", SELF.slug):
             self.assertIsNone(
                 run(gateway(None).self_addon_restart_target(target))

@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -24,10 +23,17 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleGateway,
 )
 from ha_mcp_engineering.providers import supervisor_self  # noqa: E402
+from ha_mcp_engineering.providers.supervisor_addons import (  # noqa: E402
+    SupervisorAddonClient,
+)
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     MAX_SELF_INFO_BYTES,
     SelfAddonIdentityError,
     SupervisorSelfAddonIdentityResolver,
+)
+from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
+    FakeSupervisor,
+    info,
 )
 
 
@@ -249,34 +255,25 @@ class Beta36FragmentedSelfInfoTests(unittest.IsolatedAsyncioTestCase):
             [body[:1024], body[1024:]]
         )
 
-        class AddonProvider:
-            async def probe(self, _operation: str):
-                return SimpleNamespace(
-                    as_dict=lambda: {
-                        "provider": "synthetic-reviewed-lifecycle"
-                    }
-                )
-
-            async def get_addon(self, requested_slug: str):
-                return {
-                    "slug": requested_slug,
-                    "name": "HA MCP Engineering Server Beta",
-                    "version": "2.2.0-beta.35",
-                    "repository": "df26dea6",
-                    "state": "started",
-                }
+        supervisor = FakeSupervisor()
+        supervisor.self_record = info(
+            SELF_SLUG,
+            name="HA MCP Engineering Server Beta",
+            version="2.2.0-beta.35",
+            repository="df26dea6",
+        )
 
         async def configuration_validator():
             raise AssertionError("restart planning must not validate config")
 
         gateway = OperationalLifecycleGateway(
-            AddonProvider(),  # type: ignore[arg-type]
             None,  # type: ignore[arg-type]
             None,  # type: ignore[arg-type]
             configuration_validator=configuration_validator,
             runtime_snapshot=lambda: {"server_version": "2.2.0-beta.35"},
             process_instance_id="synthetic-beta36-process",
             self_addon_identity_resolver=resolver.resolve,
+            addons=SupervisorAddonClient(transport=supervisor),
         )
 
         with patch.object(
@@ -285,7 +282,7 @@ class Beta36FragmentedSelfInfoTests(unittest.IsolatedAsyncioTestCase):
             return_value=session,
         ):
             evidence = await gateway.planning_evidence(
-                "restart_addon", SELF_SLUG
+                "restart_self_addon", SELF_SLUG
             )
 
         target = evidence["baseline"]["target_identity"]

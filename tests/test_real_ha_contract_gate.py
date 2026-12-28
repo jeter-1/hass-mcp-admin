@@ -288,16 +288,8 @@ class RealHomeAssistantDev14GateTests(unittest.TestCase):
         )
         strict = self.contract.upstream_gateway_url("9.2.0")
         self.assertEqual(strict, base + "/catalog/full")
-        self.assertEqual(
-            ha_mcp_endpoint.classify_endpoint_form(strict),
-            ha_mcp_endpoint.STRICT_FULL,
-        )
         legacy = self.contract.upstream_gateway_url("8.5.0")
         self.assertEqual(legacy, base)
-        self.assertEqual(
-            ha_mcp_endpoint.classify_endpoint_form(legacy),
-            ha_mcp_endpoint.LEGACY,
-        )
         # Engineering's own constants, not a local copy of the version set.
         self.assertIs(
             self.contract.STRICT_FULL_SELECTOR_RELEASES,

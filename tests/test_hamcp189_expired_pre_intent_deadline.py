@@ -199,7 +199,6 @@ class ExpiredPreIntentDeadlineTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=fixtures.forbidden_upstream_identity,
             retention_days=90,
         )
         self.runtime.core_runtime = core

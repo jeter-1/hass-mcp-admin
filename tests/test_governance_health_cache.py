@@ -84,11 +84,14 @@ class GovernanceHealthCacheTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_locks_and_provider_state_refresh_without_history(self):
         await self.fixture.update_plan()
         provider = {"provider": "synthetic", "operational_status": "available", "fallback": "none"}
-        self.service.lifecycle_gateway = SimpleNamespace(health_snapshot=lambda: dict(provider))
+        self.service.lifecycle_gateway = SimpleNamespace(
+            native=SimpleNamespace(health_snapshot=lambda: dict(provider))
+        )
         f3_state = {"status": "ready", "active_locks": 0, "recovery_failure_count": 0}
         f3_health = Mock(side_effect=lambda **_kwargs: dict(f3_state))
         self.service.f3_runtime = SimpleNamespace(health=f3_health)
-        self.service.health_summary()
+        restart = self.service.health_summary()["operational_administration"]["operations"]["restart_home_assistant"]
+        self.assertEqual(restart["provider_availability"], "available")
         f3_health.assert_called_once()
         f3_health.reset_mock()
         lock = asyncio.Lock()
@@ -104,7 +107,7 @@ class GovernanceHealthCacheTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(health["active_apply_operations"], 1)
             self.assertEqual(health["operational_administration"]["active_operational_applies"], 1)
             self.assertEqual(health["operational_administration"]["operations"]["restart_home_assistant"]["active_reconciliations"], 1)
-            self.assertEqual(health["operational_administration"]["lifecycle_provider"]["operational_status"], "unavailable")
+            self.assertEqual(health["operational_administration"]["operations"]["restart_home_assistant"]["provider_availability"], "unavailable")
             self.assertEqual(health["execution_tasks"]["event_write_failures"], 1)
             self.assertEqual(health["execution_tasks"]["materialization_failures"], 1)
             self.assertEqual(health["execution_tasks"]["storage_status"], "degraded")

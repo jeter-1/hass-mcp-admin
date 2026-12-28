@@ -29,7 +29,6 @@ from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     SELF,
     UPSTREAM_SLUG,
     FakeSupervisor,
-    LegacyProvider,
     gateway,
     info,
     run,
@@ -52,9 +51,8 @@ class AddonStatePlanningTests(unittest.TestCase):
         for operation, (action, before, expected) in OPERATIONS.items():
             with self.subTest(operation=operation):
                 supervisor = supervisor_for(operation)
-                legacy = LegacyProvider()
                 evidence = run(
-                    gateway(supervisor, legacy=legacy).planning_evidence(
+                    gateway(supervisor).planning_evidence(
                         operation, "core_vlc"
                     )
                 )
@@ -73,7 +71,6 @@ class AddonStatePlanningTests(unittest.TestCase):
                     baseline["target_identity"]["identity_source"],
                     "supervisor_addon_info",
                 )
-                self.assertEqual(legacy.calls, [])
                 self.assertEqual(supervisor.posts, [])
 
     def test_an_addon_already_in_the_requested_state_is_refused(self):
@@ -135,7 +132,7 @@ class AddonStatePlanningTests(unittest.TestCase):
             with self.subTest(operation=operation, case="no native client"):
                 with self.assertRaises(LifecycleGatewayError) as caught:
                     run(
-                        gateway(None, legacy=LegacyProvider()).planning_evidence(
+                        gateway(None).planning_evidence(
                             operation, "core_vlc"
                         )
                     )

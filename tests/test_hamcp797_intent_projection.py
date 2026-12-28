@@ -152,7 +152,6 @@ class _ProductionSweep(recovery._WindowFixture):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=window_identity,
             retention_days=90,
         )
         self.runtime.core_runtime = core
@@ -202,10 +201,6 @@ class _ProductionSweep(recovery._WindowFixture):
         self.assertEqual(1, len(task.provider_attempts))
         self.assertEqual(1, self.record(declaration).dispatch_count)
         return task
-
-
-async def window_identity():
-    return {"slug": "core_ha_mcp", "evidence_hash": "a" * 64}
 
 
 for _name in dir(_ProductionSweep):

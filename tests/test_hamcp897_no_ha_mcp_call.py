@@ -3,14 +3,11 @@
 One real start runs here (``create_application`` and ``_serve``) with an
 ha-mcp address configured and Core admitted. While its listener is open, the
 health routes and every registered tool are called over MCP. Every way out to
-ha-mcp is closed and counted: the three openers of an MCP session, the entry
-methods of the two ha-mcp transports, and a name lookup of the configured
-host. The count must stay at zero.
-
-Known limit, until HAMCP-898 (H3) removes it: a plan or task stored earlier
-with ha-mcp as its provider can still try a call when it is applied, recovered
-or read back. No such record is in the store here. The plan-tool test shows
-that no new plan can become one.
+ha-mcp is closed and counted: every MCP client session, the HTTP transport it
+would run over, and a name lookup of the configured host. The count must stay
+at zero, without an exception (HAMCP-898): the store of that start holds a plan
+that ha-mcp once executed, and the other stored kinds each get a start of their
+own. The plan-tool test shows that no new plan can become one.
 """
 
 from __future__ import annotations
@@ -20,8 +17,11 @@ import contextlib
 from copy import deepcopy
 import dataclasses
 from datetime import datetime, timedelta, timezone
+import functools
+import itertools
 import json
 from pathlib import Path
+import shutil
 import socket
 import tempfile
 import time
@@ -30,8 +30,14 @@ from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
 import httpx
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import (
+    StreamableHTTPTransport,
+    streamablehttp_client,
+)
 
 from tests import test_beta_v2 as beta
+from tests import test_hamcp898_stored_ha_mcp_plans as stored
 from tests.support.process_isolation import restore_after_class
 from tests.hamcp069b_fixtures import exposure_entry
 from tests.hamcp071_fixtures import scene_registry_entry
@@ -49,15 +55,12 @@ from tests.test_hamcp809_addon_lifecycle import (
 
 from ha_mcp_engineering import application
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR
-from ha_mcp_engineering.clients import dashboard_analysis as dashboard_client
-from ha_mcp_engineering.clients import mcp as dashboard_transport
-from ha_mcp_engineering.clients import upstream_read as read_transport
 from ha_mcp_engineering.clients.rest import HomeAssistantRestClient
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
 from ha_mcp_engineering.governance import GOVERNANCE
+from ha_mcp_engineering.governance import runtime as governance_runtime
 from ha_mcp_engineering.governance.operational_lifecycle import (
     _engineering_runtime_ready,
-    _upstream_readmission_matches,
 )
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.ha_core_readmission.models import (
@@ -307,13 +310,6 @@ class HaMcpCall(RuntimeError):
 class Fence:
     """Close and count every way out to ha-mcp."""
 
-    TRANSPORT_METHODS = (
-        (read_transport.McpReadGatewayTransport,
-         ("discover", "execute_read", "_submit")),
-        (dashboard_transport.McpDashboardTransport,
-         ("discover", "execute_dashboard_read", "execute_analysis_read", "_run")),
-    )
-
     def __init__(self):
         self.attempts: list[str] = []
         self.lookups: set[str] = set()
@@ -336,21 +332,11 @@ class Fence:
             raise socket.gaierror(socket.EAI_NONAME, "synthetic: no such name")
 
         with contextlib.ExitStack() as stack:
-            for target in (
-                "mcp.client.streamable_http.streamablehttp_client",
-                f"{dashboard_transport.__name__}.streamablehttp_client",
-                f"{read_transport.__name__}.streamablehttp_client",
-            ):
-                stack.enter_context(patch(target, self._refuse(target)))
-            for owner, methods in self.TRANSPORT_METHODS:
-                for method in methods:
-                    stack.enter_context(patch.object(
-                        owner, method, self._refuse(f"{owner.__name__}.{method}"),
-                    ))
-            stack.enter_context(patch.object(
-                dashboard_client, "bounded_mcp_read",
-                self._refuse("bounded_mcp_read"),
-            ))
+            # The classes, not the functions that open them: a function can be
+            # imported by name before this patch, and would then escape it.
+            for opened in (ClientSession, StreamableHTTPTransport):
+                stack.enter_context(patch.object(
+                    opened, "__init__", self._refuse(opened.__name__)))
             stack.enter_context(patch.object(socket, "getaddrinfo", lookup))
             yield self
 
@@ -575,6 +561,20 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         self.plans: dict[str, list[dict]] = {}
         self.calling = ""
         self.request_id = 0
+        self.now = None
+
+    def keep_stored_plan(self, version, operation, state, *, later=timedelta()):
+        """Start on one store that an older version wrote, at its own time."""
+
+        record = stored.RECORDS[version][operation]
+        shutil.copytree(
+            stored.FIXTURES / version / operation / state / "plans",
+            self.settings.governance_path,
+        )
+        begun, started = time.monotonic(), datetime.fromisoformat(record["clock"])
+        self.now = lambda: started + later + timedelta(
+            seconds=time.monotonic() - begun)
+        return record
 
     async def serve(self, body):
         """One real start; ``body(client)`` runs while the listener is open."""
@@ -625,6 +625,10 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
             self.fence.closed(),
             every_core_profile_admitted(),
             patch.object(ChangePlanRepository, "save", record_plan),
+            patch.object(
+                governance_runtime, "ChangeGovernanceService",
+                functools.partial(
+                    governance_runtime.ChangeGovernanceService, now=self.now)),
             patch.object(application, "create_application", create),
             patch.object(application, "create_approval_application",
                          return_value=object()),
@@ -663,6 +667,9 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         self.replies[name] = json.loads(line.removeprefix("data: "))
         return self.replies[name]
 
+    def text(self, name):
+        return self.replies[name]["result"]["content"][0]["text"]
+
     def error_code(self, name):
         """The closed code a tool ended with, or "" when it succeeded."""
 
@@ -676,6 +683,18 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(HA_MCP_HOST, urlsplit(HA_MCP_URL).hostname)
         registered = set(registered_tools(get_registered_server()))
         self.assertEqual(registered, set(ARGUMENTS))
+        # A save that ha-mcp sent, whose outcome the older version never read.
+        record = self.keep_stored_plan(
+            "beta19", "dashboard_save", "sent", later=timedelta(hours=25))
+        of_the_stored_plan = {
+            "apply_change_plan": {
+                "plan_id": record["plan_id"],
+                "expected_plan_hash": record["plan_hash"]},
+            "get_change_plan": {"plan_id": record["plan_id"]},
+            "get_execution_task": {"task_id": record["task_id"]},
+            "inspect_governance_record": {
+                "record_kind": "change_plan", "record_id": record["plan_id"]},
+        }
 
         async def body(client):
             await asyncio.sleep(0.05)  # the background start-up tasks run
@@ -683,7 +702,8 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
                 await client.get(path)
             for name in sorted(ARGUMENTS):
                 before = len(self.fence.attempts)
-                await self.call(name, ARGUMENTS[name])
+                await self.call(
+                    name, of_the_stored_plan.get(name, ARGUMENTS[name]))
                 with self.subTest(tool=name):
                     self.assertEqual([], self.fence.attempts[before:])
                     text = json.dumps(self.replies[name]).lower()
@@ -701,6 +721,12 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(0, details["home_assistant_request_count"])
 
         await self.serve(body)
+        # The stored save reached its end, and the tools met it there.
+        self.assertIn(
+            '"manual_review_required"', self.text("get_execution_task"))
+        self.assertIn(record["plan_hash"], self.text("get_change_plan"))
+        self.assertEqual(
+            "duplicate_apply_attempt", self.error_code("apply_change_plan"))
         # No new plan can name ha-mcp: every plan tool saved a real plan here.
         plan_tools = {name for name in registered if name.startswith("create_")}
         self.assertEqual(17, len(plan_tools))
@@ -711,6 +737,56 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         set(), HA_MCP_PROVIDERS & set(named_providers(plan)))
         self.assertEqual([], self.fence.attempts)
+
+    async def stored_plan(self, version, operation, state, later, code, end):
+        """One start on one stored plan, and every tool that can move it."""
+
+        record = self.keep_stored_plan(version, operation, state, later=later)
+
+        async def body(client):
+            for path in ("/health", "/ready"):
+                await client.get(path)
+            if end:
+                for _ in range(100):  # the start-up recovery runs beside us
+                    await self.call(
+                        "get_execution_task", {"task_id": record["task_id"]})
+                    if f'"{end}"' in self.text("get_execution_task"):
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertIn(f'"{end}"', self.text("get_execution_task"))
+                await self.call(
+                    "cancel_execution_task", {"task_id": record["task_id"]})
+            named = {"plan_id": record["plan_id"],
+                     "expected_plan_hash": record["plan_hash"]}
+            for name in ("approve_change_plan", "apply_change_plan",
+                         "rollback_change"):
+                await self.call(name, named)
+                self.assertTrue(self.error_code(name), self.text(name))
+            self.assertEqual(code, self.error_code("apply_change_plan"))
+            for name in ("get_change_plan", "list_change_plans",
+                         "list_execution_tasks", "get_server_health"):
+                await self.call(name, {"plan_id": record["plan_id"]}
+                                if name == "get_change_plan" else {})
+                self.assertEqual("", self.error_code(name), self.text(name))
+
+        await self.serve(body)
+        self.assertEqual([], self.fence.attempts)
+
+    async def test_the_fence_sees_each_way_out(self):
+        """The control: a call to ha-mcp, had one been tried, is counted."""
+
+        with self.fence.closed():
+            with contextlib.suppress(HaMcpCall):
+                async with streamablehttp_client(HA_MCP_URL):
+                    self.fail("a transport was opened")
+            with self.assertRaises(HaMcpCall):
+                ClientSession(None, None)
+            async with httpx.AsyncClient() as client:
+                with self.assertRaises(httpx.ConnectError):
+                    await client.get(HA_MCP_URL)
+        self.assertEqual(
+            ["StreamableHTTPTransport", "ClientSession", "lookup"],
+            self.fence.attempts)
 
     async def test_the_runtime_values_serve_native_restarts_only(self):
         """The four ha-mcp values are gone from the runtime block of a plan.
@@ -761,11 +837,7 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
                 "upstream_catalog_fingerprint": admitted["catalog_fingerprint"],
                 "upstream_admission_status": "admitted_exact",
             }
-            self.assertFalse(passes(plan))  # not sent yet: never sent
-            self.assertTrue(  # sent before the update: never confirmed
-                _upstream_readmission_matches(admitted, admitted, baseline["runtime"]))
-            self.assertFalse(
-                _upstream_readmission_matches(admitted, admitted, snapshot()))
+            self.assertFalse(passes(plan))
 
         await self.serve(body)
         self.assertEqual([], self.fence.attempts)
@@ -801,6 +873,10 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
             data = json.loads(text)["data"]
             self.assertEqual("operational_administration", data["section"])
             self.assertIs(True, data["available"], text)
+            self.assertEqual(
+                {"status": "retired"},
+                data["governance"]["operational_administration"][
+                    "lifecycle_provider"], text)
 
         await self.serve(body)
         self.assertEqual([], self.fence.attempts)
@@ -820,6 +896,32 @@ def tearDownModule():
 
     secret_paths.reset()
     secret_set.reset()
+
+
+STORED_CASES = {
+    # Still approved, and inside its approval: refused by name.
+    "approved": (timedelta(), "operational_provider_unavailable", ""),
+    # Stopped before its send: ended as not sent.
+    "unsent": (timedelta(seconds=1900), "duplicate_apply_attempt",
+               "failed_pre_dispatch"),
+    # Sent, outcome unknown, past its evidence deadline: for a person.
+    "sent": (timedelta(hours=25), "duplicate_apply_attempt",
+             "manual_review_required"),
+}
+
+
+def _start_on(version, operation, state):
+    async def test(self):
+        await self.stored_plan(version, operation, state, *STORED_CASES[state])
+
+    return test
+
+
+# One test for each stored plan: a gateway can be started once in a test.
+for _case in itertools.product(stored.SOURCES, stored.OPERATIONS, STORED_CASES):
+    setattr(NoHaMcpCallTests, "test_a_start_never_tries_ha_mcp_for_" + "_".join(_case),
+            _start_on(*_case))
+del _case
 
 
 if __name__ == "__main__":

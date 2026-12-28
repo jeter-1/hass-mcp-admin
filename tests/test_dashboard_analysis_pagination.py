@@ -176,6 +176,15 @@ class PaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.AnalysisError("capacity_busy", limit="stored_snapshots", retry_after=0)
                          .details["retry_after_seconds"], 1)
 
+    async def test_only_a_fixed_text_rides_along_as_remediation(self):
+        # HAMCP-319; moved here by HAMCP-898 with the ha-mcp dashboard provider's
+        # removal. Free text, such as an address, is dropped.
+        self.assertEqual(
+            c.AnalysisError(
+                "authority_unavailable", operator_remediation="https://synthetic.invalid/x"
+            ).details,
+            {"reason": "authority_unavailable"})
+
     async def test_inflight_refused_and_cancelled_collection_drained(self):
         entered, release = asyncio.Event(), asyncio.Event()
         async def hold():

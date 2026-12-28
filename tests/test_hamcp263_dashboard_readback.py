@@ -123,9 +123,6 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.gateway,
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=(
-                dashboard_suite._unrelated_lifecycle_provider_identity
-            ),
             now=lambda: self.clock[0],
         )
         self.runtime = F3RuntimeIntegration(
@@ -135,9 +132,6 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=(
-                dashboard_suite._unrelated_lifecycle_provider_identity
-            ),
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

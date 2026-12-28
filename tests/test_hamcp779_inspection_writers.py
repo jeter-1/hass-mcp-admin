@@ -29,7 +29,6 @@ CALLS = {
     "append_event": {"event_type": 0},
     "_manual_review_task": {"reason": 1},
     "_terminalize_restart_reconciliation": {"reason": 2},
-    "_fail": {"category": 0},
 }
 # Errors whose category is stored as the failure category of a dispatch.
 ERRORS = {
@@ -37,7 +36,6 @@ ERRORS = {
     "LifecycleGatewayError",
     "OperationalBackupProviderError",
     "NativeOperationalError",
-    "OperationalLifecycleProviderError",
     "SupervisorAddonError",
     "SelfAddonIdentityError",
 }
@@ -84,15 +82,11 @@ REVIEWED = {
         "_read_status_code(status, body, slug_bound=bool(values))",
         "_read_status_code(status, raw, slug_bound=True)",
     },
-    "_fail.category": {
-        "category", "_transport_category(exc.category)", "error_category(code)",
-        "_upstream_error_category(code)",
-    },
     # What the variables named above are given in the function that writes.
     "local": {
         "ENTITY_METADATA_NOT_DISPATCHED_OUTCOME", "dispatch_projection.NOT_SENT_OUTCOME",
         "_addon_update_drift(baseline, await self._native_addon_record(slug, versions=True))",
-        "_transport_category(exc.category)", "exc.category", "gate.get('terminal_reason')",
+        "exc.category", "gate.get('terminal_reason')",
         "root_error", "self._approval_requirement_error(plan, 'rollback')",
         "self._lifecycle_error_code(exc.category, dispatched=False)",
         "self._operational_error_code(exc.category, dispatched=False)",

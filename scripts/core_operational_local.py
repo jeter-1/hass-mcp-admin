@@ -162,7 +162,7 @@ async def exercise(receipt, harness):
     )
     native = NativeOperationalProvider(websocket)
     lifecycle = OperationalLifecycleGateway(
-        None, rest, websocket,
+        rest, websocket,
         configuration_validator=GovernanceRuntime._configuration_validator(
             rest, websocket
         ),

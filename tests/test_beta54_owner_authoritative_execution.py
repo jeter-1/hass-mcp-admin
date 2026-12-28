@@ -204,7 +204,6 @@ class Beta54HistoricalHelperRecoveryTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=beta37.forbidden_upstream_identity,
             retention_days=90,
         )
 
@@ -1127,7 +1126,6 @@ class Beta54CapturedHelperAuthorityTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=beta37.forbidden_upstream_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1869,7 +1867,6 @@ class Beta54ExactAutomationOwnerAuthorityTests(
             ),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=f3tests._provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

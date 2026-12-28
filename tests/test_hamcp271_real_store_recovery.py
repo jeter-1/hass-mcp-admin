@@ -46,7 +46,6 @@ from ha_mcp_engineering.governance.helper_state import (  # noqa: E402
 )
 from tests import test_hamcp271_stranded_children as stranded  # noqa: E402
 from tests.core_authority_fakes import require_core_authority  # noqa: E402
-from tests.hamcp069a_entity_fixtures import _provider_identity  # noqa: E402
 from tests.hamcp069b_fixtures import (  # noqa: E402
     AvailabilityExposureServiceTestCase,
 )
@@ -107,7 +106,6 @@ class _RealStoreRecovery:
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
             **self._runtime_extras(),

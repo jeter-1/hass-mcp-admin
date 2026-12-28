@@ -74,7 +74,6 @@ class CoreSemanticContinuityTests(unittest.IsolatedAsyncioTestCase):
             configuration_gateway=helper_fixtures.UnusedConfigurationGateway(),
             backup_gateway=None, lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=helper_fixtures.forbidden_upstream_identity,
             retention_days=90, core_runtime=self.core)
         self.service.f3_runtime = self.runtime
         await self.runtime.recover_once("startup")

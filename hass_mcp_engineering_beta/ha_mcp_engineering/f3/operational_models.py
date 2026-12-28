@@ -153,10 +153,7 @@ TARGET_CLASSES = {
 # HAMCP-644: backup create, reload and Home Assistant restart dispatch through
 # the code-owned native provider.  The ha-mcp values stay below only so a plan
 # persisted by an earlier build still validates; no new plan carries them.
-# HAMCP-809: a new add-on restart dispatches through Supervisor itself. The
-# ha-mcp binding stays a current provider of the add-on restart: a beta.23
-# plan applies through it, and so does a new plan for the upstream ha-mcp
-# add-on (e8), which keeps that provider's class rules.
+# HAMCP-809: an add-on restart dispatches through Supervisor itself.
 LEGACY_PROVIDER_OPERATIONS = {
     CREATE_FULL_BACKUP: "ha_manage_backup",
     CONTROLLED_RELOAD: "ha_reload_core",
@@ -252,14 +249,11 @@ def provider_binding(
 def accepted_providers(operation: str) -> tuple[str, ...]:
     """Every provider a plan of ``operation`` may name at apply time.
 
-    Only the add-on restart has two: Supervisor, and the reviewed ha-mcp
-    provider for beta.23 plans and the upstream add-on (HAMCP-809).
+    HAMCP-898: only the current one. A stored plan that names ha-mcp still
+    validates, and is refused before it gets here.
     """
 
-    current = PROVIDER_IDENTITIES[operation]
-    if operation == RESTART_ADDON:
-        return (current, LEGACY_PROVIDER_IDENTITIES[RESTART_ADDON])
-    return (current,)
+    return (PROVIDER_IDENTITIES[operation],)
 
 
 VERIFICATION_MODELS = {

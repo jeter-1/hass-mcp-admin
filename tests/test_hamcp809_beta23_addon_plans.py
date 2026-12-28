@@ -6,8 +6,8 @@ fixtures under ``tests/fixtures/hamcp809_beta23_addon_plans`` are legacy
 approved and applied); see the provenance file. Current code must:
 
 - load each one without rewriting it, with its hash and status unchanged;
-- apply the approved one once through the legacy ``RESTART_ADDON`` path on
-  its stored provider, and verify it;
+- refuse the approved one by name: it names ha-mcp as its provider, which
+  nothing can reach any more (HAMCP-898), and nothing is sent;
 - never redispatch the applied one;
 - refuse a record carrying an operation value it does not know, with no
   dispatch.
@@ -29,6 +29,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance.models import ChangeOperation  # noqa: E402
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanStorageError,
@@ -147,29 +148,31 @@ class Beta23AddonPlanTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(self.lifecycle.dispatch_count, 0)
 
-    async def test_approved_shipped_plan_applies_once_on_the_legacy_path(self):
-        record = self.load("approved_restart_addon")
-        result = await self.service.apply(record["plan_id"], record["plan_hash"])
-        self.assertEqual(result["status"], "applied")
-        self.assertEqual(self.lifecycle.dispatch_count, 1)
-        self.assertEqual(self.lifecycle.provider_hints, [LEGACY_PROVIDER] * 2)
-        persisted = self.repository.get(record["plan_id"])
-        self.assertEqual(persisted.operation, ChangeOperation.RESTART_ADDON)
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(persisted.operational.dispatch["attempt_count"], 1)
-        self.assertEqual(persisted.operational.verification.status, "verified")
-        await self.service.apply(record["plan_id"], record["plan_hash"])
-        self.assertEqual(self.lifecycle.dispatch_count, 1)
+    async def refused_by_name(self, record: dict) -> None:
+        path = self.record_path(record)
+        before = path.read_bytes()
+        with self.assertRaises(GovernanceError) as caught:
+            await self.service.apply(record["plan_id"], record["plan_hash"])
+        self.assertEqual(
+            caught.exception.code, ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE
+        )
+        self.assertEqual(
+            caught.exception.details["reason"],
+            "operational_plan_predates_native_provider",
+        )
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        self.assertEqual(self.lifecycle.provider_hints, [])
+        self.assertEqual(path.read_bytes(), before)
+
+    async def test_approved_shipped_plan_is_refused_by_name(self):
+        await self.refused_by_name(self.load("approved_restart_addon"))
 
     async def test_applied_shipped_plan_never_redispatches(self):
         record = self.load("applied_restart_addon")
-        path = self.record_path(record)
-        await self.service.apply(record["plan_id"], record["plan_hash"])
-        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        await self.refused_by_name(record)
         persisted = self.repository.get(record["plan_id"])
         self.assertEqual(persisted.operational.dispatch["attempt_count"], 1)
         self.assertEqual(persisted.operational.verification.status, "verified")
-        self.assertTrue(path.exists())
 
     async def test_unknown_operation_is_refused_without_dispatch(self):
         record = self.load("created_restart_addon")

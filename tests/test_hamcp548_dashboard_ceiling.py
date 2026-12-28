@@ -84,7 +84,6 @@ import test_dashboard_update_mvp  # noqa: E402
 from test_dashboard_update_mvp import (  # noqa: E402
     _DashboardGateway,
     _UnusedConfigurationGateway,
-    _unrelated_lifecycle_provider_identity,
 )
 
 
@@ -340,7 +339,6 @@ class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
             _UnusedConfigurationGateway(),
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             dashboard_gateway=gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
         )
 
     def fake(self, configuration: dict) -> _DashboardGateway:

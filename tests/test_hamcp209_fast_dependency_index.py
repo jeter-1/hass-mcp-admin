@@ -3249,7 +3249,6 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=helper,
-            provider_identity_reader=dashboard_suite._unrelated_lifecycle_provider_identity,
             retention_days=90,
         )
         service.f3_runtime = runtime

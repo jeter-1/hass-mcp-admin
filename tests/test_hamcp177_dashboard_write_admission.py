@@ -33,7 +33,7 @@ from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.request_context import begin_request, end_request
 from f3_dashboard_support import FakeCoreDashboards
 from test_dashboard_update_mvp import (
-    _UnusedConfigurationGateway, _unrelated_lifecycle_provider_identity,
+    _UnusedConfigurationGateway,
 )
 
 # The one Core command the governed write sends (HAMCP-641).
@@ -81,13 +81,12 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         service = ChangeGovernanceService(
             ChangePlanRepository(storage), _UnusedConfigurationGateway(),
             AuditLogger(str(self.root / f'{name}-audit.jsonl'), 'synthetic-access-secret'),
-            dashboard_gateway=gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity)
+            dashboard_gateway=gateway)
         runtime = F3RuntimeIntegration(
             service=service, storage_root=str(storage),
             configuration_gateway=_UnusedConfigurationGateway(), backup_gateway=None,
             lifecycle_gateway=None, dashboard_gateway=gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity, retention_days=90)
+            retention_days=90)
         service.f3_runtime = runtime
         await runtime.recover_once('startup')
         return core.provider, service, runtime

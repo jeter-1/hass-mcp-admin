@@ -26,10 +26,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     DELEGATED_CORE_REQUIREMENTS,
     RETIRED_DELEGATED_READS,
 )
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    APP_ACTION_TOOL,
-    APP_READ_TOOL,
-)
 from ha_mcp_engineering.tools import ENGINEERING_STATIC_TOOL_NAMES  # noqa: E402
 RETIRED = frozenset({
     "ha_get_hacs_info",
@@ -87,8 +83,7 @@ class RetiredSet(unittest.TestCase):
                 self.assertNotIn(name, DELEGATED_CORE_REQUIREMENTS)
 
     def test_the_addon_tools_are_not_retired(self):
-        self.assertEqual({APP_ACTION_TOOL, APP_READ_TOOL}, {"ha_manage_app", "ha_get_app"})
-        self.assertEqual({APP_ACTION_TOOL, APP_READ_TOOL} & RETIRED, set())
+        self.assertEqual({"ha_manage_app", "ha_get_app"} & RETIRED, set())
 
 
 class NativeTwinsAreUnaffected(unittest.TestCase):

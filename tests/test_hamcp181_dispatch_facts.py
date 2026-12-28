@@ -643,7 +643,7 @@ class Beta8HistoricalRecordTests(unittest.IsolatedAsyncioTestCase):
             service=service, storage_root=str(store),
             configuration_gateway=f3_integration._ExactFakeConfigurationGateway(gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=f3_integration._provider_identity, retention_days=90)
+            retention_days=90)
         service.f3_runtime = runtime
         await runtime.recover_once("startup")
         self.assertEqual([call for call in gateway.calls if call[0] == "write"], [])

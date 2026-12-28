@@ -341,22 +341,6 @@
       "basis": "pin: legacy shipped power contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
     },
     {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-      "symbol": "_LIFECYCLE_ADDON_RESPONSE_CONTRACTS",
-      "literals": {
-        "7.14.1": 2,
-        "7.14.2": 2,
-        "8.0.0": 2,
-        "8.1.0": 2,
-        "8.1.1": 2,
-        "8.2.0": 2
-      },
-      "finding": "gate",
-      "reason": "Exact (entry id, upstream version, protocol) response contracts for the lifecycle add-on envelope; a key outside the table yields no contract (checked against providers/operational_lifecycle.py in the 2.15 R2-2 correction)",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: the ha-mcp lifecycle and backup providers gate on the ha-mcp exact release registry (unchanged in 2.15, D11; removed with ha-mcp in 2.16); this is an ha-mcp version gate, not a Core pin (D31, HAMCP-630); the add-on response contracts are exact reviewed envelopes"
-    },
-    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
       "symbol": "ADAPTER",
       "literals": {
@@ -415,54 +399,6 @@
         "8.4.3": 1,
         "8.5.0": 1,
         "8.6.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "COLLAPSIBLE_EMPTY_LIST_RELEASES",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "EXACT_GETTER_RELEASES",
-      "literals": {
-        "8.5.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "REVIEWED_SERVER_VERSION",
-      "literals": {
-        "7.13.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "STORED_CONFIG_REQUIRED_RELEASES",
-      "literals": {
         "9.1.0": 1,
         "9.1.2": 1
       },

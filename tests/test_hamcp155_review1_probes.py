@@ -19,14 +19,13 @@ import unittest
 from tests.hamcp155_fixtures import ConfigurationDeleteServiceTestCase, automation_config, script_config
 from tests import test_hamcp155_configuration_delete_execution as execution
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
-from tests.hamcp069a_entity_fixtures import _provider_identity
 import configuration_delete_contract_acceptance as lane
 
 class RuntimeProbes(ConfigurationDeleteServiceTestCase):
     async def test_fresh_composition_without_core_refuses_before_any_ha_read(self):
         self.add('automation', 'review_no_core')
         created = await self.approved('automation', 'review_no_core')
-        self.runtime = F3RuntimeIntegration(service=self.service, storage_root=str(self.root/'plans'), configuration_gateway=self.resource_gateway, backup_gateway=None, lifecycle_gateway=None, provider_identity_reader=_provider_identity, retention_days=90, core_runtime=None)
+        self.runtime = F3RuntimeIntegration(service=self.service, storage_root=str(self.root/'plans'), configuration_gateway=self.resource_gateway, backup_gateway=None, lifecycle_gateway=None, retention_days=90, core_runtime=None)
         self.service.f3_runtime = self.runtime
         await self.runtime.recover_once('startup')
         self.config_rest.requests.clear(); self.ws.commands.clear()
