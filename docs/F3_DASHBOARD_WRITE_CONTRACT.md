@@ -76,6 +76,10 @@ policy and the audit rules are unchanged.
 
 ## Exact upstream admission
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). This admission ended: the
+> ha-mcp release registry and its contracts are deleted. The text of this section is
+> the record of its time.
+
 The executable provider contract is admitted only for an exact reviewed
 `ha-mcp` release, protocol `2025-03-26`, and the corresponding exact
 compatibility entry. The current exact entries are defined in

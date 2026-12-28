@@ -16,10 +16,10 @@ at start describe versions until 2.4.2-beta.25.
   before anything is sent. When a native read fails, nothing asks ha-mcp instead.
 - **There is no address.** The option `upstream_dashboard_mcp_url` is removed,
   with the four ha-mcp registry options (HAMCP-899). A value that is still saved
-  is not read, so it cannot stop the start, and nothing hides it any more: an
-  ha-mcp address with a custom path is not hidden after the update. The path
-  ha-mcp makes by default still is (HAMCP-859, below). The ha-mcp health blocks,
-  `lifecycle_provider` included, say `retired`.
+  is not read, so it cannot stop the start. Under that option name it is still
+  hidden. Anywhere else, an ha-mcp address with a custom path is not hidden after
+  the update. The path ha-mcp makes by default still is (HAMCP-859, below). The
+  ha-mcp health blocks, `lifecycle_provider` included, say `retired`.
 - **Plans stored with ha-mcp (HAMCP-898).** The add-on holds no ha-mcp client and
   no ha-mcp provider any more. A plan or task that an older version stored with
   ha-mcp as its provider still loads and can be read. It is never sent, never
@@ -599,7 +599,8 @@ least twice (`1a2b`).
 
 Limits:
 
-- A custom path is not recognized: since 2.21.0 no option holds it.
+- A custom path is not recognized: since 2.21.0 no option holds it. Only a value
+  under the old option name `upstream_dashboard_mcp_url` is still hidden.
 - Not recognized: a piece without the beginning of the path, a cut piece of
   fewer than 12 characters or without its slash, a token changed to lowercase,
   and a token directly followed by `-` or `_`. In an HTTP response's last
@@ -607,9 +608,6 @@ Limits:
 - A mixed-case name of the same shape can be masked.
 - A reply can hold the marker while its `redaction_applied` is false. That
   field reports the shared sanitizer, not this screen.
-- A configured value that overlaps the start of a generated path can leave a part of
-  that path visible. **Open:** unit H4 of the 2.21.0 build removes the setting that
-  causes this, and then a custom path is no longer recognized at all.
 - Two generated paths used as keys of one mapping become one key.
 - `config_hash` of an automation, script or scene is withheld (`redacted`) whenever
   the reply hides text in the body. The hash of a dashboard still covers the whole
@@ -2991,9 +2989,9 @@ behind that name is retired and there is no fallback to it.
   is refused as `invalid_request` before any request, like any other unknown
   argument. The options reader stays in source without a caller, and refuses
   Engineering itself and the withheld add-ons on its own. An ha-mcp add-on whose
-  name does not contain ha_mcp is no longer recognized. Its log and its settings
-  can then be read, and a change of its settings can be planned, like for any
-  other add-on. A custom ha-mcp path in them is not hidden.
+  name does not contain ha_mcp is no longer recognized. Its log can then be read,
+  like that of any other add-on, and a custom ha-mcp path in it is not hidden.
+  Engineering does not show or change add-on settings in this release.
 - **Untrusted text.** Every field Supervisor returns is dropped unless it is on
   the allowlist, and what is left passes the sanitizer with Engineering's known
   secrets and the request's registry names. A redaction makes the read partial.

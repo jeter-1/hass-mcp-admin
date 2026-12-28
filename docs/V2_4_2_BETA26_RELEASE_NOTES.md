@@ -19,8 +19,7 @@ Per-release records: [release index](RELEASES.md).
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
 Nothing is published or deployed. The code that could connect to ha-mcp is
-deleted (unit H3). The ha-mcp settings, checks and CI lanes are still in the
-source until unit H4 lands.
+deleted (unit H3), and so are the ha-mcp settings, checks and CI lanes (unit H4).
 
 **Open** marks a part whose unit has not landed. An open part makes no claim
 about this release.
@@ -37,7 +36,8 @@ about this release.
 3. **The rule for restoring.** Restore an add-on backup only when more than 24
    hours have passed since that backup finished. If not, stop the add-on and
    wait before you restore. The add-on starts by itself after a restore.
-4. **Leave ha-mcp installed for now.** See
+4. **Leave ha-mcp installed until the checks after the update are done.** This
+   version does not need it, but going back to 2.4.2-beta.25 does. See
    [Uninstalling ha-mcp](#uninstalling-ha-mcp).
 5. **Read [Rollback](#rollback).** Only 2.4.2-beta.25 is a supported way back.
 
@@ -45,8 +45,8 @@ After the update:
 
 - **Start a new session in your AI client.** Two tools are gone, and an AI client
   that was connected during the update may have to connect again. With the
-  option `ha_mcp_release_registry_enabled` on, the server used to keep sessions;
-  it no longer does.
+  old option `ha_mcp_release_registry_enabled` on, the server used to keep
+  sessions; it no longer does, and the option is gone.
 - **Open the Engineering panel again.** A panel page that was open during the
   update does not work any more.
 - **More text is hidden.** Replies, logs and approval pages now hide secrets that
@@ -100,8 +100,8 @@ of each one.
 
 - **Add-on restarts no longer use ha-mcp.** `create_addon_restart_plan` makes the
   same kind of plan as before, and you still approve it. Applying it now asks
-  Supervisor directly, for any add-on and for Engineering itself. The configured
-  ha-mcp address does not matter any more.
+  Supervisor directly, for any add-on and for Engineering itself. An ha-mcp
+  address does not matter any more.
 - **ha-mcp is an ordinary add-on here.** Engineering can restart it like any
   other. The result then says only that Supervisor confirmed the restart and that
   the add-on is running again.
@@ -122,24 +122,20 @@ of each one.
   your AI client after the update so that it loads the new tool list.
 - **Health says `retired`.** The three ha-mcp blocks in `get_server_health` hold
   only that word. It is not an error, and it does not matter whether an ha-mcp
-  address is still set.
+  address was set before the update.
 - **A faster start.** Engineering no longer waits up to 20 seconds for ha-mcp.
 
 ### The old read path is deleted (unit H2: HAMCP-652 in part, HAMCP-877)
 
 - **Nothing to do for most people.** No tool changes its name, inputs or reply.
-- **The option `ha_mcp_release_registry_enabled` has no effect any more.** If it
-  is still on, the add-on starts as usual and logs one warning. Turn it off; a
-  later unit of this release removes it.
-- **Each call stands alone.** With that option on, later calls of a session used
-  the first call's record and could pass an outdated Core check. That mode is
-  gone.
+- **Each call stands alone.** With the option `ha_mcp_release_registry_enabled` on,
+  later calls of a session used the first call's record and could pass an outdated
+  Core check. That mode is gone, and unit H4 removes the option.
 
 ### The connection to ha-mcp is deleted (unit H3: HAMCP-652 in part, HAMCP-898, HAMCP-897 in part, HAMCP-826, HAMCP-559, HAMCP-470)
 
 - **Engineering cannot reach ha-mcp any more.** The code that could connect to it is
-  gone, also for old plans. The settings stay until unit H4: a malformed ha-mcp
-  address still stops the start.
+  gone, also for old plans.
 - **You can still read old plans.** Plans and tasks that an older version made with
   ha-mcp stay in the list and in the audit record. A finished one keeps its result.
 - **They are not carried out any more.** Approving or applying one is refused and
@@ -156,10 +152,24 @@ of each one.
   provider of `create_dashboard_update_plan`. It has saved that way since
   2.4.2-beta.20; only the label was old.
 
-### The rest of ha-mcp (unit H4: HAMCP-652 in part, HAMCP-465, HAMCP-467, HAMCP-468)
+### The rest of ha-mcp (unit H4: HAMCP-652 in part, HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899)
 
-**Open: waits for H4.** It is planned to delete the ha-mcp settings, checks and CI
-lanes. Until then they are in the add-on, but nothing uses them to reach ha-mcp.
+- **Five add-on options are gone:** `upstream_dashboard_mcp_url`,
+  `upstream_trust_registry_enabled`, `upstream_trust_registry_public_key`,
+  `ha_mcp_release_registry_enabled` and `ha_mcp_release_registry_public_key`. You
+  do not have to clear them first. A wrong ha-mcp address can no longer stop the
+  start. [Uninstalling ha-mcp](#uninstalling-ha-mcp) says what happens to saved
+  values.
+- **The checks of ha-mcp versions are deleted:** the read policy, the ha-mcp release
+  registry and the stored 9.2.0 contracts. An ha-mcp update no longer matters to
+  Engineering. Home Assistant Core keeps its own signed registry.
+- **CI no longer tests against ha-mcp.** The ha-mcp lanes and the two workflows that
+  prepared ha-mcp registry entries are deleted.
+- **An old tool name gets a clear answer.** A call to a read that once came from
+  ha-mcp is refused, and the reply says to use a native tool that
+  `list_capabilities` names.
+- **`call_service` and `reload_domain` stay refused,** as before. `list_capabilities`
+  now shows them without a provider (`provider: null`, `routing: "unavailable"`).
 
 ### Secrets are found in more shapes (units S1a and S1: HAMCP-859, HAMCP-779, HAMCP-761)
 
@@ -180,7 +190,7 @@ lanes. Until then they are in the add-on, but nothing uses them to reach ha-mcp.
 - **Stored plans keep working.** An existing record is read, approved, applied and
   undone as before, apart from the cases under
   [Before you upgrade](#before-you-upgrade). Nothing on disk is rewritten.
-- **Speed.** The limit for hiding text without a configured ha-mcp path is 1.75
+- **Speed.** The limit for hiding text is 1.75
   times the old time plus 5 ms. Measured on the development machine, before and
   after: a whole reply of 51 KB 3.0 and 4.4 ms, of 3 MB 197 and 281 ms.
 
@@ -362,9 +372,9 @@ this unit.
 ### CI support window (HAMCP-901)
 
 CI now tests on Core 2026.12.3 as current and 2026.12.2 as rollback. There is no
-candidate, and 2026.12.1 left the window. ha-mcp 9.2.0 stays in the window until
-unit H4 has landed. This decides only what CI tests, not which Core versions
-Engineering accepts.
+candidate, and 2026.12.1 left the window. ha-mcp is no longer part of the window
+(unit H4). This decides only what CI tests, not which Core versions Engineering
+accepts.
 
 ## Known limitations
 
@@ -433,12 +443,10 @@ Engineering accepts.
   generated ha-mcp path.
 - **Not recognized as the generated ha-mcp path:** a piece without its beginning, a
   short cut piece, the path in lower case, and a path directly followed by `-` or
-  `_`. A path that you chose yourself is recognized only while Engineering is
-  configured with it.
+  `_`. A path that you chose yourself is not recognized. Only a value under the old
+  option name `upstream_dashboard_mcp_url` is still hidden.
 - **`redaction_applied` can be false beside a marker** for that path. Two such paths
   used as names in one reply become one name.
-- **Open: waits for H4.** A configured value that overlaps the start of a generated
-  path can leave a part of the path visible. H4 removes the setting that causes it.
 - **Files on disk keep their text.** The audit file can also hold a lower-case copy of
   a secret in a target name; the audit tool hides it in its reply.
 - **A text shortened twice in one pass can keep a token (HAMCP-931).** Nothing in this
@@ -487,9 +495,10 @@ into a recovery run is refused, so repeat it.
 
 ## Uninstalling ha-mcp
 
-**Open: waits for H4. Do not uninstall ha-mcp on the strength of this
-section until this line is gone.** This is the planned order. The acceptance
-contract has the checks.
+**This version does not need ha-mcp. Going back to 2.4.2-beta.25 does:** that
+version uses it for add-on restarts, for the add-on list and for some reads. So
+uninstall ha-mcp only when the checks below have passed and you do not expect to go
+back. The acceptance contract has the checks.
 
 1. **Update first.** Follow [Before you upgrade](#before-you-upgrade). ha-mcp stays
    installed at 9.2.0.
@@ -509,9 +518,20 @@ contract has the checks.
   must also install ha-mcp again.
 - **If a restart through Engineering fails,** you can still restart add-ons in Home
   Assistant itself.
-- **Open: waits for H4.** What happens to saved ha-mcp options at the update. After H4,
-  a private ha-mcp path that you chose yourself is no longer hidden, because
-  Engineering does not know it any more. A generated one still is.
+- **Saved ha-mcp options.** This is read in the source of Supervisor 2026.12.4 and was
+  not tried. After the update Supervisor leaves the five old options out of what it
+  gives the add-on, and its log warns with the name of the option, not its value. The
+  update and the start go on. The old values stay stored in Supervisor until you save
+  the add-on's options the next time; then they are gone.
+  - If you go back to 2.4.2-beta.25 before such a save, it finds the old values again.
+    After a save it starts with its defaults and does not know your ha-mcp address.
+    Restore the add-on backup, or enter the address again.
+  - The old ha-mcp address holds a secret path. When you are sure that you will not go
+    back, save the options once to clear it.
+- **An ha-mcp address with a path that you chose yourself is no longer hidden**
+  after the update, because Engineering does not know it any more. Only under the old
+  option name `upstream_dashboard_mcp_url` is it still hidden. A generated path is
+  still hidden everywhere.
 - An ha-mcp add-on whose name does not contain ha_mcp is no longer recognized. Its log
   can then be read, like that of any other add-on, and a custom ha-mcp path in it is not
   hidden. Engineering does not show or change add-on settings in this release.
@@ -549,7 +569,7 @@ add-on backup only when more than 24 hours have passed since that backup finishe
 If not, stop the add-on and wait before you restore. The add-on starts by itself
 after a restore.
 
-2.4.2-beta.25 restarts add-ons through ha-mcp again, so it needs ha-mcp for that. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
+2.4.2-beta.25 needs ha-mcp again: for add-on restarts, the add-on list and some reads. See [Uninstalling ha-mcp](#uninstalling-ha-mcp) for its saved options. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
 downgrade", has the steps and what an older version does with a restart that was
 planned here.

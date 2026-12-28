@@ -51,7 +51,7 @@ purpose needs, after its file list has been checked (D171b).
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | landed (#835) |
 | H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | landed (#837) |
-| H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
+| H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899 | Delete the ha-mcp policy, registry, options and CI lanes | landed (#838) |
 | F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | Other changes go on beside a damaged one | planned; not landed |
 | F2a | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | landed (#833) |
@@ -130,8 +130,7 @@ The end of ha-mcp calls (unit H1):
 
 The deleted read path (unit H2):
 
-- The add-on log since the start has no `retired_option_ignored` line,
-  or exactly one if `ha_mcp_release_registry_enabled` is still on.
+- The add-on log since the start has no `retired_option_ignored` line.
 - `entity_dependency_analysis` for an entity used in a script and in a
   YAML package answers, and no source names `upstream_read_gateway`.
 
@@ -169,7 +168,15 @@ The deleted connection to ha-mcp (unit H3):
   `get_change_plan` still answers for it. Do not approve or apply such a plan as a
   test; its refusal is proven offline (#837).
 
-**Open:** the reads for F1b, F2b and H4 follow when those units land.
+The rest of ha-mcp (unit H4):
+
+- The add-on started without a change to its options. The Supervisor log may name a
+  removed ha-mcp option as unknown; it must not show a value. Do not save the add-on's
+  options yet: a save clears the old values that 2.4.2-beta.25 would need.
+- `list_capabilities`: `call_service` and `reload_domain` have `provider: null` and
+  `routing: "unavailable"`.
+
+**Open:** the reads for F1b and F2b follow when those units land.
 
 ### 4.3 Live steps, with ha-mcp still installed
 
@@ -257,8 +264,8 @@ approval, `apply_change_plan`, `get_execution_task`.
 
 ### 4.4 Stopping and uninstalling ha-mcp
 
-**Open: waits for H4. Nothing here may run before it has landed.** Each step
-needs Josh's own approval.
+Only after 4.2 and 4.3 have passed. Each step needs Josh's own approval.
+2.4.2-beta.25 needs ha-mcp, so going back after step 2 means installing it again.
 
 1. Stop the ha-mcp add-on. Repeat the reads of 4.2. Expected: every answer is as before,
    and the remote connection works. The connection is the proof that the separate add-on

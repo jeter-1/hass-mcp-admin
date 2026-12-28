@@ -1,5 +1,9 @@
 # Home Assistant Core capability-scoped readmission
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). Engineering no longer delegates to
+> ha-mcp. What this document says about delegated reads, ha-mcp adapters and ha-mcp
+> lanes describes versions until 2.4.2-beta.25. The Core part goes on.
+
 Status: Core signed-data continuity implementation; candidate CI, independent
 review and release acceptance remain required. This document describes source
 behavior, not an observation of a deployed connection.

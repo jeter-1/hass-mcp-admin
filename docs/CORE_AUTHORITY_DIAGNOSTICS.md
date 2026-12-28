@@ -178,9 +178,8 @@ and the add-on restarts, the list is empty and `compatible_count` is 29.
   registry state, and are not covered by that list-only claim. The health path serializes and size-bounds
   this block; it does not run the shared sanitizer over it, and this release
   adds none.
-- `affected_tools` lists only Engineering static tools. Delegated `ha-mcp`
-  reads are not listed, because their client-visible names depend on the
-  admitted upstream release. A per-call narrowed tool appears under every
+- `affected_tools` lists only Engineering static tools. Since 2.21.0 there are
+  no others: no read is delegated to ha-mcp any more. A per-call narrowed tool appears under every
   profile it can require. An empty list means no static tool requires the
   profile; it does not mean the profile has no effect.
 - The list is derived from the decisions already published in the current

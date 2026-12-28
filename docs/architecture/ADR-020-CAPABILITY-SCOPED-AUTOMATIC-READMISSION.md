@@ -1,5 +1,9 @@
 # ADR-020: Capability-scoped automatic-readmission foundation
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). The ha-mcp readmission is deleted;
+> what this record says about it describes versions until 2.4.2-beta.25. The Core
+> readmission goes on.
+
 Status: accepted; ha-mcp production integration shipped in Beta 57 and Core
 production integration incorporated in the RC2 source candidate
 

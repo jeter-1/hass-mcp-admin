@@ -5,6 +5,12 @@ scope ends here; remaining work is review, release preparation and acceptance.
 Historical RC receipts remain evidence for their exact source/Core pairing.
 This document is an implementation and operator contract, not release authority.
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). Engineering no longer uses
+> ha-mcp: no tool is delegated to it, its release registry is deleted, and no CI
+> lane pairs a Core with it. What this document says about ha-mcp adapters,
+> delegated reads and pairing with an ha-mcp version describes versions until
+> 2.4.2-beta.25. The signed Core registry goes on unchanged.
+
 ## What changes for a later Core release
 
 > **2.15.0 (Engineering 2.4.2-beta.19), [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).**

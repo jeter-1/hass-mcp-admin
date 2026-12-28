@@ -57,17 +57,15 @@ Required pairing (HAMCP-159): every non-empty Core slot in
 (`candidate: null`) creates and requires no candidate job. The current window
 (HAMCP-901, release 2.21.0) runs Alarmo on Core 2026.12.3 (current) in pull
 requests and adds 2026.12.2 (rollback) in the full tier; there is no Core
-candidate, and 2026.12.1 has left the window. The ha-mcp window has only its
-`current` slot (9.2.0), and Alarmo always pairs with that one. Each
-slot binds, by exact string with no prefix, family or wildcard:
+candidate, and 2026.12.1 has left the window. Since 2.21.0 no ha-mcp takes part
+(HAMCP-652). Each slot binds, by exact string with no prefix, family or wildcard:
 
 - the Core version and image index digest from the window, which must equal
   that Core's exact entry in the one reviewed binding list,
   `scripts/core_lane_bindings.py` (a window Core without one refuses with
   `core_<slot>_binding_unreviewed` before any matrix row is generated);
 - the linux/amd64 descriptor, source commit and source-archive SHA-256 from
-  `tests/fixtures/core_<version>_lane_provenance.json`;
-- the ha-mcp `current` slot; and
+  `tests/fixtures/core_<version>_lane_provenance.json`; and
 - Alarmo commit `169e134f4b70d87aae36ba54a72a398ecc960afd`.
 
 A version outside those slots refuses (`alarmo_core_not_in_window_slot`). The

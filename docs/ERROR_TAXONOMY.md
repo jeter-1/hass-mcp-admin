@@ -45,7 +45,9 @@ unchanged: lifecycle refusals stay `operational_contract_mismatch` and backup
 refusals stay `backup_provider_unavailable`. Provider health and diagnostics
 carry the held release's compatibility entry ID
 (`selected_compatibility_entry_id`). `upstream_version_mismatch` is reserved
-for a version with no reviewed registry row.
+for a version with no reviewed registry row. Since 2.21.0 no provider uses ha-mcp
+(HAMCP-652), so these two categories can only appear in records that
+2.4.2-beta.25 or an earlier version stored.
 
 For the exact reviewed `ha_get_entity` single-entity-ID registry lookup, its
 reviewed missing-registry `SERVICE_CALL_FAILED` combination maps to
@@ -190,7 +192,7 @@ provider failures. Global recent error counts may retain the returned error code
 for operational visibility, while domain, validation, authorization, cursor,
 provider-operational, and terminal-analysis counters remain independent.
 
-An exact reviewed ha-mcp missing-dashboard envelope maps to
+Until 2.4.2-beta.25, an exact reviewed ha-mcp missing-dashboard envelope mapped to
 `dashboard_not_found` and leaves reachability, contract status, and session state
 healthy. Similar free-text errors do not receive this classification. Real
 authentication, connection, timeout, protocol, invalid-response, and internal

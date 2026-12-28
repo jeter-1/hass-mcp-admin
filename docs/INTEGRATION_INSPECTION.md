@@ -75,8 +75,8 @@ Preparation and signing both enforce the transition. See
 the R3 tooling restriction; production review, signing and activation remain
 separate and have not occurred.
 
-A required disposable Core/ha-mcp/Alarmo 1.10.19 CI case on each support-window
-Core slot (originally Core 2026.9.4/ha-mcp 8.5.0; HAMCP-159) proves
+A required disposable Core/Alarmo 1.10.19 CI case on each support-window Core slot
+(originally Core 2026.9.4/ha-mcp 8.5.0; HAMCP-159; without ha-mcp since 2.21.0) proves
 19-to-20 admission, public-tool reads and continuation against the actual
 components. Its independent test-only Core observer records commands, flows,
 services and Store activity. Source checks are not a substitute for its executed

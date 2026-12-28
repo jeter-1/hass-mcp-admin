@@ -63,7 +63,7 @@ this entry with its Evidence, release CI, catalog and rollback.
   `upstream_trust_registry_enabled`, `upstream_trust_registry_public_key`,
   `ha_mcp_release_registry_enabled` and `ha_mcp_release_registry_public_key`
   (HAMCP-899). An ha-mcp address with a custom path is not hidden any more after
-  the update; the default form still is.
+  the update, except under the old option name; the default form still is.
 - A former delegated name still gets its own answer: it says that the read came
   from ha-mcp and that `list_capabilities` names the native tools.
 - The generated private path of ha-mcp is hidden in replies, errors, the log and
@@ -105,8 +105,7 @@ this entry with its Evidence, release CI, catalog and rollback.
   next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
   a step whose record disappears during a send stay (HAMCP-882). A step that is refused
   because its approval or plan has ended says so (HAMCP-912).
-- Open until their units land: HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b); the
-  deletion of the ha-mcp settings, checks and CI lanes (H4).
+- Open until their units land: HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
