@@ -62,8 +62,10 @@ class F3AdapterIsolationTests(unittest.TestCase):
             ):
                 continue
             if path.relative_to(RUNTIME).as_posix() in {"fan/service.py", "fan/locks.py", "fan/audit.py",
-                                                          "governance/configuration_reverification.py"}:
+                                                          "governance/configuration_reverification.py",
+                                                          "governance/set_aside.py"}:
                 # Exact reviewed action/observation owners of the same F3 primitives.
+                # HAMCP-777: set_aside.py reads the lock rows a damaged change can still need.
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             imported: set[str] = set()
