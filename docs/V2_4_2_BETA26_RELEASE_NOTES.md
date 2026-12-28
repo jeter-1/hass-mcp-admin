@@ -142,6 +142,10 @@ it, also for old plans, and corrects the label that `list_capabilities` shows
 for `create_dashboard_update_plan`. H4 deletes the ha-mcp settings, checks and
 CI lanes.
 
+- **An old change that needs ha-mcp and was not sent (#837):** make the plan again.
+  One that was sent and has no result yet asks for a manual check; look at the
+  result before you make a new plan.
+
 ### Secrets are found in more shapes (units S1a and S1: HAMCP-859, HAMCP-779, HAMCP-761)
 
 - **The generated ha-mcp path is hidden without a setting.** ha-mcp makes its own
@@ -225,7 +229,8 @@ CI lanes.
 ### Other changes go on beside a damaged one (unit F1b: HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833)
 
 **Open: waits for F1b.** Until then one damaged record turns governed changes off
-for everything.
+for everything. A record that is damaged while the server runs has its own limit,
+under [Recovery and stored records](#recovery-and-stored-records).
 
 ### Locks that outlive their plan (unit F2a: HAMCP-878, HAMCP-880, HAMCP-892)
 
@@ -315,6 +320,17 @@ Engineering accepts.
   for more than a day after a change was sent, the task asks for a manual check, but
   the plan can keep saying `verification_required`. Nothing more is sent, and no
   lock stays.
+- **Open: waits for F1b, and for the owner's decision on this limit. A record that is
+  damaged while the server runs.** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 does not start again after such damage.
+  - 2.20.0 is 2.4.2-beta.25. There is one exception to the last sentence: when the
+    plan file holds the whole record of another plan, that version can start and
+    write into the other plan's record.
+  - **The same rule holds for a damaged task record** of an older change that has no
+    stored list of steps: no further change is made until you restart the add-on
+    once, and if this stays, restore the whole add-on backup from before the damage.
+  - **For both, the rule for restoring:** Restore an add-on backup only when more than
+    24 hours have passed since that backup finished. If not, stop the add-on and wait
+    before you restore. The add-on starts by itself after a restore.
 - **A plan file that is gone without a trace blocks all changes (HAMCP-915).** This
   needs a stop between the result and the release of the lock, and then the loss of
   that one file. The way back is the whole add-on backup.
