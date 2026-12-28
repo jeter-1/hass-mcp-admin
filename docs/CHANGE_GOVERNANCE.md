@@ -659,7 +659,8 @@ If the approval or the plan ends while a step is being prepared, that step is
 not sent and `apply_change_plan` answers `external_approval_expired` or
 `change_plan_expired` (HAMCP-912). `provider_dispatch_occurred` says whether an
 earlier step of the same change was sent. The server refuses new governed
-changes until the next recovery pass has ended that step.
+changes until recovery has ended that step. Recovery ends it in the first pass
+after its 10-minute retry window.
 
 For `create_automation`, a Home Assistant 404 during the ID-availability probe
 is expected and does not set request failure telemetry. An existing ID returns

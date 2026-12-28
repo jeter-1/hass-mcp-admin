@@ -21,14 +21,23 @@ from tests import test_beta37_exact_helper_state as helper_state
 from tests import test_hamcp797_later_step_expiry as expiry
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp797_timed_hold_each_operation as timed
-from tests.test_hamcp883_corrected_plan import result_of
+from tests.test_hamcp883_corrected_plan import OTHER, REALLY_FAILED, result_of
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 from ha_mcp_engineering.governance.models import PlanStatus
+from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
 SECOND = timedelta(seconds=1)
 MAY_SEND = {PlanStatus.APPLYING, PlanStatus.VERIFICATION_REQUIRED}
+# What a plan says that has no other reason of its own.
+ALREADY_FAILED = {
+    "error_code": "configuration_apply_failed",
+    "reason": (
+        "The plan was already stored as failed. Its sent steps are still "
+        "checked, and no further step is sent."
+    ),
+}
 
 
 def kept_folder(case):
@@ -65,11 +74,11 @@ class _Interrupted(restored._LaterSteps):
         self.assertEqual(step, len(self.sent()))
         return self.created
 
-    async def passes(self, order, first=600 * SECOND):
+    async def passes(self, order, first=600 * SECOND, gap=600 * SECOND, count=8):
         """A start and seven passes, F3 or the older reconciler first."""
 
-        for number in range(8):
-            self.clock[0] += first if number == 0 else 600 * SECOND
+        for number in range(count):
+            self.clock[0] += gap if number else first
             trigger = "periodic" if number else "startup"
             for name in order:
                 if name == "recovery":
@@ -149,6 +158,39 @@ class StoppedBeforeAStepTests(_Interrupted):
                     self.assertEqual(PlanStatus.FAILED, self.plan(created).status)
                 await self.passes(ORDERS[0])
                 self.assert_complete(created)
+
+    async def test_another_stop_after_the_next_step_was_verified(self):
+        """Both stops are right before a step; steps went out in between."""
+
+        for step, again in ((0, 1), (0, 2), (1, 2)):
+            for order in ORDERS:
+                with self.subTest(step=step, again=again, order=order):
+                    await self.fresh()
+                    created = await self.stopped_before(step)
+                    commit, kept = (
+                        self.runtime.children.commit_dispatch_intent, kept_folder(self)
+                    )
+
+                    def stop(*args, **kwargs):
+                        if len(self.sent()) < again:
+                            return commit(*args, **kwargs)
+                        shutil.copytree(self.root, kept)
+                        raise SystemExit("synthetic kill")
+
+                    with patch.object(
+                        self.runtime.children, "commit_dispatch_intent", stop
+                    ), self.assertRaises(SystemExit):
+                        await self.passes(order)
+                    shutil.rmtree(self.root)
+                    shutil.copytree(kept, self.root)
+                    self.start_again()
+                    self.assertEqual(again, len(self.sent()))
+                    self.assertEqual(
+                        "succeeded_verified",
+                        self.child(created, again - 1).normalized_outcome,
+                    )
+                    await self.passes(order)
+                    self.assert_complete(created)
 
     async def test_another_apply_does_not_send_it_twice(self):
         created = await self.stopped_before(1)
@@ -230,51 +272,273 @@ class NotSentTests(_Interrupted):
                     )
                     self.assert_nothing_left()
 
-    async def failed(self, change):
-        created = await self.stopped_before(0)
+    async def refused(self, created, change, order, sent, **how):
+        """Nothing more goes out, and the change ends without a leftover.
+
+        A step that was sent is still checked. Its plan keeps its reason, or
+        gets one if it has none but the text of the start.
+        """
+
         plan = self.plan(created)
+        start = dict(plan.failure_information)
         change(plan)
         self.repository.save(plan)
-        for order in ORDERS:
-            await self.passes(order)
-        self.assertEqual([], self.sent())
-        self.assertNotEqual(PlanStatus.APPLIED, self.plan(created).status)
-        self.assertEqual((), tuple(self.runtime.locks.records()))
+        before = self.plan(created)
+        text = before.failure_information
+        if sent and text in (None, start):
+            text = how.get("text", ALREADY_FAILED)
+        steps = [each.failure_information for each in before.operations]
+
+        def assert_refused():
+            plan = self.plan(created)
+            self.assertEqual(sent, len(self.sent()))
+            self.assertEqual(text, plan.failure_information)
+            self.assertEqual(
+                steps, [each.failure_information for each in plan.operations]
+            )
+            return plan
+
+        gap = how.get("gap", 600 * SECOND)
+        await self.passes(order, gap=gap, count=8 if how.get("held") else 4)
+        plan = assert_refused()
+        if sent and not how.get("held"):
+            self.assertEqual(PlanStatus.VERIFICATION_REQUIRED, plan.status)
+            self.assertEqual("observing", plan.execution_outcome)
+        elif not sent:
+            self.assertEqual(before.to_dict(), plan.to_dict())
+        for _ in range(how.get("starts", 0)):
+            self.start_again()
+            assert_refused()
+            await self.passes(order, SECOND, 60 * SECOND, 4)
+            assert_refused()
+        # Also when the approval is over, and then the time of the task.
+        for hours in how.get("later", (3, 28)):
+            self.clock[0] += timedelta(hours=hours)
+            await self.passes(order, count=3)
+        plan, task = assert_refused(), self.task(created)
+        if sent and "later" in how and order[0] == "reconciler":
+            # The older reconciler ends the task alone, for any change.
+            self.assertEqual(PlanStatus.VERIFICATION_REQUIRED, plan.status)
+            self.assertEqual("manual_review_required", task.state.value)
+        elif sent:
+            self.assertEqual(PlanStatus.VERIFICATION_FAILED, plan.status)
+            self.assertEqual("manual_review_required", plan.execution_outcome)
+            self.assertEqual("manual_review_required", task.state.value)
+        else:
+            self.assertEqual(PlanStatus.FAILED, plan.status)
+            self.assertIn(task.state, TERMINAL_TASK_STATES)
+            self.assertNotEqual("succeeded_verified", task.state.value)
+        # Each step that went out is in the task, once.
+        named = [each["child_execution_id"] for each in task.provider_attempts]
+        self.assertEqual(sent, len(set(named)))
+        self.assertEqual(sent, len(named))
+        if not how.get("held"):
+            self.assert_nothing_left()
+
+    async def failed_for_another_reason(self, step):
+        cases = [(name, 600 * SECOND) for name in REALLY_FAILED]
+        cases += [(name, 60 * SECOND) for name in ("another text", "no text")]
+        for name, gap in cases:
+            for order in ORDERS:
+                with self.subTest(name=name, order=order, gap=gap):
+                    await self.fresh()
+                    created = await self.stopped_before(step)
+                    await self.refused(
+                        created, REALLY_FAILED[name], order, step, gap=gap
+                    )
+
+    async def test_failed_for_another_reason_before_the_first_step(self):
+        await self.failed_for_another_reason(0)
+
+    async def test_failed_for_another_reason_before_the_second_step(self):
+        await self.failed_for_another_reason(1)
+
+    async def test_failed_for_another_reason_before_the_third_step(self):
+        await self.failed_for_another_reason(2)
+
+    async def after_a_send(self, step, kind="create_hvac_plan"):
+        """The step went out, and the task does not name it yet."""
+
+        created = self.created = await getattr(self, kind)()
+        await self.killed(created, after="send", step=step)
+        self.assertEqual((), tuple(self.task(created).provider_attempts))
+        self.assertEqual(step + 1, len(self.sent()))
         return created
 
-    async def test_a_plan_that_failed_for_another_reason(self):
-        other = {"error_code": "configuration_conflict", "reason": "synthetic"}
-        for change in (
-            lambda plan: setattr(plan, "failure_information", other),
-            lambda plan: plan.failure_information.update(detail="synthetic"),
-            lambda plan: setattr(plan.operations[2], "failure_information", other),
-        ):
-            with self.subTest():
-                await self.fresh()
-                await self.failed(change)
+    async def failed_after_the_send(self, step):
+        for name, change in REALLY_FAILED.items():
+            for order in ORDERS:
+                with self.subTest(name=name, order=order):
+                    await self.fresh()
+                    created = await self.after_a_send(step)
+                    await self.refused(created, change, order, step + 1)
+
+    async def test_failed_after_the_send_of_the_first_step(self):
+        await self.failed_after_the_send(0)
+
+    async def test_failed_after_the_send_of_the_second_step(self):
+        await self.failed_after_the_send(1)
+
+    async def test_another_start_in_the_middle(self):
+        for name in ("another text", "no text", "a step with a text"):
+            for step in (0, 1):
+                for order in ORDERS:
+                    with self.subTest(name=name, step=step, order=order):
+                        await self.fresh()
+                        created = await self.after_a_send(step)
+                        await self.refused(
+                            created, REALLY_FAILED[name], order, step + 1, starts=2
+                        )
+
+    async def test_a_long_stop_over_the_approval_and_the_task(self):
+        for step in (0, 1):
+            for order in ORDERS:
+                with self.subTest(step=step, order=order):
+                    await self.fresh()
+                    created = await self.after_a_send(step)
+                    await self.refused(
+                        created, REALLY_FAILED["another text"], order, step + 1,
+                        later=(28,),
+                    )
+
+    async def test_a_result_that_can_never_be_read(self):
+        """Its locks stay as a hold, and other changes are not stopped."""
+
+        async def unreadable(*_args, **_kwargs):
+            raise RuntimeError("synthetic unreachable")
+
+        for name in ("another text", "no text"):
+            for step in (0, 1):
+                for order in ORDERS:
+                    with self.subTest(name=name, step=step, order=order):
+                        await self.fresh()
+                        created = await self.after_a_send(step)
+                        self.gateway.read = unreadable
+                        await self.refused(
+                            created, REALLY_FAILED[name], order, step + 1,
+                            gap=300 * SECOND, held=True,
+                        )
+                        rows = self.runtime.locks.records()
+                        self.assertTrue(rows)
+                        self.assertTrue(all(each.conflict_hold for each in rows))
+                        self.assertEqual({}, self.runtime._readiness_faults)
+                        self.assertTrue(
+                            self.runtime.readiness_state()["execution_ready"]
+                        )
+
+    async def test_only_a_step_says_that_it_failed(self):
+        """2.20.0 took the text off such a plan and left the one of the step."""
+
+        def change(number):
+            def edit(plan):
+                self.runtime_view(plan)
+                plan.operations[number].failure_information = dict(OTHER)
+
+            return edit
+
+        for number in (0, 2):
+            for step in (1, 2):
+                for order in ORDERS:
+                    with self.subTest(number=number, step=step, order=order):
+                        await self.fresh()
+                        created = await self.stopped_before(step)
+                        await self.refused(
+                            created, change(number), order, step, text=None
+                        )
+
+    @staticmethod
+    def runtime_view(plan):
+        """The plan as a recovery pass stores it after a step was sent."""
+
+        plan.status = PlanStatus.VERIFICATION_REQUIRED
+        plan.execution_outcome = "observing"
+        plan.failure_information = None
+
+    async def test_the_last_step_was_already_sent(self):
+        """Nothing was left to send: the result counts, and the text stays."""
+
+        cases = [("create_hvac_plan", 2, name) for name in REALLY_FAILED]
+        cases += [("first_contract", 0, name) for name in ("another text", "no text")]
+        for kind, step, name in cases:
+            for order in ORDERS:
+                with self.subTest(kind=kind, name=name, order=order):
+                    await self.fresh()
+                    created = await self.after_a_send(step, kind)
+                    plan = self.plan(created)
+                    start = dict(plan.failure_information)
+                    REALLY_FAILED[name](plan)
+                    self.repository.save(plan)
+                    text = plan.failure_information
+                    await self.passes(order)
+                    self.assertEqual(step + 1, len(self.sent()))
+                    plan = self.plan(created)
+                    self.assertEqual(PlanStatus.APPLIED, plan.status)
+                    self.assertEqual(
+                        ALREADY_FAILED if text in (None, start) else text,
+                        plan.failure_information,
+                    )
+                    self.assertEqual(
+                        "succeeded_verified", self.task(created).state.value
+                    )
+                    self.assert_nothing_left()
+
+    async def test_the_first_contract_has_a_text_of_its_own(self):
+        for name in ("another text", "no text"):
+            for order in ORDERS:
+                with self.subTest(name=name, order=order):
+                    await self.fresh()
+                    created = await self.stopped_before(0, "first_contract")
+                    await self.refused(created, REALLY_FAILED[name], order, 0)
+
+    async def at_the_last_moment(self, step, change):
+        """The stored plan is read once more in the same step as the intent."""
+
+        await self.fresh()
+        created = await self.stopped_before(step)
+        start = dict(self.plan(created).failure_information)
+        self.clock[0] += 600 * SECOND
+        commit, seen = self.runtime.children.commit_dispatch_intent, []
+
+        def then_change(*args, **kwargs):
+            plan = self.plan(created)
+            self.assertIn(plan.status, MAY_SEND)
+            seen.append(change(plan, start))
+            self.service.repository.save(plan)
+            return commit(*args, **kwargs)
+
+        with patch.object(self.runtime.children, "commit_dispatch_intent", then_change):
+            await self.runtime.recover_once("startup")
+        self.assertTrue(seen)
+        return len(self.sent()) - step
 
     async def test_a_plan_that_fails_at_the_last_moment(self):
-        """The stored plan is read once more in the same step as the intent."""
+        changes = {
+            "failed": lambda plan, _start: setattr(plan, "status", PlanStatus.FAILED),
+            "a text": lambda plan, _start: REALLY_FAILED["another text"](plan),
+            "a step with a text": (
+                lambda plan, _start: REALLY_FAILED["a step with a text"](plan)
+            ),
+            "the text of the start and more": lambda plan, start: setattr(
+                plan, "failure_information", {**start, "detail": "x"}
+            ),
+        }
+        for name, change in changes.items():
+            for step in (0, 1, 2):
+                with self.subTest(name=name, step=step):
+                    self.assertEqual(0, await self.at_the_last_moment(step, change))
+
+    async def test_the_text_of_the_start_alone_does_not_stop_a_step(self):
+        """2.20.0 left it on a plan that goes on."""
 
         for step in (0, 1, 2):
             with self.subTest(step=step):
-                await self.fresh()
-                created = await self.stopped_before(step)
-                self.clock[0] += 600 * SECOND
-                commit = self.runtime.children.commit_dispatch_intent
-
-                def then_fail(*args, **kwargs):
-                    plan = self.plan(created)
-                    self.assertIn(plan.status, MAY_SEND)
-                    plan.status = PlanStatus.FAILED
-                    self.service.repository.save(plan)
-                    return commit(*args, **kwargs)
-
-                with patch.object(
-                    self.runtime.children, "commit_dispatch_intent", then_fail
-                ):
-                    await self.runtime.recover_once("startup")
-                self.assertEqual(step, len(self.sent()))
+                self.assertEqual(
+                    1,
+                    await self.at_the_last_moment(
+                        step,
+                        lambda plan, start: setattr(plan, "failure_information", start),
+                    ),
+                )
 
 
 class PartDoneTests(_Interrupted):
