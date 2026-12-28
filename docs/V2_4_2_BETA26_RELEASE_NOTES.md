@@ -232,7 +232,7 @@ CI lanes.
 
 **Open: waits for F1b.** Until then one damaged record turns governed changes off
 for everything. A record that is damaged while the server runs has its own limit,
-under [Recovery and stored records](#recovery-and-stored-records).
+which the owner accepted (D217b), under [Recovery and stored records](#recovery-and-stored-records).
 
 ### Locks that outlive their plan (unit F2a: HAMCP-878, HAMCP-880, HAMCP-892)
 
@@ -258,22 +258,48 @@ under [Recovery and stored records](#recovery-and-stored-records).
 
 ### Changes with several steps after a restart (unit F3: HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912)
 
-**Open: waits for F3 (#836).** The rule that the owner approved (D201b), word
-for word: "After a restart, the change continues, and each step is sent at most once. It only continues while your approval is valid. If the approval runs out, or a step fails or is refused, the remaining steps are not sent. The plan then shows which steps were done and which weren't, and asks for a manual check."
+The rule that the owner approved (D201b), word for word: "After a restart, the change continues, and each step is sent at most once. It only continues while your approval is valid. If the approval runs out, or a step fails or is refused, the remaining steps are not sent. The plan then shows which steps were done and which weren't, and asks for a manual check."
 
 The rule has exceptions in which the change does not continue. The main one is the
 first limit below. The owner accepted it as a known limit of this release (D215b); a
 fix has its own task for a later release. The others are a step whose send was recorded
 but not carried out, and a change that 2.4.2-beta.25 had already ended as failed before
-the update. The three limits below are also in 2.4.2-beta.25.
+the update.
+
+- **A change that was stopped part way goes on (HAMCP-911).** Before, it stopped
+  without saying so. The first open step goes out within about three and a half
+  minutes after the start, then one step every 30 seconds. On made-up data, the last of
+  three steps went out four and a half minutes after the start at the latest. An
+  approval near its end can run out part way.
+- **This also holds for a change that is running during the update.** The exception: if
+  2.4.2-beta.25 itself had already ended it as failed after its first step, it stays
+  ended, and the remaining steps are not sent. Check it by hand.
+- **A finished change whose plan said something else is corrected (HAMCP-883).** After a
+  crash, a change could be done while its plan said "applying", "failed" or "expired".
+  The next start corrects the plan. It first writes `f3_plan_result_corrected` to the
+  audit log. Nothing is read from Home Assistant and nothing is sent. While the audit
+  log is off, the plan stays as it is and a later start tries again.
+- **Locks stay when the record of a step disappears while it is sent (HAMCP-882).**
+  Before, they were released although nothing showed whether the change had reached
+  Home Assistant. New governed changes are refused while the record is missing. The way
+  back is an add-on backup with that record in it, by the rule for restoring under
+  [Before you upgrade](#before-you-upgrade).
+- **You see the real reason (HAMCP-912).** If the approval or the plan ends while a step
+  is being prepared, the answer is `external_approval_expired` or `change_plan_expired`,
+  not a storage error. `provider_dispatch_occurred` says whether an earlier step was
+  sent.
+
+Limits. HAMCP-934 and HAMCP-935 are also in 2.4.2-beta.25, and HAMCP-932 is older than
+this unit.
 
 - **A stop at one exact moment holds up all changes for a time (HAMCP-934).** The
   moment is when an approval is already recorded as used on the plan, but not yet on
   the task.
   - That change does not go on, and nothing is sent.
   - The server is not ready and refuses other approved changes, until just after the
-    approval of the stuck change ends (up to about 2 hours). Then the stuck change is
-    recorded as failed, and the server is ready again.
+    approval of the stuck change ends. A plan and its approval last 2 hours by
+    default, 24 at most. Then the stuck change is recorded as failed, and the server is
+    ready again.
   - **Way out:** cancel the stuck task (`cancel_execution_task`) and wait about five
     minutes. Another restart does not help.
     1. Find the task: call `list_execution_tasks` with the `plan_id` of the change
@@ -290,12 +316,25 @@ the update. The three limits below are also in 2.4.2-beta.25.
        plan cannot be applied again.
   - Without a cancel, the refused changes also have to be applied again, once the server
     is ready.
+- **A plan can wait for ever after a long stop (HAMCP-932).** If the add-on was off
+  for more than a day after a change was sent, the task asks for a manual check, but
+  the plan can keep saying `verification_required`, or `expired` once you open it after
+  its expiry. Nothing more is sent, and no lock stays.
 - **An old text can stay on a change that succeeded (HAMCP-935).** A change that
   2.4.2-beta.25 had started can end as applied and still show the old text that
   execution was not resumed.
 - **A plan can miss the ending of its task (HAMCP-935).** When a task ends in manual
   review, its plan may not show that. Nothing more is sent, and the task shows the
   true state.
+- **A step can be recorded as sent and never sent.** This needs a stop between the two.
+  The server cannot tell, so it never sends that step again. A stop at the first step
+  ends as `failed_post_dispatch`, at a later step as `manual_review_required`. The
+  earlier steps show as done. Check the item in Home Assistant.
+- **A refused step can hold up new changes.** The server can refuse them until just after
+  the approval of that change ends. If the approval ended while the step was being
+  prepared, it takes about ten minutes more.
+- **`plan.rollback.status`** can say `unavailable_no_verified_dispatched_change` for a
+  change that ended part way with one step done.
 
 ### Automations that a change can affect (HAMCP-910)
 
@@ -318,12 +357,12 @@ Engineering accepts.
 
 ### Recovery and stored records
 
-- **A plan can wait for ever after a long stop (HAMCP-932).** If the add-on was off
-  for more than a day after a change was sent, the task asks for a manual check, but
-  the plan can keep saying `verification_required`. Nothing more is sent, and no
-  lock stays.
-- **Open: waits for F1b, and for the owner's decision on this limit. A record that is
-  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; once the file can be read, it answers again, and it names that plan as damaged until the next start.
+- **A stop in the middle of a change** has its own limits (HAMCP-934, HAMCP-932 and
+  HAMCP-935), under
+  [Changes with several steps after a restart](#changes-with-several-steps-after-a-restart-unit-f3-hamcp-882-hamcp-883-hamcp-911-hamcp-912).
+- **Open: waits for F1b. A record that is damaged while the server runs (HAMCP-937).**
+  The owner accepted this as a known limit of this release (D217b); a fix is considered
+  for a later release. If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; once the file can be read, it answers again, and it names that plan as damaged until the next start.
   - 2.20.0 is 2.4.2-beta.25.
   - **The same rule holds for a damaged task record** of an older change that has no
     stored list of steps: no further change is made until you restart the add-on
@@ -349,8 +388,6 @@ Engineering accepts.
   are never removed. At 1,024 the server refuses new governed changes.
 - **A stored plan with a configured secret inside** can still keep governance from
   opening, as before. Health may not name that plan, because its file can be read.
-- **`plan.rollback.status`** can say `unavailable_no_verified_dispatched_change` for a
-  change that ended part way with one step done.
 
 ### Add-on restart
 
@@ -434,9 +471,6 @@ apply: HAMCP-793, HAMCP-887, HAMCP-890 and HAMCP-895. The recount of HAMCP-863 i
 after 2026-12-29. Also unchanged: an audit entry can appear twice; a change can
 show as expired after two hours; and a release or a full health check that falls
 into a recovery run is refused, so repeat it.
-
-**Open: waits for F3.** Until it lands, HAMCP-882 and HAMCP-883 apply as in
-2.4.2-beta.25.
 
 ## Uninstalling ha-mcp
 

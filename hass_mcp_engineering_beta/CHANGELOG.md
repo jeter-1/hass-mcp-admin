@@ -81,8 +81,15 @@ this entry with its Evidence, release CI, catalog and rollback.
   (HAMCP-910).
 - CI support window: Core 2026.12.3 current, 2026.12.2 rollback, no candidate;
   2026.12.1 left the window (HAMCP-901).
-- Open until their units land: HAMCP-882, HAMCP-883, HAMCP-911 and HAMCP-912 (F3);
-  HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b); the
+- After a restart, a change with several steps continues, each step at most once and
+  only while the approval is valid (HAMCP-911; owner decision D201b). One stop point is
+  an accepted exception (HAMCP-934, owner decision D215b); the release notes have the
+  way out.
+- A finished change whose plan said something else after a crash is corrected at the
+  next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
+  a step whose record disappears during a send stay (HAMCP-882). A step that is refused
+  because its approval or plan has ended says so (HAMCP-912).
+- Open until their units land: HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b); the
   deletion of the remaining ha-mcp code, options and lanes (H3, H4).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)

@@ -56,7 +56,7 @@ purpose needs, after its file list has been checked (D171b).
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | Other changes go on beside a damaged one | planned; not landed |
 | F2a | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | landed (#833) |
 | F2b | Record page | Page for damaged and set-aside records | planned; not landed |
-| F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | in review (#836) |
+| F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | landed (#836) |
 | F4 | HAMCP-881, HAMCP-886, HAMCP-888 (case 1), HAMCP-889 | Older reconciler and leftover steps | landed (#827) |
 | S1a | HAMCP-859 (part) | Generated ha-mcp path hidden without a setting | landed (#825) |
 | S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | landed (#834) |
@@ -152,7 +152,14 @@ Secrets (units S1a and S1):
 - The add-on log since the start, and the replies of this section, show no private
   path and no token. Do not copy a secret into any record while you check this.
 
-**Open:** the reads for F1b, F2b, F3, H3 and H4 follow when those units land.
+A stop in the middle of a change (unit F3):
+
+- `get_audit_log` with `event="f3_plan_result_corrected"` shows no entry, or only
+  entries whose plan now says `applied` in `get_change_plan`. No entry is normal.
+- A stop in the middle of a change is not tried on the live system. Its proof is
+  offline (#836).
+
+**Open:** the reads for F1b, F2b, H3 and H4 follow when those units land.
 
 ### 4.3 Live steps, with ha-mcp still installed
 
