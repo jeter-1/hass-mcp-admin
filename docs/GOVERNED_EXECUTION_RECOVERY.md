@@ -53,9 +53,9 @@ In this mode:
   credential fix, so that no old secret stays on disk. None of this sends
   anything.
 - The administrator's page that releases the hold of a direct control still
-  works. The pages for governed holds answer 503. One page is an exception: the
-  page of a single stored record (`/records/<kind>/<id>`) answers 404 and says
-  that no such record exists, although nobody could look.
+  works. The pages for governed holds answer 503. So does the page of a single
+  stored record (`/records/<kind>/<id>`): nobody could look, so it does not say
+  that the record does not exist.
 - `set_automation_trace_watch` and `capture_automation_baseline` still work.
   They write only on the server. Notifications of a watched trace are not sent
   in this mode.

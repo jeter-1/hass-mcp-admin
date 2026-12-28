@@ -899,7 +899,11 @@ class RestrictedModeTests(_Served):
     async def test_approval_pages_refuse_plainly(self):
         async def probe():
             step = "a" * 64
-            for path in ("/", "/f3", f"/plans/{self.sent_plan}", f"/f3/{step}"):
+            for path in ("/", "/f3", f"/plans/{self.sent_plan}", f"/f3/{step}",
+                         # HAMCP-900: nobody could look, whatever the record.
+                         f"/records/change_plan/{self.sent_plan}",
+                         f"/records/execution_task/{self.sent_task}",
+                         f"/records/execution_task/{'0' * 32}"):
                 with self.subTest(page=path):
                     status, body = await self.page(path)
                     self.assertEqual(503, status)
@@ -907,6 +911,7 @@ class RestrictedModeTests(_Served):
                     self.assertIn(TASK, body)
                     self.assertIn(BACKUP_RULE, body)
                     self.assertNotIn("Traceback", body)
+                    self.assertNotIn("No governance record", body)
             # The page of stuck records has its own plain refusal.
             status, body = await self.page("/records")
             self.assertEqual(503, status)
