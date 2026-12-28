@@ -1978,8 +1978,8 @@ Home Assistant and nothing is sent. The whole behavior after a stop is in
 
 **One stored record that cannot be used (HAMCP-777, HAMCP-829, HAMCP-830).** A
 start sets one damaged change aside when the other records prove which locks it
-needs. Other changes go on. `get_server_health` then answers with
-`governance.status` `degraded` and three more fields:
+needs. Other changes go on after that start. `get_server_health` then answers
+with `governance.status` `degraded` and three more fields:
 
 - `damaged_records`: at most ten rows `{kind, id, state}`. `state` is
   `unusable`, `plan_missing`, `task_missing` or `plan_and_task_missing`. No
@@ -1987,10 +1987,25 @@ needs. Other changes go on. `get_server_health` then answers with
 - `damaged_record_count`: the number of all such records.
 - `damaged_records_next_step`: what to do.
 
-The three fields are absent when no record is damaged. They also name a record
-that was found damaged while the server ran. The plan also counts as a
+The three fields are absent when no record is damaged. The plan also counts as a
 projection failure, so `list_change_plans` answers with `partial: true` instead
 of failing. The state lasts until a restart finds the record usable again.
+
+A set-aside backup, reload or restart that was sent and never confirmed also
+gets the `unconfirmed_24h_release` above, but not before the time to observe its
+result and the step's last claim are over too. One that had ended with a known
+result, and stopped before its locks were released, gives them back when all of
+them have expired. In both cases locks that are not exactly the recorded ones
+stay.
+
+A record that is damaged while the server runs is named in the same three
+fields. Known limit (HAMCP-937): no approved change goes through until the
+add-on is restarted once; then the damaged change is set aside and new changes
+work. A plan that the disk could not read is not moved. It is counted in
+`total_plans` and named in `projection_failures`, and every new plan is refused
+with `change_plan_storage_error` while it cannot be read. When the disk can read
+it again, it is back without a restart, and the three fields name it until the
+next start.
 
 **A start without that proof (HAMCP-879).** The server opens with every governed
 change and every new direct control write refused; reads work, and

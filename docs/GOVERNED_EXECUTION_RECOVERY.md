@@ -47,20 +47,40 @@ beside it. A plan that holds a value that is now a known secret counts too.
   works.
 - Audit entries that are still owed are delivered, and a release that was
   already decided is finished.
-- An add-on restart, the restart of this add-on, a Home Assistant restart, a
-  reload or a backup that was sent and never confirmed ends in manual review 24
-  hours after it was sent, and its lock is released. The locks of every other
-  unfinished change stay until the whole add-on backup is restored.
+- Five operations give their locks back: an add-on restart, the restart of this
+  add-on, a Home Assistant restart, a reload and a backup.
+  - Sent and never confirmed: the change ends in manual review and its lock is
+    released when the last of three times has passed: 24 hours after it was
+    sent, the end of the time in which its result could still be observed, and
+    the end of the step's last claim.
+  - Ended with a known result, but stopped before its locks were released: they
+    are released when all of them have expired. The result stays as it is.
+  - Both happen only while the stored locks are exactly the ones that the step
+    recorded. If one is missing or differs, all of them stay.
+- The locks of every other unfinished change stay until the whole add-on backup
+  is restored.
 - `get_server_health` answers `degraded` and names the record. The plan list
   shows the plan as one failure row, with `partial: true`.
 - The damaged file and its quarantine copies are not changed.
 
-While the server runs, a record can also turn out to be damaged. Health and the
-plan list then name it in the same way, and other changes go on. A damaged plan
-file moves to quarantine, so a direct read of that plan answers
-`change_plan_not_found` until the next start. If the damaged task has no readable step
-list, nothing proves which locks it needs, and every new governed change is
-refused until a restart.
+### A record is damaged while the server runs
+
+HAMCP-937. This is a known limit: no approved change goes through until the
+add-on is restarted once. Reads work, and health and the plan list name the
+damaged change. After that one restart the change is set aside as described
+above, and new changes work. In a rare case another unfinished change stops
+partway: it shows the steps that are done and asks for a manual check.
+
+A plan or task file with unreadable content moves to quarantine when it is
+read. A direct read of such a plan answers `change_plan_not_found` until the
+next start. A file that holds another change's record stays where it is.
+
+A plan that the disk could not read is not taken for a damaged or a missing
+one, and it is not moved. While it cannot be read, it is not on the approval
+page, and every new plan is refused with `change_plan_storage_error`, because
+the server cannot tell whether that plan is for the same target. Health answers
+and counts it. When the disk can read the file again, the plan is back without a
+restart. Health names it until the next start.
 
 ### The restricted mode
 
@@ -117,7 +137,7 @@ start also leaves governed changes off until then.
 
 Never delete a stored record or its quarantine copy. A lock without its plan or
 task stays closed, because nothing can prove that the change has ended. The one
-exception is the release 24 hours after the send, described above.
+exception is the release of the five operations, described above.
 
 After the restore and the start, recovery goes on from the restored records.
 Nothing that was sent is sent again. A change that was sent more than 24 hours
