@@ -139,13 +139,12 @@ def _whole_token(token: str, slash: bool) -> bool:
     return len(token) == _SHAPE_LENGTH and token[-1] in _SHAPE_LAST and _generated(token, slash)
 
 
-def _shapes(value: str) -> list[tuple[int, int, int, int]]:
+def _shapes(value: str) -> list[tuple[int, int, int]]:
     """The generated ha-mcp paths of ``value``: a whole token anywhere, or
     after a slash one cut at the end of a line or text or at a cut mark.
 
-    Each as ``(first, start, stop, last)``. ``start`` to ``stop``, without
-    the slash, is what is replaced; ``first`` to ``last``, with the slash and
-    the edge behind a cut token, is what it is recognized by.
+    Each as ``(first, start, stop)``. ``start`` to ``stop``, without the
+    slash, is what is replaced; ``first`` is where the slash starts.
     """
 
     if _PUBLIC_PREFIX not in value and "%" not in value and "\\" not in value:
@@ -153,19 +152,18 @@ def _shapes(value: str) -> list[tuple[int, int, int, int]]:
     found = []
     for match in _SHAPE.finditer(value):
         token = _TOKEN_ESCAPE.sub(lambda item: chr(int(item[1], 16)), match[3])
-        slash, last = match[1] is not None, match.end()
+        slash = match[1] is not None
         if len(token) < _SHAPE_LENGTH:
-            edge = _SHAPE_EDGE.match(value, last) if slash else None
+            edge = _SHAPE_EDGE.match(value, match.end()) if slash else None
             if edge is None or not _generated(token, slash):
                 continue
-            last = edge.end()
         elif not _whole_token(token, slash):
             continue
-        found.append((match.start(), *match.span(2), last))
+        found.append((match.start(), *match.span(2)))
     return found
 
 
-def _ended_shapes(value: str, found: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
+def _ended_shapes(value: str, found: list[tuple[int, int]]) -> list[tuple[int, int, int]]:
     """The generated paths of ``value`` with ``found`` masked: another secret
     right behind a token hides where the token ends."""
 
@@ -176,7 +174,7 @@ def _ended_shapes(value: str, found: list[tuple[int, int]]) -> list[tuple[int, i
 
 
 def _shape_spans(value: str) -> list[tuple[int, int]]:
-    return [(start, stop) for _first, start, stop, _last in _shapes(value)]
+    return [(start, stop) for _first, start, stop in _shapes(value)]
 
 
 def generated_spans(value: str, hidden: list[tuple[int, int]] = ()) -> list[tuple[int, int]]:
@@ -427,11 +425,11 @@ class RedactingStream(io.TextIOBase):
         text = self._pending
         hold = min(_SHAPE_WINDOW, self.MAX_PENDING // 2)
         shapes = _shapes(text)
-        split = _clear(len(text) - hold, [(first, stop) for first, _start, stop, _last in shapes])
+        split = _clear(len(text) - hold, [(first, stop) for first, _start, stop in shapes])
         ready, self._pending = text[:split], text[split:]
         # Generated paths as the whole text shows them: the part alone does
         # not show what a token is followed by.
-        found = _merge([(start, stop) for _first, start, stop, _last in shapes if stop <= split])
+        found = _merge([(start, stop) for _first, start, stop in shapes if stop <= split])
         self._target.write(_replace(ready, found))
 
     def flush(self) -> None:

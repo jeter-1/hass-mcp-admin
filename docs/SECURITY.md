@@ -562,7 +562,7 @@ least twice (`1a2b`).
 
 Limits:
 
-- A custom path is recognized only when Engineering is configured with it.
+- A custom path is not recognized: since 2.21.0 no option holds it.
 - Not recognized: a piece without the beginning of the path, a cut piece of
   fewer than 12 characters or without its slash, a token changed to lowercase,
   and a token directly followed by `-` or `_`. In an HTTP response's last
@@ -2948,7 +2948,10 @@ behind that name is retired and there is no fallback to it.
 - **Add-on options are not served.** `include_options` is not in the schema. It
   is refused as `invalid_request` before any request, like any other unknown
   argument. The options reader stays in source without a caller, and refuses
-  Engineering itself and the withheld add-ons on its own.
+  Engineering itself and the withheld add-ons on its own. An ha-mcp add-on whose
+  name does not contain ha_mcp is no longer recognized. Its log and its settings
+  can then be read, and a change of its settings can be planned, like for any
+  other add-on. A custom ha-mcp path in them is not hidden.
 - **Untrusted text.** Every field Supervisor returns is dropped unless it is on
   the allowlist, and what is left passes the sanitizer with Engineering's known
   secrets and the request's registry names. A redaction makes the read partial.

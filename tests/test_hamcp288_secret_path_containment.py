@@ -194,6 +194,11 @@ class MatcherTests(Canary):
                 self.assertEqual(SP.redact_lines(text), text)
                 self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
 
+    def test_a_value_that_is_no_text_is_kept(self):
+        for value in (None, 7, b"private_", ["private_"]):
+            with self.subTest(value=value):
+                self.assertIs(SP.redact_lines(value), value)
+
     def test_the_module_reaches_no_sink(self):
         source = (PACKAGE / "secret_paths.py").read_text(encoding="utf-8")
         self.assertNotIn("LOGGER", source)
@@ -220,6 +225,23 @@ class SanitizerSurfaceTests(Canary):
         self.assertIn("token", result.redaction_categories)
         self.assertEqual(result.value["ordinary"], list(ORDINARY))
         self.assertFalse(result.failed_closed)
+
+    def test_the_former_address_option_is_hidden_by_its_name(self):
+        # HAMCP-899: no option holds the address any more, but a stored text
+        # still can. A custom path has no shape, so only the key name hides it.
+        address = HOST + "/made-up-custom-path/mcp"
+        self.assertEqual(S.sanitize_untrusted_data({"note": address}).value, {"note": address})
+        for form, data in (
+            ("mapping", {"upstream_dashboard_mcp_url": address}),
+            ("key=value", f"upstream_dashboard_mcp_url={address}"),
+            ("yaml", f"options:\n  upstream_dashboard_mcp_url: {address}\n  log_level: info\n"),
+        ):
+            with self.subTest(form=form):
+                result = S.sanitize_untrusted_data(data, max_string=4096)
+                self.assertNotIn("made-up-custom-path", json.dumps(result.value))
+                self.assertIn(TOKEN, json.dumps(result.value))
+                self.assertIs(result.redaction_applied, True)
+                self.assertIn("token", result.redaction_categories)
 
     def test_truncation_runs_after_redaction(self):
         text = "x" * 40 + url(self.secret)
@@ -351,6 +373,15 @@ class AuditAndLoggingTests(Canary):
             self.assertEqual(register.call_count, 2)
         self.assert_no_leak(out.getvalue() + err.getvalue())
         self.assertIn("stdout " + HOST + "/" + TOKEN + "/mcp", out.getvalue())
+
+    def test_a_process_stream_that_is_missing_stays_missing(self):
+        err = io.StringIO()
+        with patch.object(sys, "stdout", None), patch.object(sys, "stderr", err), \
+                patch("atexit.register") as register:
+            SP.install_stream_guard()
+            self.assertIsNone(sys.stdout)
+            self.assertIsInstance(sys.stderr, SP.RedactingStream)
+            self.assertEqual(register.call_count, 1)
 
     def test_application_wiring(self):
         tree = ast.parse((PACKAGE / "application.py").read_text(encoding="utf-8"))
@@ -518,7 +549,8 @@ class IncidentLogTests(Canary, unittest.IsolatedAsyncioTestCase):
     async def test_withheld_slugs(self):
         for slug in ("ha_mcp", "a0d7b954_ha_mcp", "local_ha_mcp", "ha_mcp_dev", "local-ha-mcp"):
             self.assertTrue(SP.is_withheld_addon_slug(slug), slug)
-        for slug in ("core_mosquitto", "sha_mcpx", "ha_mcpx", "hamcp", "self", "", None):
+        for slug in ("core_mosquitto", "sha_mcpx", "ha_mcpx", "hamcp", "self", "", None,
+                     7, b"ha_mcp", ["ha_mcp"]):
             self.assertFalse(SP.is_withheld_addon_slug(slug), slug)
         journal_reader, planned = self.recording()
         page = await self.read(self.service(journal_reader), sources=["addon:ha_mcp"])

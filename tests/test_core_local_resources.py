@@ -160,22 +160,30 @@ class Memory(unittest.TestCase):
             with self.assertRaises(host.Refusal): asyncio.run(harness._docker_command('run', 'image'))
             spawn.assert_not_called()
 
-    def test_runtime_unlimited_or_wrong_limit_refuses_before_acceptance(self):
+    def refuses_before_acceptance(self, digest, image, memory, refusal):
         import real_ha_contract_tests as harness
         import helper_value_contract_acceptance as acceptance
         from types import SimpleNamespace
-        for memory in (0, 1, None):
-            data = {'Image': 'config', 'Config': {'Image': 'core'}, 'HostConfig': {'Memory': memory}}
-            with patch.object(harness, 'bootstrap_disposable_admin', new=AsyncMock(return_value='synthetic')), \
+        data = {'Image': digest, 'Config': {'Image': image}, 'HostConfig': {'Memory': memory}}
+        with self.subTest(data=data), \
+                 patch.object(harness, 'bootstrap_disposable_admin', new=AsyncMock(return_value='synthetic')), \
                  patch.object(harness, 'settings'), patch.object(lane, 'replace', return_value=SimpleNamespace()), \
                  patch('ha_mcp_engineering.clients.HomeAssistantRestClient'), \
                  patch.object(harness, 'wait_for_runtime_ready', new=AsyncMock(return_value={'version': lane.VERSION})), \
                  patch.object(lane, 'inspect_owned', return_value=data), \
                  patch.object(lane, 'cached_image', return_value='config'), \
-                 patch.object(acceptance, 'run', new_callable=AsyncMock) as accept:
-                with self.assertRaisesRegex(lane.Refusal, 'running_container_memory_mismatch'):
-                    asyncio.run(lane.exercise(Path('/synthetic'), {}, 'core', 'id', '2g'))
-                accept.assert_not_called()
+                 patch.object(acceptance, 'run', new=AsyncMock(return_value={})) as accept:
+            with self.assertRaisesRegex(lane.Refusal, refusal):
+                asyncio.run(lane.exercise(Path('/synthetic'), {}, 'core', 'id', '2g'))
+            accept.assert_not_called()
+
+    def test_runtime_unlimited_or_wrong_limit_refuses_before_acceptance(self):
+        for memory in (0, 1, None):
+            self.refuses_before_acceptance('config', 'core', memory, 'running_container_memory_mismatch')
+
+    def test_a_running_core_from_another_image_refuses_before_acceptance(self):
+        for digest, image in (('other', 'core'), ('config', 'other')):
+            self.refuses_before_acceptance(digest, image, host.memory_bytes('2g'), 'running_image_mismatch')
 
 
 if __name__ == '__main__': unittest.main()

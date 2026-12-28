@@ -36,6 +36,7 @@ from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E40
 
 # What an earlier version saved for the options that are gone.
 FORMER_OPTIONS = {
+    "upstream_dashboard_mcp_url": "http://synthetic-hamcp652.invalid:9583/made-up-path/mcp",
     "upstream_trust_registry_enabled": True,
     "upstream_trust_registry_public_key": "synthetic-hamcp652-trust-key",
     "ha_mcp_release_registry_enabled": True,
@@ -155,6 +156,7 @@ class RetiredOptionTests(unittest.TestCase):
 
         environment = {
             "SUPERVISOR_TOKEN": "synthetic-token",
+            "UPSTREAM_DASHBOARD_MCP_URL": "http://from-environment.invalid:9583/mcp",
             "UPSTREAM_TRUST_REGISTRY_PUBLIC_KEY": "synthetic-hamcp652-from-environment",
             "HA_MCP_RELEASE_REGISTRY_PUBLIC_KEY": "synthetic-hamcp652-from-environment",
         }
@@ -163,6 +165,7 @@ class RetiredOptionTests(unittest.TestCase):
             return configuration.load_settings()
 
     def test_a_saved_former_option_changes_no_setting(self):
+        self.assertEqual(5, len(FORMER_OPTIONS))
         plain = {"access_secret": "synthetic-hamcp652-secret"}
         settings = self.saved({**plain, **FORMER_OPTIONS})
         self.assertEqual(settings, self.saved(plain))
@@ -170,7 +173,9 @@ class RetiredOptionTests(unittest.TestCase):
         for name in FORMER_OPTIONS:
             with self.subTest(option=name):
                 self.assertFalse(hasattr(settings, name))
-        self.assertNotIn("from-environment", repr(vars(settings)))
+        kept = repr(vars(settings))
+        self.assertNotIn("from-environment", kept)
+        self.assertNotIn("synthetic-hamcp652.invalid", kept)
 
     def test_a_saved_former_option_does_not_stop_the_start(self):
         settings = self.saved(
@@ -318,20 +323,52 @@ class DeletedImportTests(unittest.TestCase):
             "from ..governance.operational_lifecycle import X", package), [])
 
 
-def _mcp_client_uses(source: str) -> list[int]:
-    """Lines that import or call an MCP client transport."""
+# What the SDK offers to open a client session, under the names it exports.
+_CLIENT_NAMES = frozenset({
+    "ClientSession", "ClientSessionGroup", "sse_client", "stdio_client",
+    "streamable_http_client", "streamablehttp_client", "websocket_client",
+})
 
-    names = {"streamablehttp_client", "streamable_http_client", "sse_client"}
-    return [
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if (isinstance(node, ast.alias) and node.name.split(".")[-1] in names)
-        or (isinstance(node, ast.Name) and node.id in names)
-        or (isinstance(node, ast.Attribute) and node.attr in names)
-        or (isinstance(node, ast.ImportFrom)
-            and (node.module or "").startswith("mcp.client"))
-        or (isinstance(node, ast.alias) and node.name.startswith("mcp.client"))
-    ]
+
+def _mcp_client_uses(source: str) -> list[int]:
+    """Lines that import, name or call a part of the MCP SDK's client.
+
+    Two names of the add-on's own stay allowed: ``aiohttp.ClientSession``, and
+    ``websocket_client`` (its Home Assistant client) as long as nobody calls it
+    like the SDK's function of that name.
+    """
+
+    tree = ast.parse(source)
+    packages = {"mcp"} | {
+        alias.asname for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == "mcp" and alias.asname
+    }
+
+    def in_client(name: str | None) -> bool:
+        return name == "mcp.client" or (name or "").startswith("mcp.client.")
+
+    def uses(node: ast.AST) -> bool:
+        if isinstance(node, ast.Import):
+            return any(in_client(alias.name) for alias in node.names)
+        if isinstance(node, ast.ImportFrom):
+            names = {alias.name for alias in node.names}
+            return (in_client(node.module) or bool(names & _CLIENT_NAMES)
+                    or (node.module == "mcp" and bool(names & {"client", "*"})))
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and in_client(node.value)
+        if isinstance(node, ast.Call):
+            return getattr(node.func, "id", getattr(node.func, "attr", "")) == "websocket_client"
+        if isinstance(node, ast.Name):
+            return node.id in _CLIENT_NAMES - {"websocket_client"}
+        if isinstance(node, ast.Attribute):
+            owner = node.value.id if isinstance(node.value, ast.Name) else None
+            if node.attr == "client":
+                return owner in packages
+            return (node.attr in _CLIENT_NAMES - {"websocket_client"}
+                    and (owner, node.attr) != ("aiohttp", "ClientSession"))
+        return False
+
+    return sorted({node.lineno for node in ast.walk(tree) if uses(node)})
 
 
 class NoMcpClientTests(unittest.TestCase):
@@ -347,14 +384,56 @@ class NoMcpClientTests(unittest.TestCase):
 
     def test_the_scan_sees_each_form(self):
         for source in (
-            "from mcp.client.streamable_http import streamablehttp_client\n",
+            "from mcp import ClientSession\n",
+            "from mcp import ClientSession as Session\n",
+            "from mcp import ClientSessionGroup\n",
+            "from mcp import stdio_client\n",
+            "from mcp import client\n",
+            "from mcp import client as c\n",
+            "from mcp import types, client\n",
+            "from mcp import *\n",
+            "import mcp.client\n",
             "import mcp.client.sse\n",
+            "import mcp.client.session as s\n",
+            "from mcp.client import session\n",
+            "from mcp.client.session import *\n",
+            "from mcp.client.stdio import stdio_client\n",
+            "from mcp.client.streamable_http import streamablehttp_client\n",
+            "from mcp.client.websocket import websocket_client\n",
+            "importlib.import_module('mcp.client.sse')\n",
+            # Used without an import that shows it.
+            "s = ClientSession(read, write)\n",
+            "s = mcp.ClientSession(read, write)\n",
+            "s = module.ClientSessionGroup()\n",
+            "c = mcp.client\n",
+            "import mcp as sdk\nsdk.client.sse\n",
+            "c = stdio_client(server)\n",
+            "c = mcp.stdio_client(server)\n",
+            "c = websocket_client(url)\n",
+            "c = module.websocket_client(url)\n",
+            "c = streamable_http_client(url)\n",
             "async def f(url):\n    async with streamablehttp_client(url):\n        pass\n",
             "async def f(m, url):\n    async with m.sse_client(url):\n        pass\n",
         ):
             with self.subTest(source=source):
                 self.assertTrue(_mcp_client_uses(source))
-        self.assertEqual([], _mcp_client_uses("from mcp.server import fastmcp\n"))
+
+    def test_the_scan_allows_the_server_side_and_the_add_ons_own_names(self):
+        for source in (
+            "from mcp.server import fastmcp\n",
+            "import mcp.server.fastmcp\n",
+            "from mcp.server.fastmcp import FastMCP\n",
+            "from mcp.server.fastmcp.tools.base import Tool\n",
+            "from mcp import types\n",
+            "import mcp.types as types\n",
+            "from mcp.types import ToolAnnotations\n",
+            # Not the SDK's: an HTTP session, and the Home Assistant websocket.
+            "s = aiohttp.ClientSession(timeout=timeout)\n",
+            "def f(websocket_client):\n    return websocket_client.command('x')\n",
+            "self.websocket_client = websocket_client\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual([], _mcp_client_uses(source))
 
 
 if __name__ == "__main__":

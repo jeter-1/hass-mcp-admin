@@ -1044,9 +1044,14 @@ class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
                                                             "2g", version="2026.11.1", mode="ci"),
     }
 
-    async def identity(self, module, observed, call, container=None):
+    # What the lane's own Core looks like when every check of it passes.
+    RIGHT = {"Image": "sha256:running", "Config": {"Image": CORE_IMAGE},
+             "HostConfig": {"Memory": helper.host.memory_bytes("2g")}}
+
+    async def identity(self, module, observed, call, container):
         import real_ha_contract_tests as harness
-        acceptance = mock.AsyncMock()
+        # A mapping, as the real one returns: without a refusal the call ends normally.
+        acceptance = mock.AsyncMock(return_value={})
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(harness, "bootstrap_disposable_admin", new=mock.AsyncMock(return_value="t")), \
                 mock.patch.object(harness, "wait_for_runtime_ready",
@@ -1060,23 +1065,28 @@ class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
         return str(caught.exception)
 
     async def test_the_release_version_passes_and_the_anchor_version_refuses(self):
+        other = {**self.RIGHT, "Image": "sha256:other"}
         for module, call in self.CALLS.items():
             with self.subTest(module=module.__name__):
                 self.assertNotEqual(module.VERSION, "2026.11.1")
-                self.assertEqual(await self.identity(module, module.VERSION, call), "running_core_version_mismatch")
+                self.assertEqual(await self.identity(module, module.VERSION, call, other),
+                                 "running_core_version_mismatch")
                 # Past the version check only the release's version gets: the next refusal is the image.
-                self.assertEqual(await self.identity(module, "2026.11.1", call), "running_image_mismatch")
+                self.assertEqual(await self.identity(module, "2026.11.1", call, other), "running_image_mismatch")
+
+    async def test_a_core_container_that_is_gone_refuses(self):
+        for module, call in self.CALLS.items():
+            with self.subTest(module=module.__name__):
+                self.assertEqual(await self.identity(module, "2026.11.1", call, None), "running_image_mismatch")
 
     async def test_the_running_core_must_be_the_pulled_release_image_with_its_memory(self):
-        right = {"Image": "sha256:running", "Config": {"Image": CORE_IMAGE},
-                 "HostConfig": {"Memory": helper.host.memory_bytes("2g")}}
         cases = (({"Image": "sha256:other"}, "running_image_mismatch"),
                  ({"Config": {"Image": FIXTURE}}, "running_image_mismatch"),
                  ({"HostConfig": {"Memory": 1}}, "running_container_memory_mismatch"))
         for module, call in self.CALLS.items():
             for change, refusal in cases:
                 with self.subTest(module=module.__name__, change=change):
-                    self.assertEqual(await self.identity(module, "2026.11.1", call, {**right, **change}), refusal)
+                    self.assertEqual(await self.identity(module, "2026.11.1", call, {**self.RIGHT, **change}), refusal)
 
 
 if __name__ == "__main__":
