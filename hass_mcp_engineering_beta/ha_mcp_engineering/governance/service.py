@@ -10342,6 +10342,10 @@ class ChangeGovernanceService:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             ) from exc
+        # HAMCP-937: every older plan is read and judged before the first one
+        # is closed. One that cannot be read refuses the new plan, and must
+        # not cost a healthy plan its approval as well. No ``await`` between.
+        replaced: list[ChangePlan] = []
         for plan_id in plan_ids:
             try:
                 plan = self._load(plan_id)
@@ -10375,6 +10379,8 @@ class ChangeGovernanceService:
                         # must not prevent creation of a replacement plan.
                         continue
                     raise
+            replaced.append(plan)
+        for plan in replaced:
             self._resolve_lifecycle(plan)
             if is_terminal_plan(plan):
                 continue

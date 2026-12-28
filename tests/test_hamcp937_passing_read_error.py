@@ -3,14 +3,17 @@
 A plan whose content was read and refused is not looked for again while its
 file stays the same. A plan that could not be read may be a good one: a scan
 says nothing about it. It stays indexed as it was, and one that had no entry
-is tried again by the next look, or it stays hidden although nothing is wrong
-with it. That holds for the only stored plan and beside healthy ones.
+is tried again by the next look at the store's index, or it stays hidden
+although nothing is wrong with it. The server's list of plans is no such look:
+it shows the plan again after the next periodic pass. That holds for the only
+stored plan and beside healthy ones.
 
 Synthetic plans, tasks and adapters only; offline.
 """
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
 import errno
@@ -233,6 +236,52 @@ class PassingErrorTests(ServiceCase):
             self.assertEqual(dispatched, self.gateway.dispatch_count)
 
         await self.each(check, *ALONE_OR_NOT)
+
+
+class ListAloneTests(ServiceCase):
+    """The server's list as the only reader after a start met the error.
+
+    The list does not read a record on the event loop to bring its index up
+    to date. It says that it is partial, and the periodic pass brings the
+    plan back.
+    """
+
+    async def page(self):
+        found = await self.service.async_list_plans(limit=10)
+        return (
+            {row["plan_id"] for row in found["plans"]}, found["partial"],
+            [row["plan_id"] for row in found["projection_failures"]])
+
+    async def test_the_plan_is_back_after_the_next_periodic_pass(self):
+        for number in PASSING:
+            for beside in ALONE_OR_NOT:
+                with self.subTest(beside=beside,
+                                  error=errno.errorcode[number]):
+                    await self._start()
+                    try:
+                        await self.check(OSError(number, "made up"), beside)
+                    finally:
+                        await self._stop()
+
+    async def check(self, error, beside):
+        plan_id = await self.waiting()
+        healthy = (set() if beside == ALONE_OR_NOT[0]
+                   else {await self.waiting(self.OTHER)})
+        await self.one_bad_look("start", error, plan_id)
+        for _ in range(3):
+            self.assertEqual((healthy, True, [plan_id]), await self.page())
+            await asyncio.sleep(0.02)
+        await self.service.reconcile_operational_plans(trigger="periodic")
+        await self.settled()
+        self.assertEqual(({plan_id, *healthy}, False, []), await self.page())
+
+    async def settled(self):
+        """The list's own index follows in the background."""
+
+        for _ in range(100):
+            if not (await self.page())[1]:
+                return
+            await asyncio.sleep(0.02)
 
 
 class LastingErrorTests(ServiceCase):
@@ -507,6 +556,33 @@ class UnreadFilesTests(records.StoreCase):
                 ):
                     records.health(plans)
 
+    def assert_ambiguous(self, look, plans=None):
+        """Refused before anything of the look is used, records untouched."""
+
+        def index():
+            return plans and (
+                dict(plans._entries), dict(plans._unread), plans.generation,
+                plans.index_rebuild_count)
+
+        files, before = files_below(self.root), index()
+        with self.assertRaisesRegex(ChangePlanStorageError, "Ambiguous"):
+            look()
+        self.assertEqual(before, index())
+        self.assertEqual(files, files_below(self.root))
+
+    def test_two_copies_that_no_look_ever_read_are_ambiguous(self):
+        """No earlier entry and no readable copy says which one counts."""
+
+        bad = self.plan()
+        plans = self.start_without(bad)
+        self.assertEqual(({}, [bad]), (plans._entries, list(plans._unread)))
+        copy = plans.operational_root / f"{bad}.json"
+        copy.write_bytes(self.plan_file(bad).read_bytes())
+        with unreadable(bad, OSError(errno.EIO, "made up")) as met:
+            self.assert_ambiguous(lambda: records.health(plans), plans)
+            self.assertEqual({copy, self.plan_file(bad)}, set(met))
+            self.assert_ambiguous(lambda: ChangePlanRepository(self.root))
+
     def test_a_name_that_is_no_plan_id_stops_nothing(self):
         (self.root / "notes.json").write_bytes(b"{}")
         plans = self.start_without("notes")
@@ -531,6 +607,35 @@ class UnreadFilesTests(records.StoreCase):
             self.assertEqual((bad,), plans.active_plan_ids())
             self.assertEqual(
                 0, plans.recover_incomplete("2026-12-28T12:00:00+00:00"))
+
+
+class SecondCopyTests(ServiceCase):
+    """A valid operational plan and a copy of it that no look ever read."""
+
+    asyncSetUp, asyncTearDown = ServiceCase._start, ServiceCase._stop
+
+    async def test_the_valid_one_does_not_hide_the_other(self):
+        plan_id = await self.waiting()
+        (valid,) = self.root.rglob(f"{plan_id}.json")
+        self.assertEqual(
+            self.service.repository.operational_root, valid.parent)
+        content = valid.read_bytes()
+        valid.unlink()
+        copy = self.root / valid.name
+        copy.write_bytes(content)
+        with unreadable(copy, OSError(errno.EIO, "made up")):
+            plans = ChangePlanRepository(self.root)
+            self.assertEqual(({}, {plan_id: copy}),
+                             (plans._entries, plans._unread))
+            valid.write_bytes(content)
+            before = plans.generation, files_below(self.root)
+            with self.assertRaisesRegex(ChangePlanStorageError, "Ambiguous"):
+                await plans.collect_health(
+                    checkpoint=lambda: None, watch=lambda _path: None)
+            self.assertEqual(({}, {plan_id: copy}),
+                             (plans._entries, plans._unread))
+            self.assertEqual(
+                before, (plans.generation, files_below(self.root)))
 
 
 class TaskTests(records.StoreCase):
