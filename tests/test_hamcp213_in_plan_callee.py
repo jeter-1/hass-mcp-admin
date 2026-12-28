@@ -331,7 +331,6 @@ class F3PathInPlanCalleeTests(_InPlanCalleeChecks, dev14.ConfigurationPlanTestCa
             configuration_gateway=f3._ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=f3._provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

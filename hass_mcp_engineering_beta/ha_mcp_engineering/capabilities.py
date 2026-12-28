@@ -1027,7 +1027,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_dashboard",
+        "provider": "core_dashboard",
         "policy": "bounded_existing_dashboard_update_non_atomic_v1",
         "fallback": "none",
         "external_approval_required": True,

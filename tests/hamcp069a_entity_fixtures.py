@@ -200,10 +200,6 @@ def action_profile(
     )
 
 
-async def _provider_identity() -> dict[str, Any]:
-    return {"slug": "core_ha_mcp", "evidence_hash": "a" * 64}
-
-
 class EntityMetadataServiceTestCase(unittest.IsolatedAsyncioTestCase):
     """Real service, real F3 runtime, real gateways, synthetic registry."""
 
@@ -248,7 +244,6 @@ class EntityMetadataServiceTestCase(unittest.IsolatedAsyncioTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

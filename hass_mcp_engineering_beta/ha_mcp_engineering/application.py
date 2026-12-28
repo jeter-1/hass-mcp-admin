@@ -61,9 +61,6 @@ from .providers.core_dashboard import (
     CoreDashboardSaver,
     GovernedDashboardProvider,
 )
-from .providers.operational_lifecycle import (
-    UPSTREAM_OPERATIONAL_LIFECYCLE,
-)
 from .providers.upstream_registry import RegistryValidationError, UpstreamTrustRegistry
 from .ha_core_readmission.runtime import CORE_READMISSION
 from .trace_snapshots.runtime import TRACE_SNAPSHOTS
@@ -345,9 +342,6 @@ def create_application(
         execution_readiness=lambda: GOVERNANCE.readiness_state(),
         core_runtime=CORE_READMISSION,
     )
-    # HAMCP-897: only a plan or task stored earlier with ha-mcp as its provider
-    # still reaches this provider; no new plan names it. HAMCP-898 removes it.
-    UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
         from .capabilities import (
@@ -412,8 +406,6 @@ def create_application(
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        None,
-        UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
         dashboard_provider=GovernedDashboardProvider(
             CORE_DASHBOARD,

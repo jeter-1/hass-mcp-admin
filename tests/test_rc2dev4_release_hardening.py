@@ -10,23 +10,16 @@ import logging
 from pathlib import Path
 import pkgutil
 import tempfile
-import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from tests.support import loop_turns
 from tests.test_beta_observability import SECRET, settings
-from tests.test_entity_dependency_analysis import FakeProvider, coverage, finding, scan, TARGET
+from tests.test_entity_dependency_analysis import FakeProvider, finding, scan, TARGET
 from tests.test_governance import GovernanceTestCase
 from tests.test_automation_reliability_analysis import bundle as reliability_bundle
-from tests.test_rc3a_reviewed_contract import (
-    ReviewedFakeTransport,
-    reviewed_handshake,
-    settings as dashboard_settings,
-)
 
 from ha_mcp_engineering.audit import AuditLogger
-from ha_mcp_engineering.clients.mcp import DashboardTransportError
 from ha_mcp_engineering import dependency as dependency_package
 from ha_mcp_engineering import sanitization as sanitization_module
 from ha_mcp_engineering.dependency.index import DependencyIndex
@@ -35,10 +28,9 @@ from ha_mcp_engineering.dependency.service import (
     EntityDependencyAnalysisService,
     select_dependency_findings,
 )
-from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode, GovernanceError
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.logging_config import JsonFormatter
 from ha_mcp_engineering.observability import METRICS
-from ha_mcp_engineering.providers.upstream_dashboard import UpstreamDashboardProvider
 from ha_mcp_engineering.reliability.rules import build_root_cause_groups, evaluate_rules
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway
 from ha_mcp_engineering.sanitization import sanitize_untrusted_data
@@ -436,72 +428,6 @@ class SanitizationAcceptanceTests(unittest.TestCase):
         logger.setLevel(logging.INFO)
         logger.info("Authorization: Bearer bearer-private")
         self.assertNotIn("bearer-private", stream.getvalue())
-
-
-class DashboardOutcomeAndFreshnessTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        METRICS.reset()
-
-    async def test_dashboard_not_found_is_domain_outcome_and_health_remains_available(self):
-        transport = ReviewedFakeTransport()
-        transport.payload = {
-            "success": False,
-            "error": {"code": "RESOURCE_NOT_FOUND", "message": "bounded"},
-        }
-        provider = UpstreamDashboardProvider()
-        provider.configure(dashboard_settings(), transport=transport)
-        with self.assertRaises(DashboardProviderError) as caught:
-            await provider.get_dashboard_config(
-                url_path="missing-dashboard", force_reload=True, response_limit=60_000
-            )
-        self.assertEqual(caught.exception.code, ErrorCode.DASHBOARD_NOT_FOUND)
-        health = provider.health_snapshot()
-        self.assertEqual(health["operational_status"], "available")
-        self.assertNotEqual(health["session_state"], "failed")
-        self.assertEqual(health["failure_counts"]["connection_failed"], 0)
-
-    async def test_cached_reachability_ages_to_unknown(self):
-        provider = UpstreamDashboardProvider()
-        provider.configure(dashboard_settings(), transport=ReviewedFakeTransport())
-        await provider.refresh_capabilities()
-        self.assertEqual(provider.health_snapshot()["operational_status"], "available")
-        provider._state.reachability_checked_at = "2000-01-01T00:00:00Z"
-        health = provider.health_snapshot()
-        self.assertEqual(health["operational_status"], "unknown")
-        self.assertIsNone(health["reachable"])
-
-    async def test_upstream_interruption_is_isolated_and_reconnects_without_fallback(self):
-        provider = UpstreamDashboardProvider()
-        provider.configure(dashboard_settings(), transport=ReviewedFakeTransport())
-        await provider.refresh_capabilities()
-        expected_fingerprint = provider.health_snapshot()["required_schema_fingerprint"]
-
-        class InterruptedTransport:
-            async def discover(inner):
-                raise DashboardTransportError("connection_failed")
-
-            async def execute_dashboard_read(inner, arguments, validator):
-                raise DashboardTransportError("connection_failed")
-
-        provider._transport = InterruptedTransport()
-        with self.assertRaises(DashboardProviderError) as caught:
-            await provider.list_dashboards(limit=10, response_limit=60_000)
-        self.assertEqual(
-            caught.exception.code,
-            ErrorCode.UPSTREAM_DASHBOARD_CONNECTION_FAILED,
-        )
-        self.assertEqual(provider.health_snapshot()["operational_status"], "unavailable")
-
-        provider._transport = ReviewedFakeTransport()
-        result = await provider.list_dashboards(limit=10, response_limit=60_000)
-        self.assertEqual(result.data["count"], 0)
-        restored = provider.health_snapshot()
-        self.assertEqual(restored["operational_status"], "available")
-        self.assertEqual(restored["required_schema_fingerprint"], expected_fingerprint)
-        self.assertEqual(restored["reconnect_count"], 1)
-        routing = METRICS.snapshot()["provider_routing"]
-        self.assertEqual(routing["fallback_attempts"], 0)
-        self.assertEqual(routing["prohibited_fallback_attempts"], 0)
 
 
 class LegacyDispatchBarrierTests(unittest.IsolatedAsyncioTestCase):

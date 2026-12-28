@@ -19,20 +19,11 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA_DIR))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    DashboardTransportError,
-)
-from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
-    McpReadCatalog,
-    McpReadResult,
-)
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
     HomeAssistantUnavailableError,
-    error_definition,
 )
 from ha_mcp_engineering.governance.models import (  # noqa: E402
     ApprovalState,
@@ -51,9 +42,6 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     RESTART_DISRUPTION_PROBE_ATTEMPTS,
     RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS,
     RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS,
-    UPSTREAM_PROVIDER_CONTRACT_FIELDS,
-    _addon_target_class,
-    _upstream_readmission_matches,
 )
 from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
@@ -64,20 +52,15 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     RESERVED_TASK_STATES,
 )
+from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalError,
     NativeOperationalProvider,
     is_config_entry_id,
     native_provider_evidence,
 )
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    APP_ACTION_TOOL,
-    APP_READ_TOOL,
-    OperationalLifecycleProviderError,
-    ReviewedOperationalLifecycleProvider,
-)
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SelfAddonIdentityError,
-    SupervisorSelfAddonIdentity,
     SupervisorSelfAddonIdentityResolver,
 )
 from ha_mcp_engineering.request_context import (  # noqa: E402
@@ -88,15 +71,11 @@ from ha_mcp_engineering.tools import get_registered_server  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
     registered_tools,
 )
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    RUNTIME_CONTRACT_FINGERPRINT_MODEL_V2,
-    load_reviewed_upstream_release_registry,
-)
 from tests.test_dev14_configuration_plans import plant_stored_record  # noqa: E402
-
-
-UPSTREAM_ADDON_SLUG = "abcdef12_ha_mcp"
-UPSTREAM_ADDON_NAME = "Home Assistant MCP Server"
+from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
+    FakeSupervisor,
+    info,
+)
 
 
 class Clock:
@@ -128,101 +107,13 @@ class LegacyGateway:
 
 
 def provider_evidence(operation: str) -> dict:
-    # HAMCP-644: reload and Home Assistant restart carry the code-owned native
-    # evidence; only the add-on restart still names ha-mcp.
-    if operation in ("controlled_reload", "restart_home_assistant"):
-        return native_provider_evidence(operation)
-    constraints = {
-        "controlled_reload": {
-            "target_allowlist": [
-                "automation",
-                "input_boolean",
-                "input_number",
-                "script",
-            ],
-            "entry_id_allowed": False,
-            "reload_all_allowed": False,
-            "arbitrary_arguments_allowed": False,
-        },
-        "restart_addon": {
-            "action": "restart",
-            "slug": "exact_planned_value",
-            "other_actions_allowed": False,
-            "configuration_mutation_allowed": False,
-            "proxy_allowed": False,
-            "arbitrary_arguments_allowed": False,
-        },
-        "restart_home_assistant": {
-            "confirm": True,
-            "variants_allowed": False,
-            "arbitrary_arguments_allowed": False,
-        },
-    }[operation]
-    return {
-        "provider": "upstream_operational_lifecycle",
-        "server_name": "ha-mcp",
-        "server_version": "7.14.2",
-        "protocol_version": "2025-03-26",
-        "compatibility_entry_id": "ha-mcp-v7.14.2-7917b2d3",
-        "reviewed_source_commit": (
-            "904c14ebbe76de700f7c3535f5cc71c017dca12e"
-        ),
-        "reviewed_image_index_digest": "sha256:" + "7" * 64,
-        "catalog_fingerprint": (
-            "c6bd074d9ee1e832bd90318398c00efd9a9ffd983d5444817bc830208cbfc47c"
-        ),
-        "lifecycle_addon_response_contract_model": (
-            "ha-mcp-lifecycle-addon-text-json-v1"
-        ),
-        "lifecycle_addon_response_envelope_variant": (
-            "mcp-text-content-v1"
-        ),
-        "tool_contract_fingerprints": {"fixture": "f" * 64},
-        "argument_constraints": constraints,
-        "runtime_artifact_observed": False,
-        "fallback": "none",
-        "fallback_occurred": False,
-    }
+    """The code-owned evidence that the real gateway stores in a new plan."""
 
-
-def upstream_addon_identity(
-    slug: str = UPSTREAM_ADDON_SLUG,
-    *,
-    status: str = "bound",
-) -> dict:
-    if status != "bound":
-        return {"status": status}
-    return {
-        "status": "bound",
-        "slug": slug,
-        "name": UPSTREAM_ADDON_NAME,
-        "installed_version": "7.14.2",
-        "repository": "abcdef12",
-        "endpoint_host": slug.replace("_", "-"),
-        "identity_source": (
-            "configured_endpoint_supervisor_dns_and_reviewed_admission"
-        ),
-        "inventory_arguments": {
-            "source": "installed",
-            "include_stats": False,
-        },
-        "admission_evidence": provider_evidence("restart_addon"),
-        "provider_contract": provider_evidence("restart_addon"),
-    }
-
-
-def lifecycle_settings(endpoint: str) -> Settings:
-    return Settings(
-        ha_url="http://supervisor/core",
-        ha_token="synthetic-ha-token",
-        access_secret="synthetic-engineering-access-secret",
-        port=8100,
-        audit_path="audit.jsonl",
-        rate_limit_per_minute=120,
-        rate_limit_burst=25,
-        destructive_services=frozenset(),
-        upstream_dashboard_mcp_url=endpoint,
-    )
+    if operation == "restart_addon":
+        return supervisor_addons.provider_evidence("restart")
+    if operation == "restart_self_addon":
+        return supervisor_addons.provider_evidence("self_restart")
+    return native_provider_evidence(operation)
 
 
 class FakeLifecycleGateway:
@@ -270,6 +161,9 @@ class FakeLifecycleGateway:
             "fallback_count": 0,
         }
 
+    async def self_addon_restart_target(self, target):
+        return target if target == ENGINEERING_ADDON_SLUG else None
+
     async def planning_evidence(self, operation, target, *, provider=None):
         self.planning_count += 1
         self.provider_hints.append(provider)
@@ -304,7 +198,7 @@ class FakeLifecycleGateway:
                     "state_inventory_readable": True,
                 }
                 baseline["entry_state"] = "loaded"
-        elif operation == "restart_addon":
+        elif operation in ("restart_addon", "restart_self_addon"):
             if target == "missing_addon":
                 raise LifecycleGatewayError("addon_not_found")
             addon = deepcopy(self.addon)
@@ -313,7 +207,7 @@ class FakeLifecycleGateway:
                 "addon": addon,
                 "target_class": (
                     "engineering_addon"
-                    if target == ENGINEERING_ADDON_SLUG
+                    if operation == "restart_self_addon"
                     else "other_addon"
                 ),
                 "process_instance_id": self.process_instance_id,
@@ -365,6 +259,13 @@ class FakeLifecycleGateway:
         self.provider_hints.append(provider)
         return await self._dispatch(before_dispatch)
 
+    async def dispatch_self_addon_restart(
+        self, _slug, *, before_dispatch, planned_process_instance_id,
+        provider=None,
+    ):
+        self.provider_hints.append(provider)
+        return await self._dispatch(before_dispatch)
+
     async def dispatch_home_assistant_restart(self, *, before_dispatch):
         return await self._dispatch(before_dispatch)
 
@@ -397,6 +298,9 @@ class FakeLifecycleGateway:
                 else "provider_acknowledgement"
             )
         return result
+
+    async def verify_self_addon_restart(self, slug, **kwargs):
+        return await self.verify_addon_restart(slug, **kwargs)
 
     async def verify_home_assistant_restart(self, **_kwargs):
         self.home_assistant_verification_calls.append(deepcopy(_kwargs))
@@ -487,18 +391,6 @@ class FakeLifecycleGateway:
                     else {}
                 ),
             },
-        }
-
-    def health_snapshot(self):
-        return {
-            "provider": "upstream_operational_lifecycle",
-            "configured": True,
-            "operational_status": "available",
-            "dispatch_counts": {
-                "fixture": self.dispatch_count,
-            },
-            "fallback_count": 0,
-            "fallback_policy": "none",
         }
 
 
@@ -2060,16 +1952,15 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["status"], "applied")
                 persisted = self.repository.get(plan["plan_id"])
                 if operation == "restart_addon":
-                    # HAMCP-809: an ha-mcp-provider plan names its provider at
-                    # apply preflight and at dispatch, so it is never re-routed
-                    # to the native Supervisor provider.
+                    # HAMCP-809: a plan names its stored provider at apply
+                    # preflight and at dispatch, so it is never re-routed.
                     self.assertEqual(
                         persisted.operational.provider,
-                        "upstream_operational_lifecycle",
+                        supervisor_addons.PROVIDER_ID,
                     )
                     self.assertEqual(
                         self.lifecycle.provider_hints[hints_before:],
-                        ["upstream_operational_lifecycle"] * 2,
+                        [supervisor_addons.PROVIDER_ID] * 2,
                     )
                 self.assertEqual(
                     persisted.operational.dispatch["attempt_count"], 1
@@ -2180,7 +2071,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             recovered_task.terminal_outcome,
-            "restart_addon_and_verified",
+            "restart_self_addon_and_verified",
         )
         self.assertEqual(len(recovered_task.provider_attempts), 1)
         self.assertFalse(
@@ -2214,7 +2105,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any(
                 event.event
-                == "restart_addon_startup_reconciliation_started"
+                == "restart_self_addon_startup_reconciliation_started"
                 for event in recovered.events
             )
         )
@@ -2729,124 +2620,6 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "target_identity", reloaded.operational.baseline
         )
 
-    async def test_historical_other_addon_upstream_plan_is_not_reclassified(
-        self,
-    ):
-        created = await self.service.create_addon_restart_plan(
-            addon_slug=UPSTREAM_ADDON_SLUG
-        )
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        original_hash = self.service.plan_hash(persisted)
-        self.assertEqual(
-            persisted.operational.baseline["target_class"],
-            "other_addon",
-        )
-        restored = ChangePlan.from_dict(persisted.to_dict())
-        self.assertEqual(self.service.plan_hash(restored), original_hash)
-        plan = await self.grant(created)
-
-        async def corrected_planning_evidence(_operation, target, **_kwargs):
-            binding = upstream_addon_identity(target)
-            return {
-                "provider": provider_evidence("restart_addon"),
-                "baseline": {
-                    "addon": {
-                        "slug": target,
-                        "name": UPSTREAM_ADDON_NAME,
-                        "version": "7.14.2",
-                        "state": "started",
-                    },
-                    "target_class": "upstream_ha_mcp_addon",
-                    "target_identity": {
-                        "requested_slug": target,
-                        "resolved_slug": target,
-                        "resolved_name": UPSTREAM_ADDON_NAME,
-                        "resolved_version": "7.14.2",
-                        "resolved_repository": "abcdef12",
-                        "identity_source": binding["identity_source"],
-                        "authoritative_self_match": False,
-                        "authoritative_upstream_match": True,
-                        "target_class": "upstream_ha_mcp_addon",
-                    },
-                    "upstream_addon_identity": binding,
-                    "process_instance_id": "process-one",
-                    "runtime": deepcopy(self.lifecycle.runtime),
-                },
-            }
-
-        self.lifecycle.planning_evidence = corrected_planning_evidence
-        with self.assertRaises(GovernanceError) as raised:
-            await self.service.apply(
-                plan["plan_id"], plan["plan_hash"]
-            )
-        self.assertEqual(
-            raised.exception.code, ErrorCode.STALE_TARGET_STATE
-        )
-        self.assertEqual(self.lifecycle.dispatch_count, 0)
-        reloaded = self.repository.get(plan["plan_id"])
-        self.assertEqual(self.service.plan_hash(reloaded), original_hash)
-        self.assertEqual(
-            reloaded.operational.baseline["target_class"],
-            "other_addon",
-        )
-
-    async def test_upstream_provider_binding_drift_blocks_apply_dispatch(
-        self,
-    ):
-        binding = upstream_addon_identity()
-
-        async def planning_evidence(_operation, target, **_kwargs):
-            current = deepcopy(binding)
-            return {
-                "provider": provider_evidence("restart_addon"),
-                "baseline": {
-                    "addon": {
-                        "slug": target,
-                        "name": UPSTREAM_ADDON_NAME,
-                        "version": "7.14.2",
-                        "state": "started",
-                    },
-                    "target_class": "upstream_ha_mcp_addon",
-                    "target_identity": {
-                        "requested_slug": target,
-                        "resolved_slug": target,
-                        "resolved_name": UPSTREAM_ADDON_NAME,
-                        "resolved_version": "7.14.2",
-                        "resolved_repository": "abcdef12",
-                        "identity_source": current["identity_source"],
-                        "authoritative_self_match": False,
-                        "authoritative_upstream_match": True,
-                        "target_class": "upstream_ha_mcp_addon",
-                    },
-                    "upstream_addon_identity": current,
-                    "process_instance_id": "process-one",
-                    "runtime": deepcopy(self.lifecycle.runtime),
-                },
-            }
-
-        self.lifecycle.planning_evidence = planning_evidence
-        created = await self.service.create_addon_restart_plan(
-            addon_slug=UPSTREAM_ADDON_SLUG
-        )
-        plan = await self.grant(created)
-        binding["provider_contract"]["compatibility_entry_id"] = (
-            "ha-mcp-v7.14.2-conflicting"
-        )
-
-        with self.assertRaises(GovernanceError) as raised:
-            await self.service.apply(
-                plan["plan_id"], plan["plan_hash"]
-            )
-        self.assertEqual(
-            raised.exception.code, ErrorCode.STALE_TARGET_STATE
-        )
-        persisted = self.repository.get(plan["plan_id"])
-        self.assertEqual(persisted.approval.state.value, "approved")
-        self.assertEqual(
-            persisted.operational.dispatch["attempt_count"], 0
-        )
-        self.assertEqual(self.lifecycle.dispatch_count, 0)
-
     async def test_incomplete_historical_self_restart_plan_fails_closed(self):
         created = await self.service.create_addon_restart_plan(
             addon_slug=ENGINEERING_ADDON_SLUG
@@ -2937,169 +2710,6 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
-class FakeMcpTransport:
-    def __init__(self, version: str = "7.14.2") -> None:
-        capture = json.loads(
-            (
-                ROOT
-                / "docs"
-                / "evidence"
-                / "upstream-read-compatibility"
-                / f"ha-mcp-{version}.json"
-            ).read_text(encoding="utf-8")
-        )
-        self.catalog = McpReadCatalog(
-            protocol_version=capture["protocol_version"],
-            server_name=capture["server_name"],
-            server_version=capture["server_version"],
-            tools=tuple(capture["tools"]),
-            connection_latency_ms=1.0,
-        )
-        self.calls = []
-        self.raw_result = None
-        self.addons = [
-            {
-                "slug": "local_test_addon",
-                "name": "Fixture",
-                "version": "1.0.0",
-                "installed": True,
-                "state": "started",
-                "update_available": False,
-                "repository": "local",
-            },
-            {
-                "slug": "df26dea6_hass_mcp_engineering_beta",
-                "name": "HA MCP Engineering Server Beta",
-                "version": "2.1.1-beta.2",
-                "installed": True,
-                "state": "started",
-                "update_available": False,
-                "repository": "df26dea6",
-            },
-            {
-                "slug": UPSTREAM_ADDON_SLUG,
-                "name": UPSTREAM_ADDON_NAME,
-                "version": version,
-                "installed": True,
-                "state": "started",
-                "update_available": False,
-                "repository": "abcdef12",
-            },
-        ]
-
-    async def discover(self):
-        return self.catalog
-
-    async def execute_read(
-        self,
-        tool_name,
-        arguments,
-        *,
-        timeout_seconds,
-        catalog_validator,
-        before_dispatch=None,
-    ):
-        catalog_validator(self.catalog)
-        if before_dispatch is not None:
-            value = before_dispatch()
-            if hasattr(value, "__await__"):
-                await value
-        self.calls.append((tool_name, deepcopy(arguments)))
-        if tool_name == "ha_reload_core":
-            payload = {
-                "success": True,
-                "target": arguments["target"],
-                "service": "automation.reload",
-            }
-        elif tool_name == "ha_manage_addon":
-            payload = {
-                "success": True,
-                "action": "restart",
-                "slug": arguments["slug"],
-            }
-        elif tool_name == "ha_restart":
-            payload = {
-                "success": True,
-                "message": "Restart initiated.",
-            }
-        elif arguments.get("source") == "installed":
-            payload = {
-                "success": True,
-                "addons": deepcopy(self.addons),
-                "summary": {
-                    "total_installed": len(self.addons),
-                    "running": sum(
-                        1
-                        for addon in self.addons
-                        if addon["state"] == "started"
-                    ),
-                    "stopped": sum(
-                        1
-                        for addon in self.addons
-                        if addon["state"] != "started"
-                    ),
-                    "updates_available": sum(
-                        1
-                        for addon in self.addons
-                        if addon.get("update_available") is True
-                    ),
-                },
-            }
-        else:
-            addon = next(
-                (
-                    item
-                    for item in self.addons
-                    if item["slug"] == arguments["slug"]
-                ),
-                None,
-            )
-            payload = {
-                "success": True,
-                "addon": deepcopy(addon),
-            }
-        result = (
-            self.raw_result
-            if self.raw_result is not None
-            else {
-                "content": [
-                    {"type": "text", "text": json.dumps(payload)}
-                ],
-                **(
-                    {"structuredContent": deepcopy(payload)}
-                    if self.catalog.server_version in {
-                        "8.0.0",
-                        "8.1.0",
-                        "8.1.1",
-                        "8.2.0",
-                    }
-                    else {}
-                ),
-                "isError": False,
-            }
-        )
-        return McpReadResult(
-            protocol_version=self.catalog.protocol_version,
-            server_name=self.catalog.server_name,
-            server_version=self.catalog.server_version,
-            call_result=result,
-            connection_latency_ms=1.0,
-            tool_call_latency_ms=1.0,
-        )
-
-
-# HAMCP-437 I2a-D: the shipped registry admits only ha-mcp 9.2.0, so the
-# provider tests below run against the reviewed 9.2.0 peer (app tool names,
-# structured envelope). Imported lazily: that module imports this one.
-INSTALLED_INVENTORY = (APP_READ_TOOL, {"source": "installed", "include_stats": False})
-
-
-def transport_920():
-    from tests.test_hamcp401_lifecycle_9_2_0 import Transport920
-
-    return Transport920()
-
-
 class SupervisorSelfIdentityTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_self_info_is_authoritative_and_bounded(self):
         payload = json.dumps(
@@ -3151,264 +2761,6 @@ class SupervisorSelfIdentityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
-    async def test_addon_reads_require_current_core_authority_before_transport(self):
-        transport = transport_920()
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            lifecycle_settings(
-                "http://abcdef12-ha-mcp:9583/synthetic-upstream-secret/mcp"
-            ),
-            transport=transport,
-        )
-        # A 9.2.0 app read needs the probe that selects the app tool names.
-        await provider.probe("restart_addon")
-        telemetry, token = begin_request("request-core-authority-refusal")
-        authorizations = 0
-
-        def refuse_core_authority() -> bool:
-            nonlocal authorizations
-            authorizations += 1
-            return False
-
-        telemetry.core_dispatch_authorizer = refuse_core_authority
-        try:
-            with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                await provider.get_addon(UPSTREAM_ADDON_SLUG)
-        finally:
-            end_request(token)
-
-        self.assertEqual(raised.exception.category, "provider_unavailable")
-        self.assertFalse(raised.exception.dispatched)
-        self.assertEqual(authorizations, 1)
-        self.assertEqual(transport.calls, [])
-
-    async def test_addon_reads_revalidate_core_authority_before_second_call(self):
-        transport = transport_920()
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            lifecycle_settings(
-                "http://abcdef12-ha-mcp:9583/synthetic-upstream-secret/mcp"
-            ),
-            transport=transport,
-        )
-        # A 9.2.0 app read needs the probe that selects the app tool names.
-        await provider.probe("restart_addon")
-        telemetry, token = begin_request("request-core-authority-retired")
-        authorizations = 0
-
-        def retire_core_authority() -> bool:
-            nonlocal authorizations
-            authorizations += 1
-            return authorizations == 1
-
-        telemetry.core_dispatch_authorizer = retire_core_authority
-        try:
-            with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                await provider.get_addon(UPSTREAM_ADDON_SLUG)
-        finally:
-            end_request(token)
-
-        self.assertEqual(raised.exception.category, "provider_unavailable")
-        self.assertFalse(raised.exception.dispatched)
-        self.assertEqual(authorizations, 2)
-        self.assertEqual(transport.calls, [INSTALLED_INVENTORY])
-
-    async def test_exact_release_models_validate_binding_without_dispatch(self):
-        # HAMCP-437 I2a-D: the 7.14.2 (descriptor model V1) and 8.0.0 cases
-        # retired with their rows; 9.2.0 is the only reviewed release and
-        # uses model V2.
-        cases = (
-            (
-                "9.2.0",
-                "ha-mcp-v9.2.0-9de5bf6c",
-                RUNTIME_CONTRACT_FINGERPRINT_MODEL_V2,
-            ),
-        )
-        registry = load_reviewed_upstream_release_registry()
-        for version, entry_id, expected_model in cases:
-            with self.subTest(version=version):
-                transport = transport_920()
-                provider = ReviewedOperationalLifecycleProvider()
-                provider.configure(
-                    lifecycle_settings(
-                        "http://abcdef12-ha-mcp:9583/"
-                        "synthetic-upstream-secret/mcp"
-                    ),
-                    transport=transport,
-                )
-
-                evidence = await provider.probe("restart_addon")
-                addon = await provider.get_addon(UPSTREAM_ADDON_SLUG)
-
-                release = registry.by_version[version]
-                self.assertEqual(release.entry_id, entry_id)
-                self.assertEqual(
-                    release.runtime_contract_fingerprint_model,
-                    expected_model,
-                )
-                self.assertEqual(evidence.compatibility_entry_id, entry_id)
-                binding = addon["upstream_addon_identity"]
-                self.assertEqual(binding["status"], "bound")
-                self.assertEqual(binding["slug"], UPSTREAM_ADDON_SLUG)
-                self.assertEqual(binding["installed_version"], version)
-                self.assertEqual(
-                    binding["admission_evidence"][
-                        "compatibility_entry_id"
-                    ],
-                    entry_id,
-                )
-                self.assertEqual(
-                    transport.calls,
-                    [
-                        INSTALLED_INVENTORY,
-                        (APP_READ_TOOL, {"slug": UPSTREAM_ADDON_SLUG}),
-                    ],
-                )
-                health = provider.health_snapshot()
-                self.assertEqual(
-                    health["runtime_contract_fingerprint_model"],
-                    expected_model,
-                )
-                self.assertEqual(sum(health["dispatch_counts"].values()), 0)
-                self.assertEqual(health["fallback_count"], 0)
-                self.assertEqual(
-                    health["runtime_contract_mismatch_diagnostics"], None
-                )
-                self.assertFalse(
-                    {
-                        "ha_reload_core",
-                        "ha_manage_addon",
-                        APP_ACTION_TOOL,
-                        "ha_restart",
-                    }
-                    & {name for name, _arguments in transport.calls}
-                )
-
-    async def test_9_2_0_runtime_drift_fails_closed_with_diagnostics(self):
-        # HAMCP-437 I2a-D: was the 8.0.0 ``_meta.ha_mcp.pinned`` flip. The
-        # 9.2.0 descriptors carry no ``_meta.ha_mcp``; the same model-V2
-        # runtime-contract drift is a changed ``_meta.fastmcp.tags``.
-        transport = transport_920()
-        tools = [deepcopy(item) for item in transport.catalog.tools]
-        target = next(
-            item for item in tools if item["name"] == APP_ACTION_TOOL
-        )
-        target["_meta"]["fastmcp"]["tags"] = [
-            *target["_meta"]["fastmcp"]["tags"],
-            "Synthetic drift",
-        ]
-        transport.catalog = McpReadCatalog(
-            protocol_version=transport.catalog.protocol_version,
-            server_name=transport.catalog.server_name,
-            server_version=transport.catalog.server_version,
-            tools=tuple(tools),
-            connection_latency_ms=1.0,
-        )
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            lifecycle_settings(
-                "http://abcdef12-ha-mcp:9583/"
-                "synthetic-upstream-secret/mcp"
-            ),
-            transport=transport,
-        )
-
-        async def self_identity():
-            return SupervisorSelfAddonIdentity(
-                slug="df26dea6_hass_mcp_engineering_beta",
-                name="HA MCP Engineering Server Beta",
-                version="2.2.0-beta.12",
-                repository="df26dea6",
-            )
-
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="runtime-drift-process",
-            self_addon_identity_resolver=self_identity,
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            repository = ChangePlanRepository(Path(directory) / "plans")
-            service = ChangeGovernanceService(
-                repository,
-                LegacyGateway(),
-                AuditLogger(
-                    str(Path(directory) / "audit.jsonl"),
-                    "synthetic-access-secret-value",
-                ),
-                lifecycle_gateway=gateway,
-            )
-            with self.assertRaises(GovernanceError) as raised:
-                await service.create_addon_restart_plan(
-                    addon_slug=UPSTREAM_ADDON_SLUG
-                )
-            self.assertEqual(
-                raised.exception.code,
-                ErrorCode.OPERATIONAL_CONTRACT_MISMATCH,
-            )
-            self.assertEqual(repository.list(), [])
-
-        health = provider.health_snapshot()
-        catalog_validation = health["catalog_validation"]
-        diagnostics = catalog_validation["mismatch_diagnostics"][0]
-        self.assertEqual(
-            health["failure_counts"], {"catalog_mismatch": 1}
-        )
-        self.assertEqual(sum(health["dispatch_counts"].values()), 0)
-        self.assertEqual(health["fallback_count"], 0)
-        self.assertEqual(transport.calls, [])
-        self.assertEqual(diagnostics["tool_name"], APP_ACTION_TOOL)
-        self.assertEqual(
-            catalog_validation["runtime_contract_fingerprint_model"],
-            RUNTIME_CONTRACT_FINGERPRINT_MODEL_V2,
-        )
-        self.assertIn(
-            "runtime_contract_fingerprint", diagnostics["components"]
-        )
-        self.assertEqual(
-            diagnostics["runtime_contract_diff_fields"],
-            ["/_meta/fastmcp/tags"],
-        )
-
-    async def test_unknown_8_x_lifecycle_releases_fail_without_dispatch(self):
-        registry = load_reviewed_upstream_release_registry()
-        for version in ("8.0.1", "8.1.2", "8.2.1"):
-            with self.subTest(version=version):
-                transport = FakeMcpTransport("8.0.0")
-                transport.catalog = McpReadCatalog(
-                    protocol_version="2025-03-26",
-                    server_name=transport.catalog.server_name,
-                    server_version=version,
-                    tools=transport.catalog.tools,
-                    connection_latency_ms=1.0,
-                )
-                provider = ReviewedOperationalLifecycleProvider()
-                provider.configure(
-                    lifecycle_settings(
-                        "http://abcdef12-ha-mcp:9583/"
-                        "synthetic-upstream-secret/mcp"
-                    ),
-                    transport=transport,
-                )
-
-                with self.assertRaises(
-                    OperationalLifecycleProviderError
-                ) as raised:
-                    await provider.probe("restart_addon")
-
-                self.assertEqual(
-                    raised.exception.category,
-                    "upstream_version_mismatch",
-                )
-                self.assertNotIn(version, registry.by_version)
-                health = provider.health_snapshot()
-                self.assertEqual(sum(health["dispatch_counts"].values()), 0)
-                self.assertEqual(health["fallback_count"], 0)
-                self.assertEqual(transport.calls, [])
-
     async def test_prefixed_engineering_slug_is_exact_self_target(self):
         slug = "df26dea6_hass_mcp_engineering_beta"
         runtime = {
@@ -3424,20 +2776,13 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             "fallback_count": 0,
         }
 
-        class AddonProvider:
-            async def probe(self, _operation):
-                return SimpleNamespace(
-                    as_dict=lambda: provider_evidence("restart_addon")
-                )
-
-            async def get_addon(self, requested_slug):
-                return {
-                    "slug": requested_slug,
-                    "name": "HA MCP Engineering Server Beta",
-                    "version": "2.2.0-beta.2",
-                    "state": "started",
-                    "repository": "df26dea6",
-                }
+        supervisor = FakeSupervisor()
+        supervisor.self_record = info(
+            slug,
+            name="HA MCP Engineering Server Beta",
+            version="2.2.0-beta.2",
+            repository="df26dea6",
+        )
 
         async def fetch_self():
             payload = json.dumps(
@@ -3468,9 +2813,11 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         )
 
         gateway = OperationalLifecycleGateway(
-            AddonProvider(),
             None,
             None,
+            addons=supervisor_addons.SupervisorAddonClient(
+                transport=supervisor
+            ),
             configuration_validator=lambda: None,
             runtime_snapshot=lambda: deepcopy(runtime),
             process_instance_id="original-process",
@@ -3493,9 +2840,13 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 created["plan"]["plan_id"]
             )
 
-        self.assertNotIn(
-            "synthetic-self-info-option-secret",
-            json.dumps(persisted.to_dict(), sort_keys=True),
+        stored = json.dumps(persisted.to_dict(), sort_keys=True)
+        self.assertNotIn("synthetic-self-info-option-secret", stored)
+        # The Supervisor's own add-on record carries options too.
+        self.assertIn("password", supervisor.self_record["options"])
+        self.assertNotIn(supervisor.self_record["options"]["password"], stored)
+        self.assertEqual(
+            persisted.operational.provider, supervisor_addons.PROVIDER_ID
         )
         baseline = persisted.operational.baseline
         self.assertEqual(baseline["target_class"], "engineering_addon")
@@ -3518,10 +2869,10 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(baseline["runtime"], runtime)
         self.assertIn(
-            "engineering_process_recovery_when_self_restart",
+            "engineering_process_recovery",
             persisted.operational.verification_contract["required"],
         )
-        pending = await gateway.verify_addon_restart(
+        pending = await gateway.verify_self_addon_restart(
             slug,
             baseline=baseline,
             provider_response_received=True,
@@ -3532,7 +2883,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             "restart_proof", pending["evidence"]
         )
         gateway.process_instance_id = "restarted-process"
-        verified = await gateway.verify_addon_restart(
+        verified = await gateway.verify_self_addon_restart(
             slug,
             baseline=baseline,
             provider_response_received=False,
@@ -3541,975 +2892,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             verified["evidence"]["restart_proof"],
             "process_identity",
-        )
-
-    async def test_prefixed_upstream_slug_is_bound_to_admitted_endpoint(
-        self,
-    ):
-        transport = transport_920()
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            lifecycle_settings(
-                "http://abcdef12-ha-mcp:9583/"
-                "synthetic-upstream-secret/mcp"
-            ),
-            transport=transport,
-        )
-
-        async def self_identity():
-            return SupervisorSelfAddonIdentity(
-                slug="df26dea6_hass_mcp_engineering_beta",
-                name="HA MCP Engineering Server Beta",
-                version="2.1.1-beta.2",
-                repository="df26dea6",
-            )
-
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {
-                "upstream_version": "9.2.0",
-                "upstream_protocol": "2025-03-26",
-                "upstream_catalog_fingerprint": (
-                    "c6bd074d9ee1e832bd90318398c00efd9a9ffd983d5444817bc830208cbfc47c"
-                ),
-                "upstream_admission_status": "admitted_exact",
-                "fallback_count": 0,
-            },
-            process_instance_id="process",
-            self_addon_identity_resolver=self_identity,
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            service = ChangeGovernanceService(
-                ChangePlanRepository(Path(directory) / "plans"),
-                LegacyGateway(),
-                AuditLogger(
-                    str(Path(directory) / "audit.jsonl"),
-                    "synthetic-access-secret-value",
-                ),
-                lifecycle_gateway=gateway,
-            )
-            created = await service.create_addon_restart_plan(
-                addon_slug=UPSTREAM_ADDON_SLUG
-            )
-            persisted = service.repository.get(
-                created["plan"]["plan_id"]
-            )
-
-        baseline = persisted.operational.baseline
-        self.assertEqual(
-            baseline["target_class"], "upstream_ha_mcp_addon"
-        )
-        self.assertTrue(
-            baseline["target_identity"][
-                "authoritative_upstream_match"
-            ]
-        )
-        self.assertEqual(
-            baseline["upstream_addon_identity"]["slug"],
-            UPSTREAM_ADDON_SLUG,
-        )
-        self.assertEqual(
-            baseline["upstream_addon_identity"]["endpoint_host"],
-            "abcdef12-ha-mcp",
-        )
-        self.assertEqual(
-            baseline["upstream_addon_identity"][
-                "inventory_arguments"
-            ],
-            {"source": "installed", "include_stats": False},
-        )
-        self.assertEqual(
-            tuple(
-                baseline["upstream_addon_identity"][
-                    "provider_contract"
-                ][field]
-                for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-            ),
-            tuple(
-                persisted.operational.provider_capability_evidence[
-                    field
-                ]
-                for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-            ),
-        )
-        self.assertIn(
-            "upstream_readmission_when_applicable",
-            persisted.operational.verification_contract["required"],
-        )
-        self.assertNotIn(
-            APP_ACTION_TOOL,
-            [tool_name for tool_name, _arguments in transport.calls],
-        )
-
-    async def test_inventory_arguments_match_the_reviewed_release(self):
-        # HAMCP-437 I2a-D: was 7.14.1 and 7.14.2; 9.2.0 is the reviewed row.
-        for version in ("9.2.0",):
-            with self.subTest(version=version):
-                transport = transport_920()
-                provider = ReviewedOperationalLifecycleProvider()
-                provider.configure(
-                    lifecycle_settings(
-                        "http://abcdef12-ha-mcp:9583/"
-                        "synthetic-upstream-secret/mcp"
-                    ),
-                    transport=transport,
-                )
-                await provider.probe("restart_addon")
-                addon = await provider.get_addon(
-                    UPSTREAM_ADDON_SLUG
-                )
-                self.assertEqual(
-                    addon["upstream_addon_identity"]["status"],
-                    "bound",
-                )
-                self.assertEqual(
-                    addon["upstream_addon_identity"]["installed_version"],
-                    version,
-                )
-                self.assertEqual(
-                    transport.calls[:2],
-                    [
-                        INSTALLED_INVENTORY,
-                        (APP_READ_TOOL, {"slug": UPSTREAM_ADDON_SLUG}),
-                    ],
-                )
-
-    async def test_unavailable_self_identity_cannot_default_to_other_addon(self):
-        class AddonProvider:
-            get_addon_calls = 0
-
-            async def probe(self, _operation):
-                return SimpleNamespace(
-                    as_dict=lambda: provider_evidence("restart_addon")
-                )
-
-            async def get_addon(self, _slug):
-                self.get_addon_calls += 1
-                return {}
-
-        async def unavailable():
-            raise SelfAddonIdentityError("transport_failure")
-
-        provider = AddonProvider()
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="process",
-            self_addon_identity_resolver=unavailable,
-        )
-        with self.assertRaises(LifecycleGatewayError) as raised:
-            await gateway.planning_evidence(
-                "restart_addon", "possible_self_addon"
-            )
-        self.assertEqual(
-            raised.exception.category,
-            "self_addon_identity_unavailable",
-        )
-        self.assertEqual(provider.get_addon_calls, 0)
-
-    async def test_missing_addon_is_domain_outcome_not_provider_failure(self):
-        provider = ReviewedOperationalLifecycleProvider()
-        transport = transport_920()
-        provider._transport = transport
-        await provider.probe("restart_addon")
-        before = provider.health_snapshot()
-        telemetry, token = begin_request("missing-addon-provider-123")
-
-        try:
-            with self.assertRaises(
-                OperationalLifecycleProviderError
-            ) as raised:
-                await provider.get_addon("ha_mcp")
-        finally:
-            end_request(token)
-
-        self.assertEqual(raised.exception.category, "addon_not_found")
-        self.assertFalse(raised.exception.dispatched)
-        self.assertEqual(telemetry.upstream_request_count, 1)
-        self.assertGreaterEqual(telemetry.upstream_duration_ms, 0.0)
-        after = provider.health_snapshot()
-        self.assertEqual(after["operational_status"], "available")
-        self.assertEqual(after["failure_counts"], before["failure_counts"])
-        self.assertEqual(after["last_failure_category"], None)
-        self.assertEqual(
-            after["selected_compatibility_entry_id"],
-            before["selected_compatibility_entry_id"],
-        )
-        self.assertEqual(
-            after["observed_upstream_version"], "9.2.0"
-        )
-        self.assertEqual(
-            after["domain_outcome_counts"], {"addon_not_found": 1}
-        )
-        self.assertEqual(after["fallback_count"], 0)
-        self.assertFalse(
-            error_definition(ErrorCode.ADDON_NOT_FOUND).retryable
-        )
-        self.assertEqual(transport.calls, [INSTALLED_INVENTORY])
-
-    async def test_ambiguous_upstream_endpoint_binding_creates_no_plan(
-        self,
-    ):
-        transport = transport_920()
-        transport.addons.append(
-            {
-                "slug": "abcdef12-ha_mcp",
-                "name": "Unrelated lookalike",
-                "version": "7.14.2",
-                "installed": True,
-                "state": "started",
-                "update_available": False,
-                "repository": "abcdef12-ha",
-            }
-        )
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            lifecycle_settings(
-                "http://abcdef12-ha-mcp:9583/"
-                "synthetic-upstream-secret/mcp"
-            ),
-            transport=transport,
-        )
-        await provider.probe("restart_addon")
-        observed = await provider.get_addon("local_test_addon")
-        self.assertEqual(
-            observed["upstream_addon_identity"]["status"],
-            "ambiguous",
-        )
-        transport.calls.clear()
-
-        async def self_identity():
-            return SupervisorSelfAddonIdentity(
-                slug="df26dea6_hass_mcp_engineering_beta",
-                name="HA MCP Engineering Server Beta",
-                version="2.1.1-beta.2",
-                repository="df26dea6",
-            )
-
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="process",
-            self_addon_identity_resolver=self_identity,
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            repository = ChangePlanRepository(
-                Path(directory) / "plans"
-            )
-            service = ChangeGovernanceService(
-                repository,
-                LegacyGateway(),
-                AuditLogger(
-                    str(Path(directory) / "audit.jsonl"),
-                    "synthetic-access-secret-value",
-                ),
-                lifecycle_gateway=gateway,
-            )
-            with self.assertRaises(GovernanceError) as raised:
-                await service.create_addon_restart_plan(
-                    addon_slug="local_test_addon"
-                )
-            self.assertEqual(
-                raised.exception.code,
-                ErrorCode.OPERATIONAL_CONTRACT_MISMATCH,
-            )
-            self.assertEqual(repository.list(), [])
-        self.assertNotIn(
-            APP_ACTION_TOOL,
-            [tool_name for tool_name, _arguments in transport.calls],
-        )
-        health = provider.health_snapshot()
-        self.assertEqual(sum(health["dispatch_counts"].values()), 0)
-        self.assertEqual(health["fallback_count"], 0)
-        self.assertEqual(
-            transport.calls,
-            [
-                INSTALLED_INVENTORY,
-                (APP_READ_TOOL, {"slug": "local_test_addon"}),
-            ],
-        )
-
-    async def test_real_addon_provider_failure_still_degrades_health(self):
-        provider = ReviewedOperationalLifecycleProvider()
-        transport = transport_920()
-        failure = {
-            "success": False,
-            "error": {
-                "code": "SERVICE_CALL_FAILED",
-                "message": "bounded fixture failure",
-            },
-        }
-        # HAMCP-437 I2a-D: the 9.2.0 structured envelope carries the failure
-        # in one text item equal to ``structuredContent``.
-        transport.raw_result = {
-            "content": [{"type": "text", "text": json.dumps(failure)}],
-            "structuredContent": deepcopy(failure),
-            "isError": True,
-        }
-        provider._transport = transport
-        await provider.probe("restart_addon")
-        with self.assertRaises(
-            OperationalLifecycleProviderError
-        ) as raised:
-            await provider.get_addon("local_test_addon")
-        self.assertEqual(raised.exception.category, "operation_failed")
-        health = provider.health_snapshot()
-        self.assertEqual(health["operational_status"], "unavailable")
-        self.assertEqual(
-            health["failure_counts"], {"operation_failed": 1}
-        )
-        self.assertEqual(health["domain_outcome_counts"], {})
-
-    async def test_addon_transport_failures_still_degrade_health(self):
-        class FailingTransport:
-            def __init__(self, category):
-                self.category = category
-
-            async def execute_read(self, *_args, **_kwargs):
-                raise DashboardTransportError(self.category)
-
-        cases = {
-            "authentication_failed": "permission_failure",
-            "connection_failed": "provider_unavailable",
-            "timeout": "provider_timeout",
-        }
-        for transport_category, expected in cases.items():
-            with self.subTest(category=transport_category):
-                provider = ReviewedOperationalLifecycleProvider()
-                provider._transport = FailingTransport(
-                    transport_category
-                )
-                with self.assertRaises(
-                    OperationalLifecycleProviderError
-                ) as raised:
-                    await provider.get_addon("local_test_addon")
-                self.assertEqual(
-                    raised.exception.category, expected
-                )
-                health = provider.health_snapshot()
-                self.assertEqual(
-                    health["operational_status"], "unavailable"
-                )
-                self.assertEqual(
-                    health["failure_counts"], {expected: 1}
-                )
-                self.assertEqual(
-                    health["domain_outcome_counts"], {}
-                )
-
-    async def test_running_addon_requires_independent_restart_evidence(self):
-        class AddonProvider:
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": "Fixture",
-                    "version": "1.0.0",
-                    "state": "started",
-                }
-
-        gateway = OperationalLifecycleGateway(
-            AddonProvider(),
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="process",
-        )
-        baseline = {
-            "addon": {
-                "slug": "local_test_addon",
-                "name": "Fixture",
-                "version": "1.0.0",
-                "state": "started",
-            },
-            "target_class": "other_addon",
-        }
-        pending = await gateway.verify_addon_restart(
-            "local_test_addon",
-            baseline=baseline,
-            provider_response_received=False,
-            provider_evidence={},
-        )
-        self.assertEqual(pending["status"], "pending")
-        self.assertIn("restart_evidence", pending["mismatch_fields"])
-        verified = await gateway.verify_addon_restart(
-            "local_test_addon",
-            baseline=baseline,
-            provider_response_received=True,
-            provider_evidence={},
-        )
-        self.assertEqual(verified["status"], "verified")
-        self.assertEqual(
-            verified["evidence"]["restart_proof"],
-            "provider_acknowledgement",
-        )
-
-    async def test_missing_addon_readback_remains_verification_pending(self):
-        class AddonProvider:
-            async def get_addon(self, _slug):
-                raise OperationalLifecycleProviderError(
-                    "resource_not_found", dispatched=False
-                )
-
-        gateway = OperationalLifecycleGateway(
-            AddonProvider(),
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="process",
-        )
-        pending = await gateway.verify_addon_restart(
-            "missing_after_dispatch",
-            baseline={
-                "addon": {
-                    "slug": "missing_after_dispatch",
-                    "name": "Fixture",
-                    "version": "1.0.0",
-                    "state": "started",
-                },
-                "target_class": "other_addon",
-            },
-            provider_response_received=True,
-            provider_evidence={},
-        )
-        self.assertEqual(pending["status"], "pending")
-        self.assertEqual(
-            pending["mismatch_fields"], ["addon_unavailable"]
-        )
-        self.assertNotIn(
-            "restart_proof", pending["evidence"]
-        )
-
-    async def test_upstream_addon_requires_exact_readmission(self):
-        class AddonProvider:
-            observed_version = "7.14.1"
-            upstream_identity = None
-            restart_dispatch_count = 0
-
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "state": "started",
-                    "repository": "abcdef12",
-                    "upstream_addon_identity": deepcopy(
-                        self.upstream_identity
-                    ),
-                }
-
-            async def probe(self, operation):
-                self.operation = operation
-                evidence = provider_evidence("restart_addon")
-                evidence["server_version"] = self.observed_version
-                return SimpleNamespace(
-                    as_dict=lambda: deepcopy(evidence)
-                )
-
-        provider = AddonProvider()
-        runtime = {
-            "upstream_version": "7.14.2",
-            "upstream_protocol": "2025-03-26",
-            "upstream_catalog_fingerprint": (
-                "c6bd074d9ee1e832bd90318398c00efd9a9ffd983d5444817bc830208cbfc47c"
-            ),
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: deepcopy(runtime),
-            process_instance_id="process",
-        )
-        baseline = {
-            "addon": {
-                "slug": UPSTREAM_ADDON_SLUG,
-                "name": UPSTREAM_ADDON_NAME,
-                "version": "7.14.2",
-                "state": "started",
-            },
-            "target_class": "upstream_ha_mcp_addon",
-            "runtime": deepcopy(runtime),
-            "upstream_addon_identity": upstream_addon_identity(),
-        }
-        planned_provider = provider_evidence("restart_addon")
-        pending = await gateway.verify_addon_restart(
-            UPSTREAM_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=True,
-            provider_evidence=planned_provider,
-        )
-        self.assertEqual(pending["status"], "pending")
-        self.assertEqual(
-            pending["mismatch_fields"],
-            ["upstream_addon_identity"],
-        )
-        self.assertNotIn("restart_proof", pending["evidence"])
-        provider.observed_version = "7.14.2"
-        provider.upstream_identity = upstream_addon_identity()
-        provider.upstream_identity.pop("provider_contract")
-        verified = await gateway.verify_addon_restart(
-            UPSTREAM_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=True,
-            provider_evidence=planned_provider,
-        )
-        self.assertEqual(verified["status"], "verified")
-        self.assertEqual(
-            verified["evidence"]["restart_proof"],
-            "upstream_readmission",
-        )
-        self.assertEqual(provider.restart_dispatch_count, 0)
-
-    async def test_upstream_restart_binding_drift_never_verifies(self):
-        class AddonProvider:
-            def __init__(self, identity):
-                self.identity = identity
-                self.probe_evidence = provider_evidence(
-                    "restart_addon"
-                )
-                self.restart_dispatch_count = 0
-
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "state": "started",
-                    "repository": "abcdef12",
-                    "upstream_addon_identity": deepcopy(
-                        self.identity
-                    ),
-                }
-
-            async def probe(self, _operation):
-                return SimpleNamespace(
-                    as_dict=lambda: deepcopy(self.probe_evidence)
-                )
-
-        planned_provider = provider_evidence("restart_addon")
-        runtime = {
-            "upstream_version": "7.14.2",
-            "upstream_protocol": "2025-03-26",
-            "upstream_catalog_fingerprint": planned_provider[
-                "catalog_fingerprint"
-            ],
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
-        baseline = {
-            "addon": {
-                "slug": UPSTREAM_ADDON_SLUG,
-                "name": UPSTREAM_ADDON_NAME,
-                "version": "7.14.2",
-                "state": "started",
-            },
-            "target_class": "upstream_ha_mcp_addon",
-            "runtime": deepcopy(runtime),
-            "upstream_addon_identity": upstream_addon_identity(),
-        }
-        cases = {}
-        endpoint_drift = upstream_addon_identity()
-        endpoint_drift["endpoint_host"] = "different-ha-mcp"
-        endpoint_drift["slug"] = "different_ha_mcp"
-        cases["endpoint_and_slug_drift"] = endpoint_drift
-        cases["ambiguous"] = {
-            "status": "ambiguous",
-            "endpoint_host": "abcdef12-ha-mcp",
-        }
-        cases["alias"] = {
-            "status": "unavailable",
-            "endpoint_host": "ha-mcp-alias",
-        }
-        cases["ip"] = {
-            "status": "unavailable",
-            "endpoint_host": "127.0.0.1",
-        }
-        same_release_other_addon = upstream_addon_identity(
-            "fedcba98_ha_mcp"
-        )
-        cases["same_release_other_addon"] = (
-            same_release_other_addon
-        )
-        for name, identity in cases.items():
-            with self.subTest(name=name):
-                provider = AddonProvider(identity)
-                gateway = OperationalLifecycleGateway(
-                    provider,
-                    None,
-                    None,
-                    configuration_validator=lambda: None,
-                    runtime_snapshot=lambda: deepcopy(runtime),
-                    process_instance_id="recovered-process",
-                )
-                result = await gateway.verify_addon_restart(
-                    UPSTREAM_ADDON_SLUG,
-                    baseline=deepcopy(baseline),
-                    provider_response_received=True,
-                    provider_evidence=planned_provider,
-                )
-                self.assertEqual(result["status"], "failed")
-                self.assertEqual(
-                    result["mismatch_fields"],
-                    ["upstream_addon_identity"],
-                )
-                self.assertNotIn(
-                    "restart_proof", result["evidence"]
-                )
-                self.assertEqual(
-                    provider.restart_dispatch_count, 0
-                )
-
-        provider = AddonProvider(upstream_addon_identity())
-        provider.probe_evidence["argument_constraints"] = {
-            "drift": True
-        }
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: deepcopy(runtime),
-            process_instance_id="recovered-process",
-        )
-        result = await gateway.verify_addon_restart(
-            UPSTREAM_ADDON_SLUG,
-            baseline=deepcopy(baseline),
-            provider_response_received=True,
-            provider_evidence=planned_provider,
-        )
-        self.assertEqual(result["status"], "failed")
-        self.assertNotIn("restart_proof", result["evidence"])
-
-    async def test_upstream_reconciliation_retries_binding_without_redispatch(
-        self,
-    ):
-        class AddonProvider:
-            def __init__(self):
-                self.identity = upstream_addon_identity()
-                self.identity.pop("provider_contract")
-                self.probe_evidence = provider_evidence(
-                    "restart_addon"
-                )
-                self.restart_dispatch_count = 0
-
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "state": "started",
-                    "repository": "abcdef12",
-                    "upstream_addon_identity": deepcopy(
-                        self.identity
-                    ),
-                }
-
-            async def probe(self, _operation):
-                return SimpleNamespace(
-                    as_dict=lambda: deepcopy(self.probe_evidence)
-                )
-
-        provider = AddonProvider()
-        runtime = {
-            "upstream_version": "7.14.2",
-            "upstream_protocol": "2025-03-26",
-            "upstream_catalog_fingerprint": provider.probe_evidence[
-                "catalog_fingerprint"
-            ],
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
-        gateway = OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: deepcopy(runtime),
-            process_instance_id="recovered-process",
-            self_addon_identity_resolver=lambda: asyncio.sleep(
-                0,
-                result=SupervisorSelfAddonIdentity(
-                    slug="df26dea6_hass_mcp_engineering_beta",
-                    name="HA MCP Engineering Server Beta",
-                    version="2.1.1-beta.2",
-                    repository="df26dea6",
-                ),
-            ),
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            clock = Clock()
-            repository = ChangePlanRepository(
-                Path(directory) / "plans"
-            )
-            service = ChangeGovernanceService(
-                repository,
-                LegacyGateway(),
-                AuditLogger(
-                    str(Path(directory) / "audit.jsonl"),
-                    "synthetic-access-secret-value",
-                ),
-                now=clock,
-                lifecycle_gateway=gateway,
-            )
-            created = await service.create_addon_restart_plan(
-                addon_slug=UPSTREAM_ADDON_SLUG
-            )
-            plan = repository.get(created["plan"]["plan_id"])
-            original_hash = service.plan_hash(plan)
-            pending = service.approve(plan.plan_id, original_hash)
-            _, csrf = await service.issue_external_csrf(
-                plan.plan_id, pending["challenge_id"]
-            )
-            pending = await service.decide_external_approval(
-                plan_id=plan.plan_id,
-                challenge_id=pending["challenge_id"],
-                expected_plan_hash=original_hash,
-                approval_kind="apply",
-                approval_action=pending["approval_action"],
-                csrf_nonce=csrf,
-                decision="approve",
-                approver_principal=(
-                    "home_assistant_admin_ingress:fixture"
-                ),
-            )
-            _, csrf = await service.issue_external_csrf(
-                plan.plan_id, pending["challenge_id"]
-            )
-            await service.decide_external_approval(
-                plan_id=plan.plan_id,
-                challenge_id=pending["challenge_id"],
-                expected_plan_hash=original_hash,
-                approval_kind="apply",
-                approval_action=pending["approval_action"],
-                csrf_nonce=csrf,
-                decision="approve",
-                approver_principal=(
-                    "home_assistant_admin_ingress:fixture"
-                ),
-            )
-            plan = repository.get(plan.plan_id)
-            service._consume_approval_bundle(plan)
-            plan.operational.dispatch.update(
-                {
-                    "attempt_count": 1,
-                    "dispatched": True,
-                    "attempted_at": clock().isoformat(),
-                    "provider_response_received": True,
-                }
-            )
-            plan.status = PlanStatus.VERIFICATION_REQUIRED
-            repository.save(plan)
-
-            provider.identity = None
-            recovered = ChangeGovernanceService(
-                ChangePlanRepository(Path(directory) / "plans"),
-                LegacyGateway(),
-                AuditLogger(
-                    str(Path(directory) / "audit-recovered.jsonl"),
-                    "synthetic-access-secret-value",
-                ),
-                now=clock,
-                lifecycle_gateway=gateway,
-            )
-            first = await recovered.reconcile_operational_plans(
-                trigger="startup"
-            )
-            self.assertEqual(first["pending"], 1)
-            self.assertEqual(provider.restart_dispatch_count, 0)
-            pending = repository.get(plan.plan_id)
-            self.assertEqual(
-                pending.status, PlanStatus.VERIFICATION_REQUIRED
-            )
-            self.assertEqual(
-                recovered.plan_hash(pending), original_hash
-            )
-
-            provider.identity = upstream_addon_identity()
-            provider.identity.pop("provider_contract")
-            clock.value = datetime.fromisoformat(
-                pending.operational.dispatch["restart_reconciliation"][
-                    "next_attempt_at"
-                ]
-            )
-            second = await recovered.reconcile_operational_plans(
-                trigger="periodic"
-            )
-            self.assertEqual(second["completed"], 1)
-            verified = repository.get(plan.plan_id)
-            self.assertEqual(verified.status, PlanStatus.APPLIED)
-            self.assertEqual(
-                verified.operational.verification.evidence[
-                    "restart_proof"
-                ],
-                "upstream_readmission",
-            )
-            self.assertEqual(
-                verified.operational.dispatch["attempt_count"], 1
-            )
-            self.assertEqual(provider.restart_dispatch_count, 0)
-            self.assertEqual(
-                recovered.plan_hash(verified), original_hash
-            )
-
-    async def test_historical_upstream_restart_without_binding_fails_closed(
-        self,
-    ):
-        class AddonProvider:
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "state": "started",
-                    "upstream_addon_identity": (
-                        upstream_addon_identity()
-                    ),
-                }
-
-        baseline = {
-            "addon": {
-                "slug": UPSTREAM_ADDON_SLUG,
-                "name": UPSTREAM_ADDON_NAME,
-                "version": "7.14.2",
-                "state": "started",
-            },
-            "target_class": "upstream_ha_mcp_addon",
-        }
-        original = stable_hash(baseline)
-        gateway = OperationalLifecycleGateway(
-            AddonProvider(),
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: {},
-            process_instance_id="recovered-process",
-        )
-        result = await gateway.verify_addon_restart(
-            UPSTREAM_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=True,
-            provider_evidence=provider_evidence("restart_addon"),
-        )
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(
-            result["evidence"]["identity_status"],
-            "baseline_incomplete",
-        )
-        self.assertNotIn("restart_proof", result["evidence"])
-        self.assertEqual(stable_hash(baseline), original)
-
-    def test_upstream_readmission_requires_all_eight_provider_fields(self):
-        planned = provider_evidence("restart_addon")
-        runtime = {
-            "upstream_version": "7.14.2",
-            "upstream_protocol": "2025-03-26",
-            "upstream_catalog_fingerprint": planned[
-                "catalog_fingerprint"
-            ],
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
-        self.assertTrue(
-            _upstream_readmission_matches(
-                planned, deepcopy(planned), runtime
-            )
-        )
-        for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS:
-            with self.subTest(field=field):
-                mismatched = deepcopy(planned)
-                mismatched[field] = None
-                self.assertFalse(
-                    _upstream_readmission_matches(
-                        planned, mismatched, runtime
-                    )
-                )
-
-    async def test_engineering_self_restart_requires_new_process_instance(self):
-        class AddonProvider:
-            async def get_addon(self, slug):
-                return {
-                    "slug": slug,
-                    "name": "Engineering",
-                    "version": "2.2.0-beta.2",
-                    "state": "started",
-                }
-
-        runtime = {
-            "server_version": "2.2.0-beta.2",
-            "build_sha": "a" * 40,
-            "registered_tool_count": 74,
-            "engineering_tool_count": 48,
-            "delegated_tool_count": 26,
-            "governance_storage_status": "healthy",
-            "governance_plan_count": 1,
-            "audit_storage_status": "healthy",
-            "audit_write_failures": 0,
-            "fallback_count": 0,
-        }
-        gateway = OperationalLifecycleGateway(
-            AddonProvider(),
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: deepcopy(runtime),
-            process_instance_id="original-process",
-        )
-        baseline = {
-            "addon": {
-                "slug": ENGINEERING_ADDON_SLUG,
-                "name": "Engineering",
-                "version": "2.2.0-beta.2",
-                "state": "started",
-            },
-            "target_class": "engineering_addon",
-            "process_instance_id": "original-process",
-            "runtime": deepcopy(runtime),
-        }
-        pending = await gateway.verify_addon_restart(
-            ENGINEERING_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=True,
-            provider_evidence={},
-        )
-        self.assertEqual(pending["status"], "pending")
-        self.assertIn("restart_evidence", pending["mismatch_fields"])
-        gateway.process_instance_id = "restarted-process"
-        verified = await gateway.verify_addon_restart(
-            ENGINEERING_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=False,
-            provider_evidence={},
-        )
-        self.assertEqual(verified["status"], "verified")
-        self.assertEqual(
-            verified["evidence"]["restart_proof"],
-            "process_identity",
-        )
-
-        runtime["audit_storage_status"] = "unhealthy"
-        pending = await gateway.verify_addon_restart(
-            ENGINEERING_ADDON_SLUG,
-            baseline=baseline,
-            provider_response_received=False,
-            provider_evidence={},
-        )
-        self.assertEqual(pending["status"], "pending")
-        self.assertIn(
-            "engineering_runtime", pending["mismatch_fields"]
         )
 
     async def test_home_assistant_restart_records_observed_disruption(self):
@@ -4527,7 +2909,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 raise HomeAssistantUnavailableError()
 
         gateway = OperationalLifecycleGateway(
-            SimpleNamespace(),
             Rest(),
             None,
             configuration_validator=lambda: None,
@@ -4602,16 +2983,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                     "version": "2026.7.4",
                 }
 
-        class ProviderEvidence:
-            server_version = "7.14.2"
-
-            def as_dict(self):
-                return {"server_version": self.server_version}
-
-        class Provider:
-            async def probe(self, _operation):
-                return ProviderEvidence()
-
         runtime = {
             "server_version": "2.2.0-beta.2",
             "build_sha": "a" * 40,
@@ -4631,9 +3002,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         }
         rest = Rest()
         gateway = OperationalLifecycleGateway(
-            Provider(),
             rest,
             None,
+            native=NativeOperationalProvider(None),
             configuration_validator=lambda: None,
             runtime_snapshot=lambda: deepcopy(runtime),
             process_instance_id="process",
@@ -4736,7 +3107,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 raise HomeAssistantApiError(details={"status": 503})
 
         gateway = OperationalLifecycleGateway(
-            SimpleNamespace(),
             Rest(),
             None,
             configuration_validator=lambda: None,
@@ -4770,7 +3140,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 raise HomeAssistantApiError(details={"status": 500})
 
         gateway = OperationalLifecycleGateway(
-            SimpleNamespace(),
             Rest(),
             None,
             configuration_validator=lambda: None,
@@ -4794,17 +3163,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("outage_observed", result["evidence"])
 
     async def test_home_assistant_restart_requires_exact_runtime_recovery(self):
-        class ProviderEvidence:
-            server_version = "7.14.2"
-
-            def as_dict(self):
-                return {"server_version": self.server_version}
-
-        class Provider:
-            async def probe(self, operation):
-                self.operation = operation
-                return ProviderEvidence()
-
         sent_at = datetime.now(timezone.utc) - timedelta(seconds=120)
         window = {
             "restart_window_start": sent_at.isoformat(),
@@ -4849,9 +3207,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             "fallback_count": 0,
         }
         gateway = OperationalLifecycleGateway(
-            Provider(),
             Rest(),
             None,
+            native=NativeOperationalProvider(None),
             configuration_validator=lambda: None,
             runtime_snapshot=lambda: deepcopy(runtime),
             process_instance_id="process",
@@ -4909,14 +3267,12 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending["status"], "pending")
         self.assertIn("engineering_runtime", pending["mismatch_fields"])
 
-    async def test_upstream_failure_is_not_home_assistant_outage_evidence(
+    async def test_provider_failure_is_not_home_assistant_outage_evidence(
         self,
     ):
-        class Provider:
+        class FailingNative:
             async def probe(self, _operation):
-                raise OperationalLifecycleProviderError(
-                    "provider_unavailable", dispatched=False
-                )
+                raise NativeOperationalError("provider_unavailable")
 
         class Rest:
             async def request(self, _method, _path):
@@ -4926,9 +3282,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 }
 
         gateway = OperationalLifecycleGateway(
-            Provider(),
             Rest(),
             None,
+            native=FailingNative(),
             configuration_validator=lambda: None,
             runtime_snapshot=lambda: {},
             process_instance_id="process",
@@ -4973,191 +3329,6 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 recovered["evidence"]["reconnected_at"]
             ).tzinfo
         )
-
-    async def test_only_constructed_addon_restart_arguments_are_dispatched(self):
-        # HAMCP-644: reload and Home Assistant restart are native and have no
-        # ha-mcp method any more; the add-on restart is the only dispatch left.
-        provider = ReviewedOperationalLifecycleProvider()
-        transport = transport_920()
-        provider._transport = transport
-        await provider.probe("restart_addon")
-        dispatched = []
-
-        async def before_dispatch():
-            dispatched.append(True)
-
-        self.assertFalse(hasattr(provider, "reload"))
-        self.assertFalse(hasattr(provider, "restart_home_assistant"))
-        for removed in ("controlled_reload", "restart_home_assistant"):
-            with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                await provider.probe(removed)
-            self.assertEqual(raised.exception.category, "invalid_request")
-        await provider.restart_addon(
-            "local_test_addon", before_dispatch=before_dispatch
-        )
-        self.assertEqual(
-            transport.calls,
-            [
-                (
-                    APP_ACTION_TOOL,
-                    {
-                        "slug": "local_test_addon",
-                        "action": "restart",
-                    },
-                ),
-            ],
-        )
-        self.assertEqual(len(dispatched), 1)
-        self.assertEqual(provider.health_snapshot()["fallback_count"], 0)
-
-    async def test_catalog_drift_fails_before_dispatch(self):
-        provider = ReviewedOperationalLifecycleProvider()
-        transport = transport_920()
-        provider._transport = transport
-        exact = transport.catalog
-        # HAMCP-436: structural catalog drift (an unreviewed tool name) and
-        # drift on the dispatched tool both refuse before dispatch.
-        extra = list(exact.tools)
-        extra.append({**extra[0], "name": "ha_unreviewed_extra"})
-        dispatched_drift = [
-            {**item, "description": "drift"}
-            if item.get("name") == APP_ACTION_TOOL
-            else item
-            for item in exact.tools
-        ]
-        self.assertNotEqual(dispatched_drift, list(exact.tools))
-        for changed in (extra, dispatched_drift):
-            transport.catalog = McpReadCatalog(
-                protocol_version=exact.protocol_version,
-                server_name=exact.server_name,
-                server_version=exact.server_version,
-                tools=tuple(changed),
-                connection_latency_ms=1.0,
-            )
-            with self.assertRaises(
-                OperationalLifecycleProviderError
-            ) as raised:
-                await provider.restart_addon(
-                    "local_test_addon", before_dispatch=lambda: None
-                )
-            self.assertEqual(raised.exception.category, "catalog_mismatch")
-            self.assertEqual(transport.calls, [])
-
-    async def test_untrusted_provider_result_fails_closed_after_one_dispatch(self):
-        for text in (
-            '{"success":true,"success":false}',
-            '{"success":true,"nested":{"value":NaN}}',
-            '"not-an-object"',
-        ):
-            with self.subTest(text=text):
-                provider = ReviewedOperationalLifecycleProvider()
-                transport = transport_920()
-                transport.raw_result = {
-                    "content": [{"type": "text", "text": text}],
-                    "isError": False,
-                }
-                provider._transport = transport
-                await provider.probe("restart_addon")
-                with self.assertRaises(
-                    OperationalLifecycleProviderError
-                ) as raised:
-                    await provider.restart_addon(
-                        "local_test_addon",
-                        before_dispatch=lambda: None,
-                    )
-                self.assertTrue(raised.exception.dispatched)
-                self.assertEqual(
-                    raised.exception.category,
-                    "invalid_response",
-                )
-                self.assertEqual(len(transport.calls), 1)
-                self.assertEqual(
-                    provider.health_snapshot()["fallback_count"], 0
-                )
-
-    def test_addon_target_classification_is_exact_not_name_heuristic(self):
-        self_identity = SupervisorSelfAddonIdentity(
-            slug="df26dea6_hass_mcp_engineering_beta",
-            name="HA MCP Engineering Server Beta",
-            version="2.1.1-beta.2",
-            repository="df26dea6",
-        )
-        self.assertEqual(
-            _addon_target_class(
-                self_identity.slug,
-                {
-                    "slug": self_identity.slug,
-                    "name": self_identity.name,
-                    "version": self_identity.version,
-                    "repository": self_identity.repository,
-                },
-                self_identity,
-                upstream_addon_identity(),
-            ),
-            "engineering_addon",
-        )
-        self.assertEqual(
-            _addon_target_class(
-                UPSTREAM_ADDON_SLUG,
-                {
-                    "slug": UPSTREAM_ADDON_SLUG,
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "repository": "abcdef12",
-                },
-                self_identity,
-                upstream_addon_identity(),
-            ),
-            "upstream_ha_mcp_addon",
-        )
-        self.assertEqual(
-            _addon_target_class(
-                "lookalike_ha_mcp",
-                {
-                    "slug": "lookalike_ha_mcp",
-                    "name": UPSTREAM_ADDON_NAME,
-                    "version": "7.14.2",
-                    "repository": "lookalike",
-                },
-                self_identity,
-                upstream_addon_identity(),
-            ),
-            "other_addon",
-        )
-        with self.assertRaises(LifecycleGatewayError) as raised:
-            _addon_target_class(
-                "conflicting_copy",
-                {
-                    "slug": "conflicting_copy",
-                    "name": self_identity.name,
-                    "version": self_identity.version,
-                    "repository": self_identity.repository,
-                },
-                self_identity,
-                upstream_addon_identity(),
-            )
-        self.assertEqual(
-            raised.exception.category,
-            "self_addon_identity_unavailable",
-        )
-        for status in ("unavailable", "ambiguous", "conflicting"):
-            with self.subTest(status=status), self.assertRaises(
-                LifecycleGatewayError
-            ) as raised:
-                _addon_target_class(
-                    "unrelated",
-                    {
-                        "slug": "unrelated",
-                        "name": "Unrelated",
-                        "version": "1.0.0",
-                    },
-                    self_identity,
-                    upstream_addon_identity(status=status),
-                )
-            self.assertEqual(
-                raised.exception.category,
-                "upstream_addon_identity_unavailable",
-            )
 
     def test_public_tool_schemas_are_bounded_and_catalog_is_51(self):
         tools = registered_tools(get_registered_server())

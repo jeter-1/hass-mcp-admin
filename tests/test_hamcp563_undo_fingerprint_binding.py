@@ -51,7 +51,6 @@ from tests.test_hamcp346_storage_helper_edits import (  # noqa: E402
 )
 from tests.test_f3_runtime_integration import (  # noqa: E402
     _ExactFakeConfigurationGateway,
-    _provider_identity,
 )
 
 ROLLBACK_MODEL = "f3-governed-rollback-plan-v1"
@@ -182,7 +181,6 @@ class UpdateOnlyUndoBindingTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

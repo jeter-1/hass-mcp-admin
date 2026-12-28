@@ -10,14 +10,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-import f3_dashboard_support  # noqa: E402
 from f3_dashboard_support import (  # noqa: E402
     PRIVATE_KEY,
     PRIVATE_TEXT,
@@ -27,23 +25,15 @@ from f3_dashboard_support import (  # noqa: E402
     make_preread,
 )
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    McpDashboardHandshake,
-    McpDashboardRead,
-)
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     DashboardProviderError,
     ErrorCode,
     GovernanceError,
 )
-from ha_mcp_engineering.f3_dashboard.errors import (  # noqa: E402
-    ArtifactStorageError,
-    RawEvidenceError,
+from ha_mcp_engineering.f3_dashboard.constants import (  # noqa: E402
+    NATIVE_DASHBOARD_PROVIDER,
 )
-from ha_mcp_engineering.f3_dashboard.gateway import (  # noqa: E402
-    DashboardExecutionGateway,
-)
+from ha_mcp_engineering.f3_dashboard.errors import ArtifactStorageError  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.approval_projection import (  # noqa: E402
     build_dashboard_approval_projection,
 )
@@ -117,7 +107,7 @@ class _DashboardGateway:
             raise DashboardProviderError(
                 ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR,
                 details={
-                    "provider": "upstream_dashboard",
+                    "provider": NATIVE_DASHBOARD_PROVIDER,
                     "failure_category": "upstream_error",
                     "provider_failure_kind": "structured_provider_rejection",
                     "provider_response_received": True,
@@ -137,160 +127,6 @@ class _DashboardGateway:
         return None
 
 
-# HAMCP-641: the ha-mcp 9.2.0 read peer, kept for the read tests only. The
-# governed write no longer reaches it; ``write_count`` stays 0 on every path.
-# HAMCP-437 I2a-D: the provider tests run on the reviewed 9.2.0 peer, whose
-# ``get`` reply carries the committed 9.2.0 envelope fields (``stored_config``
-# is required from 9.1.0 on, STORED_CONFIG_REQUIRED_RELEASES).
-ENVELOPES_920 = json.loads(
-    (ROOT / "tests/fixtures/ha_mcp_9_2_0/dashboard/envelopes.json").read_text(
-        encoding="utf-8"
-    )
-)
-
-
-class _ExactProviderTransport:
-    def __init__(
-        self, *, version: str = "9.2.0", omit_tool: str | None = None
-    ) -> None:
-        capture = json.loads(
-            (
-                ROOT
-                / "docs"
-                / "evidence"
-                / "upstream-read-compatibility"
-                / f"ha-mcp-{version}.json"
-            ).read_text(encoding="utf-8")
-        )
-        review_path = (
-            ROOT
-            / "docs"
-            / "evidence"
-            / "upstream-read-compatibility"
-            / f"ha-mcp-{version}-contract-review.json"
-        )
-        if review_path.exists():
-            review = json.loads(review_path.read_text(encoding="utf-8"))
-            runtime_order = review.get("runtime_catalog", {}).get(
-                "runtime_tool_order"
-            )
-            if isinstance(runtime_order, list):
-                captured_by_name = {
-                    tool["name"]: tool for tool in capture["tools"]
-                }
-                capture["tools"] = [
-                    captured_by_name[name] for name in runtime_order
-                ]
-        tools = [
-            tool for tool in capture["tools"]
-            if tool.get("name") != omit_tool
-        ]
-        self.handshake = McpDashboardHandshake(
-            protocol_version="2025-03-26",
-            server_name="ha-mcp",
-            server_version=version,
-            tools=tuple(tools),
-            connection_latency_ms=1.0,
-        )
-        self.guide_count = 0
-        self.write_count = 0
-        self.read_count = 0
-        self.configuration = {"title": "Before", "views": []}
-        self.write_is_error = False
-        self.handshake_after_guide: McpDashboardHandshake | None = None
-        self.write_payload = {
-            "success": True,
-            "action": "update",
-            "url_path": "operations",
-            "dashboard_created": False,
-            "config_updated": True,
-            "metadata_updated": False,
-        }
-
-    async def execute_dashboard_read(self, arguments, validator):
-        validator(self.handshake)
-        self.read_count += 1
-        if arguments.get("list_only") is True:
-            payload = {
-                "success": True,
-                "action": "list",
-                "dashboards": [
-                    {
-                        "id": "operations",
-                        "url_path": "operations",
-                        "mode": "storage",
-                        "title": "Operations",
-                    }
-                ],
-                "count": 1,
-            }
-        else:
-            payload = {
-                **deepcopy(ENVELOPES_920["get_stored_config"]),
-                "url_path": arguments["url_path"],
-                "config": deepcopy(self.configuration),
-                "config_hash": upstream_config_hash(self.configuration),
-                "config_size_bytes": len(json.dumps(self.configuration)),
-            }
-        return McpDashboardRead(
-            self.handshake,
-            {
-                "content": [{"type": "text", "text": json.dumps(payload)}],
-                "isError": False,
-            },
-            tool_call_latency_ms=1.0,
-        )
-
-    async def execute_best_practices_read(self, validator):
-        reviewed_handshake = self.handshake
-        validator(reviewed_handshake)
-        self.guide_count += 1
-        result = McpDashboardRead(
-            reviewed_handshake,
-            {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "# Dashboard guide\n"
-                            "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
-                        ),
-                    }
-                ],
-                "isError": False,
-            },
-            tool_call_latency_ms=1.0,
-        )
-        if self.handshake_after_guide is not None:
-            self.handshake = self.handshake_after_guide
-        return result
-
-    async def execute_dashboard_write(self, arguments, validator):
-        validator(self.handshake)
-        self.write_count += 1
-        self.arguments = deepcopy(arguments)
-        self.configuration = deepcopy(arguments["config"])
-        return McpDashboardRead(
-            self.handshake,
-            {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(self.write_payload),
-                    }
-                ],
-                "isError": self.write_is_error,
-            },
-            tool_call_latency_ms=1.0,
-        )
-
-
-async def _unrelated_lifecycle_provider_identity():
-    raise AssertionError(
-        "dashboard authority must not be reconstructed from lifecycle health"
-    )
-
-
 class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -302,7 +138,6 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
             _UnusedConfigurationGateway(),
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
         )
         self.runtime = F3RuntimeIntegration(
             service=self.service,
@@ -311,7 +146,6 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

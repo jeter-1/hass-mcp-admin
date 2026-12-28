@@ -265,8 +265,6 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
         AuditLogger(settings.audit_path, settings.access_secret),
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        None,
-        None,
         runtime_snapshot=lambda: dict(LANE_RUNTIME_SNAPSHOT),
         dashboard_provider=GovernedDashboardProvider(
             dashboards,

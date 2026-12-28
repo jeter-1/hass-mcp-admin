@@ -667,7 +667,7 @@ class PlanBase(ConfigurationPlanTestCase):
             service=service, storage_root=str(self.root / "plans"),
             configuration_gateway=f3_support._ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=f3_support._provider_identity, retention_days=90)
+            retention_days=90)
         service.f3_runtime = runtime
         return runtime
 

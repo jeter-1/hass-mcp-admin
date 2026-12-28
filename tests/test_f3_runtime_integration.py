@@ -103,10 +103,6 @@ from tests.test_beta_observability import preserve_create_application_state
 from tests.test_catalog_readiness import application_gateway
 
 
-async def _provider_identity():
-    return {"slug": "core_ha_mcp", "evidence_hash": "a" * 64}
-
-
 class _AbsentStateReader:
     async def request(self, method="GET", path="", *_args, **_kwargs):
         require_core_authority(self, str(method), str(path))
@@ -665,7 +661,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -739,7 +734,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         second_service.f3_runtime = second_runtime
@@ -801,7 +795,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         reconstructed_service.f3_runtime = reconstructed
@@ -1200,7 +1193,6 @@ class F3OperationalActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1413,7 +1405,6 @@ class F3OperationalActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = reconstructed
@@ -1504,7 +1495,6 @@ class F3BackupActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=self.gateway,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1558,12 +1548,12 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_failed_initialization_then_success_is_truthful(self):
         from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
-        from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway, _provider_identity
+        from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway
         self.runtime = F3RuntimeIntegration(
             service=self.service, storage_root=str(self.fixture.root / 'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.fixture.gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity, retention_days=90,
+            retention_days=90,
         )
         self.service.f3_runtime = self.runtime
         status, state, _ = await self._request()

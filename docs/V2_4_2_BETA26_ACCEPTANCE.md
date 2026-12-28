@@ -50,7 +50,7 @@ purpose needs, after its file list has been checked (D171b).
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | in review |
-| H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
+| H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | in review |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
 | F1 | HAMCP-879, HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | One damaged task record or plan | planned; not landed |
 | F2 | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | planned; not landed |

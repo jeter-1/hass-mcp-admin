@@ -100,6 +100,7 @@ from ..f3.operational_adapter import (
 from ..f3.operational_models import (
     CAPABILITY_IDENTITIES,
     EVIDENCE_DEADLINE_SECONDS,
+    LEGACY_PROVIDER_IDENTITIES,
     OPERATIONAL_ADAPTER_ID,
     OPERATIONAL_EVIDENCE_PROJECTION_MODEL,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
@@ -314,6 +315,9 @@ _FIRST_CONTRACT_RESTART_MARK = {
 UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
 # HAMCP-797: why a sent child was settled without a read after its parent ended.
 TERMINAL_PARENT_UNVERIFIED_REASON = "terminal_parent_unverified"
+# HAMCP-898: why a sent child was settled without a read when its plan names
+# the retired ha-mcp provider.
+RETIRED_PROVIDER_UNVERIFIED_REASON = "retired_provider_unverified"
 # HAMCP-797, D137b: the closed set whose unconfirmed lock ends 24 hours after
 # the operation was sent. A new capability is not in it by itself.
 _TIMED_HOLD_CAPABILITIES = frozenset(
@@ -326,6 +330,10 @@ _TIMED_HOLD_CAPABILITIES = frozenset(
     }
 )
 _TIMED_HOLD_PERIOD = timedelta(hours=24)
+# HAMCP-898: the one operation of the retired ha-mcp provider that is not in the
+# timed set. A hold on it would last for ever, so its own locks end with its
+# settlement, as after the one final read of a dashboard save.
+_HA_MCP_RELEASED_CAPABILITIES = frozenset({DASHBOARD_CAPABILITY_ID})
 # HAMCP-732: the one operation that takes its own Core authority away, and the
 # closes of the Core connection that a restart causes.
 _CORE_RESTART_CAPABILITY = "restart_home_assistant_core"
@@ -554,6 +562,66 @@ def _historical_policy(plan: Any) -> bool:
         plan.policy_decision is not None
         and plan.policy_decision.policy_version != POLICY_VERSION
     )
+
+
+def _ha_mcp_plan_reason(plan: Any) -> str | None:
+    """HAMCP-898: the closed reason when a stored plan names ha-mcp, else None.
+
+    A plan keeps its provider for life. Nothing sends or reads through ha-mcp
+    any more, so such a plan is only loaded, shown and ended.
+    """
+
+    operational = getattr(plan, "operational", None)
+    if operational is None:
+        return None
+    provider = getattr(operational, "provider", None)
+    if plan.operation is not ChangeOperation.UPDATE_DASHBOARD:
+        legacy = LEGACY_PROVIDER_IDENTITIES.get(plan.operation.value)
+        return (
+            "operational_plan_predates_native_provider"
+            if legacy is not None and provider == legacy
+            else None
+        )
+    # HAMCP-641: a dashboard save that went through ha-mcp holds a v1 authority.
+    baseline = getattr(operational, "baseline", None)
+    identity = (
+        baseline.get("dashboard_operational_identity")
+        if isinstance(baseline, dict)
+        else None
+    )
+    authority = identity.get("authority") if isinstance(identity, dict) else None
+    evidence = getattr(operational, "provider_capability_evidence", None)
+    return (
+        "dashboard_plan_predates_native_save"
+        if provider == PRE_NATIVE_DASHBOARD_PROVIDER
+        or (
+            isinstance(authority, dict)
+            and authority.get("model") == LEGACY_PROVIDER_AUTHORITY_MODEL
+        )
+        or (
+            isinstance(evidence, dict)
+            and evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
+        )
+        else None
+    )
+
+
+def _unsent_end_codes(retired_provider: bool) -> tuple[str, ...]:
+    """Why recovery ended a never-sent child."""
+
+    return ("provider_not_admitted" if retired_provider else "plan_expired",)
+
+
+def _refuse_ha_mcp_plan(plan: Any) -> None:
+    """HAMCP-898: refuse such a plan by name, before any read or send."""
+
+    reason = _ha_mcp_plan_reason(plan)
+    if reason is not None:
+        raise GovernanceError(
+            ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+            details={"resource_id": plan.plan_id, "reason": reason},
+            retryable=False,
+        )
 
 
 def _operator_cancelled(record: Any) -> bool:
@@ -1453,9 +1521,9 @@ _NATIVE_OPERATIONAL_OPERATIONS = frozenset(
 def _native_operational_identity(plan: Any) -> dict[str, str] | None:
     """The code-owned identity of a plan bound to the native provider.
 
-    HAMCP-644: reload, Home Assistant restart and backup create no longer read
-    the ``ha_get_app`` add-on identity.  A plan persisted by an earlier build
-    still names the ha-mcp provider and keeps the add-on identity path.
+    HAMCP-644: reload, Home Assistant restart and backup create.  HAMCP-809:
+    the add-on operations.  A stored plan that names ha-mcp has none, and is
+    refused by name (HAMCP-898).
     """
 
     operational = getattr(plan, "operational", None)
@@ -1471,8 +1539,7 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
         supervisor_action is not None
         and getattr(operational, "provider", None) == SUPERVISOR_ADDON_PROVIDER
     ):
-        # HAMCP-809: Supervisor is addressed directly; a beta.23 add-on
-        # restart plan names the ha-mcp provider and keeps its identity path.
+        # HAMCP-809: Supervisor is addressed directly.
         return {
             "slug": SUPERVISOR_ADDON_PROVIDER_SLUG,
             "evidence_hash": stable_hash(
@@ -3165,7 +3232,6 @@ class F3RuntimeIntegration:
         configuration_gateway: Any,
         backup_gateway: Any,
         lifecycle_gateway: Any,
-        provider_identity_reader: Callable[[], Awaitable[dict[str, str]]],
         retention_days: int,
         helper_state_gateway: Any = None,
         dashboard_gateway: Any | None = None,
@@ -3202,7 +3268,6 @@ class F3RuntimeIntegration:
         self.addon_outcomes = AddonOutcomeStore(storage_root)
         self._reconstruct_selective_holds()
         self._finish_pending_hold_releases()
-        self.provider_identity_reader = provider_identity_reader
         config_gateway = _AuditedConfigurationGateway(
             ExistingConfigurationGatewayBridge(configuration_gateway),
             self._audit_provider_boundary,
@@ -4973,35 +5038,6 @@ class F3RuntimeIntegration:
             },
         )
 
-    async def _provider_identity(self) -> dict[str, str]:
-        # HAMCP-470: an unreadable upstream add-on identity is a provider
-        # contract refusal before dispatch, not an internal server error.
-        # Both callers (prepare and the pre-dispatch recheck) read through
-        # here, so the mapping covers each of them.
-        try:
-            value = await self.provider_identity_reader()
-        except LifecycleGatewayError as exc:
-            raise GovernanceError(
-                ErrorCode.OPERATIONAL_CONTRACT_MISMATCH,
-                details={
-                    "failure_category": exc.category,
-                    "failure_stage": "pre_dispatch",
-                    "provider_dispatch_occurred": False,
-                    "action_attempted": False,
-                    "fallback": "none",
-                    "fallback_occurred": False,
-                    "redispatch_performed": False,
-                    "required_action": "refresh_provider_evidence_and_replan",
-                },
-            ) from None
-        if (
-            not isinstance(value, dict)
-            or not isinstance(value.get("slug"), str)
-            or not isinstance(value.get("evidence_hash"), str)
-        ):
-            raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
-        return value
-
     @staticmethod
     def _dashboard_provider_identity(plan: Any) -> dict[str, str]:
         operational = getattr(plan, "operational", None)
@@ -5011,26 +5047,8 @@ class F3RuntimeIntegration:
         value = baseline.get("dashboard_operational_identity")
         if not isinstance(value, dict):
             raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
-        authority = value.get("authority")
-        evidence = getattr(operational, "provider_capability_evidence", None)
-        if (
-            isinstance(authority, dict)
-            and authority.get("model") == LEGACY_PROVIDER_AUTHORITY_MODEL
-        ) or (
-            getattr(operational, "provider", None)
-            == PRE_NATIVE_DASHBOARD_PROVIDER
-            or (
-                isinstance(evidence, dict)
-                and evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
-            )
-        ):
-            # HAMCP-641: a plan made when the save went through ha-mcp holds a
-            # v1 authority.  It can never reach the native save: refuse it by
-            # name, before any read or send.
-            raise GovernanceError(
-                ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                details={"reason": "dashboard_plan_predates_native_save"},
-            )
+        # HAMCP-641: such a plan can never reach the native save.
+        _refuse_ha_mcp_plan(plan)
         try:
             identity = operational_identity_from_mapping(value)
         except ValueError:
@@ -5149,7 +5167,8 @@ class F3RuntimeIntegration:
                 plan
             )
         else:
-            identity = provider_identity or await self._provider_identity()
+            # No provider but the current one of each operation is served.
+            raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
         operation_id = plan.operation.value
         child_id = deterministic_child_id(task.task_id, plan.plan_id, operation_id, 0)
         if plan.operation is ChangeOperation.UPDATE_DASHBOARD:
@@ -5344,6 +5363,9 @@ class F3RuntimeIntegration:
         readback_child_id: str | None = None,
         cancel_only: bool = False,
     ):
+        # HAMCP-898: every apply, recovery, re-read and cancel that has to
+        # prepare the operation comes through here.
+        _refuse_ha_mcp_plan(plan)
         declarations = self.children.declarations_for_task(task.task_id)
         if not declarations:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
@@ -5373,48 +5395,17 @@ class F3RuntimeIntegration:
         approval_hash = declarations[0]["approval_bundle_hash"]
         provider_identity = None
         if plan.contract_version == 3:
-            provider_key = declarations[0]["provider_dependency_key"]
             provider_identity = (
                 _direct_helper_identity(plan.operation)
                 if plan.operation in _DIRECT_HELPER_OPERATIONS
                 else _native_operational_identity(plan)
                 if _native_operational_identity(plan) is not None
                 else self._dashboard_provider_identity(plan)
-                if plan.operation is ChangeOperation.UPDATE_DASHBOARD
-                else {
-                    "slug": provider_key.split(":", 1)[1],
-                    "evidence_hash": declarations[0][
-                        "provider_identity_evidence_hash"
-                    ],
-                }
             )
             if declarations[0]["provider_identity_evidence_hash"] != (
                 provider_identity["evidence_hash"]
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            # A cancel binds only the stored declaration identity; it must
-            # succeed while the provider is unavailable or has drifted (O3).
-            if not cancel_only and all(
-                (record := self.children.get(item["child_id"])) is None
-                or record.dispatch_intent is None
-                for item in declarations
-            ):
-                current_identity = (
-                    provider_identity
-                    if plan.operation
-                    in {
-                        ChangeOperation.SET_INPUT_BOOLEAN_STATE,
-                        ChangeOperation.SET_INPUT_SELECT_OPTION,
-                        ChangeOperation.UPDATE_DASHBOARD,
-                    }
-                    or _native_operational_identity(plan) is not None
-                    else await self._provider_identity()
-                )
-                if current_identity != provider_identity:
-                    raise GovernanceError(
-                        ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                        details={"reason": "provider_lock_identity_changed"},
-                    )
         superseded_binding = (
             not readback_only
             and plan.operation in {
@@ -7085,7 +7076,7 @@ class F3RuntimeIntegration:
         window closes; any other waits up to that deadline.
         """
 
-        return bool(
+        if not (
             record is not None
             and not record.terminal
             and record.dispatch_intent is not None
@@ -7098,7 +7089,16 @@ class F3RuntimeIntegration:
                 )
                 or self._terminal_parent_readback_family(declaration, record)
             )
-        )
+        ):
+            return False
+        try:
+            # HAMCP-898: no read is left for a plan of the retired provider,
+            # so there is nothing it could wait for.
+            return _ha_mcp_plan_reason(
+                self.service._load_for_projection(declaration["plan_id"])
+            ) is None
+        except Exception:  # noqa: BLE001 - doubt changes nothing: it waits
+            return True
 
     def _unsent_waits_for_core(self, plan: Any, task: Any) -> bool:
         """HAMCP-742/797: whether an unsent child's recovery waits for Core.
@@ -7126,8 +7126,18 @@ class F3RuntimeIntegration:
         try:
             record = self.children.get(declaration["child_id"])
             if self._active_recovery_mode(record) != _RECOVERY_MODE_PRE_INTENT:
-                return self._waits_for_core(declaration, record, now=now)
+                # HAMCP-898: a plan of the retired provider is never read, so
+                # recovery settles it without Core. Checked here as well: for
+                # a plan that cannot be loaded ``_waits_for_core`` says "it
+                # waits", and the cursor must not pass such a child.
+                return self._waits_for_core(
+                    declaration, record, now=now
+                ) and _ha_mcp_plan_reason(
+                    self.service._load_for_projection(declaration["plan_id"])
+                ) is None
             plan = self.service._load_for_projection(declaration["plan_id"])
+            if _ha_mcp_plan_reason(plan) is not None:
+                return False
             task = self.service._load_task(declaration["public_task_id"])
             return self._unsent_waits_for_core(
                 plan, task
@@ -7268,6 +7278,7 @@ class F3RuntimeIntegration:
     async def _apply(self, plan: Any, expected_plan_hash: str) -> dict[str, Any]:
         existing = self.service.task_repository.get_for_plan(plan.plan_id)
         if existing is None:
+            _refuse_ha_mcp_plan(plan)
             self._refuse_unadmitted_entry(plan)
             self._refuse_core_recovery_window()
             try:
@@ -7301,6 +7312,12 @@ class F3RuntimeIntegration:
             # as the first apply and the legacy path, before any state change.
             if not expected_plan_hash or expected_plan_hash != task.plan_hash:
                 raise GovernanceError(ErrorCode.APPROVAL_HASH_MISMATCH)
+            # HAMCP-898: a finished task returns its recorded result; an open
+            # one is refused here, and recovery ends it without a send or read.
+            if task.state not in TERMINAL_TASK_STATES:
+                _refuse_ha_mcp_plan(plan)
+            elif _ha_mcp_plan_reason(plan) is not None:
+                return self.service._terminal_task_apply_result(task, plan)
             # HAMCP-232/145 M1: a retained task with no dispatch intent is
             # refused like a first apply, before preparation, preflight or
             # any store changes.  A terminal task still returns its recorded
@@ -12200,6 +12217,8 @@ class F3RuntimeIntegration:
         ``readback``: the reviewed families of HAMCP-263/271 get their one
         read. ``hold``: nothing is read; manual review and a real conflict
         hold. An undo of any family is held, also one of a readback family.
+        ``release``: a dashboard save through the retired ha-mcp provider;
+        nothing is read and its own exact locks end (HAMCP-898).
         ``undetermined``: an unknown family or a failed lookup; nothing is
         settled or released, and a later pass asks again.
         """
@@ -12209,8 +12228,17 @@ class F3RuntimeIntegration:
             readback = self._terminal_parent_readback_family(
                 declaration, record, plan
             )
+            if plan is None:
+                plan = self.service._load_for_projection(declaration["plan_id"])
             if self._undoes_a_change(declaration, plan):
                 return "hold"
+            if _ha_mcp_plan_reason(plan) is not None:
+                # HAMCP-898: its provider is gone, so nothing can read it.
+                return (
+                    "release"
+                    if capability_id in _HA_MCP_RELEASED_CAPABILITIES
+                    else "hold"
+                )
             if readback:
                 return "readback"
             if (
@@ -12266,6 +12294,7 @@ class F3RuntimeIntegration:
         *,
         now: datetime,
         release: bool = False,
+        reason_code: str = TERMINAL_PARENT_UNVERIFIED_REASON,
     ) -> None:
         """HAMCP-797: manual review without a read, then the hold.
 
@@ -12308,7 +12337,7 @@ class F3RuntimeIntegration:
         record = self.children.settle_unread_child(
             child_id,
             expected_claim_generation=record.claim_generation,
-            reason_code=TERMINAL_PARENT_UNVERIFIED_REASON,
+            reason_code=reason_code,
             now=now,
         )
         if release:
@@ -13133,12 +13162,93 @@ class F3RuntimeIntegration:
             )
             return False
 
+    def _end_ha_mcp_child(
+        self,
+        plan: Any,
+        task: Any,
+        declaration: dict[str, Any],
+        record: Any,
+        *,
+        now: datetime,
+    ) -> None:
+        """HAMCP-898: end one child of the retired provider, or wait.
+
+        Never a send, never a read. Unsent: rejected before dispatch, its locks
+        free. Sent: manual review once its own evidence deadline has passed;
+        then the 24-hour hold, or for a dashboard save the end of its locks.
+        While a live claim or that deadline still runs, a later pass looks
+        again. A child that cannot be ended safely raises, as any other failed
+        recovery.
+        """
+
+        child_id = declaration["child_id"]
+        if record is None or not (record.terminal or record.dispatch_intent):
+            if self._terminate_expired_pre_intent(
+                declaration, now=now, retired_provider=True
+            ):
+                return
+            if record is None or parse_timestamp(
+                record.claim_expires_at, field_name="claim_expires_at"
+            ) <= now:
+                _refuse_ha_mcp_plan(plan)
+            self._look_again(child_id, now=now)
+            return
+        if not record.terminal:
+            if not self._unread_settlement_due(record, now=now):
+                self._look_again(child_id, now=now)
+                return
+            self._settle_unread_child(
+                declaration,
+                record,
+                now=now,
+                release=(
+                    declaration["capability_id"] in _HA_MCP_RELEASED_CAPABILITIES
+                ),
+                reason_code=RETIRED_PROVIDER_UNVERIFIED_REASON,
+            )
+        self._project(plan, task)
+        if self._terminal_parent_cleanup_marked(child_id):
+            # The parent has ended now, so the locks can end as well. After a
+            # stop before this line the marker is found again.
+            self._finish_terminal_parent_child_cleanup(declaration, now=now)
+            return
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": "transition_processed",
+                "backoff_seconds": 0,
+                "next_eligible_at": None,
+            },
+        )
+
+    def _look_again(self, child_id: str, *, now: datetime) -> None:
+        """Give a child that must wait its next turn, 30 to 300 seconds on.
+
+        It then leaves the checkpoint, and active discovery finds it again.
+        """
+
+        backoff = min(
+            max(30, int(self.children.runtime(child_id)["backoff_seconds"]) * 2),
+            300,
+        )
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": "observation_pending",
+                "backoff_seconds": backoff,
+                "next_eligible_at": (now + timedelta(seconds=backoff)).isoformat(),
+            },
+        )
+
     def _terminate_expired_pre_intent(
         self,
         declaration: dict[str, Any],
         *,
         now: datetime,
         check_plan: Any = None,
+        retired_provider: bool = False,
     ) -> bool:
         """O9: reject abandoned pre-intent work after its expiry deadline.
 
@@ -13151,13 +13261,19 @@ class F3RuntimeIntegration:
 
         HAMCP-797: given ``check_plan``, the plan as loaded, it only says
         whether it would and writes nothing.
+
+        HAMCP-898: ``retired_provider`` ends work whose plan names ha-mcp. It
+        can never be sent, so its expiry is not waited for.
         """
 
         child_id = declaration["child_id"]
         record = self.children.get(child_id)
         if record is None:
             return self._terminate_expired_unclaimed(
-                declaration, now=now, check_plan=check_plan
+                declaration,
+                now=now,
+                check_plan=check_plan,
+                retired_provider=retired_provider,
             )
         if (
             record.terminal
@@ -13178,7 +13294,7 @@ class F3RuntimeIntegration:
         deadline = _dispatch_authority_expiry(plan) + timedelta(
             seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS
         )
-        if now < deadline:
+        if now < deadline and not retired_provider:
             return False
         rows = self._related_lock_records(
             declaration, record, self.locks.records()
@@ -13204,7 +13320,7 @@ class F3RuntimeIntegration:
         record = self.children.terminalize_expired_claim_pre_dispatch(
             child_id,
             expected_claim_generation=record.claim_generation,
-            diagnostic_codes=("plan_expired",),
+            diagnostic_codes=_unsent_end_codes(retired_provider),
             now=now,
         )
         if unrecorded:
@@ -13229,6 +13345,7 @@ class F3RuntimeIntegration:
         *,
         now: datetime,
         check_plan: Any = None,
+        retired_provider: bool = False,
     ) -> bool:
         """O9: reject expired declared work whose child was never claimed.
 
@@ -13250,9 +13367,12 @@ class F3RuntimeIntegration:
         task = self.service._load_task(declaration["public_task_id"])
         if (
             self.service.plan_hash(plan) != declaration["plan_hash"]
-            or now
-            < _dispatch_authority_expiry(plan)
-            + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+            or (
+                not retired_provider
+                and now
+                < _dispatch_authority_expiry(plan)
+                + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+            )
         ):
             return False
         declarations = self.children.declarations_for_task(task.task_id)
@@ -13302,7 +13422,7 @@ class F3RuntimeIntegration:
                 target_type=declaration["target_type"],
                 target_id=declaration["target_id"],
                 prepared_operation_hash=declaration["prepared_operation_hash"],
-                diagnostic_codes=("plan_expired",),
+                diagnostic_codes=_unsent_end_codes(retired_provider),
                 now=now,
             )
         if record is None:
@@ -13436,6 +13556,18 @@ class F3RuntimeIntegration:
                     declaration["public_task_id"]
                 )
                 record = self.children.get(declaration["child_id"])
+                if _ha_mcp_plan_reason(plan) is not None and not (
+                    self._cancel_recorded(task.task_id)
+                ):
+                    # HAMCP-898: before every check that a send or a read
+                    # needs, as neither can happen for this plan.
+                    self._end_ha_mcp_child(
+                        plan, task, declaration, record, now=now
+                    )
+                    processed += 1
+                    settled.append(declaration["child_id"])
+                    self._clear_readiness_fault(fault_key, fault_revision)
+                    continue
                 if (
                     _historical_policy(plan)
                     and self._active_recovery_mode(record)

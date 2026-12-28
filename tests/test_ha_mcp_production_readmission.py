@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 import json
@@ -2183,6 +2184,195 @@ class OperationalSignedRegistryTests(
                             ha_mcp_release_registry_enabled=enabled,
                         )
                     )
+
+
+class JournalGuardsWithoutASecondCheckTests(unittest.IsolatedAsyncioTestCase):
+    """Each test names one guard of signed_registry/journal.py that stands alone.
+
+    Without that guard an older list would be used again, or (the last test) a
+    newer one that skips numbers would be taken and lose a revocation.
+    """
+
+    version = "8.2.1"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Path(directory.name) / "cache.json"
+        self.signer = RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID)
+        self.entry = reviewed_entry(
+            entry_id="ha-mcp-v8.2.1-synthetic", version=self.version
+        )
+        self.first = self.signer.raw(
+            sequence=1, entries=[self.entry], revocations=[]
+        )
+        # The newer list takes the release back.
+        self.second = self.follower(
+            2,
+            self.first,
+            revocations=[
+                revocation(
+                    entry_id=self.entry["entry_id"], version=self.version
+                )
+            ],
+        )
+
+    def follower(self, sequence, previous, *, revocations):
+        return self.signer.raw(
+            sequence=sequence,
+            previous_registry_sha256=(
+                RegistryEnvelope.from_bytes(previous).content_digest
+            ),
+            generated_at=NOW + timedelta(seconds=sequence),
+            expires_at=NOW + timedelta(days=1),
+            entries=[],
+            revocations=revocations,
+        )
+
+    def registry(self, *envelopes, error=None, now=NOW):
+        """One start of the server. Its fetch gives the envelopes or fails."""
+
+        async def fetcher(_url, _maximum):
+            if error is not None:
+                raise error
+            return self.signer.journal_raw(envelopes=list(envelopes))
+
+        return SignedReleaseRegistry(
+            enabled=True,
+            public_key=self.signer.public_key_base64,
+            cache_path=self.cache,
+            fetcher=fetcher,
+            now=lambda: now,
+        )
+
+    def witness_state(self):
+        path = self.cache.with_name(self.cache.name + ".lifecycle")
+        return json.loads(path.read_bytes())["state"]
+
+    def write_pending(self, envelope):
+        self.cache.with_name(self.cache.name + ".pending").write_bytes(
+            canonical_json(
+                {
+                    "schema_version": PENDING_SCHEMA_VERSION,
+                    "candidate_journal": json.loads(
+                        self.signer.journal_raw(envelopes=[envelope])
+                    ),
+                    "retained_denial_journals": [],
+                }
+            )
+        )
+
+    async def interrupt_a_fetch(self):
+        """The server stops while a fetch runs: the witness keeps its word."""
+
+        stopped = self.registry(error=asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):
+            await stopped.refresh()
+        self.assertEqual(self.witness_state(), "refreshing")
+
+    def assert_old_list_is_used(self, registry):
+        authority = registry.authority()
+        self.assertFalse(authority.surface_denied)
+        self.assertTrue(authority.positive_authority_current)
+        self.assertIsNotNone(authority.entry_for("ha-mcp", self.version))
+        self.assertEqual(registry.snapshot()["cache_status"], "valid")
+
+    def assert_old_list_is_not_used(self, registry):
+        authority = registry.authority()
+        self.assertTrue(authority.surface_denied)
+        self.assertFalse(authority.positive_authority_current)
+        self.assertIsNone(authority.entry_for("ha-mcp", self.version))
+        self.assertEqual(registry.snapshot()["cache_status"], "invalid")
+
+    async def test_a_failed_fetch_does_not_end_an_interrupted_one(self):
+        """_restore_refresh_witness: ``not witness_started``."""
+
+        self.assertTrue(await self.registry(self.first).refresh())
+        self.assert_old_list_is_used(self.registry())
+        await self.interrupt_a_fetch()
+
+        offline = self.registry(error=OSError("synthetic registry outage"))
+        self.assert_old_list_is_not_used(offline)
+        self.assertFalse(await offline.refresh())
+
+        self.assertEqual(self.witness_state(), "refreshing")
+        self.assert_old_list_is_not_used(self.registry())
+
+    async def test_a_pending_residue_does_not_end_an_interrupted_fetch(self):
+        """_load_committed_main_cache: ``state != "committed"``."""
+
+        self.assertTrue(await self.registry(self.first).refresh())
+        self.write_pending(self.first)
+        self.assert_old_list_is_used(self.registry())
+
+        await self.interrupt_a_fetch()
+
+        self.assert_old_list_is_not_used(self.registry())
+
+    async def test_a_witness_of_a_newer_list_refuses_an_older_pair(self):
+        """_load_committed_main_cache: the digest in the witness."""
+
+        self.assertTrue(await self.registry(self.first).refresh())
+        older = self.cache.read_bytes()
+        self.assertTrue(
+            await self.registry(self.first, self.second).refresh()
+        )
+        self.assertEqual(self.witness_state(), "committed")
+
+        self.cache.write_bytes(older)
+        self.write_pending(self.first)
+
+        self.assert_old_list_is_not_used(self.registry())
+
+    async def test_a_saved_list_from_the_future_is_not_used(self):
+        """_positive_is_current: not dated more than five minutes ahead."""
+
+        self.assertTrue(await self.registry(self.first).refresh())
+        generated = NOW - timedelta(minutes=1)
+        for label, clock, used in (
+            ("expired", NOW + timedelta(days=2), False),
+            ("five_minutes", generated - timedelta(minutes=5), True),
+            ("set_back", generated - timedelta(minutes=5, seconds=1), False),
+            ("set_back_a_year", generated - timedelta(days=365), False),
+        ):
+            with self.subTest(label=label):
+                registry = self.registry(now=clock)
+                authority = registry.authority()
+                self.assertEqual(authority.positive_authority_current, used)
+                self.assertEqual(
+                    authority.entry_for("ha-mcp", self.version) is not None,
+                    used,
+                )
+                self.assertEqual(
+                    registry.snapshot()["cache_status"],
+                    "valid" if used else "denial_only",
+                )
+
+    async def test_a_gap_after_an_interrupted_fetch_is_refused(self):
+        """_validate_candidate_journal: no missing number after a lost list."""
+
+        self.assertTrue(await self.registry(self.first).refresh())
+        await self.interrupt_a_fetch()
+        third = self.follower(3, self.second, revocations=[])
+
+        # Correctly signed and newer, but it does not show what list 2 said.
+        gap = self.registry(third)
+        self.assert_old_list_is_not_used(gap)
+        self.assertFalse(await gap.refresh())
+        self.assertEqual(
+            gap.snapshot()["last_failure_reason"],
+            "registry_journal_disconnected",
+        )
+        self.assertEqual(gap.authority().sequence, 1)
+        self.assert_old_list_is_not_used(gap)
+        self.assert_old_list_is_not_used(self.registry())
+
+        whole = self.registry(self.first, self.second, third)
+        self.assertTrue(await whole.refresh())
+        authority = whole.authority()
+        self.assertEqual(authority.sequence, 3)
+        self.assertFalse(authority.surface_denied)
+        self.assertTrue(authority.revoked("ha-mcp", self.version))
 
 
 def _settings(public_key: str) -> Settings:

@@ -65,7 +65,6 @@ from ha_mcp_engineering.request_context import begin_request, end_request  # noq
 
 from tests.hamcp069a_entity_fixtures import (  # noqa: E402
     SyntheticRegistryRest,
-    _provider_identity,
 )
 from tests.hamcp069b_fixtures import (  # noqa: E402
     PROFILES_069B,
@@ -302,7 +301,6 @@ class House:
             configuration_gateway=self.gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

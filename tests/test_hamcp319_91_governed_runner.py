@@ -947,14 +947,12 @@ class PeerSourceBindingTests(unittest.TestCase):
             governed.select_peer(bad, "91_only", "amd64", typed.reviewed_release)
 
     def test_version_bound_guide_reads_and_contracts_equal_the_runtime_source(self):
-        from ha_mcp_engineering.clients import mcp as client
         from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT
         from ha_mcp_engineering.helper_value.contracts import HELPER_NATIVE_CONTRACT
         from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT
         self.assertEqual(set(governed.GUIDE_ARGUMENTS_BY_VERSION), {"9.2.0"})
         self.assertEqual(governed.GUIDE_ARGUMENTS_BY_VERSION["9.2.0"],
                          {"file": "references/dashboard-guide.md"})
-        self.assertFalse(hasattr(client, "_BEST_PRACTICES_ARGUMENT_REWRITES"))  # HAMCP-641
         self.assertEqual(set(governed.PROVIDER_CONTRACTS), {"9.2.0"})
         self.assertEqual(governed.PROVIDER_CONTRACTS["9.2.0"], {
             "control_power": POWER_NATIVE_CONTRACT, "control_fan": FAN_NATIVE_CONTRACT,

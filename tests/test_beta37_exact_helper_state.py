@@ -314,10 +314,6 @@ class FakeDependencyRiskReader:
         }
 
 
-async def forbidden_upstream_identity():
-    raise AssertionError("direct helper state must not depend on ha-mcp identity")
-
-
 class ExactHelperStateRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -344,7 +340,6 @@ class ExactHelperStateRuntimeTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=forbidden_upstream_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

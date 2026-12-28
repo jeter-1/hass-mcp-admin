@@ -1,7 +1,7 @@
 """Governed synthetic writes and whole-bundle execution integrity."""
 from tests import test_hamcp135_configuration_eligibility as eligibility_fixtures
 from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
-from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway, _provider_identity
+from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 
@@ -12,7 +12,7 @@ class ExecutionTests(ConfigurationPlanTestCase):
         await super().asyncSetUp()
         self.runtime = F3RuntimeIntegration(service=self.service, storage_root=str(self.root/'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway), backup_gateway=None,
-            lifecycle_gateway=None,provider_identity_reader=_provider_identity,retention_days=90)
+            lifecycle_gateway=None,retention_days=90)
         self.service.f3_runtime=self.runtime
         await self.runtime.recover_once('startup')
 

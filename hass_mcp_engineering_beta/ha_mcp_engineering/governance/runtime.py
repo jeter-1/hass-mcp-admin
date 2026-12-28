@@ -13,6 +13,7 @@ import stat
 from typing import Any
 import uuid
 
+from ..capabilities import ha_mcp_retired_status
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import ErrorCode, GovernanceError
 from ..logging_config import get_logger, log_event
@@ -359,8 +360,6 @@ class GovernanceRuntime:
         audit,
         rest_client,
         websocket_client=None,
-        operational_provider=None,
-        lifecycle_provider=None,
         runtime_snapshot=None,
         dashboard_provider=None,
         core_runtime=None,
@@ -387,16 +386,13 @@ class GovernanceRuntime:
                 SupervisorSelfAddonIdentityResolver.from_settings(settings)
             )
             # HAMCP-644: backup create, reload and Home Assistant restart go to
-            # Core's WebSocket API through the code-owned native provider;
-            # no ha-mcp provider is needed for them.  ``operational_provider``
-            # (the reviewed ha-mcp backup provider) is no longer used.
+            # Core's WebSocket API through the code-owned native provider.
             native_operational = NativeOperationalProvider(websocket_client)
             operational_gateway = BackupAdministrationGateway(
                 native_operational, websocket_client
             )
             lifecycle_gateway = (
                 OperationalLifecycleGateway(
-                    lifecycle_provider,
                     rest_client,
                     websocket_client,
                     configuration_validator=(
@@ -413,8 +409,7 @@ class GovernanceRuntime:
                     ),
                     native=native_operational,
                     # HAMCP-860 (2.21.0 A2): every new add-on restart, self
-                    # included, goes through Supervisor. The configured
-                    # ha-mcp address has no say in the route.
+                    # included, goes through Supervisor.
                     addons=supervisor_addons.SupervisorAddonClient(
                         transport=supervisor_addons.SupervisorRestTransport(
                             token_source=_supervisor_token
@@ -432,11 +427,6 @@ class GovernanceRuntime:
                 )
                 if dashboard_provider is not None
                 else None
-            )
-            provider_identity_reader = (
-                lifecycle_gateway.authoritative_provider_identity
-                if lifecycle_gateway is not None
-                else self._unavailable_provider_identity
             )
             resource_gateway = ConfigurationResourceGateway(
                 rest_client, websocket_client
@@ -506,7 +496,6 @@ class GovernanceRuntime:
                 helper_state_gateway=helper_state_gateway,
                 task_repository=task_repository,
                 dashboard_gateway=dashboard_gateway,
-                provider_identity_reader=provider_identity_reader,
                 approval_notifications=approval_notifications,
                 entity_metadata_gateway=resource_gateway.entity_metadata,
                 entity_availability_exposure_gateway=(
@@ -544,7 +533,6 @@ class GovernanceRuntime:
                 lifecycle_gateway=lifecycle_gateway,
                 helper_state_gateway=helper_state_gateway,
                 dashboard_gateway=dashboard_gateway,
-                provider_identity_reader=provider_identity_reader,
                 retention_days=settings.governance_retention_days,
                 core_runtime=core_runtime,
                 input_select_gateway=input_select_gateway,
@@ -564,10 +552,6 @@ class GovernanceRuntime:
             rest_client, websocket_client
         )
         return resources.validate_all
-
-    @staticmethod
-    async def _unavailable_provider_identity() -> dict[str, str]:
-        raise RuntimeError("operational provider identity is unavailable")
 
     def require(self) -> ChangeGovernanceService:
         if not self.service:
@@ -811,12 +795,7 @@ class GovernanceRuntime:
                         "fallback_count": 0,
                         "fallback_policy": "none",
                     },
-                    "lifecycle_provider": {
-                        "configured": False,
-                        "operational_status": "unavailable",
-                        "fallback_count": 0,
-                        "fallback_policy": "none",
-                    },
+                    "lifecycle_provider": ha_mcp_retired_status(),
                     "helper_state_provider": {
                         "provider": HELPER_STATE_PROVIDER,
                         "provider_contract": (

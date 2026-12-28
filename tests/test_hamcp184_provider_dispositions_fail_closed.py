@@ -16,6 +16,9 @@ EFFECTIVE_* tables stay as the historical HAMCP-184 record; the compiled checks
 run on 9.2.0, the admitted-backup control runs on the test-only synthetic
 admission (I2a-D ruling 1, group B), and the per-row legacy, 8.2.0, 8.4.3 and
 8.5.0 pins retire with those rows.
+
+HAMCP-898: the providers themselves are deleted, and with them the classes that
+drove one. What is left tests the compiled registry and goes with it.
 """
 
 from __future__ import annotations
@@ -25,23 +28,15 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 if str(ROOT / "tests") not in sys.path:
     sys.path.append(str(ROOT / "tests"))
 
-from ha_mcp_engineering.clients.upstream_read import McpReadCatalog  # noqa: E402
 from ha_mcp_engineering.compatibility_family import (  # noqa: E402
     PROVIDER_DISPOSITIONS,
     PROVIDER_SURFACES,
-)
-from ha_mcp_engineering.providers import operational_lifecycle  # noqa: E402
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    ADDON_READ_TOOL,
-    OperationalLifecycleProviderError,
-    ReviewedOperationalLifecycleProvider,
 )
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     RELEASE_REGISTRY_PATH,
@@ -239,109 +234,6 @@ class LoaderRefusalTests(unittest.TestCase):
                     lambda value, mutate=mutate: mutate(value["releases"][0]),
                     "release_registry_(provider_dispositions_invalid|family_admission_incomplete)",
                 )
-
-
-class ProviderGateRefusalTests(unittest.TestCase):
-    """Negative reachability: a provider refuses a release without dispositions."""
-
-
-class LifecycleGateRefusalTests(unittest.TestCase):
-    """HAMCP-437: the lifecycle gate on the admitted 9.2.0 row.
-
-    9.2.0 lifecycle is admitted (HAMCP-401 Phase 1). Stripping its
-    dispositions makes the provider refuse before dispatch; the unmodified
-    row passes the gate and fails later only on the empty synthetic catalog.
-    """
-
-    def test_lifecycle_provider_refuses_absent_disposition_before_dispatch(self):
-        registry = load_reviewed_upstream_release_registry()
-        self.assertEqual(registry.by_version["9.2.0"].provider_disposition("lifecycle"), "admitted")
-        stripped = replace(
-            registry,
-            releases=tuple(
-                replace(item, provider_dispositions=()) if item.version == "9.2.0" else item
-                for item in registry.releases
-            ),
-        )
-        for operation in ("restart_addon",):  # HAMCP-644: the one ha-mcp operation left
-            required = ReviewedOperationalLifecycleProvider._required_tools(operation)
-            with self.subTest(operation=operation):
-                self.assertTrue(required)
-                with patch.object(
-                    operational_lifecycle, "load_reviewed_upstream_release_registry", return_value=stripped
-                ):
-                    with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                        ReviewedOperationalLifecycleProvider()._validate_catalog(
-                            _catalog("9.2.0"), required, operation=operation
-                        )
-                self.assertEqual(raised.exception.category, "provider_held")
-                self.assertFalse(raised.exception.dispatched)
-                with self.assertRaises(OperationalLifecycleProviderError) as later:
-                    ReviewedOperationalLifecycleProvider()._validate_catalog(
-                        _catalog("9.2.0"), required, operation=operation
-                    )
-                self.assertNotIn(later.exception.category, {"provider_held", "upstream_version_mismatch"})
-                self.assertFalse(later.exception.dispatched)
-
-
-def _catalog(version: str) -> McpReadCatalog:
-    return McpReadCatalog(
-        protocol_version="2025-03-26",
-        server_name="ha-mcp",
-        server_version=version,
-        tools=(),
-        connection_latency_ms=1.0,
-    )
-
-
-class HeldOperationalRefusalTests(unittest.TestCase):
-    """A held backup/lifecycle disposition refuses before dispatch.
-
-    HAMCP-400: a held disposition of a reviewed release is ``provider_held``;
-    ``upstream_version_mismatch`` is kept for an unknown version.
-
-    HAMCP-437: the shipped 9.2.0 backup is held. The admitted-backup control is
-    the test-only synthetic admission (I2a-D ruling 1, group B): its disposition
-    gate passes and validation fails later only on the empty synthetic tool
-    catalog. No shipped row holds lifecycle, so the lifecycle case holds it on
-    a copy of the 9.2.0 row (a hold, never an admission).
-    """
-
-    def test_lifecycle_provider_refuses_held_lifecycle_before_dispatch(self):
-        registry = load_reviewed_upstream_release_registry()
-        held = replace(
-            registry,
-            releases=tuple(
-                replace(
-                    item,
-                    provider_dispositions=tuple(
-                        (surface, "held" if surface == "lifecycle" else value)
-                        for surface, value in item.provider_dispositions
-                    ),
-                )
-                for item in registry.releases
-            ),
-        )
-        self.assertEqual(held.by_version["9.2.0"].provider_disposition("lifecycle"), "held")
-        for operation in ("restart_addon",):  # HAMCP-644: the one ha-mcp operation left
-            required = ReviewedOperationalLifecycleProvider._required_tools(operation)
-            with self.subTest(operation=operation):
-                self.assertTrue(required)
-                with patch.object(
-                    operational_lifecycle, "load_reviewed_upstream_release_registry", return_value=held
-                ):
-                    with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                        ReviewedOperationalLifecycleProvider()._validate_catalog(
-                            _catalog("9.2.0"), required, operation=operation
-                        )
-                self.assertEqual(raised.exception.category, "provider_held")
-                self.assertFalse(raised.exception.dispatched)
-        with self.assertRaises(OperationalLifecycleProviderError) as control:
-            ReviewedOperationalLifecycleProvider()._validate_catalog(
-                _catalog("9.2.0"), (ADDON_READ_TOOL,), operation="restart_addon"
-            )
-        self.assertNotEqual(control.exception.category, "upstream_version_mismatch")
-        self.assertFalse(control.exception.dispatched)
 
 
 if __name__ == "__main__":

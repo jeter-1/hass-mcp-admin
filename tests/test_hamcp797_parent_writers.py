@@ -81,7 +81,6 @@ class _Parents(settlement._OperationalChild):
             configuration_gateway=integration._UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=integration._provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

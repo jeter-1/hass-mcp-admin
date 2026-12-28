@@ -21,9 +21,20 @@ Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
 - **Runtime record in a restart plan.** `delegated_tool_count` and
   `fallback_count` are always 0, and `upstream_version`, `upstream_protocol`,
   `upstream_catalog_fingerprint` and `upstream_admission_status` are `null`.
-- **Still possible until HAMCP-898.** Applying, recovering or reading back a plan
-  that was stored earlier with ha-mcp as its provider contacts ha-mcp, and its
-  records name `upstream_operational_lifecycle`.
+- **`lifecycle_provider`** in the full, restricted and section health is
+  `{"status": "retired"}` too (HAMCP-898).
+- **Plans stored with ha-mcp (HAMCP-898).** Records of an older version keep the
+  provider they name, for example `upstream_operational_lifecycle`; no new record
+  names one. Such a plan is never sent and never read back:
+  - approve and apply fail with `operational_provider_unavailable` and the reason
+    `operational_plan_predates_native_provider`, or
+    `dashboard_plan_predates_native_save` for a dashboard save;
+  - a child that was not sent ends with `provider_not_admitted` or `plan_expired`
+    and gives its locks back;
+  - a child that was sent goes to manual review with the reason
+    `retired_provider_unverified`. The five operations with a timed hold keep
+    their lock until 24 hours after the send (`unconfirmed_24h_release`); a
+    dashboard save gives it back at once.
 
 ## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858, HAMCP-857)
 
@@ -40,15 +51,15 @@ Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
 - **Supervisor refusal.** HTTP 403 on the list is `permission_failure`, not an
   empty list.
 - **`addon_not_found` in add-on restart planning and apply.** `source_coverage`
-  names the provider that was asked: `direct_supervisor_addon_lifecycle` or
-  `upstream_operational_lifecycle`, and `unknown` when the failure carries none.
+  names the provider that was asked: `direct_supervisor_addon_lifecycle`, and
+  `unknown` when the failure carries none.
   `upstream_attempted` is `true` only when a request was made. Both values are
   in memory only; no stored record has a new field.
 - **Add-on restarts are native.** The runtime always wires the Supervisor add-on
   client (`governance/runtime.py`), so a new plan for `restart_addon` or
   `restart_self_addon` names `direct_supervisor_addon_lifecycle`, whatever
-  `upstream_dashboard_mcp_url` holds. A plan keeps the provider it was made
-  with: one that an older version made with ha-mcp still goes there. The full
+  `upstream_dashboard_mcp_url` holds. A plan that an older version made with
+  ha-mcp is refused (HAMCP-898, above). The full
   health rows of the add-on operations report the provider as available now.
   `start_addon`, `stop_addon`, `update_addon` and `set_addon_options` cannot be
   planned (`ADDON_ACTIONS_BEYOND_RESTART_OFFERED`, `governance/service.py`).

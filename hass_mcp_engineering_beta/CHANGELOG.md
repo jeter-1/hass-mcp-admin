@@ -40,9 +40,16 @@ this entry with its Evidence, release CI, catalog and rollback.
 - Engineering no longer contacts ha-mcp at start, for health or in any tool. The
   last delegated reads `ha_get_blueprint` and `ha_get_system_health` are retired
   (use `get_blueprint` and `get_system_health`), and so is the internal ha-mcp
-  route behind `ha_search`. All 116 tools are native, none is delegated. One case
-  is left until HAMCP-898: a plan or task stored earlier with ha-mcp as its
-  provider (HAMCP-897, HAMCP-675, HAMCP-731).
+  route behind `ha_search`. All 116 tools are native, none is delegated
+  (HAMCP-897, HAMCP-675, HAMCP-731).
+- The ha-mcp client and its dashboard and lifecycle providers are deleted
+  (HAMCP-652 in part, HAMCP-826, HAMCP-559, HAMCP-470). A plan that an older
+  version stored with ha-mcp still loads, but it is refused before anything is
+  sent; one that was already sent ends in manual review. Its locks end
+  (HAMCP-898).
+- `list_capabilities` names `core_dashboard` as the provider of
+  `create_dashboard_update_plan`. The old name was wrong since the native save
+  (HAMCP-641).
 - Health reports ha-mcp as `retired`, not as a failure. A start no longer waits
   up to 20 seconds for ha-mcp (HAMCP-897).
 - The read gateway and the automatic readmission of ha-mcp are deleted

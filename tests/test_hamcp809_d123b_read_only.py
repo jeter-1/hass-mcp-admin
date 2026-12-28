@@ -28,7 +28,6 @@ from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
 
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
-    LEGACY_PROVIDER,
     SELF,
     UPSTREAM_SLUG,
     gateway,
@@ -90,7 +89,6 @@ class WriteRefusalTests(_ServiceHarness):
                         raised.exception.details.get("failure_stage"), "planning"
                     )
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(self.legacy.calls, [])
         self.assertEqual(self.repository.list(), [])
         self.record.assert_not_called()
         self.assertEqual(
@@ -100,51 +98,39 @@ class WriteRefusalTests(_ServiceHarness):
 
     async def test_writes_are_refused_with_a_native_client(self):
         await self.assertEveryWriteRefused(
-            await self.started(gateway(self.supervisor, legacy=self.legacy))
+            await self.started(gateway(self.supervisor))
         )
 
     async def test_writes_are_refused_without_a_native_client(self):
         await self.assertEveryWriteRefused(
-            await self.started(gateway(None, legacy=self.legacy))
+            await self.started(gateway(None))
         )
 
     async def test_writes_are_refused_on_the_f3_path(self):
         for client in (self.supervisor, None):
             with self.subTest(native=client is not None):
-                lifecycle = gateway(client, legacy=self.legacy)
+                lifecycle = gateway(client)
                 service = _with_f3(self, self.service(lifecycle), lifecycle)
                 await service.f3_runtime.recover_once("startup")
                 await self.assertEveryWriteRefused(service)
 
 
 class RestartWithoutTheClientTests(_ServiceHarness):
-    """Without the native client, every restart plans on ha-mcp."""
+    """Without the native client no restart can be planned; ha-mcp was the
+    other way and is gone (HAMCP-898)."""
 
-    async def test_an_addon_restart_plans_on_the_legacy_provider(self):
-        service = await self.started(gateway(None, legacy=self.legacy))
-        created = await service.create_addon_restart_plan(addon_slug="core_vlc")
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operation.value, "restart_addon")
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(self.supervisor.requests, [])
-
-    async def test_self_is_never_the_native_self_restart(self):
+    async def test_no_addon_restart_is_planned(self):
         self.supervisor.self_record = self_record()
-        service = await self.started(gateway(None, legacy=self.legacy))
-        # ``self`` is an ordinary legacy restart_addon target, as in beta.23.
-        created = await service.create_addon_restart_plan(addon_slug="self")
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operation.value, "restart_addon")
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(persisted.target_id, "self")
-        # The bound own slug keeps the legacy path's own-identity refusal.
-        with self.assertRaises(GovernanceError) as raised:
-            await service.create_addon_restart_plan(addon_slug=SELF.slug)
-        self.assertEqual(raised.exception.code, ErrorCode.SELF_ADDON_IDENTITY_UNAVAILABLE)
+        service = await self.started(gateway(None))
+        for slug in ("core_vlc", "self", SELF.slug):
+            with self.subTest(slug=slug):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(addon_slug=slug)
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE
+                )
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(
-            [plan.operation.value for plan in self.repository.list()], ["restart_addon"]
-        )
+        self.assertEqual(self.repository.list(), [])
 
 
 if __name__ == "__main__":

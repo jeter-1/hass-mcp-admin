@@ -578,7 +578,6 @@ class ConfigurationChainTests(_ProofAssertions, f3_integration.F3ConfigurationAc
             configuration_gateway=f3_integration._ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=f3_integration._provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

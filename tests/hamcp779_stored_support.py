@@ -116,7 +116,7 @@ class StoredCase(ConfigurationPlanTestCase):
             service=self.service, storage_root=str(self.store),
             configuration_gateway=f3_support._ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=f3_support._provider_identity, retention_days=90,
+            retention_days=90,
         )
         self.service.f3_runtime = self.runtime
         # The panel keeps its one-time tokens for as long as it runs.

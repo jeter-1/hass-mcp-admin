@@ -17,31 +17,18 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    DashboardTransportError,
-    McpDashboardHandshake,
-    McpDashboardRead,
-    validate_dashboard_read_arguments,
-)
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
-from ha_mcp_engineering.errors import DashboardProviderError  # noqa: E402
 from ha_mcp_engineering.providers.upstream_contracts import (  # noqa: E402
     CONTRACT_FAMILY,
     CONTRACT_FAMILY_V3,
     COMPILED_CONTRACT_FAMILIES,
     COMPILED_ARGUMENT_SHAPES,
     PROHIBITED_ARGUMENTS,
-    ReleaseAttestation,
     canonical_json,
     decide_admission,
     load_attestations,
     normalize_runtime_contract,
     expected_contract_family,
-)
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UpstreamDashboardProvider,
-    ensure_dashboard_tool_allowed,
-    _upstream_config_hash as _upstream_hash,
 )
 from ha_mcp_engineering.providers.upstream_registry import (  # noqa: E402
     MAX_REGISTRY_BYTES,
@@ -49,7 +36,6 @@ from ha_mcp_engineering.providers.upstream_registry import (  # noqa: E402
     UpstreamTrustRegistry,
     verify_registry,
 )
-from test_rc3a_reviewed_contract import ENVELOPES, get_payload  # noqa: E402
 
 
 CONTRACTS = BETA / "ha_mcp_engineering" / "providers" / "contracts"
@@ -102,16 +88,6 @@ def reviewed_attestation():
     )
 
 
-def handshake(version, tool=None, *, name="ha-mcp", extra_tools=()):
-    return McpDashboardHandshake(
-        protocol_version="2025-03-26",
-        server_name=name,
-        server_version=version,
-        tools=(tool or tool_for(version), *extra_tools),
-        connection_latency_ms=1.0,
-    )
-
-
 def settings():
     return Settings(
         ha_url="http://supervisor/core",
@@ -124,33 +100,6 @@ def settings():
         destructive_services=frozenset(),
         upstream_dashboard_mcp_url="http://upstream:9583/synthetic-secret/mcp",
     )
-
-
-def tool_result(payload):
-    return {
-        "content": [{"type": "text", "text": json.dumps(payload)}],
-        "isError": False,
-    }
-
-
-class FakeTransport:
-    def __init__(self, version, payload):
-        self.handshake = handshake(version)
-        self.payload = payload
-        self.arguments = []
-        self.other_tool_dispatches = []
-
-    async def discover(self):
-        return self.handshake
-
-    async def execute_dashboard_read(self, arguments, validator):
-        validator(self.handshake)
-        self.arguments.append(copy.deepcopy(arguments))
-        return McpDashboardRead(
-            handshake=self.handshake,
-            call_result=tool_result(self.payload),
-            tool_call_latency_ms=2.0,
-        )
 
 
 def signed_registry(private_key, *, sequence, entries, now, expires=None):
@@ -456,114 +405,7 @@ class ContractFamilyTests(unittest.TestCase):
             set(COMPILED_CONTRACT_FAMILIES),
             {CONTRACT_FAMILY, CONTRACT_FAMILY_V3},
         )
-        for tool_name in (
-            "ha_set_entity",
-            "ha_set_device",
-            "call_service",
-            "ha_call_service",
-            "ha_bulk_control",
-            "ha_config_set_dashboard",
-            "ha_config_delete_dashboard",
-            "ha_config_set_blueprint",
-        ):
-            with self.subTest(tool_name=tool_name):
-                with self.assertRaises(Exception):
-                    ensure_dashboard_tool_allowed(tool_name)
         self.assertTrue({"theme", "mode", "query", "view_path"}.issubset(PROHIBITED_ARGUMENTS))
-        with self.assertRaises(DashboardTransportError):
-            validate_dashboard_read_arguments(
-                {"list_only": True, "include_screenshot": False, "mode": "search"}
-            )
-
-
-class ProviderAdmissionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_positive_list_get_and_not_found_for_all_builtins(self):
-        # HAMCP-437 I2c-2: the ONLY-POSITIVE list/get path on the one admitted
-        # release, with the 9.2.0 reply envelopes (the 7.x loop is retired).
-        for version in ("9.2.0",):
-            with self.subTest(version=version):
-                transport = FakeTransport(
-                    version,
-                    {**ENVELOPES["list"], "dashboards": [], "count": 0},
-                )
-                provider = UpstreamDashboardProvider()
-                provider.configure(settings(), transport=transport)
-                result = await provider.list_dashboards(limit=10, response_limit=60_000)
-                self.assertEqual(result.data["dashboards"], [])
-                self.assertEqual(
-                    transport.arguments,
-                    [{"list_only": True, "include_screenshot": False}],
-                )
-                health = provider.health_snapshot()
-                self.assertEqual(health["admission_status"], "admitted_builtin_attestation")
-                self.assertEqual(health["contract_family"], CONTRACT_FAMILY_V3)
-                self.assertEqual(health["allowlisted_tool_count"], 1)
-                self.assertFalse(health["screenshots_allowed"])
-                self.assertFalse(health["preference_writes_allowed"])
-                self.assertFalse(health["writes_allowed"])
-
-                config = {"title": "Compatibility", "views": []}
-                get_transport = FakeTransport(
-                    version, get_payload("compatibility", config)
-                )
-                get_provider = UpstreamDashboardProvider()
-                get_provider.configure(settings(), transport=get_transport)
-                result = await get_provider.get_dashboard_config(
-                    url_path="compatibility",
-                    force_reload=True,
-                    response_limit=60_000,
-                )
-                self.assertEqual(result.data["config_hash"], _upstream_hash(config))
-                self.assertEqual(len(result.data["engineering_config_hash"]), 64)
-
-    async def test_unattested_contract_is_unavailable_without_release_authority(self):
-        transport = FakeTransport(
-            "9.2.1",
-            {"success": True, "action": "list", "dashboards": [], "count": 0},
-        )
-        provider = UpstreamDashboardProvider()
-        provider.configure(settings(), transport=transport)
-        with self.assertRaises(DashboardProviderError):
-            await provider.list_dashboards(limit=10, response_limit=60_000)
-        health = provider.health_snapshot()
-        self.assertEqual(health["admission_status"], "rejected_unknown_release")
-        self.assertEqual(
-            health["validation_reason"], "upstream_attestation_missing"
-        )
-        self.assertEqual(health["capability_status"], "unavailable")
-        self.assertIsNone(health["admission_source"])
-        self.assertIsNone(health["attestation_entry_id"])
-        self.assertIsNone(health["attested_upstream_version"])
-        self.assertIsNone(health["attested_source_commit"])
-        self.assertIsNone(health["attested_image_index_digest"])
-        self.assertEqual(health["observed_upstream_version"], "9.2.1")
-        self.assertEqual(health["revocation_status"], "not_evaluated")
-        self.assertFalse(health["input_contract_match"])
-        self.assertFalse(health["security_contract_match"])
-        self.assertFalse(health["output_contract_match"])
-        self.assertFalse(health["runtime_contract_match"])
-        self.assertEqual(health["runtime_descriptor_drift"], "not_comparable")
-        self.assertEqual(transport.arguments, [])
-
-    async def test_exact_get_builder_never_forwards_new_optional_arguments(self):
-        config = {"views": [{"title": "Home", "cards": []}]}
-        transport = FakeTransport("9.2.0", get_payload("home", config))
-        provider = UpstreamDashboardProvider()
-        provider.configure(settings(), transport=transport)
-        await provider.get_dashboard_config(
-            url_path="home", force_reload=True, response_limit=60_000
-        )
-        self.assertEqual(
-            transport.arguments,
-            [
-                {
-                    "url_path": "home",
-                    "list_only": False,
-                    "force_reload": True,
-                    "include_screenshot": False,
-                }
-            ],
-        )
 
 
 class RegistryTests(unittest.IsolatedAsyncioTestCase):
@@ -617,34 +459,6 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
                 now=self.now,
                 source="test",
             )
-
-    def test_public_key_and_fixed_registry_locations_are_not_exposed_by_health(self):
-        provider_settings = replace(
-            settings(),
-            upstream_trust_registry_enabled=True,
-            upstream_trust_registry_public_key=self.public_key,
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            manager = UpstreamTrustRegistry(
-                enabled=True,
-                public_key=self.public_key,
-                cache_path=Path(directory) / "cache.json",
-                now=lambda: self.now,
-            )
-            provider = UpstreamDashboardProvider()
-            provider.configure(
-                provider_settings,
-                transport=FakeTransport(
-                    "9.2.0",
-                    {"success": True, "action": "list", "dashboards": []},
-                ),
-                registry=manager,
-            )
-            serialized = json.dumps(provider.health_snapshot())
-        self.assertNotIn(self.public_key, serialized)
-        self.assertNotIn("raw.githubusercontent.com", serialized)
-        self.assertNotIn("upstream-dashboard-trust-registry-cache", serialized)
-        self.assertIn("fixed_repository_https", serialized)
 
     def test_expired_registry_is_rejected(self):
         registry, signature = signed_registry(
