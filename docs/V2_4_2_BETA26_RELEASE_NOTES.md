@@ -315,7 +315,9 @@ Engineering accepts.
   - a configured secret of fewer than 8 characters, when it arrives with whitespace
     inside;
   - a token that is not configured here, when it arrives with whitespace inside:
-    all of it or a part can stay visible. 2.4.2-beta.25 has the same limit;
+    all of it or a part can stay visible (HAMCP-933). 2.4.2-beta.25 has the same
+    limit. When a text is shortened, the end of such a token can now be shown where
+    2.4.2-beta.25 cut it off, while its front is now hidden;
   - an `sk-` value of an unknown form, or one directly after `-` or `_`, without a
     label;
   - a token whose own characters run into the text after it;

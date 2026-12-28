@@ -550,10 +550,13 @@ disk is rewritten.
 Limits of the sanitizer:
 
 - Still visible: a configured secret of fewer than 8 characters that arrives with
-  whitespace inside; all or part of a token that is not configured here, when it
-  arrives with whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
+  whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
   without a label; a token whose own characters run into the text after it; and
   encodings that the rules do not decode.
+- Still visible, all or in part: a token that is not configured here, when it arrives
+  with whitespace inside (HAMCP-933). 2.4.2-beta.25 has the same limit. When a text is
+  shortened, the end of such a token can now be shown where 2.4.2-beta.25 cut it off,
+  while its front is now hidden.
 - Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.
 - A stored text that is shortened twice within one shared pass is treated as screened,
   and a token could stay in it. No caller in the product does this (HAMCP-931).
