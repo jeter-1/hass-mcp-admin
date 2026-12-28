@@ -525,7 +525,9 @@ class DashboardContentRead:
         self.seen = seen
 
     async def get_dashboard_config(self, *, url_path, force_reload, response_limit):
-        from ha_mcp_engineering.providers.upstream_dashboard import _engineering_config_hash
+        from ha_mcp_engineering.providers.dashboard_results import (
+            _engineering_config_hash,
+        )
         config = await self.websocket.command({"type": LOVELACE_CONFIG, "url_path": url_path,
                                                "force": force_reload is True})
         if not isinstance(config, dict):
@@ -781,14 +783,11 @@ async def _run_disposable(lane, configured, *, expected_image, core_version, sta
                 dashboard_metadata_gateway=resource_gateway.dashboard_metadata,
                 scene_configuration_gateway=resource_gateway.scene_configuration)
 
-            async def provider_identity():
-                return {"slug": "seq15_disposable_lane",
-                        "evidence_hash": hashlib.sha256(b"Seq-15 synthetic provider lock").hexdigest()}
             composed.f3_runtime = F3RuntimeIntegration(
                 service=composed, storage_root=str(root / ("plans-" + str(len(runtimes)))),
                 configuration_gateway=resource_gateway, backup_gateway=None, lifecycle_gateway=None,
                 input_select_gateway=input_select_gateway,
-                provider_identity_reader=provider_identity, retention_days=90, core_runtime=runtime)
+                retention_days=90, core_runtime=runtime)
             return composed
 
         def traces(runtime):
@@ -1255,7 +1254,9 @@ async def _script_trace_scenarios(c):
 
 
 async def _dashboard_metadata_scenarios(c):
-    from ha_mcp_engineering.providers.upstream_dashboard import _engineering_config_hash
+    from ha_mcp_engineering.providers.dashboard_results import (
+        _engineering_config_hash,
+    )
     stage, owned, raw, runtime, log = c["stage"], c["owned"], c["raw"], c["runtime"], c["log"]
     stage[0] = "fixture_setup"
     # Harness-only setup through the raw client; Engineering never creates or saves a dashboard.

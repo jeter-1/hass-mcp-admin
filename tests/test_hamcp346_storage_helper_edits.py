@@ -70,7 +70,6 @@ from ha_mcp_engineering.request_context import (  # noqa: E402
     end_request,
 )
 from tests.core_authority_fakes import require_core_authority  # noqa: E402
-from tests.hamcp069a_entity_fixtures import _provider_identity  # noqa: E402
 from tests.test_dev14_configuration_plans import (  # noqa: E402
     ConfigurationPlanTestCase,
 )
@@ -3985,7 +3984,6 @@ class StorageHelperServiceTestCase(unittest.IsolatedAsyncioTestCase):
             configuration_gateway=self.gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

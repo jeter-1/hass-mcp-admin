@@ -450,8 +450,6 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
         self.clock = Clock()
         self.lifecycle = _OutageLifecycleGateway()
         self.lifecycle.now = self.clock
-        self.provider = "up"
-        self.identity_reads = 0
         self.telemetry, self.context = begin_request("hamcp189-cancel")
         self.telemetry.caller_id = "mcp-requester"
         self.service, self.runtime = self.build()
@@ -471,23 +469,12 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
             configuration_gateway=integration._UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=self.read_identity,
             retention_days=90,
         )
         service.f3_runtime = runtime
         return service, runtime
 
-    async def read_identity(self):
-        self.identity_reads += 1
-        if self.provider == "down":
-            raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
-        digest = "b" * 64 if self.provider == "drifted" else "a" * 64
-        return {"slug": "core_ha_mcp", "evidence_hash": digest}
-
     async def initialized(self, *, addon=False):
-        # HAMCP-644: reload no longer reads the ha-mcp identity (native
-        # provider); the add-on restart is the lifecycle plan that still
-        # binds the ha-mcp provider identity until the 2.17 add-on build.
         created = (
             await self.service.create_addon_restart_plan(
                 addon_slug="local_test_addon"
@@ -502,8 +489,8 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
         return approved, plan, task
 
     def provider_contacts(self):
-        return (self.identity_reads, self.lifecycle.planning_count,
-                self.lifecycle.dispatch_count, self.lifecycle.verification_count)
+        return (self.lifecycle.planning_count, self.lifecycle.dispatch_count,
+                self.lifecycle.verification_count)
 
     def assert_operator_cancelled(self, task_id):
         child = _child(self.runtime, task_id)
@@ -517,7 +504,6 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_during_outage_is_durable_and_recovery_never_dispatches(self):
         approved, _plan, task = await self.initialized()
-        self.provider = "down"
         self.lifecycle.outage = True
         before = self.provider_contacts()
 
@@ -532,7 +518,6 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
                          ExecutionTaskState.CANCELLED_PRE_DISPATCH)
 
         # The provider returns; neither recovery nor a repeated apply dispatches.
-        self.provider = "up"
         self.lifecycle.outage = False
         await self.runtime.recover_once("synthetic_provider_returned")
         await self.runtime.recover_once("synthetic_provider_returned_again")
@@ -544,31 +529,11 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service._load_task(task.task_id).state,
                          ExecutionTaskState.CANCELLED_PRE_DISPATCH)
 
-    async def test_cancel_after_identity_drift_binds_stored_identity(self):
-        _approved, plan, task = await self.initialized(addon=True)
-        self.provider = "drifted"
-        # Apply/recovery keep the live drift refusal.
-        with self.assertRaises(GovernanceError) as raised:
-            await self.runtime._load_prepared(plan, task)
-        self.assertEqual(raised.exception.details.get("reason"),
-                         "provider_lock_identity_changed")
-        reads = self.identity_reads
-
-        result = await self.service.cancel_execution_task(task.task_id)
-
-        self.assertEqual(result["status"], "cancelled_pre_dispatch")
-        self.assertEqual(self.identity_reads, reads)
-        self.assert_operator_cancelled(task.task_id)
-        self.provider = "up"
-        await self.runtime.recover_once("synthetic_after_drift")
-        self.assertEqual(self.lifecycle.dispatch_count, 0)
-
     async def test_cancel_after_intent_is_still_refused(self):
         created = await self.service.create_home_assistant_restart_plan()
         plan = await self._grant(created)
         result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
         self.assertEqual(result["task_state"], "observing")
-        self.provider = "down"
         with self.assertRaises(GovernanceError) as raised:
             await self.service.cancel_execution_task(result["task_id"])
         self.assertEqual(raised.exception.code,
@@ -585,7 +550,6 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
                 raise OSError("synthetic process loss")
             return record(task_arg, event_type, *args, **kwargs)
 
-        self.provider = "down"
         with patch.object(self.service, "_record_task_event", side_effect=crash):
             # The projection transaction reports the loss as a storage error.
             with self.assertRaises((OSError, ExecutionStorageError)):
@@ -595,7 +559,6 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
                       {ExecutionTaskState.CREATED, ExecutionTaskState.PREFLIGHT})
 
         # Restart: fresh service and runtime over the same durable storage.
-        self.provider = "up"
         self.service, self.runtime = self.build()
         await self.runtime.recover_once("startup")
 

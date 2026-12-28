@@ -27,7 +27,7 @@ from ha_mcp_engineering.models.responses import (  # noqa: E402
 )
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
+from ha_mcp_engineering.providers.dashboard_results import (
     CONFIGURATION_TOOL_GROWING_TIMING,
     RESPONSE_ENVELOPE_RESERVE,
     WIDEST_JSON_FLOAT,

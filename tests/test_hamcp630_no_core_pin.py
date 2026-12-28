@@ -19,7 +19,8 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta")]
 
 CORE_VERSION_LITERAL = re.compile(r"(?<![\w.])20[0-9]{2}\.[0-9]{1,2}\.[0-9]+(?![\w.])")
 OPERATIONAL_SURFACE = (
-    "providers/operational_lifecycle.py",
+    "providers/supervisor_addons.py",
+    "providers/supervisor_self.py",
     "providers/operational_backup.py",
     "governance/operational_lifecycle.py",
     "governance/operational.py",

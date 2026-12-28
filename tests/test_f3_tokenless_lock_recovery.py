@@ -24,7 +24,7 @@ from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration, _Sequenc
 from tests.f3_synthetic_adapter import SyntheticOperationAdapter, SyntheticApprovalRecorder, prepared_dashboard_operation
 from tests.f3_configuration_fixtures import SyntheticConfigurationGateway, proposal_for, adapter_for, valid_config
 from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
-from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway, _provider_identity
+from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway
 
 NOW = datetime(2026, 8, 4, 12, tzinfo=timezone.utc)
 LOCK_TIMING = LockTiming(60, 10, 0)
@@ -216,7 +216,7 @@ class TokenlessRuntimeTests(ConfigurationPlanTestCase):
     def new_runtime(self):
         return F3RuntimeIntegration(service=self.service, storage_root=str(self.root / 'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway), backup_gateway=None,
-            lifecycle_gateway=None, provider_identity_reader=_provider_identity, retention_days=90)
+            lifecycle_gateway=None, retention_days=90)
 
     async def tokenless(self, *, terminal=True, terminal_outcome='failed_pre_dispatch'):
         created = await self.create_automation_plan()

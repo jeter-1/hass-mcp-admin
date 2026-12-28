@@ -70,7 +70,6 @@ from ha_mcp_engineering.tools.registry import (  # noqa: E402
 import tests.test_core_2026_10_device_registry as october  # noqa: E402
 import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
 import tests.test_hamcp069a_entity_metadata_readmission as readmission  # noqa: E402
-from tests.hamcp069a_entity_fixtures import _provider_identity  # noqa: E402
 from tests.hamcp069b_fixtures import (  # noqa: E402
     AvailabilityExposureServiceTestCase,
 )
@@ -572,7 +571,6 @@ class RealPreparedTargetBindingTests(AvailabilityExposureServiceTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

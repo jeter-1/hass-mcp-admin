@@ -36,7 +36,6 @@ from ha_mcp_engineering.f3.persistence import DurableExecutionRepository
 
 from tests.f3_operational_fixtures import (
     NOW,
-    PROVIDER_SLUG,
     TASK_ID,
     execution_identity,
     make_context,
@@ -323,25 +322,6 @@ class DurableBoundaryAndResponseLossTests(unittest.IsolatedAsyncioTestCase):
             make_executor(self.root, prepared=prepared), context, prepared
         )
         self.assertEqual(result.outcome, "manual_review_required")
-        self.assertEqual(context.lifecycle.provider_dispatches, 1)
-        self.assertEqual(context.lifecycle.simulated_effects, 1)
-
-    async def test_upstream_addon_lost_response_verifies_by_exact_readmission(self):
-        context = make_context(
-            self.root,
-            RESTART_ADDON,
-            target_id=PROVIDER_SLUG,
-            target_class="upstream_ha_mcp_addon",
-        )
-        context.lifecycle.behavior = "response_lost_after_effect"
-        prepared = await prepare_context(context)
-        result = await execute_operational(
-            make_executor(self.root, prepared=prepared),
-            adapter=context.adapter,
-            prepared=prepared,
-            identity=execution_identity(), approval_consumption=context.approval.consume,
-        )
-        self.assertEqual(result.outcome, "succeeded_verified")
         self.assertEqual(context.lifecycle.provider_dispatches, 1)
         self.assertEqual(context.lifecycle.simulated_effects, 1)
 
@@ -948,7 +928,7 @@ class OperationalCancellationAndHoldTests(unittest.IsolatedAsyncioTestCase):
         actual_holds = {record.key for record in records if record.conflict_hold}
         declared_holds = set(prepared.selective_hold_keys)
         self.assertTrue(declared_holds < actual_holds)
-        self.assertIn(f"addon:{PROVIDER_SLUG}", actual_holds)
+        self.assertIn("addon:home-assistant-supervisor", actual_holds)
         # F3-D must add selective promotion/release before activation.  F3-C2
         # does not patch or fork the accepted F3-A lock core.
 

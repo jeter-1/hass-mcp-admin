@@ -27,8 +27,6 @@ BODIES = {
                 "ha_mcp_engineering.tools.dashboard", None, "dashboard_integrity_analysis"),
     "native": ("test_dashboard_analysis_transport", "NativeTransportTests", "_maximum_native_path",
                "ha_mcp_engineering.clients.dashboard_analysis", "InventoryPeer", "read"),
-    "upstream": ("test_dashboard_analysis_transport", "UpstreamTransportTests", "_maximum_upstream_path",
-                 "ha_mcp_engineering.clients.mcp", "McpDashboardTransport", "execute_analysis_read"),
 }
 
 

@@ -699,7 +699,6 @@ class DashboardArtifactOrderTests(unittest.IsolatedAsyncioTestCase):
             dashboard_fixture._UnusedConfigurationGateway(),
             AuditLogger(str(root / "audit.jsonl"), self.access),
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=dashboard_fixture._unrelated_lifecycle_provider_identity,
             sensitive_values=(self.access,),
         )
         self.service.f3_runtime = F3RuntimeIntegration(
@@ -709,7 +708,6 @@ class DashboardArtifactOrderTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=dashboard_fixture._unrelated_lifecycle_provider_identity,
             retention_days=90,
         )
         await self.service.f3_runtime.recover_once("startup")

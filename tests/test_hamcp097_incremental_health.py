@@ -27,7 +27,6 @@ from tests.test_2_1a_beta2_operational_lifecycle import LegacyGateway
 from tests.test_f3_runtime_integration import (
     _F3LifecycleGateway,
     _UnusedExactConfigurationGateway,
-    _provider_identity,
 )
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger
@@ -1032,7 +1031,6 @@ class F3DifferentialTests(_DifferentialMixin, unittest.IsolatedAsyncioTestCase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         service.f3_runtime = runtime

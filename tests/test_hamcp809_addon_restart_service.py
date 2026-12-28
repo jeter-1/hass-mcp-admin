@@ -30,9 +30,6 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleProviderError,
-)
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
 from tests.test_2_1a_beta2_operational_lifecycle import (  # noqa: E402
@@ -41,16 +38,13 @@ from tests.test_2_1a_beta2_operational_lifecycle import (  # noqa: E402
 )
 from tests.test_f3_runtime_integration import (  # noqa: E402
     F3RuntimeIntegration,
-    _provider_identity,
     _UnusedExactConfigurationGateway,
 )
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
     RUNTIME,
     SELF,
-    UPSTREAM_SLUG,
     FakeSupervisor,
-    LegacyProvider,
     gateway,
     info,
     self_record,
@@ -60,17 +54,6 @@ from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
 SECRET = "hamcp809-service-test-access-secret"
 
 
-class RecordingLegacyProvider(LegacyProvider):
-    """Refuses the send after recording it: the route is under test."""
-
-    async def restart_addon(self, slug: str, *, before_dispatch):
-        self.calls.append(("restart_addon", slug))
-        await before_dispatch()
-        raise OperationalLifecycleProviderError(
-            "operation_rejected", dispatched=True
-        )
-
-
 def _with_f3(case, service, lifecycle) -> ChangeGovernanceService:
     service.f3_runtime = F3RuntimeIntegration(
         service=service,
@@ -78,7 +61,6 @@ def _with_f3(case, service, lifecycle) -> ChangeGovernanceService:
         configuration_gateway=_UnusedExactConfigurationGateway(),
         backup_gateway=None,
         lifecycle_gateway=lifecycle,
-        provider_identity_reader=_provider_identity,
         retention_days=90,
     )
     return service
@@ -93,7 +75,6 @@ class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
             str(Path(self.temp.name) / "audit.jsonl"), SECRET
         )
         self.supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
-        self.legacy = RecordingLegacyProvider()
         self.telemetry, self.context = begin_request("hamcp809-request")
         self.telemetry.caller_id = "mcp-requester"
 
@@ -153,7 +134,7 @@ class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
 
 class GovernedNativeAddonRestartTests(_ServiceHarness):
     async def test_native_plan_applies_with_one_supervisor_post(self):
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        service = await self.started(gateway(self.supervisor))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         persisted = self.repository.get(created["plan"]["plan_id"])
         self.assertEqual(persisted.operational.provider, sa.PROVIDER_ID)
@@ -169,14 +150,13 @@ class GovernedNativeAddonRestartTests(_ServiceHarness):
         persisted = self.repository.get(plan["plan_id"])
         self.assertEqual(persisted.operational.dispatch["attempt_count"], 1)
         self.assertEqual(persisted.operational.verification.status, "verified")
-        self.assertEqual(self.legacy.calls, [])
 
         # A second apply never sends again.
         await service.apply(plan["plan_id"], plan["plan_hash"])
         self.assertEqual(len(self.supervisor.posts), 1)
 
     async def test_native_plan_refuses_a_changed_addon_with_zero_posts(self):
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        service = await self.started(gateway(self.supervisor))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         plan = await self.grant(service, created)
         self.supervisor.addons["core_vlc"] = info("core_vlc", version="1.0.1")
@@ -190,24 +170,6 @@ class GovernedNativeAddonRestartTests(_ServiceHarness):
         self.assertEqual(persisted.operational.dispatch["attempt_count"], 0)
         self.assertIs(persisted.operational.dispatch["dispatched"], False)
 
-    async def test_plan_from_before_the_upgrade_applies_through_ha_mcp(self):
-        # Made by a runtime with no native client (beta.23 shape) ...
-        old = await self.started(gateway(None, legacy=self.legacy))
-        created = await old.create_addon_restart_plan(addon_slug="core_vlc")
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        plan = await self.grant(old, created)
-
-        # ... and applied after the upgrade, with the native client present.
-        new = await self.started(gateway(self.supervisor, legacy=self.legacy))
-        await new.apply(plan["plan_id"], plan["plan_hash"])
-
-        self.assertIn(("restart_addon", "core_vlc"), self.legacy.calls)
-        self.assertEqual(self.supervisor.posts, [])
-        persisted = self.repository.get(plan["plan_id"])
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(persisted.operational.dispatch["attempt_count"], 1)
-
 
 class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
     """The same plans applied through the F3 runtime, as in production."""
@@ -216,7 +178,7 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         return _with_f3(self, super().service(lifecycle), lifecycle)
 
     async def test_native_plan_applies_with_one_supervisor_post(self):
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        service = await self.started(gateway(self.supervisor))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         plan = await self.grant(service, created)
 
@@ -231,10 +193,9 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         )[0]
         record = service.f3_runtime.children.get(declaration["child_id"])
         self.assertEqual(record.dispatch_count, 1)
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_native_plan_refuses_a_changed_addon_with_zero_posts(self):
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        service = await self.started(gateway(self.supervisor))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         plan = await self.grant(service, created)
         self.supervisor.addons["core_vlc"] = info("core_vlc", version="1.0.1")
@@ -245,32 +206,12 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         self.assertIs(result["provider_dispatch_occurred"], False)
         self.assertEqual(self.supervisor.posts, [])
 
-    async def test_plan_from_before_the_upgrade_applies_through_ha_mcp(self):
-        old = await self.started(gateway(None, legacy=self.legacy))
-        created = await old.create_addon_restart_plan(addon_slug="core_vlc")
-        self.assertEqual(
-            self.repository.get(created["plan"]["plan_id"]).operational.provider,
-            LEGACY_PROVIDER,
-        )
-        plan = await self.grant(old, created)
-
-        new = await self.started(gateway(self.supervisor, legacy=self.legacy))
-        result = await new.apply(plan["plan_id"], plan["plan_hash"])
-
-        # The fake ha-mcp provider refuses after the send: the route is the
-        # point, not the outcome.
-        self.assertEqual(result["task_state"], "failed_post_dispatch")
-        self.assertEqual(
-            [call for call in self.legacy.calls if call[0] == "restart_addon"],
-            [("restart_addon", "core_vlc")],
-        )
-        self.assertEqual(self.supervisor.posts, [])
-
 
 class AddonHealthAttributionTests(_ServiceHarness):
     """A1-04: health names the provider that serves each add-on operation."""
 
-    NATIVE_ONLY = (
+    OPERATIONS = (
+        "restart_addon",
         "restart_self_addon",
         "start_addon",
         "stop_addon",
@@ -284,8 +225,8 @@ class AddonHealthAttributionTests(_ServiceHarness):
         ]["operations"]
 
     async def test_native_operations_are_attributed_without_ha_mcp(self):
-        operations = self.operations(gateway(self.supervisor, legacy=None))
-        for operation in ("restart_addon", *self.NATIVE_ONLY):
+        operations = self.operations(gateway(self.supervisor))
+        for operation in self.OPERATIONS:
             with self.subTest(operation=operation):
                 health = operations[operation]
                 self.assertEqual(health["provider_identity"], sa.PROVIDER_ID)
@@ -297,8 +238,8 @@ class AddonHealthAttributionTests(_ServiceHarness):
                 self.assertEqual(health["fallback"], "none")
 
     async def test_without_the_supervisor_client_nothing_claims_it(self):
-        operations = self.operations(gateway(None, legacy=self.legacy))
-        for operation in self.NATIVE_ONLY:
+        operations = self.operations(gateway(None))
+        for operation in self.OPERATIONS:
             with self.subTest(operation=operation):
                 health = operations[operation]
                 self.assertEqual(health["provider_identity"], sa.PROVIDER_ID)
@@ -309,43 +250,13 @@ class AddonHealthAttributionTests(_ServiceHarness):
                     health["provider_contract_status"],
                     "unavailable_or_unverified",
                 )
-        # An add-on restart without the native client stays on ha-mcp.
-        self.assertNotEqual(
-            operations["restart_addon"]["provider_identity"], sa.PROVIDER_ID
-        )
-
-
-class UpstreamAddonPlanTests(_ServiceHarness):
-    """The add-on that serves ha-mcp: native now, an old plan as it was."""
-
-    async def test_a_plan_from_before_keeps_its_class_and_goes_to_ha_mcp(self):
-        old = await self.started(gateway(None, legacy=self.legacy))
-        created = await old.create_addon_restart_plan(addon_slug=UPSTREAM_SLUG)
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(
-            persisted.operational.baseline["target_class"], "upstream_ha_mcp_addon"
-        )
-        plan = await self.grant(old, created)
-
-        self.supervisor.addons[UPSTREAM_SLUG] = info(UPSTREAM_SLUG)
-        new = await self.started(gateway(self.supervisor, legacy=self.legacy))
-        await new.apply(plan["plan_id"], plan["plan_hash"])
-
-        # The fake ha-mcp provider refuses after the send; the route is the
-        # point.  The Supervisor saw no request at all, not even a read.
-        self.assertEqual(
-            [call for call in self.legacy.calls if call[0] == "restart_addon"],
-            [("restart_addon", UPSTREAM_SLUG)],
-        )
-        self.assertEqual(self.supervisor.requests, [])
 
 
 class SupervisorEvidenceNormalizationTests(_ServiceHarness):
     """A native plan must carry the code-owned evidence exactly."""
 
     async def native_plan(self):
-        service = await self.started(gateway(self.supervisor, legacy=self.legacy))
+        service = await self.started(gateway(self.supervisor))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         self.plan_hash = created["plan"]["plan_hash"]
         return service, self.repository.get(created["plan"]["plan_id"])
@@ -406,7 +317,6 @@ class SupervisorEvidenceNormalizationTests(_ServiceHarness):
         with self.assertRaises(GovernanceError):
             await service.apply(plan.plan_id, self.plan_hash)
         self.assertEqual(self.supervisor.posts, [])
-        self.assertEqual(self.legacy.calls, [])
 
 
 SELF_POST = ("/addons/self/restart", ())
@@ -433,7 +343,6 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
     def lifecycle(self, process: str = "synthetic-process-one", runtime=None):
         return gateway(
             self.supervisor,
-            legacy=self.legacy,
             process_instance_id=process,
             runtime=RUNTIME if runtime is None else runtime,
         )
@@ -476,10 +385,9 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
                     "engineering_addon",
                 )
         self.assertEqual(self.supervisor.posts, [])
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_unknown_self_identity_refuses_every_restart_plan(self):
-        lifecycle = gateway(self.supervisor, legacy=self.legacy, self_identity=None)
+        lifecycle = gateway(self.supervisor, self_identity=None)
         service = await self.started(lifecycle)
         for requested in ("self", "SELF", "core_vlc"):
             with self.subTest(requested=requested):
@@ -490,7 +398,6 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
                     ErrorCode.SELF_ADDON_IDENTITY_UNAVAILABLE,
                 )
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_apply_sends_once_and_settles_on_the_new_process(self):
         service = await self.started(self.lifecycle())
@@ -513,7 +420,6 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
 
         self.assert_settled(plan["plan_id"])
         self.assertEqual(self.supervisor.posts, [SELF_POST])
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_the_same_process_never_settles_or_resends(self):
         service = await self.started(self.lifecycle())
@@ -604,7 +510,6 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
 
         self.assertEqual(self.supervisor.prechecks, ["self_restart"])
         self.assertEqual(self.supervisor.posts, [])
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_a_runtime_change_before_dispatch_is_refused(self):
         # The same process, but the server it runs is not the one the plan
@@ -626,7 +531,6 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
                 await self.apply_after_runtime_drift(service, plan)
 
                 self.assertEqual(self.supervisor.posts, [])
-                self.assertEqual(self.legacy.calls, [])
 
     async def test_a_lost_response_without_a_restart_never_verifies(self):
         await self.lost_response_never_verifies(sa.TransportFailure(sent=True))
@@ -667,15 +571,11 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         created = await service.create_addon_restart_plan(addon_slug="self")
         plan = await self.grant(service, created)
 
-        other = await self.started(gateway(None, legacy=self.legacy))
+        other = await self.started(gateway(None))
         with self.assertRaises(GovernanceError):
             await other.apply(plan["plan_id"], plan["plan_hash"])
 
         self.assertEqual(self.supervisor.posts, [])
-        self.assertEqual(
-            [call for call in self.legacy.calls if call[0] == "restart_addon"],
-            [],
-        )
 
     async def self_plan(self):
         service = await self.started(self.lifecycle())
@@ -774,7 +674,6 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         self.assertEqual(task["verification_summary"]["status"], "verified")
         self.assertEqual(self.supervisor.posts, [SELF_POST])
         self.assertEqual(self.dispatch_count(settled, result), 1)
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_the_same_process_never_settles_or_resends(self):
         service = await self.started(self.lifecycle())
@@ -888,15 +787,11 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         created = await service.create_addon_restart_plan(addon_slug="self")
         plan = await self.grant(service, created)
 
-        other = await self.started(gateway(None, legacy=self.legacy))
+        other = await self.started(gateway(None))
         result = await other.apply(plan["plan_id"], plan["plan_hash"])
 
         self.assertEqual(result["task_state"], "failed_pre_dispatch")
         self.assertEqual(self.supervisor.posts, [])
-        self.assertEqual(
-            [call for call in self.legacy.calls if call[0] == "restart_addon"],
-            [],
-        )
 
 
 if __name__ == "__main__":

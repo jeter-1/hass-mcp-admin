@@ -48,7 +48,6 @@ class DashboardRuntimeInvariantTests(unittest.TestCase):
                 "hass_mcp_engineering_beta/ha_mcp_engineering/governance/runtime.py",
                 "hass_mcp_engineering_beta/ha_mcp_engineering/governance/policy.py",
                 "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-                "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
             },
         )
 

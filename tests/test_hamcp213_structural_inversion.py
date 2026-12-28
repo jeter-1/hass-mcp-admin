@@ -757,7 +757,6 @@ class F3PathInversionTests(_InversionPathChecks, cs.dev14.ConfigurationPlanTestC
             configuration_gateway=cs.f3._ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=cs.f3._provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

@@ -2,11 +2,11 @@
 
 certifi 2026.10.19 (GHSA-6q48-6c7w-9gw2) removes exactly one root from the
 bundled CA store, ``emSign ECC Root CA - G3``, whose intermediates have
-compromised keys; core.py is unchanged. Engineering's httpx-based MCP clients
-(the SDK default client factory used by clients/mcp.py and
-clients/upstream_read.py, and the dashboard-analysis delegate transport) build
-their verifying SSL context from ``certifi.where()``. aiohttp REST/WebSocket
-clients use the interpreter default store and do not read certifi.
+compromised keys; core.py is unchanged. An httpx client, such as the MCP SDK's default
+client factory, builds its verifying SSL context from ``certifi.where()``; the
+Engineering runtime itself no longer opens one (HAMCP-652). aiohttp
+REST/WebSocket clients use the interpreter default store and do not read
+certifi.
 
 Loopback TLS with a synthetic, test-generated CA only; no external service,
 credential or live Home Assistant.
@@ -39,7 +39,6 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
-from ha_mcp_engineering.clients.dashboard_analysis import _AnalysisMcpHttp
 
 
 VERSION = "2026.10.19"
@@ -80,14 +79,8 @@ def _sdk_client():
     return create_mcp_http_client()
 
 
-def _analysis_transport():
-    return _AnalysisMcpHttp("https://127.0.0.1:1/mcp", {}, None, None, None, 0.0)
-
-
-def _context(client_or_transport):
-    if isinstance(client_or_transport, httpx.AsyncClient):
-        return client_or_transport._transport._pool._ssl_context
-    return client_or_transport.delegate._pool._ssl_context
+def _context(client):
+    return client._transport._pool._ssl_context
 
 
 class InstalledVersionTests(unittest.TestCase):
@@ -118,7 +111,7 @@ class BundleContentsTests(unittest.TestCase):
 
 
 class EngineeringHttpxTrustTests(unittest.TestCase):
-    """The verifying context of each Engineering httpx path is exactly the bundle."""
+    """The verifying context of the SDK's httpx client is exactly the bundle."""
 
     def test_sdk_default_client_trusts_exactly_the_bundle(self):
         with _default_env():
@@ -127,19 +120,11 @@ class EngineeringHttpxTrustTests(unittest.TestCase):
         self.assertEqual(trusted, _bundle())
         self.assertNotIn(REMOVED_EMSIGN_ECC_G3, trusted)
 
-    def test_dashboard_analysis_delegate_trusts_exactly_the_bundle(self):
-        with _default_env():
-            transport = _analysis_transport()
-        trusted = _trusted(_context(transport))
-        self.assertEqual(trusted, _bundle())
-        self.assertNotIn(REMOVED_EMSIGN_ECC_G3, trusted)
-
     def test_verification_and_hostname_checks_stay_required(self):
         with _default_env():
-            contexts = (_context(_sdk_client()), _context(_analysis_transport()))
-        for context in contexts:
-            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-            self.assertTrue(context.check_hostname)
+            context = _context(_sdk_client())
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
 
 class AiohttpTrustBoundaryTests(unittest.TestCase):
@@ -183,7 +168,7 @@ def _synthetic_ca_and_leaf(directory):
 
 
 class LoopbackTrustTests(unittest.IsolatedAsyncioTestCase):
-    """A root outside the bundle is refused on both Engineering httpx paths."""
+    """A root outside the bundle is refused by the SDK's httpx client."""
 
     async def asyncSetUp(self):
         loop = asyncio.get_running_loop()
@@ -229,12 +214,6 @@ class LoopbackTrustTests(unittest.IsolatedAsyncioTestCase):
         with _default_env():
             client = _sdk_client()
         await self._refused(client)
-        self.assertEqual(self.requests, 0)
-
-    async def test_dashboard_analysis_delegate_refuses_root_outside_bundle(self):
-        with _default_env():
-            transport = _analysis_transport().delegate
-        await self._refused(httpx.AsyncClient(transport=transport, trust_env=False))
         self.assertEqual(self.requests, 0)
 
     async def test_positive_control_same_peer_verifies_with_its_root(self):

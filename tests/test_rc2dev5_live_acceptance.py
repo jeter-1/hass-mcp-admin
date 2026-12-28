@@ -7,7 +7,6 @@ import copy
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -19,7 +18,6 @@ from tests.test_automation_reliability_analysis import (
 from tests.test_beta_observability import settings as application_settings
 from tests.test_entity_dependency_analysis import FakeProvider, TARGET, finding, scan
 from tests.test_governance import GovernanceTestCase
-from tests.test_rc3a_reviewed_contract import ReviewedFakeTransport, settings as dashboard_settings
 
 from ha_mcp_engineering.dependency import runtime as dependency_runtime
 from ha_mcp_engineering.dependency.index import DependencyIndex
@@ -27,7 +25,6 @@ from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
 from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService
 from ha_mcp_engineering.errors import (
     AutomationNotFoundError,
-    DashboardProviderError,
     EntityNotFoundError,
     ErrorCode,
     GovernanceError,
@@ -37,13 +34,9 @@ from ha_mcp_engineering.configuration import load_settings
 from ha_mcp_engineering.errors import ConfigurationError
 from ha_mcp_engineering.observability import METRICS
 from ha_mcp_engineering.request_context import current_telemetry
-from ha_mcp_engineering.providers.upstream_dashboard import UpstreamDashboardProvider
 from ha_mcp_engineering.providers.dispatch import CanonicalProviderDispatcher
 from ha_mcp_engineering.reliability.service import AutomationReliabilityAnalysisService
 from ha_mcp_engineering.sanitization import sanitize_untrusted_data
-
-
-FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class DependencyConfigurationTests(unittest.TestCase):
@@ -530,56 +523,6 @@ class PrewarmRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await runtime.shutdown()
         self.assertEqual(sleeper.delays, [45.0, 300.0])
         self.assertTrue(task.done())
-
-
-class DashboardDomainOutcomeTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        METRICS.reset()
-        self.transport = ReviewedFakeTransport()
-        self.provider = UpstreamDashboardProvider()
-        self.provider.configure(dashboard_settings(), transport=self.transport)
-        await self.provider.refresh_capabilities()
-
-    async def test_exact_713_envelope_is_not_found_without_health_degradation(self):
-        fixture = json.loads(
-            (FIXTURES / "ha_mcp_7_13_dashboard_not_found.json").read_text(encoding="utf-8")
-        )
-        self.transport.payload = fixture
-        before = METRICS.snapshot()["provider_routing"]["provider_operational_failures"]
-        with self.assertRaises(DashboardProviderError) as caught:
-            await self.provider.get_dashboard_config(
-                url_path="missing-dashboard", force_reload=True, response_limit=60_000
-            )
-        self.assertEqual(caught.exception.code, ErrorCode.DASHBOARD_NOT_FOUND)
-        self.assertFalse(caught.exception.retryable)
-        health = self.provider.health_snapshot()
-        self.assertEqual(health["session_state"], "idle")
-        self.assertEqual(health["operational_status"], "available")
-        self.assertEqual(health["contract_status"], "valid")
-        self.assertEqual(health["failure_counts"]["dashboard_not_found"], 1)
-        self.assertEqual(health["failure_counts"]["upstream_error"], 0)
-        after = METRICS.snapshot()["provider_routing"]["provider_operational_failures"]
-        self.assertEqual(after, before)
-        self.transport.payload = {"dashboards": []}
-        valid = await self.provider.list_dashboards(limit=10, response_limit=60_000)
-        self.assertEqual(valid.data["count"], 0)
-
-    async def test_similar_generic_error_is_not_misclassified(self):
-        self.transport.payload = {
-            "success": False,
-            "error": {
-                "code": "SERVICE_CALL_FAILED",
-                "message": "Wrapper mentions Unknown config specified: missing-dashboard",
-            },
-            "action": "get",
-            "url_path": "missing-dashboard",
-        }
-        with self.assertRaises(DashboardProviderError) as caught:
-            await self.provider.get_dashboard_config(
-                url_path="missing-dashboard", force_reload=True, response_limit=60_000
-            )
-        self.assertEqual(caught.exception.code, ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR)
-        self.assertEqual(self.provider.health_snapshot()["session_state"], "failed")
 
 
 class DirectDomainOutcomeTests(unittest.IsolatedAsyncioTestCase):

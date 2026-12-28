@@ -91,14 +91,20 @@ itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
 ha-mcp address is configured. Verification reads the add-on from Supervisor:
 another add-on must be started again with unchanged identity and version after
 Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
-must show a new process (`process_identity`). A plan made by an older version
-keeps the ha-mcp provider it names, and the paragraphs below about the reviewed
-upstream add-on and its endpoint binding apply only to such a plan.
+must show a new process (`process_identity`).
+
+Since 2.21.0 the ha-mcp provider is deleted (HAMCP-898). A plan that an older
+version made with it still loads, but approve and apply refuse it before anything
+is sent. One that was already sent ends in manual review and is not read back.
+The paragraphs below about the reviewed upstream add-on, its endpoint binding and
+the ha-mcp tool contracts describe earlier versions; they explain what the stored
+records hold.
 
 Upgrade note: a plan written before this build that was never dispatched for
 reload, restart or backup carries ha-mcp provider evidence. It fails closed at
-preflight (it cannot match native evidence) and must be re-planned. Plans that
-already dispatched keep their recorded evidence and recover normally.
+preflight (it cannot match native evidence) and must be re-planned. Until 2.20
+plans that already dispatched kept their recorded evidence and recovered
+normally; since 2.21.0 they end in manual review as described above.
 
 ## Beta 11 bounded restart reconciliation
 
@@ -495,7 +501,7 @@ only when produced by a successful identity read after the qualified outage;
 it is never inferred from acknowledgement, current availability, or the
 reconnection boolean alone.
 
-## ha-mcp 9.2.0 lifecycle (HAMCP-401 Phase 1)
+## ha-mcp 9.2.0 lifecycle (HAMCP-401 Phase 1; deleted in 2.21.0)
 
 On ha-mcp 9.2.0 the lifecycle provider is admitted for the same three
 governed operations; backup stays held. Each admitted release has its own

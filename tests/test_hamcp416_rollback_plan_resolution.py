@@ -43,7 +43,6 @@ from tests.test_dev14_configuration_plans import (  # noqa: E402
 )
 from tests.test_f3_runtime_integration import (  # noqa: E402
     _ExactFakeConfigurationGateway,
-    _provider_identity,
 )
 from tests.test_hamcp189_rollback_core_lease import LeaseCore  # noqa: E402
 
@@ -59,7 +58,6 @@ class RollbackPlanResolutionTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

@@ -20,10 +20,8 @@ I2a-D removes the 8.4.3 row, so per ANSWER 20261122-0005-01 A3:
 
 from __future__ import annotations
 
-from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -36,27 +34,14 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    McpDashboardHandshake,
-    McpDashboardRead,
-)
-from ha_mcp_engineering.f3_dashboard.provider import (  # noqa: E402
-    SETTER_PROFILE_ID,
-    provider_contract_hash,
-)
 from ha_mcp_engineering.signed_registry.journal import TRUST_ANCHOR_KEY_ID  # noqa: E402
 from ha_mcp_engineering.providers.upstream_contracts import (  # noqa: E402
     CONTRACT_FAMILY,
     decide_admission,
     load_attestations,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UpstreamDashboardProvider,
-)
 from signed_registry_fixtures import RegistrySigner  # noqa: E402
 from support import frozen_signed_reuse  # noqa: E402
-from support.ha_mcp_captures import capture as shipped_capture  # noqa: E402
-from test_ha_mcp_production_readmission import _settings  # noqa: E402
 
 
 # The frozen 8.2.0 policy's read routes: the shipped 9.2.0 reads without the
@@ -93,53 +78,6 @@ FROZEN_READS = frozenset(
 )
 # The synthetic future release that signed reuse admits on the frozen row.
 FUTURE = "8.2.1"
-SHIPPED = "9.2.0"
-
-
-class _DashboardTransport:
-    def __init__(self, tools: list[dict], *, version: str = SHIPPED) -> None:
-        self.handshake = McpDashboardHandshake(
-            protocol_version="2025-03-26",
-            server_name="ha-mcp",
-            server_version=version,
-            tools=tuple(deepcopy(tools)),
-            connection_latency_ms=1.0,
-        )
-        self.calls = 0
-
-    async def execute_dashboard_read(self, arguments, capability_validator):
-        capability_validator(self.handshake)
-        self.calls += 1
-        # One row: 9.2.0 reports a failed registry read as an empty list, so
-        # an empty list is partial by design.
-        row = {
-            "id": "operations",
-            "url_path": "operations",
-            "mode": "storage",
-            "title": "Operations",
-            "require_admin": False,
-            "show_in_sidebar": True,
-        }
-        return McpDashboardRead(
-            handshake=self.handshake,
-            call_result={
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "success": True,
-                                "action": "list",
-                                "dashboards": [row],
-                                "count": 1,
-                            }
-                        ),
-                    }
-                ],
-                "isError": False,
-            },
-            tool_call_latency_ms=1.0,
-        )
 
 
 class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
@@ -160,22 +98,6 @@ class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
             self.release.policy.classification_counts["automatic_read"],
             len(FROZEN_READS),
         )
-
-    async def test_ha_mcp_dashboard_read_carries_no_setter_authority(self) -> None:
-        transport = _DashboardTransport(shipped_capture(SHIPPED)["tools"])
-        provider = UpstreamDashboardProvider()
-        provider.configure(
-            _settings(self.signer.public_key_base64), transport=transport
-        )
-        result = await provider.list_dashboards(limit=5, response_limit=60_000)
-        self.assertEqual(result.completeness, "complete")
-        self.assertEqual(transport.calls, 1)
-        # HAMCP-641: the ha-mcp getter read carries no setter authority.  The
-        # setter is Core's own save, admitted by the compiled native profile
-        # (ADR-025), so ha-mcp can no longer supply or imply write authority.
-        self.assertIsNone(result.provider_authority)
-        self.assertEqual(SETTER_PROFILE_ID, "core.dashboard_configuration_operation")
-        self.assertRegex(provider_contract_hash(), r"^[0-9a-f]{64}$")
 
     def test_signed_dashboard_data_selects_only_one_compiled_family(self) -> None:
         current = next(

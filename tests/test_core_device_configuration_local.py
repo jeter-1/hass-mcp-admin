@@ -3251,8 +3251,7 @@ class StrictFullUpstreamForm(unittest.TestCase):
         self.assertEqual(CHILD_CONSUMER, "9.2.0")
         self.assertIn(CHILD_CONSUMER, ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES)
         self.assertEqual(self.STRICT, "http://127.0.0.1:18298/beta23-real-ha-mcp/catalog/full")
-        self.assertEqual(ha_mcp_endpoint.classify_endpoint_form(self.STRICT), ha_mcp_endpoint.STRICT_FULL)
-        self.assertEqual(ha_mcp_endpoint.classify_endpoint_form(self.BARE), ha_mcp_endpoint.LEGACY)
+        self.assertEqual(self.STRICT, self.BARE + ha_mcp_endpoint.EXPECTED_SELECTOR_SUFFIX)
         self.assertEqual(settings().upstream_dashboard_mcp_url, self.STRICT)
 
     def test_the_strict_form_is_accepted_for_a_strict_release(self):

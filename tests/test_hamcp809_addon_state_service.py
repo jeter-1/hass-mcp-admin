@@ -72,7 +72,7 @@ class GovernedAddonStateTests(_ServiceHarness):
         return self.supervisor
 
     def lifecycle(self):
-        return gateway(self.supervisor, legacy=self.legacy)
+        return gateway(self.supervisor)
 
     def post(self, action):
         return (f"/addons/{{}}/{action}", ("core_vlc",))
@@ -107,7 +107,6 @@ class GovernedAddonStateTests(_ServiceHarness):
                 # The plan names the action plainly (e1).
                 self.assertIn(action.capitalize(), persisted.title)
                 self.assertEqual(self.supervisor.posts, [])
-                self.assertEqual(self.legacy.calls, [])
 
     async def test_default_action_is_still_restart(self):
         self.supervisor = StatefulSupervisor({"core_vlc": info("core_vlc")})
@@ -156,7 +155,7 @@ class GovernedAddonStateTests(_ServiceHarness):
         self.assertEqual(self.repository.list(), [])
 
     async def test_without_the_native_client_start_and_stop_are_refused(self):
-        service = await self.started(gateway(None, legacy=self.legacy))
+        service = await self.started(gateway(None))
         for action in ACTIONS:
             with self.subTest(action=action):
                 with self.assertRaises(GovernanceError) as raised:
@@ -167,7 +166,6 @@ class GovernedAddonStateTests(_ServiceHarness):
                     raised.exception.code,
                     ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
                 )
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_an_addon_already_in_the_state_is_refused(self):
         for action, (_, _, expected) in ACTIONS.items():
@@ -202,7 +200,6 @@ class GovernedAddonStateTests(_ServiceHarness):
                 self.assertEqual(
                     self.supervisor.addons["core_vlc"]["state"], expected
                 )
-                self.assertEqual(self.legacy.calls, [])
                 await service.apply(plan["plan_id"], plan["plan_hash"])
                 self.assertEqual(len(self.supervisor.posts), 1)
 
@@ -360,12 +357,11 @@ class GovernedAddonStateTests(_ServiceHarness):
             with self.subTest(action=action):
                 service, created = await self.planned(action)
                 plan = await self.grant(service, created)
-                other = await self.started(gateway(None, legacy=self.legacy))
+                other = await self.started(gateway(None))
 
                 await self.assert_refused_without_client(other, plan)
 
                 self.assertEqual(self.supervisor.posts, [])
-                self.assertEqual(self.legacy.calls, [])
 
     async def assert_refused_without_client(self, service, plan):
         with self.assertRaises(GovernanceError):

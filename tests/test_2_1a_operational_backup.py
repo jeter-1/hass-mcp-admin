@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -17,7 +16,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from mcp import types as mcp_types
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,11 +25,6 @@ if str(ROOT / "tests") not in sys.path:
     sys.path.append(str(ROOT / "tests"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
-    BeforeDispatchFailure,
-    McpReadCatalog,
-    McpReadGatewayTransport,
-)
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance.config_validation import (  # noqa: E402
     normalize_configuration_validation,
@@ -57,13 +50,7 @@ from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeBackupInputs,
     native_provider_evidence,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-)
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.tools.governance import (  # noqa: E402
-    apply_change_plan as public_apply_change_plan,
-)
 
 
 class Clock:

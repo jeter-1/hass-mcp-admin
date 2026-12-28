@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import secret_paths, secret_set
 from ..audit import AuditLogger, AuditRecord
+from ..capabilities import ha_mcp_retired_status
 from ..clients.paths import UnsafeRequestPathError, rest_path
 from ..clients.rest import (
     ExpectedHttpStatus,
@@ -85,8 +86,6 @@ from ..f3_dashboard.constants import (
     NATIVE_DASHBOARD_ARGUMENT_MODEL,
     NATIVE_DASHBOARD_PROVIDER,
     NATIVE_SETTER_COMMAND,
-    PRE_NATIVE_DASHBOARD_PROVIDER,
-    PRE_NATIVE_DASHBOARD_TOOL,
 )
 from ..f3_dashboard.json_codec import canonical_json_bytes, engineering_sha256
 from ..f3_dashboard.serialization import (
@@ -1275,7 +1274,6 @@ class ChangeGovernanceService:
         | None = None,
         task_repository: ExecutionTaskRepository | None = None,
         dashboard_gateway: Any | None = None,
-        provider_identity_reader: Callable[[], Awaitable[dict[str, str]]] | None = None,
         approval_notifications: Any | None = None,
         plan_observability_cursor_key: bytes | None = None,
         entity_metadata_gateway: Any | None = None,
@@ -1352,7 +1350,6 @@ class ChangeGovernanceService:
             input_select_dependency_risk_reader
             or read_input_select_dependency_risk
         )
-        self.provider_identity_reader = provider_identity_reader
         self.approval_notifications = approval_notifications
         self._plan_observability_cursor_key = (
             plan_observability_cursor_key or secrets.token_bytes(32)
@@ -18254,6 +18251,11 @@ class ChangeGovernanceService:
 
     def _require_current_normalization(self, plan: ChangePlan) -> None:
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
+            from ..f3_runtime.runtime import _refuse_ha_mcp_plan
+
+            # HAMCP-898: a plan that names ha-mcp is refused by name before
+            # anything else; the owner plans it again.
+            _refuse_ha_mcp_plan(plan)
             operational = plan.operational
             if plan.operation is ChangeOperation.UPDATE_DASHBOARD:
                 evidence = (
@@ -18304,21 +18306,6 @@ class ChangeGovernanceService:
                         plan.rollback.available,
                     )
                 )
-                if (
-                    getattr(operational, "provider", None)
-                    == PRE_NATIVE_DASHBOARD_PROVIDER
-                    or evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
-                ):
-                    # HAMCP-641: a dashboard plan written before the native
-                    # save names the ha-mcp setter.  It is refused by name and
-                    # never reaches a write; the owner plans it again.
-                    raise GovernanceError(
-                        ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                        details={
-                            "resource_id": plan.plan_id,
-                            "reason": "dashboard_plan_predates_native_save",
-                        },
-                    )
                 if invalid_dashboard:
                     raise GovernanceError(
                         ErrorCode.APPROVAL_HASH_MISMATCH,
@@ -18352,8 +18339,7 @@ class ChangeGovernanceService:
                 != plan.current_state_fingerprint
             )
             # HAMCP-644: a plan bound to the code-owned native provider must
-            # carry exactly that provider's evidence; every other operational
-            # plan keeps the legacy ha-mcp constraint checks.
+            # carry exactly that provider's evidence.
             is_native = (
                 operational is not None
                 and operational.provider == NATIVE_PROVIDER
@@ -18427,16 +18413,7 @@ class ChangeGovernanceService:
                             if operational
                             else None
                         )
-                        not in {"upstream_operational_backup", NATIVE_PROVIDER},
-                        not is_native and constraints.get("scope") != "snapshot",
-                        not is_native and constraints.get("action") != "create",
-                        not is_native
-                        and constraints.get("restore_allowed") is not False,
-                        not is_native
-                        and constraints.get("delete_allowed") is not False,
-                        not is_native
-                        and constraints.get("arbitrary_arguments_allowed")
-                        is not False,
+                        != NATIVE_PROVIDER,
                         stable_hash(
                             {
                                 "operation": (
@@ -18480,7 +18457,6 @@ class ChangeGovernanceService:
                             else None
                         )
                         not in {
-                            "upstream_operational_lifecycle",
                             NATIVE_PROVIDER,
                             supervisor_addons.PROVIDER_ID,
                         },
@@ -18490,25 +18466,10 @@ class ChangeGovernanceService:
                         (
                             plan.operation
                             == ChangeOperation.CONTROLLED_RELOAD
-                            and (
-                                (
-                                    plan.target_id not in RELOAD_SERVICES
-                                    and not (
-                                        is_native
-                                        and is_config_entry_id(plan.target_id)
-                                    )
-                                )
-                                or (
-                                    not is_native
-                                    and (
-                                        constraints.get("entry_id_allowed")
-                                        is not False
-                                        or constraints.get(
-                                            "reload_all_allowed"
-                                        )
-                                        is not False
-                                    )
-                                )
+                            and plan.target_id not in RELOAD_SERVICES
+                            and not (
+                                is_native
+                                and is_config_entry_id(plan.target_id)
                             )
                         ),
                         (
@@ -18521,12 +18482,6 @@ class ChangeGovernanceService:
                                 )
                                 is not False
                             )
-                        ),
-                        (
-                            plan.operation
-                            == ChangeOperation.RESTART_HOME_ASSISTANT
-                            and not is_native
-                            and constraints.get("confirm") is not True
                         ),
                         (
                             plan.operation
@@ -20853,7 +20808,6 @@ class ChangeGovernanceService:
             )
         )
         backup_provider = self._backup_provider_health_snapshot()
-        lifecycle_provider = self._lifecycle_provider_health_snapshot()
         addon_provider = self._supervisor_addon_provider_health_snapshot()
         helper_state_provider = (
             self._helper_state_provider_health_snapshot(
@@ -20864,7 +20818,7 @@ class ChangeGovernanceService:
             )
         )
         operational["provider"] = backup_provider
-        operational["lifecycle_provider"] = lifecycle_provider
+        operational["lifecycle_provider"] = ha_mcp_retired_status()
         operational["helper_state_provider"] = helper_state_provider
         # One admission snapshot for all four groups (HAMCP-181 PR2 M2).
         admission = self.core_admission_snapshot()
@@ -20934,9 +20888,7 @@ class ChangeGovernanceService:
                 else helper_state_provider
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
-                else self._addon_operation_provider_health(
-                    operation, addon_provider, lifecycle_provider
-                )
+                else addon_provider
             )
             operation_health["provider_identity"] = provider_health.get(
                 "provider"
@@ -21071,63 +21023,6 @@ class ChangeGovernanceService:
 
         addons = getattr(self.lifecycle_gateway, "addons", None)
         return supervisor_addons.health_snapshot(addons is not None)
-
-    @staticmethod
-    def _addon_operation_provider_health(
-        operation: str,
-        addon_provider: dict[str, Any],
-        lifecycle_provider: dict[str, Any],
-    ) -> dict[str, Any]:
-        """The provider that serves ``operation`` (A1-04).
-
-        Start, stop, update, options and the self restart have only the
-        native Supervisor provider. An add-on restart is native whenever
-        that provider is configured; otherwise it stays on ha-mcp.
-        """
-
-        if operation in {
-            ChangeOperation.RESTART_SELF_ADDON.value,
-            ChangeOperation.START_ADDON.value,
-            ChangeOperation.STOP_ADDON.value,
-            ChangeOperation.UPDATE_ADDON.value,
-            ChangeOperation.SET_ADDON_OPTIONS.value,
-        }:
-            return addon_provider
-        if (
-            operation == ChangeOperation.RESTART_ADDON.value
-            and addon_provider.get("configured")
-        ):
-            return addon_provider
-        return lifecycle_provider
-
-    def _lifecycle_provider_health_snapshot(self) -> dict[str, Any]:
-        if self.lifecycle_gateway is None:
-            return {
-                "provider": "upstream_operational_lifecycle",
-                "configured": False,
-                "operational_status": "unavailable",
-                "fallback_count": 0,
-                "fallback_policy": "none",
-            }
-        snapshot = getattr(self.lifecycle_gateway, "health_snapshot", None)
-        if not callable(snapshot):
-            return {
-                "provider": "upstream_operational_lifecycle",
-                "configured": True,
-                "operational_status": "unavailable",
-                "fallback_count": 0,
-                "fallback_policy": "none",
-            }
-        try:
-            return snapshot()
-        except AttributeError:
-            return {
-                "provider": "upstream_operational_lifecycle",
-                "configured": True,
-                "operational_status": "unavailable",
-                "fallback_count": 0,
-                "fallback_policy": "none",
-            }
 
     # HAMCP-181 PR2 review 1 (M2): the Core-admitted provider groups that
     # health and list_capabilities both project from one admission snapshot:
@@ -22271,17 +22166,6 @@ class ChangeGovernanceService:
                 "fallback_policy": "none",
             }
         )
-        lifecycle_provider_health = (
-            self._lifecycle_provider_health_snapshot()
-            if include_provider_health
-            else {
-                "provider": "upstream_operational_lifecycle",
-                "configured": self.lifecycle_gateway is not None,
-                "operational_status": "unavailable",
-                "fallback_count": 0,
-                "fallback_policy": "none",
-            }
-        )
         helper_state_provider_health = (
             self._helper_state_provider_health_snapshot()
             if include_provider_health
@@ -22322,11 +22206,7 @@ class ChangeGovernanceService:
                 else helper_state_provider_health
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
-                else self._addon_operation_provider_health(
-                    operation,
-                    self._supervisor_addon_provider_health_snapshot(),
-                    lifecycle_provider_health,
-                )
+                else self._supervisor_addon_provider_health_snapshot()
             )
             by_type[operation] = {
                 "plans_created": sum(
@@ -22548,7 +22428,7 @@ class ChangeGovernanceService:
                 else None
             ),
             "provider": backup_provider_health,
-            "lifecycle_provider": lifecycle_provider_health,
+            "lifecycle_provider": ha_mcp_retired_status(),
             "fallback_count": 0,
             "rollback_available": False,
         }

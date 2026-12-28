@@ -25,9 +25,6 @@ from ha_mcp_engineering.governance.runtime import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
     PREVALIDATION_ENFORCEMENT_TOOLS,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UPSTREAM_DASHBOARD,
-)
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import (  # noqa: E402
     AuthenticatedMcpGateway,
@@ -397,11 +394,6 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
                 "command",
                 new_callable=AsyncMock,
             ) as websocket_spy,
-            patch.object(
-                UPSTREAM_DASHBOARD,
-                "list_dashboards",
-                new_callable=AsyncMock,
-            ) as upstream_spy,
             patch.object(GOVERNANCE, "require") as governance_spy,
         ):
             for tool_name in PREVALIDATION_ENFORCEMENT_TOOLS:
@@ -418,7 +410,6 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
                 )
         rest_spy.assert_not_awaited()
         websocket_spy.assert_not_awaited()
-        upstream_spy.assert_not_awaited()
         governance_spy.assert_not_called()
 
     def test_unknown_tool_is_audited_as_invalid_request(self):

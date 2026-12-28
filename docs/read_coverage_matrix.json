@@ -2868,15 +2868,15 @@
        "anchor": "async def dashboard_body("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dashboard_results.py",
        "anchor": "CONFIGURATION_TOOL_GROWING_TIMING = ("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dashboard_results.py",
        "anchor": "def _estimated_configuration_response_size"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dashboard_results.py",
        "anchor": "\"response_too_large\",\n\"dashboard_not_found\","
       },
       {
@@ -2913,14 +2913,14 @@
     },
     {
      "tool": "ha_config_get_dashboard",
-     "provider": "ha-mcp (delegated provider tool; no longer used by any dashboard read)",
-     "purpose_binding": "none from HAMCP-640: list_dashboards, get_dashboard_config and dashboard_integrity_analysis read Core natively",
-     "admission": "ha-mcp required dashboard tool, reviewed per upstream release; still required by the governed dashboard update path until HAMCP-641",
+     "provider": "ha-mcp (a name the reviewed policy still lists; nothing calls it)",
+     "purpose_binding": "none: list_dashboards, get_dashboard_config and dashboard_integrity_analysis read Core natively (HAMCP-640), the governed dashboard update reads and saves through Core (HAMCP-641), and the client that called it is deleted (HAMCP-898)",
+     "admission": "not callable: clients cannot call it and no Engineering code sends it; the name goes with the ha-mcp policy (HAMCP-899)",
      "completeness": "partial",
-     "detail": "HAMCP-640: the three read tools no longer call it; clients cannot call it directly. The governed dashboard update and its read-back still use the delegated provider until HAMCP-641 moves them to Core.",
+     "detail": "Kept only because the reviewed ha-mcp policy still names it. No read, save or read-back uses it.",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/mcp.py",
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py",
        "anchor": "REQUIRED_DASHBOARD_TOOL = \"ha_config_get_dashboard\""
       }
      ]
@@ -3073,7 +3073,7 @@
      ],
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dashboard_results.py",
        "anchor": "\"response_too_large\",\n\"dashboard_not_found\","
       },
       {
@@ -5519,7 +5519,7 @@
      ],
      "policy": "governed plan, exact-hash external approval",
      "admission": "native: direct_supervisor_addon_lifecycle (direct-supervisor-addon-v1); Supervisor POST /addons/<slug>/restart, or /addons/self/restart for Engineering itself; planning is Core-independent (supervisor_api_only); no upstream dispatch, no fallback",
-     "detail": "Restart only, of any installed add-on and of Engineering itself (restart_self_addon). The configured ha-mcp address has no say in the route. An argument that is not offered is refused before any plan. A plan made before 2.21.0 keeps the ha-mcp provider it names.",
+     "detail": "Restart only, of any installed add-on and of Engineering itself (restart_self_addon). The configured ha-mcp address has no say in the route. An argument that is not offered is refused before any plan. A plan made before 2.21.0 keeps the provider it names; one that names ha-mcp is refused at approval and at apply, before any send (HAMCP-898).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
@@ -7096,7 +7096,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "9f3bda228fb8c9ee4a104713559148d80434a183ecf46d36df3f4f958e8fc44c",
+   "fingerprint": "4473db97ef24c4d857908777dcb04c65faa639d4a774275b7476722738b0370c",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7224,7 +7224,7 @@
     "native:create_configuration_delete_plan": "1aa89c354aab1dda",
     "native:create_configuration_plan": "c861b4c347d3d4fb",
     "native:create_dashboard_metadata_plan": "40154aac4cb3818e",
-    "native:create_dashboard_update_plan": "0b5de7cfdbbff891",
+    "native:create_dashboard_update_plan": "553ebdd25c48c170",
     "native:create_entity_availability_exposure_plan": "b1db5c63373d7236",
     "native:create_entity_metadata_plan": "a80edb235f544c22",
     "native:create_helper_options_plan": "894c19b461e7e134",

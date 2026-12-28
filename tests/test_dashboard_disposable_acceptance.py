@@ -183,12 +183,9 @@ class DisposableNetworkTests(unittest.TestCase):
         self.assertNotIn("synthetic-token-not-a-credential", run)
         self.assertEqual(run[run.index(driver.MCP) + 1:], ("ha-mcp-web",))
         self.assertIn("9.2.0", endpoint.STRICT_FULL_SELECTOR_RELEASES)
-        self.assertEqual(endpoint.classify_endpoint_form(url), endpoint.STRICT_FULL)
+        self.assertTrue(url.endswith(endpoint.EXPECTED_SELECTOR_SUFFIX))
         self.assertEqual(driver.harness_url("http://127.0.0.1:8086", urlsplit(url).path),
                          "http://127.0.0.1:8086/synthetic-upstream-secret/mcp/catalog/full")
-        legacy = "http://172.28.0.3:8086/disposable-dashboard-mcp"
-        self.assertEqual(endpoint.classify_endpoint_form(legacy), endpoint.LEGACY)
-        self.assertEqual(endpoint.selector_refusal_code(legacy), endpoint.UPSTREAM_CATALOG_MODE_UNADMITTED)
 
     def test_unknown_container_or_port_refuses_before_docker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -275,7 +272,7 @@ OBSERVER_SPEC.loader.exec_module(observer)
 sys.path[:0] = [str(path) for path in (ROOT / "scripts", ROOT / "hass_mcp_engineering_beta") if str(path) not in sys.path]
 import alarmo_inspection_contract_acceptance as alarmo  # noqa: E402
 # Loaded here so no replay first imports it inside a test's event loop.
-import ha_mcp_engineering.clients.mcp  # noqa: E402,F401
+import ha_mcp_engineering.clients  # noqa: E402,F401
 SCRIPT = ROOT / "scripts/dashboard_analysis_disposable_acceptance.py"
 SCENARIO = {node.name: node for node in ast.walk(ast.parse(SCRIPT.read_text()))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}

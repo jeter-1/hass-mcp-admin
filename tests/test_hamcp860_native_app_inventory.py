@@ -22,7 +22,6 @@ Every add-on, slug, token and value is synthetic.
 from __future__ import annotations
 
 import ast
-import asyncio
 from collections import Counter
 import json
 from pathlib import Path
@@ -50,14 +49,7 @@ from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalError,
 )
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleProviderError,
-)
-from ha_mcp_engineering.request_context import (  # noqa: E402
-    begin_request,
-    current_telemetry,
-    end_request,
-)
+from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.sanitization import (  # noqa: E402
     marker_collision_health,
@@ -77,7 +69,6 @@ from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     LEGACY_PROVIDER,
     SELF,
     FakeSupervisor,
-    LegacyProvider,
     gateway,
     info,
 )
@@ -521,33 +512,17 @@ class ProviderLabelTests(_ServiceHarness):
         )
 
     async def test_a_native_miss_names_supervisor(self):
-        reply = await self.missing(gateway(self.supervisor, legacy=self.legacy))
+        reply = await self.missing(gateway(self.supervisor))
         self.assertCoverage(reply, NATIVE, True)
         self.assertEqual(NATIVE, sa.PROVIDER_ID)
         self.assertEqual(
             [request.route_key for request in self.supervisor.requests], ["info"]
         )
-        self.assertEqual(self.legacy.calls, [])
-
-    async def test_a_ha_mcp_miss_keeps_its_name(self):
-        # The provider's own failure type, so the gateway supplies the label.
-        for sent in (0, 1):
-            with self.subTest(requests=sent):
-                async def absent(slug, sent=sent):
-                    self.telemetry.upstream_request_count += sent
-                    raise OperationalLifecycleProviderError(
-                        "addon_not_found", dispatched=False
-                    )
-
-                self.legacy.get_addon = absent
-                reply = await self.missing(gateway(None, legacy=self.legacy))
-                self.assertCoverage(reply, LEGACY_PROVIDER, bool(sent))
-                self.assertEqual(self.supervisor.requests, [])
 
     async def failed_apply(self, change):
         """The reply of an approved native restart after ``change``."""
 
-        lifecycle = gateway(self.supervisor, legacy=self.legacy)
+        lifecycle = gateway(self.supervisor)
         service = await self.started(lifecycle)
         plan = await self.grant(
             service,
@@ -580,7 +555,7 @@ class ProviderLabelTests(_ServiceHarness):
     async def test_a_miss_before_any_request_says_so(self):
         for provider in (NATIVE, LEGACY_PROVIDER):
             with self.subTest(provider=provider):
-                lifecycle = gateway(self.supervisor, legacy=self.legacy)
+                lifecycle = gateway(self.supervisor)
                 lifecycle.planning_evidence = mock.AsyncMock(
                     side_effect=LifecycleGatewayError(
                         "addon_not_found", provider=provider, request_made=False
@@ -595,21 +570,20 @@ class ProviderLabelTests(_ServiceHarness):
             mock.AsyncMock(side_effect=sa.SupervisorAddonError("addon_not_found")),
         ):
             reply = await self.missing(
-                gateway(self.supervisor, legacy=self.legacy)
+                gateway(self.supervisor)
             )
         self.assertCoverage(reply, NATIVE, False)
 
     async def test_a_native_refusal_makes_no_request_and_blames_no_provider(self):
         reply = await self.missing(
-            gateway(self.supervisor, legacy=self.legacy, self_identity=None)
+            gateway(self.supervisor, self_identity=None)
         )
         self.assertEqual(reply["error_code"], "self_addon_identity_unavailable")
         self.assertNotIn(LEGACY_PROVIDER, json.dumps(reply))
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(self.legacy.calls, [])
 
     async def test_a_failure_without_a_provider_is_unknown(self):
-        lifecycle = gateway(self.supervisor, legacy=self.legacy)
+        lifecycle = gateway(self.supervisor)
         lifecycle.planning_evidence = mock.AsyncMock(
             side_effect=LifecycleGatewayError("addon_not_found")
         )
@@ -625,7 +599,7 @@ class ProviderLabelTests(_ServiceHarness):
         )
 
     async def test_the_label_is_never_stored(self):
-        await self.missing(gateway(self.supervisor, legacy=self.legacy))
+        await self.missing(gateway(self.supervisor))
         for path in Path(self.temp.name).rglob("*"):
             if path.is_file():
                 self.assertNotIn("request_made", path.read_text(encoding="utf-8"))
@@ -692,42 +666,26 @@ class FailureConversionTests(unittest.IsolatedAsyncioTestCase):
                         )
                     client.assert_awaited_once()
 
-    async def test_every_ha_mcp_or_core_failure(self):
+    async def test_every_core_failure(self):
         hook = mock.Mock()
         sites = {
-            "get_addon": lambda g: g.planning_evidence("restart_addon", "core_vlc"),
-            "restart_addon": lambda g: g.dispatch_addon_restart(
-                "core_vlc", before_dispatch=hook, provider=LEGACY_PROVIDER),
             "reload": lambda g: g.dispatch_reload("automation", before_dispatch=hook),
             "restart_home_assistant": lambda g: g.dispatch_home_assistant_restart(
                 before_dispatch=hook),
         }
         for method, call in sites.items():
-            for sent in (0, 1):
-                for error, provider in ((OperationalLifecycleProviderError,
-                                         LEGACY_PROVIDER),
-                                        (NativeOperationalError, None)):
-                    if method == "restart_addon" and provider is None:
-                        continue  # Core never restarts an add-on.
-                    with self.subTest(method=method, requests=sent,
-                                      error=error.__name__):
-                        telemetry, token = begin_request()
-                        telemetry.upstream_request_count = sent
-                        legacy = LegacyProvider()
-                        asked = mock.AsyncMock(
-                            side_effect=error("addon_not_found", dispatched=bool(sent))
-                        )
-                        setattr(legacy, method, asked)
-                        try:
-                            await self.assertConverted(
-                                call(gateway(None, legacy=legacy)),
-                                provider=provider,
-                                made=bool(sent) and provider is not None,
-                                dispatched=bool(sent),
-                            )
-                        finally:
-                            end_request(token)
-                        asked.assert_awaited_once()
+            for sent in (False, True):
+                with self.subTest(method=method, sent=sent):
+                    asked = mock.AsyncMock(side_effect=NativeOperationalError(
+                        "addon_not_found", dispatched=sent))
+                    lifecycle = gateway(None)
+                    lifecycle.native = mock.Mock(**{method: asked})
+                    # A Core operation asks no add-on provider, so no label.
+                    await self.assertConverted(
+                        call(lifecycle), provider=None, made=False,
+                        dispatched=sent,
+                    )
+                    asked.assert_awaited_once()
 
 
 if __name__ == "__main__":

@@ -27,8 +27,10 @@ PACKAGE = ROOT / 'hass_mcp_engineering_beta' / 'ha_mcp_engineering'
 from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_dashboard import constants as dashboard_constants
 from ha_mcp_engineering.f3_dashboard.gateway import DashboardExecutionGateway
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
 from ha_mcp_engineering.governance import service as governance_service
+from ha_mcp_engineering.governance.models import ChangeOperation
 from test_hamcp177_dashboard_write_admission import BEFORE, URL_PATH, Harness, peer
 
 AFTER = {'title': 'After', 'views': []}
@@ -298,9 +300,10 @@ class PreChangePlanTests(Harness):
             'NATIVE_DASHBOARD_PROVIDER': dashboard_constants.PRE_NATIVE_DASHBOARD_PROVIDER,
             'NATIVE_SETTER_COMMAND': dashboard_constants.PRE_NATIVE_DASHBOARD_TOOL,
         }
-        with patch.multiple(governance_service, **legacy,
-                            PRE_NATIVE_DASHBOARD_PROVIDER='sentinel-provider',
-                            PRE_NATIVE_DASHBOARD_TOOL='sentinel-tool'):
+        with patch.multiple(governance_service, **legacy), \
+                patch.multiple(f3_runtime_module,
+                               PRE_NATIVE_DASHBOARD_PROVIDER='sentinel-provider',
+                               PRE_NATIVE_DASHBOARD_TOOL='sentinel-tool'):
             if approve:
                 created = await self.plan(service)
             else:
@@ -359,7 +362,10 @@ class PreChangePlanTests(Harness):
         def plan_with(model):
             baseline = {'dashboard_operational_identity': {'authority': {'model': model}}}
             operational = type('Operational', (), {'baseline': baseline})()
-            return type('Plan', (), {'operational': operational})()
+            return type('Plan', (), {
+                'operational': operational, 'plan_id': 'synthetic-plan',
+                'operation': ChangeOperation.UPDATE_DASHBOARD,
+            })()
 
         with self.assertRaises(GovernanceError) as caught:
             F3RuntimeIntegration._dashboard_provider_identity(plan_with(LEGACY_PROVIDER_AUTHORITY_MODEL))

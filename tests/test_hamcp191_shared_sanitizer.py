@@ -672,7 +672,6 @@ SANITIZER_SITES = {
     # replacement of the delegated blueprint source read).
     ("search/config_files.py", "read_blueprint_source", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
-    ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
     # HAMCP-809: the add-on options review screens each string value with the
     # configured secrets; a value the screen would change is withheld from the
     # plan view (O1 veto 4), never shown redacted.
@@ -683,9 +682,6 @@ SANITIZER_SITES = {
     ("providers/core_dashboard.py", "CoreDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/core_dashboard.py", "CoreDashboardProvider._get_dashboard_config", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/core_dashboard.py", "CoreDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
-    ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
-    ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
-    ("providers/upstream_dashboard.py", "UpstreamDashboardProvider.get_dashboard_config.normalize", "sanitize_untrusted_data"): (1, "dashboard"),
     ("search/yaml_redaction.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "project_value", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),
@@ -1349,7 +1345,6 @@ HAMCP191_CHANGED_FILES = (
     "hass_mcp_engineering_beta/ha_mcp_engineering/models/responses.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/core_logs.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dispatch.py",
-    "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/search/yaml_redaction.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/request_context.py",

@@ -14,14 +14,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 from pathlib import Path
 import sys
-import tempfile
 import traceback
 from types import MappingProxyType
 from typing import Any, Callable
@@ -54,40 +52,13 @@ from ha_mcp_engineering.tools.search import (  # noqa: E402
 from ha_mcp_engineering.clients.websocket import (  # noqa: E402
     HomeAssistantWebSocketClient,
 )
-from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
-    McpReadGatewayTransport,
-)
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
-from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import GovernanceError  # noqa: E402
-from ha_mcp_engineering.governance.models import (  # noqa: E402
-    PlanStatus,
-)
 from ha_mcp_engineering.governance.operational import (  # noqa: E402
     BackupAdministrationGateway,
 )
-from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleGateway,
-    UPSTREAM_PROVIDER_CONTRACT_FIELDS,
-)
-from ha_mcp_engineering.governance.service import (  # noqa: E402
-    ChangeGovernanceService,
-)
-from ha_mcp_engineering.governance.storage import (  # noqa: E402
-    ChangePlanRepository,
-)
-from ha_mcp_engineering.governance.task_models import (  # noqa: E402
-    ExecutionTaskState,
-)
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalProvider,
-)
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleProviderError,
-    ReviewedOperationalLifecycleProvider,
-)
-from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
-    SupervisorSelfAddonIdentity,
 )
 from ha_mcp_engineering.providers import (  # noqa: E402
     upstream_reads_9_1,
@@ -97,7 +68,6 @@ from ha_mcp_engineering.providers import (  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     catalog_fingerprint,
     load_reviewed_upstream_release_registry,
-    runtime_annotation_fingerprint,
     read_annotation_fingerprint,
     runtime_description_fingerprint,
     schema_fingerprint,
@@ -109,7 +79,6 @@ from ha_mcp_engineering.skill_library import (  # noqa: E402
 )
 from ha_mcp_engineering.tools import skill_guide as native_skill_guide  # noqa: E402
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
-from ha_mcp_engineering.request_context import current_request_id  # noqa: E402
 
 
 EXPECTED_ENGINEERING_BASELINE_COUNT = ENGINEERING_STATIC_TOOL_COUNT
@@ -221,26 +190,6 @@ def native_skill_guide_problem(
 # over those tools; its backup stays held.
 APP_TOOL_TRANSITION_VERSIONS = frozenset(
     {"8.4.1", "8.4.3", "8.5.0", "8.6.0", "9.1.0", "9.1.2", "9.2.0"}
-)
-# HAMCP-401: the reviewed entry and exact upstream tools each admitted
-# lifecycle probe must bind on a transition release. A release whose row
-# admits lifecycle without an entry here fails acceptance.
-ADMITTED_LIFECYCLE_PROBE_EXPECTATIONS = MappingProxyType(
-    {
-        "9.2.0": MappingProxyType(
-            {
-                "entry_id": "ha-mcp-v9.2.0-9de5bf6c",
-                "tools": MappingProxyType(
-                    {
-                        # HAMCP-644: reload, Home Assistant restart and
-                        # backup no longer dispatch through ha-mcp; only the
-                        # add-on restart keeps an upstream tool contract.
-                        "restart_addon": ("ha_get_app", "ha_manage_app"),
-                    }
-                ),
-            }
-        ),
-    }
 )
 # The name prefix a delegated ha-mcp read used to carry beside a native tool.
 ALIAS_PREFIX = "ha_mcp__"
@@ -365,223 +314,6 @@ EXPECTED_STOCK_COUNTS_BY_VERSION = {
         "unsupported": 2,
     },
 }
-
-
-class _HeldDispositionRecordingTransport(McpReadGatewayTransport):
-    """Record the exact local authority refusal before MCP session teardown."""
-
-    validator_invoked: bool = False
-    validator_refusal_category: str | None = None
-    validator_refusal_dispatched: bool | None = None
-
-    async def execute_read(
-        self,
-        tool_name: str,
-        arguments: dict[str, Any],
-        *,
-        catalog_validator: Any,
-        **kwargs: Any,
-    ):
-        def record_refusal(catalog: Any) -> None:
-            self.validator_invoked = True
-            try:
-                catalog_validator(catalog)
-            except OperationalLifecycleProviderError as exc:
-                self.validator_refusal_category = exc.category
-                self.validator_refusal_dispatched = exc.dispatched
-                raise
-
-        return await super().execute_read(
-            tool_name,
-            arguments,
-            catalog_validator=record_refusal,
-            **kwargs,
-        )
-
-
-async def held_operational_provider_acceptance(
-    release: Any,
-    *,
-    endpoint: str,
-    fixture_stats_url: str,
-    settings: Settings,
-) -> dict[str, Any]:
-    """Exercise the lifecycle provider as its registry row disposes it.
-
-    A held provider must refuse before any tool call. Where the row admits
-    lifecycle (HAMCP-401 Phase 1: 9.2.0), the lifecycle probe must instead
-    bind the reviewed contracts of the real image, again with no dispatch.
-
-    HAMCP-644: the held-backup lane is removed. Backup create no longer goes
-    through ha-mcp for any release, so there is no ha-mcp backup disposition
-    to hold; ``inspect_operational_backup`` proves the native backup path.
-    """
-
-    disposition = release.provider_disposition("lifecycle")
-    require(
-        disposition in {"held", "admitted"},
-        "unreviewed operational provider authority was not held",
-    )
-    lifecycle_held = disposition == "held"
-    before = fixture_stats(fixture_stats_url)
-    if lifecycle_held:
-        lifecycle_transport = _HeldDispositionRecordingTransport(
-            endpoint,
-            timeout_seconds=30.0,
-            client_version=SERVER_VERSION,
-        )
-        lifecycle = ReviewedOperationalLifecycleProvider()
-        lifecycle.configure(
-            settings,
-            transport=lifecycle_transport,
-        )
-        lifecycle_dispatch_prepared = False
-
-        async def prepare_lifecycle_dispatch() -> None:
-            nonlocal lifecycle_dispatch_prepared
-            lifecycle_dispatch_prepared = True
-
-        try:
-            await lifecycle.restart_addon(
-                "abcdef12_ha_mcp",
-                before_dispatch=prepare_lifecycle_dispatch,
-            )
-        except OperationalLifecycleProviderError as exc:
-            require(
-                exc.dispatched is False,
-                "held lifecycle provider did not fail before dispatch",
-            )
-        else:
-            raise AcceptanceFailure("held lifecycle provider became actionable")
-        lifecycle_health = lifecycle.health_snapshot()
-        require(
-            lifecycle_transport.validator_invoked
-            and lifecycle_transport.validator_refusal_category
-            == "provider_held"
-            and lifecycle_transport.validator_refusal_dispatched is False,
-            "lifecycle provider did not enforce the held release disposition",
-        )
-        require(
-            (lifecycle_health.get("request_counts") or {}).get(
-                "restart_addon"
-            )
-            == 1
-            and sum(
-                (lifecycle_health.get("dispatch_counts") or {}).values()
-            )
-            == 0
-            and lifecycle_health.get("fallback_count") == 0
-            and lifecycle_dispatch_prepared is False,
-            "held lifecycle provider accounting changed",
-        )
-        lifecycle_result = {
-            "status": "quarantined",
-            "provider_disposition": disposition,
-            "provider_attempt_count": 1,
-            "provider_dispatch_count": sum(
-                (lifecycle_health.get("dispatch_counts") or {}).values()
-            ),
-            "fallback_count": lifecycle_health.get("fallback_count"),
-        }
-    else:
-        lifecycle_result = await admitted_lifecycle_probe_acceptance(
-            release,
-            endpoint=endpoint,
-            settings=settings,
-        )
-    after = fixture_stats(fixture_stats_url)
-    require(
-        before.get("rest_reads") == after.get("rest_reads")
-        and before.get("websocket_reads")
-        == after.get("websocket_reads")
-        and before.get("http_mutations")
-        == after.get("http_mutations")
-        and before.get("websocket_mutations")
-        == after.get("websocket_mutations"),
-        "held operational provider reached Home Assistant",
-    )
-    return lifecycle_result
-
-
-async def admitted_lifecycle_probe_acceptance(
-    release: Any,
-    *,
-    endpoint: str,
-    settings: Settings,
-) -> dict[str, Any]:
-    """Probe each admitted lifecycle operation against the real image.
-
-    The probe only lists tools. Each operation must bind the reviewed entry
-    and the reviewed runtime contract fingerprint of each exact upstream
-    tool, with no request and no dispatch. The caller proves the fixture
-    counters are unchanged.
-    """
-
-    expectation = ADMITTED_LIFECYCLE_PROBE_EXPECTATIONS.get(release.version)
-    require(
-        expectation is not None
-        and release.entry_id == expectation["entry_id"],
-        "admitted lifecycle release has no reviewed probe expectation",
-    )
-    lifecycle = ReviewedOperationalLifecycleProvider()
-    lifecycle.configure(
-        settings,
-        transport=McpReadGatewayTransport(
-            endpoint,
-            timeout_seconds=30.0,
-            client_version=SERVER_VERSION,
-        ),
-    )
-    operations: dict[str, Any] = {}
-    for operation, tools in expectation["tools"].items():
-        try:
-            evidence = (await lifecycle.probe(operation)).as_dict()
-        except OperationalLifecycleProviderError as exc:
-            raise AcceptanceFailure(
-                f"admitted lifecycle probe {operation} failed: "
-                f"{exc.category}"
-            ) from None
-        bound = {
-            tool: release.tool_contracts_by_name[
-                tool
-            ].runtime_contract_fingerprint
-            for tool in tools
-        }
-        require(
-            evidence.get("compatibility_entry_id")
-            == expectation["entry_id"]
-            and evidence.get("server_version") == release.version
-            and evidence.get("tool_contract_fingerprints") == bound
-            and evidence.get("fallback_occurred") is False,
-            f"admitted lifecycle probe {operation} did not bind the "
-            "reviewed tool contracts",
-        )
-        operations[operation] = {
-            "compatibility_entry_id": evidence["compatibility_entry_id"],
-            "tool_contract_fingerprints": dict(bound),
-            "argument_constraints": evidence.get("argument_constraints"),
-        }
-    health = lifecycle.health_snapshot()
-    require(
-        health.get("probe_counts")
-        == {operation: 1 for operation in expectation["tools"]}
-        and not health.get("request_counts")
-        and sum((health.get("dispatch_counts") or {}).values()) == 0
-        and health.get("fallback_count") == 0
-        and health.get("selected_compatibility_entry_id")
-        == expectation["entry_id"],
-        "admitted lifecycle probe accounting changed",
-    )
-    return {
-        "status": "admitted",
-        "provider_disposition": "admitted",
-        "probe_only": True,
-        "compatibility_entry_id": expectation["entry_id"],
-        "operations": operations,
-        "provider_attempt_count": 0,
-        "provider_dispatch_count": 0,
-        "fallback_count": health.get("fallback_count"),
-    }
 
 
 UPSTREAM_ADDON_INVENTORY_ARGUMENTS = {
@@ -956,165 +688,6 @@ def _bounded_failure_result(
             acceptance.diagnostics
             if isinstance(acceptance, AcceptanceFailure)
             else {}
-        ),
-    }
-
-
-async def _grant_authority_v3_bundle(
-    service: ChangeGovernanceService,
-    plan_snapshot: dict[str, Any],
-) -> dict[str, Any]:
-    """Grant every server-required action through the production authority."""
-
-    plan_id = str(plan_snapshot["plan_id"])
-    plan_hash = str(plan_snapshot["plan_hash"])
-    pending = service.approve(plan_id, plan_hash)
-    for _ in range(2):
-        _review, csrf = await service.issue_external_csrf(
-            plan_id, pending["challenge_id"]
-        )
-        result = await service.decide_external_approval(
-            plan_id=plan_id,
-            challenge_id=pending["challenge_id"],
-            expected_plan_hash=plan_hash,
-            approval_kind="apply",
-            approval_action=pending["approval_action"],
-            csrf_nonce=csrf,
-            decision="approve",
-            approver_principal=(
-                "home_assistant_admin_ingress:"
-                "synthetic-exact-image-acceptance-admin"
-            ),
-        )
-        if result.get("status") == "approved":
-            return result
-        require(
-            result.get("status") == "approval_pending",
-            "authority-v3 approval did not advance deterministically",
-        )
-        pending = result
-    raise AcceptanceFailure(
-        "authority-v3 approval did not reach a terminal grant"
-    )
-
-
-async def _seed_dispatched_lifecycle_recovery(
-    service: ChangeGovernanceService,
-    plan_snapshot: dict[str, Any],
-) -> dict[str, Any]:
-    """Seed one crash-recovery boundary without invoking the provider."""
-
-    require(
-        plan_snapshot.get("policy_decision", {}).get("policy_class")
-        == "elevated_admin",
-        "lifecycle recovery fixture was not elevated",
-    )
-    require(
-        plan_snapshot.get("policy_decision", {}).get(
-            "required_acknowledgements"
-        )
-        == ["plan_approval", "elevated_risk_acknowledgement"],
-        "lifecycle recovery fixture omitted required acknowledgements",
-    )
-    await _grant_authority_v3_bundle(service, plan_snapshot)
-    plan_id = str(plan_snapshot["plan_id"])
-    plan_hash = str(plan_snapshot["plan_hash"])
-    plan = service.repository.get(plan_id)
-    require(
-        plan is not None and plan.operational is not None,
-        "approved lifecycle plan was not persisted",
-    )
-    assert plan is not None and plan.operational is not None
-    task, reused = service._resolve_task_for_apply(plan, plan_hash)
-    require(
-        task is not None and reused is False,
-        "lifecycle recovery fixture did not reserve one durable task",
-    )
-    assert task is not None
-    service._record_task_event(
-        task,
-        "preflight_started",
-        new_state=ExecutionTaskState.PREFLIGHT,
-        changes={"started_at": service._timestamp()},
-    )
-    service._active_task_ids_by_plan[plan.plan_id] = task.task_id
-    try:
-        service._consume_approval_bundle(plan)
-        attempted_at = service._timestamp()
-        plan.status = PlanStatus.APPLYING
-        plan.execution_outcome = "dispatching"
-        plan.apply_request_id = current_request_id()
-        plan.operational.dispatch.update(
-            {
-                "attempt_count": 1,
-                "dispatched": True,
-                "request_id": plan.apply_request_id,
-                "attempted_at": attempted_at,
-                "provider_response_received": True,
-                "provider_response_at": attempted_at,
-                "provider_result": {"result": "accepted"},
-            }
-        )
-        service._record(
-            plan,
-            f"{plan.operation.value}_dispatch_recorded",
-            "success",
-        )
-        service._record(
-            plan,
-            f"{plan.operation.value}_provider_completed",
-            "success",
-        )
-        plan.status = PlanStatus.VERIFICATION_REQUIRED
-        plan.execution_outcome = "verification_pending"
-        plan.operational.final_outcome = "verification_pending"
-        plan.operational.verification.status = "verification_pending"
-        service.repository.save(plan)
-    finally:
-        service._active_task_ids_by_plan.pop(plan.plan_id, None)
-
-    persisted = service.repository.get(plan.plan_id)
-    reserved = service.task_repository.get_for_plan(plan.plan_id)
-    require(
-        persisted is not None
-        and reserved is not None
-        and reserved.task_id == task.task_id,
-        "lifecycle recovery authority was not durably materialized",
-    )
-    assert persisted is not None and reserved is not None
-    service._require_policy_snapshot(persisted)
-    event_types = [event.event_type for event in reserved.events]
-    require(
-        {
-            "task_created",
-            "approval_consumed",
-            "dispatch_attempted",
-        }.issubset(event_types),
-        "lifecycle recovery task omitted transaction events",
-    )
-    require(
-        event_types.index("task_created")
-        < event_types.index("approval_consumed")
-        < event_types.index("dispatch_attempted"),
-        "lifecycle recovery task ordering was not durable",
-    )
-    require(
-        reserved.approval_reference.get("authority_version") == 3
-        and reserved.approval_reference.get("approval_bundle_state")
-        == "consumed"
-        and reserved.approval_reference.get("same_principal_confirmed")
-        is True
-        and len(reserved.provider_attempts) == 1,
-        "lifecycle recovery task omitted authority-v3 evidence",
-    )
-    return {
-        "plan_id": plan.plan_id,
-        "task_id": reserved.task_id,
-        "plan_hash": plan_hash,
-        "policy_decision_hash": (
-            persisted.policy_decision.policy_decision_hash
-            if persisted.policy_decision is not None
-            else None
         ),
     }
 
@@ -2095,234 +1668,6 @@ async def inspect_operational_backup(
     }
 
 
-class _AcceptanceLegacyGateway:
-    """Unused configuration boundary required by the production service."""
-
-
-async def inspect_operational_lifecycle(
-    *,
-    upstream_endpoint: str,
-    configured_upstream_endpoint: str,
-    expected_upstream_version: str,
-    release: Any,
-) -> dict[str, Any]:
-    """Exercise production upstream planning and recovered verification."""
-
-    settings = Settings(
-        ha_url="http://synthetic-home-assistant.invalid",
-        ha_token="synthetic-ha-token",
-        access_secret="synthetic-exact-image-engineering-secret",
-        port=0,
-        audit_path="/tmp/synthetic-lifecycle-audit.jsonl",
-        rate_limit_per_minute=1,
-        rate_limit_burst=1,
-        destructive_services=frozenset(),
-        upstream_dashboard_mcp_url=configured_upstream_endpoint,
-    )
-    provider = ReviewedOperationalLifecycleProvider()
-    transport = McpReadGatewayTransport(
-        upstream_endpoint,
-        timeout_seconds=60.0,
-        client_version=SERVER_VERSION,
-    )
-    provider.configure(settings, transport=transport)
-    runtime = {
-        "upstream_version": expected_upstream_version,
-        "upstream_protocol": "2025-03-26",
-        "upstream_catalog_fingerprint": (
-            release.policy.reviewed_stock_catalog_fingerprint
-        ),
-        "upstream_admission_status": "admitted_exact",
-        "fallback_count": 0,
-    }
-
-    async def self_identity() -> SupervisorSelfAddonIdentity:
-        return SupervisorSelfAddonIdentity(
-            slug="df26dea6_hass_mcp_engineering_beta",
-            name="HA MCP Engineering Server Beta",
-            version=SERVER_VERSION,
-            repository="df26dea6",
-        )
-
-    def gateway(process_instance_id: str) -> OperationalLifecycleGateway:
-        return OperationalLifecycleGateway(
-            provider,
-            None,
-            None,
-            configuration_validator=lambda: None,
-            runtime_snapshot=lambda: dict(runtime),
-            process_instance_id=process_instance_id,
-            self_addon_identity_resolver=self_identity,
-        )
-
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        repository = ChangePlanRepository(root / "plans")
-        service = ChangeGovernanceService(
-            repository,
-            _AcceptanceLegacyGateway(),
-            AuditLogger(
-                str(root / "audit.jsonl"),
-                "synthetic-exact-image-engineering-secret",
-            ),
-            lifecycle_gateway=gateway("planning-process"),
-        )
-        proposal = await service.create_addon_restart_plan(
-            addon_slug="abcdef12_ha_mcp"
-        )
-        plan = repository.get(proposal["plan"]["plan_id"])
-        require(
-            plan is not None and plan.operational is not None,
-            "lifecycle plan was not persisted",
-        )
-        baseline = plan.operational.baseline
-        binding = baseline.get("upstream_addon_identity")
-        require(
-            baseline.get("target_class") == "upstream_ha_mcp_addon",
-            "exact-image lifecycle planning misclassified the upstream add-on",
-        )
-        require(
-            isinstance(binding, dict)
-            and binding.get("slug") == "abcdef12_ha_mcp"
-            and binding.get("endpoint_host") == "abcdef12-ha-mcp"
-            and binding.get("installed_version") == expected_upstream_version,
-            "exact-image lifecycle planning did not persist the authoritative binding",
-        )
-        provider_contract = binding.get("provider_contract") or {}
-        require(
-            all(
-                field in provider_contract
-                for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-            ),
-            "exact-image lifecycle plan omitted provider readmission fields",
-        )
-        require(
-            "upstream_readmission_when_applicable"
-            in plan.operational.verification_contract.get("required", []),
-            "exact-image lifecycle plan omitted upstream readmission proof",
-        )
-        initial_hash = service.plan_hash(plan)
-        recovery_seed = await _seed_dispatched_lifecycle_recovery(
-            service, proposal["plan"]
-        )
-        recovered = ChangeGovernanceService(
-            ChangePlanRepository(root / "plans"),
-            _AcceptanceLegacyGateway(),
-            AuditLogger(
-                str(root / "audit-recovered.jsonl"),
-                "synthetic-exact-image-engineering-secret",
-            ),
-            lifecycle_gateway=gateway("recovered-process"),
-        )
-        positive = await recovered.reconcile_operational_plans(
-            trigger="startup"
-        )
-        verified = repository.get(plan.plan_id)
-        verified_task = recovered.task_repository.get_for_plan(
-            plan.plan_id
-        )
-        require(
-            positive.get("completed") == 1
-            and verified is not None
-            and verified.status == PlanStatus.APPLIED
-            and verified.operational is not None
-            and verified_task is not None
-            and verified_task.task_id == recovery_seed["task_id"]
-            and verified_task.state
-            == ExecutionTaskState.SUCCEEDED_VERIFIED
-            and len(verified_task.provider_attempts) == 1
-            and verified.operational.verification.evidence.get(
-                "restart_proof"
-            )
-            == "upstream_readmission",
-            "recovered exact-image lifecycle did not verify exact readmission",
-        )
-        require(
-            recovered.plan_hash(verified) == initial_hash,
-            "recovered verification changed the immutable plan hash",
-        )
-
-        provider.configure(settings, transport=transport)
-        drift_service = ChangeGovernanceService(
-            ChangePlanRepository(root / "drift-plans"),
-            _AcceptanceLegacyGateway(),
-            AuditLogger(
-                str(root / "audit-drift.jsonl"),
-                "synthetic-exact-image-engineering-secret",
-            ),
-            lifecycle_gateway=gateway("drift-planning-process"),
-        )
-        drift_proposal = await drift_service.create_addon_restart_plan(
-            addon_slug="abcdef12_ha_mcp"
-        )
-        drift_plan = drift_service.repository.get(
-            drift_proposal["plan"]["plan_id"]
-        )
-        require(
-            drift_plan is not None and drift_plan.operational is not None,
-            "binding-drift plan was not persisted",
-        )
-        await _seed_dispatched_lifecycle_recovery(
-            drift_service, drift_proposal["plan"]
-        )
-        alias_settings = replace(
-            settings,
-            upstream_dashboard_mcp_url=(
-                "http://upstream-alias:18086/"
-                "synthetic-upstream-secret/mcp"
-            ),
-        )
-        provider.configure(alias_settings, transport=transport)
-        drift_recovered = ChangeGovernanceService(
-            ChangePlanRepository(root / "drift-plans"),
-            _AcceptanceLegacyGateway(),
-            AuditLogger(
-                str(root / "audit-drift-recovered.jsonl"),
-                "synthetic-exact-image-engineering-secret",
-            ),
-            lifecycle_gateway=gateway("drift-recovered-process"),
-        )
-        drift_result = await drift_recovered.reconcile_operational_plans(
-            trigger="startup"
-        )
-        refused = drift_recovered.repository.get(drift_plan.plan_id)
-        require(
-            drift_result.get("failed") == 1
-            and refused is not None
-            and refused.status == PlanStatus.VERIFICATION_FAILED
-            and refused.operational is not None
-            and refused.operational.verification.evidence.get(
-                "restart_proof"
-            )
-            is None,
-            "recovered exact-image lifecycle accepted changed binding evidence",
-        )
-
-    health = provider.health_snapshot()
-    require(
-        sum((health.get("dispatch_counts") or {}).values()) == 0
-        and health.get("fallback_count") == 0,
-        "lifecycle acceptance dispatched a restart or used fallback",
-    )
-    return {
-        "proposal_only": True,
-        "target_class": baseline.get("target_class"),
-        "restart_proof_requirement": (
-            "upstream_readmission"
-        ),
-        "bound_slug": binding.get("slug"),
-        "endpoint_host": binding.get("endpoint_host"),
-        "installed_version": binding.get("installed_version"),
-        "provider_contract_fields": list(
-            UPSTREAM_PROVIDER_CONTRACT_FIELDS
-        ),
-        "startup_reconciliation_verified": True,
-        "binding_drift_refused": True,
-        "dispatch_count": 0,
-        "fallback_count": health.get("fallback_count"),
-    }
-
-
 async def inspect_approval_notification(
     *,
     engineering_endpoint: str,
@@ -2696,33 +2041,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         expected_upstream_version=args.expected_upstream_version,
         release=release,
     )
-    if args.expected_upstream_version in APP_TOOL_TRANSITION_VERSIONS:
-        held_settings = Settings(
-            ha_url=args.ha_url,
-            ha_token=args.ha_token,
-            access_secret="synthetic-exact-image-engineering-secret",
-            port=0,
-            audit_path="/tmp/synthetic-held-provider-audit.jsonl",
-            rate_limit_per_minute=1,
-            rate_limit_burst=1,
-            destructive_services=frozenset(),
-            upstream_dashboard_mcp_url=args.upstream_endpoint,
-        )
-        operational_lifecycle = await held_operational_provider_acceptance(
-            release,
-            endpoint=args.upstream_endpoint,
-            fixture_stats_url=args.fixture_stats_url,
-            settings=held_settings,
-        )
-    else:
-        operational_lifecycle = await inspect_operational_lifecycle(
-            upstream_endpoint=args.upstream_endpoint,
-            configured_upstream_endpoint=(
-                args.configured_upstream_endpoint
-            ),
-            expected_upstream_version=args.expected_upstream_version,
-            release=release,
-        )
     approval_notification = await inspect_approval_notification(
         engineering_endpoint=args.engineering_endpoint,
         fixture_stats_url=args.fixture_stats_url,
@@ -2745,7 +2063,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         "upstream_error_envelopes": upstream_error_envelopes,
         "classification_counts": policy.classification_counts,
         "operational_backup": operational_backup,
-        "operational_lifecycle": operational_lifecycle,
         "approval_notification": approval_notification,
         **engineering,
     }

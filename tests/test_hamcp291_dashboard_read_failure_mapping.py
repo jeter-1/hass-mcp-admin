@@ -51,15 +51,11 @@ from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
     CoreDashboardProvider,
     GovernedDashboardProvider,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    FAILURE_CATEGORIES,
-    UpstreamDashboardProvider,
-)
+from ha_mcp_engineering.providers.dashboard_results import FAILURE_CATEGORIES
 from f3_dashboard_support import FakeCoreDashboards  # noqa: E402
 from test_dashboard_update_mvp import (  # noqa: E402
     _DashboardGateway,
     _UnusedConfigurationGateway,
-    _unrelated_lifecycle_provider_identity,
 )
 
 
@@ -74,10 +70,10 @@ RETITLE = [
 
 
 def provider_failure(category: str, **details) -> DashboardProviderError:
-    """The exact error the provider raises for ``category``."""
+    """The exact error the native provider raises for ``category``."""
 
     try:
-        UpstreamDashboardProvider()._raise(category, dispatched=True, details=details)
+        CoreDashboardProvider()._raise(category, dispatched=True, details=details)
     except DashboardProviderError as error:
         return error
     raise AssertionError("the provider did not raise")
@@ -136,7 +132,6 @@ class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
             _UnusedConfigurationGateway(),
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             dashboard_gateway=gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
         )
 
     async def create(self, service, operations, *, url_path="operations"):
