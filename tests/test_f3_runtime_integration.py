@@ -474,8 +474,14 @@ class _IngressRuntimeStub:
             "last_readback_summary": None,
         }
 
-    def reconciliation_items(self):
-        return [dict(self.item)]
+    def reconciliation_page(self):
+        return {"items": [dict(self.item)], "more": False}
+
+    def reconciliation_item(self, child_id):
+        return dict(self.item) if child_id == self.item["child_id"] else None
+
+    def hold_release_offer(self, _child_id):
+        return {"offered": False, "reason": "records_exist"}
 
     async def reconcile_child(self, **kwargs):
         if kwargs["action"] not in {

@@ -385,6 +385,74 @@ p.danger {
 """.strip()
 
 
+# HAMCP-878: the release of a hold whose plan or parent task is gone. All texts
+# here are fixed; none holds a stored value.
+_RELEASE_WITHOUT_PLAN = "release_hold_without_plan"
+_ASKED_NOTHING = "Home Assistant was not asked."
+_STILL_UNKNOWN = "The result of this change is still unknown."
+_HOLD_RELEASE_PROOFS = {
+    "verified": "The result of this change was verified before.",
+    "unconfirmed_24h": (
+        "This change was sent more than 24 hours ago. " + _STILL_UNKNOWN
+    ),
+}
+_HOLD_RELEASE_ANSWERS = {
+    "released": ("Lock released", "The lock is released.", 200),
+    "gone_unconfirmed": (
+        "Lock release not confirmed",
+        "The lock is no longer there. The server could not confirm that this is "
+        "saved. After a power failure it can come back; look at this page again "
+        "after the next restart.",
+        200,
+    ),
+    "not_released": (
+        "Lock not released",
+        "The lock was not released. It still protects its target. Open the record "
+        "again. If the release is not offered there, it is offered after the next "
+        "restart of the add-on.",
+        409,
+    ),
+    "result_not_known": (
+        "Lock result not known",
+        "The server could not find out whether the lock was released. Look at "
+        "this page again after the next restart of the add-on.",
+        409,
+    ),
+    "refused": ("Release refused", "Nothing was changed.", 409),
+}
+_HOLD_REFUSALS = {
+    "no_hold": "This step has no lock any more.",
+    "set_aside": "This change is set aside because its stored record is damaged.",
+    "records_exist": "The plan and the task of this change are stored.",
+    "records_unreadable": "A stored record of this change could not be read.",
+    "not_finished": "This step has not ended, or its reading time is not over.",
+    "release_already_decided": "A release of this lock was decided before.",
+    "parent_active": "The task of this change has not ended.",
+    "not_a_hold": "A lock of this step is not a hold.",
+    "rows_differ": "The lock does not match the stored record of this step.",
+    "another_step_open": (
+        "Another step of this change has not ended, still has a lock, or is "
+        "not known."
+    ),
+    "not_proven": (
+        "The result of this change was not verified, and 24 hours alone are not "
+        "enough for it now."
+    ),
+    "undo_not_ruled_out": (
+        "Without its plan it is not certain that this change is not an undo."
+    ),
+    "changed_since_the_page": (
+        "The record or its lock changed after the page was shown. Open the "
+        "record again."
+    ),
+    "audit_not_written": "The decision could not be written to the audit log.",
+}
+
+
+def _hold_refusal(reason: Any) -> str:
+    return _HOLD_REFUSALS.get(reason, "The reason is not known.")
+
+
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
@@ -410,7 +478,11 @@ class IngressApprovalApplication:
         self._audit_sink = audit_sink
         self.allowed_peers = frozenset(allowed_peers)
         self.require_ingress_header = require_ingress_header
-        self._f3_csrf: dict[str, tuple[str, str, int, str, str]] = {}
+        # The last part is what an offered release without a plan was bound to:
+        # its proof and the hash of the full lock rows, or None.
+        self._f3_csrf: dict[
+            str, tuple[str, str, int, str, str, tuple[str, str] | None]
+        ] = {}
         # HAMCP-192 decision 6: typed fan/power hold release. ``typed_services``
         # maps kind -> zero-argument callable returning the configured service.
         self._typed_services = typed_services
@@ -636,7 +708,8 @@ class IngressApprovalApplication:
                 503,
             )
         rows = []
-        for item in runtime.reconciliation_items():
+        page = runtime.reconciliation_page()
+        for item in page["items"]:
             child_id = _text(item["child_id"], 128)
             rows.append(
                 '<li><a href="{}">{}</a> — {} — {}</li>'.format(
@@ -647,6 +720,11 @@ class IngressApprovalApplication:
                 )
             )
         content = "<p>No unresolved F3 executions or holds.</p>" if not rows else "<ul>" + "".join(rows) + "</ul>"
+        if page["more"]:
+            content += (
+                f"<p>Only the first {len(rows)} records are shown. "
+                "There are more.</p>"
+            )
         return self._response(
             _page("F3 reconciliation", content, prefix=prefix)
         )
@@ -665,10 +743,7 @@ class IngressApprovalApplication:
                 503,
             )
         child_id = request.path_params["child_id"]
-        item = next(
-            (value for value in runtime.reconciliation_items() if value["child_id"] == child_id),
-            None,
-        )
+        item = runtime.reconciliation_item(child_id)
         if item is None:
             return self._response(
                 _page(
@@ -678,22 +753,6 @@ class IngressApprovalApplication:
                 ),
                 404,
             )
-        token = secrets.token_urlsafe(32)
-        # HAMCP-859: the holds as this page showed them stay here with the
-        # one-time token. A hold key holds a target id, so it is in no form.
-        hold_generation_binding = ",".join(
-            f"{value['key']}:{value['generation']}"
-            for value in item["hold_tokens"]
-        )
-        if len(self._f3_csrf) >= 128:
-            self._f3_csrf.pop(next(iter(self._f3_csrf)))
-        self._f3_csrf[child_id] = (
-            hashlib.sha256(token.encode()).hexdigest(),
-            principal,
-            item["record_generation"],
-            item["prepared_hash"],
-            hold_generation_binding,
-        )
         rows = "".join(
             f"<tr><th>{escape(label)}</th><td><code>{escape(_cut(value, 1000))}</code></td></tr>"
             for label, value in _shown_rows(
@@ -719,6 +778,33 @@ class IngressApprovalApplication:
                 ("Last reconciliation", item["last_reconciliation_at"]),
             )
         )
+        if item.get("hold_note"):
+            # HAMCP-878: shown, but with no action and nothing to bind one to.
+            return self._response(
+                _page(
+                    "F3 reconciliation record",
+                    f"<table>{rows}</table><p>{escape(item['hold_note'])}</p>",
+                    prefix=prefix,
+                )
+            )
+        offer = runtime.hold_release_offer(child_id)
+        token = secrets.token_urlsafe(32)
+        # HAMCP-859: the holds as this page showed them stay here with the
+        # one-time token. A hold key holds a target id, so it is in no form.
+        hold_generation_binding = ",".join(
+            f"{value['key']}:{value['generation']}"
+            for value in item["hold_tokens"]
+        )
+        if len(self._f3_csrf) >= 128:
+            self._f3_csrf.pop(next(iter(self._f3_csrf)))
+        self._f3_csrf[child_id] = (
+            hashlib.sha256(token.encode()).hexdigest(),
+            principal,
+            item["record_generation"],
+            item["prepared_hash"],
+            hold_generation_binding,
+            (offer["proof"], offer["rows_hash"]) if offer["offered"] else None,
+        )
         hidden = "".join(
             f'<input type="hidden" name="{name}" value="{escape(str(value or ""), quote=True)}">'
             for name, value in (
@@ -739,6 +825,22 @@ class IngressApprovalApplication:
             f'<button type="submit">{escape(action.replace("_", " "))}</button></form>'
             for action in actions
         )
+        if offer["offered"]:
+            forms += (
+                "<h2>Release this lock</h2><p>The stored plan or task of this "
+                "change is gone, so no other action can end this lock. "
+                f"{escape(_HOLD_RELEASE_PROOFS[offer['proof']])} "
+                f"{_ASKED_NOTHING}</p>"
+                f'<form method="post" action="{action_url}">{hidden}'
+                f'<input type="hidden" name="action" value="{_RELEASE_WITHOUT_PLAN}">'
+                '<button type="submit">release this lock without its plan'
+                "</button></form>"
+            )
+        elif offer["reason"] not in {"no_hold", "records_exist"}:
+            forms += (
+                "<p>The lock cannot be released without the plan now: "
+                f"{escape(_hold_refusal(offer['reason']))}</p>"
+            )
         return self._response(
             _page(
                 "F3 reconciliation record",
@@ -779,6 +881,20 @@ class IngressApprovalApplication:
             generation = int(one("record_generation"))
             if (generation, one("prepared_hash")) != binding[2:4]:
                 raise ValueError
+            if one("action") == _RELEASE_WITHOUT_PLAN:
+                if binding[5] is None:
+                    raise ValueError
+                return self._hold_release_response(
+                    self.governance.require().f3_runtime.release_hold_without_plan(
+                        child_id=child_id,
+                        record_generation=generation,
+                        prepared_hash=binding[3],
+                        proof=binding[5][0],
+                        rows_hash=binding[5][1],
+                        authorized_principal=principal,
+                    ),
+                    prefix,
+                )
             result = await self.governance.require().f3_runtime.reconcile_child(
                 child_id=child_id,
                 action=one("action")[:64],
@@ -822,6 +938,27 @@ class IngressApprovalApplication:
                 "Return to F3 reconciliation</a></p>",
                 prefix=prefix,
             )
+        )
+
+    def _hold_release_response(self, result: dict[str, Any], prefix: str) -> Response:
+        """HAMCP-878: what is known after a release without a plan was tried."""
+
+        status = result["status"]
+        title, text, code = _HOLD_RELEASE_ANSWERS[status]
+        if status == "refused":
+            text = f"{text} {_hold_refusal(result['reason'])}"
+        elif status in {"released", "gone_unconfirmed"}:
+            text = f"{text}</p><p>{_ASKED_NOTHING}"
+            if result["proof"] == "unconfirmed_24h":
+                text += f" {_STILL_UNKNOWN}"
+        return self._response(
+            _page(
+                title,
+                f'<p>{text}</p><p><a href="{escape(f"{prefix}/f3", quote=True)}">'
+                "Return to F3 reconciliation</a></p>",
+                prefix=prefix,
+            ),
+            code,
         )
 
     def _typed_service(self, kind: str):

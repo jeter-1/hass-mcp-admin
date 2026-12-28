@@ -1157,15 +1157,25 @@ class DurableLockStore:
     def _hold_after_failed_release(
         self, owner: LockOwner, expected: list[dict[str, Any]]
     ) -> HoldReleaseResult:
-        """Read the rows again in a transaction of its own; write nothing."""
+        """Read the rows again in a transaction of its own; write nothing.
 
-        def read(state: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+        A missing lock file reads as an empty one. That is no sign of this
+        release, which always leaves a file, so nothing is concluded from it.
+        """
+
+        def read(
+            state: dict[str, Any],
+        ) -> tuple[list[dict[str, Any]] | None, bool]:
+            if not self.state_path.exists():
+                return None, False
             stored = self._stored_hold_rows(state, owner, expected)
             return [item.to_dict() for item in stored], False
 
         try:
             left = self._transact(read)
         except Exception:
+            return HoldReleaseResult.UNKNOWN
+        if left is None:
             return HoldReleaseResult.UNKNOWN
         if left == expected:
             return HoldReleaseResult.UNCHANGED

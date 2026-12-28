@@ -115,13 +115,59 @@ start also leaves governed changes off until then.
    backup finished. If not, stop the add-on and wait before you restore. The
    add-on starts by itself after a restore.
 
-Never delete a stored record or its quarantine copy. A lock without its plan or
-task stays closed, because nothing can prove that the change has ended. The one
-exception is the release 24 hours after the send, described above.
+Never delete a stored record or its quarantine copy. The lock of a set-aside
+change stays closed, because nothing can prove that the change has ended. The
+one exception is the release 24 hours after the send, described above.
 
 After the restore and the start, recovery goes on from the restored records.
 Nothing that was sent is sent again. A change that was sent more than 24 hours
 ago and was never confirmed ends in manual review, and its locks are released.
+
+## A lock whose plan or task is gone
+
+HAMCP-878. A finished step can still hold its lock when the plan or the task of
+its change is no longer stored, for example after a backup without that record
+was restored. Then no other action on the page can end the lock. The page
+`/f3/<step>` in the add-on panel offers **Release this lock** when the stored
+records prove that it is safe:
+
+- The result of the change was verified before. Or the change was sent at least
+  24 hours ago, and its operation is one of a fixed list that can never be an
+  undo: a backup, a reload, an add-on restart, a Home Assistant restart, an
+  on/off helper state or a dashboard save. In the second case the result stays
+  unknown, and the page says so.
+- The step has ended, and its lock is exactly the one that its record names.
+- No other step of the same change is open or has a lock. If two steps of one
+  change both hold a lock, neither can be released here.
+- The change is not set aside, and every record that was read is readable.
+- A verified change outside that list that also holds the shared key
+  `home_assistant:core` needs its plan to show that it is not an undo.
+
+If the release is not offered, the page says why. While both records are stored,
+the earlier actions of the page are used.
+
+The server asks Home Assistant nothing and changes nothing there. It first writes
+the audit event `f3_hold_release_decided`, with the full lock rows and the proof.
+Then it takes the lock out of the step record, then the lock itself. Without the
+audit entry nothing is changed. If the record or the lock changed after the page
+was shown, the release is refused; open the page again.
+
+The answer says what is stored afterwards:
+
+- **Lock released.** Done.
+- **Lock release not confirmed.** The lock is gone, but the server could not
+  confirm that this is saved. After a power failure it can come back. Look at
+  the page again after the next restart.
+- **Lock not released.** The lock still protects its target.
+- **Lock result not known.** The lock file could not be read or is missing. Look
+  at the page again after the next restart.
+
+A stop in the middle never finishes the release by itself. When the lock is still
+there after the restart, the page offers the release again.
+
+The list shows at most 100 records and says when there are more. The hold of a
+set-aside change, and one whose step record cannot be read, is shown with the
+reason and without an action.
 
 ## A stop in the middle of a change
 

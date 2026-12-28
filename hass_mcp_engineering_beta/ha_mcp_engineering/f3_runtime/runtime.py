@@ -66,6 +66,7 @@ from ..governance.set_aside import (
 from ..f3.locks import (
     DurableLockError,
     DurableLockStore,
+    HoldReleaseResult,
     LockConflict,
     LockLeaseExpired,
     LockOwnershipError,
@@ -88,6 +89,7 @@ from ..f3.models import (
     LockOwner,
     LockTiming,
     LockToken,
+    SHA256_PATTERN,
     parse_timestamp,
     validate_identifier,
     validate_sha256,
@@ -398,6 +400,15 @@ _NATIVE_ADDON_CAPABILITIES = _LASTING_HOLD_CAPABILITIES | {
 _NEVER_AN_UNDO_CAPABILITIES = frozenset(
     {"set_exact_input_boolean_state", "update_existing_dashboard"}
 )
+# HAMCP-878: an administrator releases a hold whose plan or parent task is gone.
+RELEASE_HOLD_WITHOUT_PLAN = "release_hold_without_plan"
+_HOLD_RELEASE_DECIDED_EVENT = "f3_hold_release_decided"
+_RELEASED_WITHOUT_PLAN_REASON = "released_without_plan"
+_HOLD_PROOF_VERIFIED = "verified"
+_HOLD_PROOF_24_HOURS = "unconfirmed_24h"
+# The key every configuration change shares with an undo of such a change.
+_SHARED_CORE_KEY = "home_assistant:core"
+RECONCILIATION_LIST_LIMIT = 100
 # HAMCP-263: expired leases of a terminal post-intent child with a decided
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
@@ -425,6 +436,16 @@ _SET_ASIDE_REFUSAL = (
 _ENDS_AFTER_SEND = (
     "That lock ends by itself 24 hours after the change was sent."
 )
+# HAMCP-878: why the page offers no action for a hold.
+_SET_ASIDE_HOLD_NOTE = (
+    "This change is set aside because its stored record is damaged or cannot "
+    "be used. Its lock cannot be released here. "
+)
+_UNREADABLE_HOLD_NOTE = (
+    "The stored record of this step could not be read. Its lock cannot be "
+    "released here. Restart the add-on once. If this stays: "
+    + _RESTORE_WHOLE_BACKUP
+)
 _UNREADABLE_TASK_REFUSAL = (
     "A stored task record could not be read, so it is not known which locks "
     "it needs. Nothing was sent for this step. Restart the add-on once. If "
@@ -434,6 +455,33 @@ _UNREADABLE_TASK_REFUSAL = (
 _LOCK_CHECK = "lock_acquisition"
 _LEGACY_TASK_CHECK = "legacy_task_conflict"
 MAX_REFUSAL_DETAILS = 64
+
+
+@dataclass(frozen=True)
+class _HoldWithoutPlan:
+    """HAMCP-878: a hold an administrator may release, as it was checked."""
+
+    declaration: dict[str, Any]
+    runtime: dict[str, Any]
+    record: Any
+    rows: tuple[Any, ...]
+    owner: LockOwner
+    proof: str
+    missing: tuple[str, ...]
+
+    @property
+    def rows_hash(self) -> str:
+        return stable_hash({"rows": [item.to_dict() for item in self.rows]})
+
+    def binding(self) -> tuple[int, str, str, str]:
+        """What the page showed and the click must still find."""
+
+        return (
+            self.runtime["record_generation"],
+            self.declaration["prepared_operation_hash"],
+            self.proof,
+            self.rows_hash,
+        )
 
 
 @dataclass(frozen=True)
@@ -10799,12 +10847,7 @@ class F3RuntimeIntegration:
             raise
 
     def _reconciliation_items(self) -> list[dict[str, Any]]:
-        steps = self._reconciliation_steps()
-        while True:
-            try:
-                next(steps)
-            except StopIteration as complete:
-                return complete.value
+        return self._run_reconciliation_steps()
 
     def _readable_parent(self, task_id: str) -> Any | None:
         """The parent task, or None when its record is gone or unusable.
@@ -10832,14 +10875,157 @@ class F3RuntimeIntegration:
         except (GovernanceError, ExecutionTaskStorageError):
             return True
 
-    def _reconciliation_steps(self, health_data=None):
+    def reconciliation_page(self) -> dict[str, Any]:
+        """The list of the page: the items and whether there are more.
+
+        HAMCP-878: also the holds no listed task leads to, found from their
+        lock rows. Their task is gone, or their change is set aside.
+        """
+
+        try:
+            return self._reconciliation_page()
+        except Exception:
+            self._readiness_fault("reconciliation")
+            raise
+
+    def _reconciliation_page(self) -> dict[str, Any]:
+        limit = RECONCILIATION_LIST_LIMIT
+        items = self._run_reconciliation_steps(limit=limit + 1)
+        if len(items) <= limit:
+            listed = {item["child_id"] for item in items}
+            lock_records = self.locks.records()
+            for child_id in sorted(
+                {row.task_id for row in self._f3_hold_rows(lock_records)} - listed
+            ):
+                items.append(self._hold_item(child_id, lock_records))
+                if len(items) > limit:
+                    break
+        return {"items": items[:limit], "more": len(items) > limit}
+
+    def reconciliation_item(self, child_id: str) -> dict[str, Any] | None:
+        """HAMCP-878: one item of that list by its id, wherever it stands."""
+
+        try:
+            return self._reconciliation_item(child_id)
+        except Exception:
+            self._readiness_fault("reconciliation")
+            raise
+
+    def _reconciliation_item(self, child_id: str) -> dict[str, Any] | None:
+        if not SHA256_PATTERN.fullmatch(child_id):
+            return None
+        lock_records = self.locks.records()
+        if any(
+            row.task_id == child_id for row in self._f3_hold_rows(lock_records)
+        ):
+            return self._hold_item(child_id, lock_records)
+        # None without a record; a damaged one raises, as in the list.
+        self.children.get(child_id)
+        try:
+            declaration = self.children.declaration(child_id)
+        except ExecutionRecordCorrupt:
+            return None
+        if (
+            declaration["public_task_id"]
+            not in self.service.task_repository.f3_task_ids()
+        ):
+            return None
+        items = self._run_reconciliation_steps(declarations=(declaration,))
+        return items[0] if items else None
+
+    @staticmethod
+    def _f3_hold_rows(lock_records: Any) -> list[Any]:
+        """The holds of F3 steps. Fan, power and device holds have own pages."""
+
+        return [
+            row for row in lock_records
+            if row.conflict_hold and SHA256_PATTERN.fullmatch(row.task_id)
+        ]
+
+    def _is_set_aside(self, child_id: str, plan_id: str, task_id: str | None) -> bool:
+        """HAMCP-777: this step belongs to a change that was set aside."""
+
+        plans = self.service.repository.set_aside
+        tasks = self.service.task_repository.set_aside
+        return (
+            child_id in self.locks.set_aside_locks().steps
+            or child_id in plans.step_ids | tasks.step_ids
+            or plan_id in plans.plan_ids | tasks.plan_ids
+            or task_id in plans.task_ids | tasks.task_ids
+        )
+
+    def _hold_item(self, child_id: str, lock_records: Any) -> dict[str, Any]:
+        """One hold as the page shows it, also when its record cannot be read.
+
+        ``hold_note`` says why the page offers no action for it.
+        """
+
+        rows = [row for row in lock_records if row.task_id == child_id]
+        try:
+            item = self._run_reconciliation_steps(
+                declarations=(self.children.declaration(child_id),), keep_all=True
+            )[0]
+        except ExecutionStorageError:
+            item = {
+                "child_id": child_id,
+                "public_task_id": None,
+                "plan_id": rows[0].plan_id,
+                "operation_id": rows[0].operation_id,
+                "ordinal": None,
+                "target": None,
+                "prepared_hash": None,
+                "state": "unreadable",
+                "normalized_outcome": None,
+                "intent_timestamp": None,
+                "evidence_deadline": None,
+                "dispatch_count": None,
+                "dispatch_phase": "unknown",
+                "provider_response_received": None,
+                "observation_count": None,
+                "verification_count": None,
+                "selective_hold_keys": [row.key for row in rows],
+                "hold_tokens": [],
+                "record_generation": None,
+                "reason_codes": [],
+                "last_reconciliation_at": None,
+                "last_readback_summary": None,
+                "hold_note": _UNREADABLE_HOLD_NOTE,
+            }
+        if self._is_set_aside(child_id, rows[0].plan_id, item["public_task_id"]):
+            step = self.locks.set_aside_locks().steps.get(child_id)
+            ends = step is not None and step.ends_after_send
+            item["hold_note"] = (
+                _SET_ASIDE_HOLD_NOTE
+                + (_ENDS_AFTER_SEND + " " if ends else "")
+                + _RESTORE_WHOLE_BACKUP
+            )
+        return item
+
+    def _run_reconciliation_steps(self, **options: Any) -> list[dict[str, Any]]:
+        steps = self._reconciliation_steps(**options)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as complete:
+                return complete.value
+
+    def _reconciliation_steps(
+        self,
+        health_data=None,
+        *,
+        limit: int = RECONCILIATION_LIST_LIMIT,
+        declarations: Any = None,
+        keep_all: bool = False,
+    ):
+        """The items, also of given ``declarations`` or without the filters."""
+
         items = []
         lock_records = (self.locks.records() if health_data is None
                         else health_data["lock_records"])
         lock_task_ids = {item.task_id for item in lock_records}
         # HAMCP-738 D2 (D2-3): every F3 parent, terminal ones too, from the
         # task index; no parent record is read for its identifier.
-        declarations = (
+        declarations = declarations if declarations is not None else (
             (item for task_id in self.service.task_repository.f3_task_ids()
              for item in self.children.declarations_for_task(task_id))
             if health_data is None else
@@ -10866,7 +11052,8 @@ class F3RuntimeIntegration:
                 lock_records=lock_records,
             )
             if (
-                record is not None
+                not keep_all
+                and record is not None
                 and record.terminal
                 and not runtime["selective_hold_tokens"]
                 and not cleanup_pending
@@ -10881,7 +11068,7 @@ class F3RuntimeIntegration:
                          ))
             ):
                 continue
-            if record is None and parent is not None:
+            if record is None and parent is not None and not keep_all:
                 # A child that never started, under a terminal parent that
                 # never dispatched, is not pending reconciliation work.
                 projected_state, _ = self._orphaned_child_state(parent, record)
@@ -10937,7 +11124,7 @@ class F3RuntimeIntegration:
                     ),
                 }
             )
-            if len(items) >= 100:
+            if len(items) >= limit:
                 break
         return items
 
@@ -11035,6 +11222,15 @@ class F3RuntimeIntegration:
                 }
             )
 
+    @staticmethod
+    def _require_ingress_principal(authorized_principal: Any) -> None:
+        if (
+            not isinstance(authorized_principal, str)
+            or not 1 <= len(authorized_principal) <= 180
+            or not authorized_principal.startswith("home_assistant_admin_ingress:")
+        ):
+            raise GovernanceError(ErrorCode.AUTHENTICATION_FAILURE)
+
     async def reconcile_child(
         self,
         *,
@@ -11055,12 +11251,7 @@ class F3RuntimeIntegration:
         }
         if action not in allowed:
             raise GovernanceError(ErrorCode.INVALID_REQUEST)
-        if (
-            not isinstance(authorized_principal, str)
-            or not 1 <= len(authorized_principal) <= 180
-            or not authorized_principal.startswith("home_assistant_admin_ingress:")
-        ):
-            raise GovernanceError(ErrorCode.AUTHENTICATION_FAILURE)
+        self._require_ingress_principal(authorized_principal)
         declaration = self.children.declaration(child_id)
         runtime = self.children.runtime(child_id)
         if (
@@ -11218,6 +11409,265 @@ class F3RuntimeIntegration:
         )
         self.service._task_audit(task, outcome, "success")
         return {"status": outcome, "child_id": child_id}
+
+    def hold_release_offer(self, child_id: str) -> dict[str, Any]:
+        """HAMCP-878: whether a hold may be released without its plan, and why."""
+
+        found = self._hold_without_plan(child_id)
+        if isinstance(found, str):
+            return {"offered": False, "reason": found}
+        generation, prepared_hash, proof, rows_hash = found.binding()
+        return {
+            "offered": True,
+            "reason": None,
+            "record_generation": generation,
+            "prepared_hash": prepared_hash,
+            "proof": proof,
+            "rows_hash": rows_hash,
+            "missing_records": list(found.missing),
+        }
+
+    def _hold_without_plan(self, child_id: str) -> _HoldWithoutPlan | str:
+        """The checked hold, or the reason that it is not offered.
+
+        Everything is read now, nothing is written and nobody is asked. What
+        cannot be read proves nothing, so the hold stays.
+        """
+
+        try:
+            return self._checked_hold_without_plan(child_id)
+        except (GovernanceError, ExecutionStorageError, DurableLockError):
+            return "records_unreadable"
+
+    def _checked_hold_without_plan(self, child_id: str) -> _HoldWithoutPlan | str:
+        lock_records = self.locks.records()
+        rows = tuple(item for item in lock_records if item.task_id == child_id)
+        if not rows:
+            return "no_hold"
+        declaration = self.children.declaration(child_id)
+        task_id = declaration["public_task_id"]
+        # A start may need these rows as proof of what the change reserves.
+        if self._is_set_aside(child_id, declaration["plan_id"], task_id):
+            return "set_aside"
+        missing = self._missing_sources(declaration)
+        if not missing:
+            return "records_exist"
+        record = self.children.get(child_id)
+        runtime = self.children.runtime(child_id)
+        if (
+            record is None
+            or not record.terminal
+            or record.dispatch_intent is None
+            or not self._unread_settlement_due(record, now=self.service.now())
+        ):
+            return "not_finished"
+        if runtime["hold_release_authority"] is not None:
+            return "release_already_decided"
+        parents: dict[str, Any | None] = {}
+        if not self._parent_ended_or_missing(task_id, parents) or (
+            # Another task names this plan: this parent is not proven gone.
+            parents[task_id] is None and "task" not in missing
+        ):
+            return "parent_active"
+        if not all(item.conflict_hold for item in rows):
+            return "not_a_hold"
+        tokens = runtime["selective_hold_tokens"]
+        # The rows against the declared keys, the stored tokens and the
+        # execution record itself: a start writes missing tokens from the
+        # rows, so the tokens alone would prove nothing.
+        # Held rows without stored tokens are a "record" step, so not None.
+        if self._hold_step(
+            declaration, record, runtime, lock_records
+        ) is not None:
+            return "rows_differ"
+        owner = self._hold_owner(declaration, record, tokens)
+        if self._another_step_open(declaration, lock_records):
+            return "another_step_open"
+        proof = self._hold_proof(declaration, record, runtime)
+        if proof is None:
+            return "not_proven"
+        if (
+            any(item.key == _SHARED_CORE_KEY for item in rows)
+            and declaration["capability_id"]
+            not in _TIMED_HOLD_CAPABILITIES | _NEVER_AN_UNDO_CAPABILITIES
+            and ("plan" in missing or self._undoes_a_change(declaration))
+        ):
+            return "undo_not_ruled_out"
+        return _HoldWithoutPlan(
+            declaration, runtime, record, rows, owner, proof, tuple(sorted(missing))
+        )
+
+    def _another_step_open(
+        self, declaration: dict[str, Any], lock_records: Any
+    ) -> bool:
+        """Another step of the task may still run, or still has lock rows."""
+
+        steps = {
+            item["child_id"]
+            for item in self.children.declarations_for_task(
+                declaration["public_task_id"]
+            )
+        }
+        if declaration["child_id"] not in steps:
+            return True  # Without the list the other steps are not known.
+        steps.remove(declaration["child_id"])
+        if any(item.task_id in steps for item in lock_records):
+            return True
+        records = [self.children.get(child_id) for child_id in steps]
+        return any(item is not None and not item.terminal for item in records)
+
+    def _hold_proof(
+        self, declaration: dict[str, Any], record: Any, runtime: dict[str, Any]
+    ) -> str | None:
+        """Verified, or 24 hours in doubt for an operation of a closed list."""
+
+        if record.normalized_outcome == "succeeded_verified":
+            return _HOLD_PROOF_VERIFIED
+        if (
+            declaration["capability_id"]
+            in _TIMED_HOLD_CAPABILITIES | _NEVER_AN_UNDO_CAPABILITIES
+            and self._finished_unresolved(record, runtime)
+            and self.service.now()
+            >= self._committed_at(record) + _TIMED_HOLD_PERIOD
+        ):
+            return _HOLD_PROOF_24_HOURS
+        return None
+
+    def _audit_hold_release_decision(
+        self, hold: _HoldWithoutPlan, *, authorized_principal: str, at: str
+    ) -> bool:
+        """Write the administrator's decision first, whole or not at all.
+
+        It says ``decided``: whether the lock was released is not known yet.
+        """
+
+        audit = self.service.audit
+        if audit is None or not audit.enabled:
+            return False
+        declaration = hold.declaration
+        generation = hold.runtime["record_generation"]
+        entry = {
+            "event": _HOLD_RELEASE_DECIDED_EVENT,
+            "request_id": declaration["request_id"],
+            "access": "write",
+            "operation_class": "f3_private_reconciliation",
+            "task_id": declaration["public_task_id"],
+            "child_execution_id": declaration["child_id"],
+            "plan_id": declaration["plan_id"],
+            "capability_identity": declaration["capability_id"],
+            "action": RELEASE_HOLD_WITHOUT_PLAN,
+            "proof": hold.proof,
+            "missing_records": list(hold.missing),
+            "authority_hash": stable_hash({"principal": authorized_principal}),
+            "hold_rows": [item.to_dict() for item in hold.rows],
+            "rows_hash": hold.rows_hash,
+            "record_generation": generation,
+            "decided_at": at,
+            "outcome": hold.record.normalized_outcome,
+            "result_status": "decided",
+            "fallback_occurred": False,
+            "fallback": "none",
+        }
+        entry["audit_event_id"] = stable_hash(
+            {
+                "event": _HOLD_RELEASE_DECIDED_EVENT,
+                "child_id": declaration["child_id"],
+                "record_generation": generation,
+                "rows_hash": hold.rows_hash,
+                "decided_at": at,
+            }
+        )
+        return audit.sanitize(entry) == entry and audit.write_batch([entry]) == 1
+
+    def release_hold_without_plan(
+        self,
+        *,
+        child_id: str,
+        record_generation: int,
+        prepared_hash: str,
+        proof: str,
+        rows_hash: str,
+        authorized_principal: str,
+    ) -> dict[str, Any]:
+        """HAMCP-878: an administrator releases a hold whose plan or task is gone.
+
+        The order is the audit entry, the stored tokens, the lock rows. The
+        answer says what is stored afterwards, never only what was tried. The
+        lock transaction never runs inside the step-record transaction. There
+        is no await, so nothing on this server acts in between.
+        """
+
+        self._require_ingress_principal(authorized_principal)
+        fault = f"recovery_child:{child_id}"
+        with self._readiness_lock:
+            revision = self._readiness_faults.get(fault)
+
+        def answer(status: str, reason: str | None = None) -> dict[str, Any]:
+            return {
+                "status": status, "reason": reason, "proof": proof,
+                "child_id": child_id,
+            }
+
+        hold = self._hold_without_plan(child_id)
+        if isinstance(hold, str):
+            return answer("refused", hold)
+        if hold.binding() != (record_generation, prepared_hash, proof, rows_hash):
+            return answer("refused", "changed_since_the_page")
+        at = self.service.now().isoformat()
+        if not self._audit_hold_release_decision(
+            hold, authorized_principal=authorized_principal, at=at
+        ):
+            return answer("refused", "audit_not_written")
+        try:
+            stored = self.children.update_runtime(
+                child_id,
+                changes={"selective_hold_tokens": [], "last_reconciliation_at": at},
+                expected=hold.runtime,
+            )
+        except ExecutionClaimLost:
+            return answer("refused", "changed_since_the_page")
+        except ExecutionStorageError:
+            # The rows were not touched; a start writes missing tokens again.
+            return answer("not_released")
+        result = self.locks.release_exact_conflict_hold(
+            owner=hold.owner,
+            rows=hold.rows,
+            reason_code=_RELEASED_WITHOUT_PLAN_REASON,
+        )
+        if result is HoldReleaseResult.UNKNOWN:
+            return answer("result_not_known")
+        released = result is not HoldReleaseResult.UNCHANGED
+        try:
+            self.children.update_runtime(
+                child_id,
+                changes=(
+                    {"reconciliation_result": "hold_release_finalized"}
+                    if released else
+                    {"selective_hold_tokens": hold.runtime["selective_hold_tokens"]}
+                ),
+                # Only the record this release wrote: never over a newer one.
+                expected=stored,
+            )
+        except ExecutionStorageError:
+            # Without the mark nothing is owed; without the tokens the rows
+            # still block, and a start writes the tokens from them.
+            self._sweep_failures += 1
+        if not released:
+            return answer("not_released")
+        self._clear_released_fault(child_id, fault, revision)
+        return answer(result.value)
+
+    def _clear_released_fault(
+        self, child_id: str, fault: str, revision: int | None
+    ) -> None:
+        """Clear the step's own fault, but only once no row of it is left."""
+
+        try:
+            left = any(item.task_id == child_id for item in self.locks.records())
+        except DurableLockError:
+            return
+        if not left:
+            self._clear_readiness_fault(fault, revision)
 
     def _health_fence_sources(self):
         """Describe storage reads without acquiring their initial tokens."""

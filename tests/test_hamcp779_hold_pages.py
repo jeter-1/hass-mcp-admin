@@ -207,12 +207,11 @@ class F3HoldPageTests(StoredCase):
             row = real(asked)
             return {**row, "selective_hold_tokens": many} if asked == child_id else row
 
-        items = [
-            {**item, "hold_tokens": many} if item["child_id"] == child_id else item
-            for item in self.runtime.reconciliation_items()
-        ]
+        item = {
+            **self.runtime.reconciliation_item(child_id), "hold_tokens": many
+        }
         with patch.object(self.runtime.children, "runtime", side_effect=long), \
-                patch.object(self.runtime, "reconciliation_items", return_value=items):
+                patch.object(self.runtime, "reconciliation_item", return_value=item):
             async with self.panel() as client:
                 _page, form = await self.show(HELD, client)
                 done = await self.decide(client, HELD, form)
