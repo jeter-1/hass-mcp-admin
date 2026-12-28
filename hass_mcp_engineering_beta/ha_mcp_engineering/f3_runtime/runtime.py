@@ -761,13 +761,15 @@ def _remove_restart_marks(plan: Any) -> None:
     if plan.configuration_check_status == "not_run_after_restart":
         plan.configuration_check_status = "not_run"
     for operation in plan.operations:
+        if operation.execution_receipt != _STEP_RESTART_MARK:
+            continue
+        # 2.20.0 left it also on a step that it sent afterwards.
+        operation.execution_receipt = None
         if (
             operation.execution_status
             is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
-            and operation.execution_receipt == _STEP_RESTART_MARK
         ):
             operation.execution_status = StepExecutionStatus.PENDING
-            operation.execution_receipt = None
 
 
 # HAMCP-883, HAMCP-911: the text ``ChangePlanRepository.recover_incomplete``
@@ -830,19 +832,28 @@ def _only_interrupted(plan: Any) -> bool:
         and plan.execution_outcome != "not_applied"
     ):
         return False
+    # While a sent step is still checked, its plan stores that step as failed.
+    checking = plan.execution_outcome == "observing" and plan.status in {
+        PlanStatus.VERIFICATION_REQUIRED,
+        PlanStatus.EXPIRED,
+    }
     for operation in plan.operations:
-        if operation.failure_information:
-            return False
-        if (
-            operation.execution_status
-            is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
+        status = operation.execution_status
+        marked = operation.execution_receipt == _STEP_RESTART_MARK
+        if operation.failure_information or (
+            operation.execution_receipt and not marked
         ):
-            if operation.execution_receipt != _STEP_RESTART_MARK:
+            return False
+        if status is StepExecutionStatus.PENDING:
+            if marked:
                 return False
-        elif operation.execution_receipt or operation.execution_status not in {
-            StepExecutionStatus.PENDING,
-            StepExecutionStatus.APPLIED_VERIFIED,
-        }:
+        elif status is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE:
+            if not marked:
+                return False
+        elif status is StepExecutionStatus.FAILED:
+            if not checking:
+                return False
+        elif status is not StepExecutionStatus.APPLIED_VERIFIED:
             return False
     return True
 

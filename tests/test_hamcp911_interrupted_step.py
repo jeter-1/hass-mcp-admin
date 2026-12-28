@@ -26,7 +26,7 @@ from tests.test_hamcp883_corrected_plan import OTHER, REALLY_FAILED, result_of
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
-from ha_mcp_engineering.governance.models import PlanStatus
+from ha_mcp_engineering.governance.models import PlanStatus, StepExecutionStatus
 from ha_mcp_engineering.governance.task_models import TERMINAL_TASK_STATES
 
 SECOND = timedelta(seconds=1)
@@ -192,6 +192,29 @@ class StoppedBeforeAStepTests(_Interrupted):
                     )
                     await self.passes(order)
                     self.assert_complete(created)
+
+    async def test_another_stop_right_after_a_step_was_verified(self):
+        """The plan still says "applying": the start marks it failed again.
+
+        Its verified step says that nothing failed, and the rest goes out. The
+        F3 recovery goes first, as in the application: the older reconciler
+        would end the task of a plan that says "failed".
+        """
+
+        created = await self.stopped_before(0)
+        self.clock[0] += 600 * SECOND
+        await self.runtime.recover_once("startup")
+        self.assertEqual(1, len(self.sent()))
+        self.assertEqual(PlanStatus.APPLYING, self.plan(created).status)
+        self.start_again()
+        plan = self.plan(created)
+        self.assertEqual(PlanStatus.FAILED, plan.status)
+        self.assertEqual("not_applied", plan.execution_outcome)
+        self.assertEqual(
+            StepExecutionStatus.APPLIED_VERIFIED, plan.operations[0].execution_status
+        )
+        await self.passes(ORDERS[0])
+        self.assert_complete(created)
 
     async def test_another_apply_does_not_send_it_twice(self):
         created = await self.stopped_before(1)

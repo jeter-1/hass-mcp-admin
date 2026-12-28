@@ -360,6 +360,58 @@ class CorrectedPlanTests(_Finished):
                     )
                     self.assertEqual(calls, len(self.gateway.calls))
 
+    async def checked_later(self):
+        """The last step cannot be read at first. A later pass verifies it.
+
+        Then the process dies before the plan says so. Every state here is
+        written by the runtime: it stores a step that is still checked as failed.
+        """
+
+        created = await self.create_hvac_plan()
+        await self.approve(created)
+        read, unreadable = self.gateway.read, []
+
+        async def failing_read(*args, **kwargs):
+            if len(self.sent()) == 3 and unreadable:
+                raise RuntimeError("synthetic unreachable")
+            return await read(*args, **kwargs)
+
+        self.gateway.read = failing_read
+        unreadable.append(True)
+        await self.service.apply(created["plan_id"], created["plan_hash"])
+        unreadable.clear()
+        self.assertEqual("observing", self.task(created).state.value)
+        self.clock[0] += timedelta(minutes=10)
+        with killed_at_the_applied_plan(self.repository):
+            with self.assertRaises(SystemExit):
+                await self.runtime.recover_once("periodic")
+        self.assertEqual("succeeded_verified", self.task(created).state.value)
+        plan = self.plan(created)
+        self.assertEqual(PlanStatus.VERIFICATION_REQUIRED, plan.status)
+        self.assertEqual("observing", plan.execution_outcome)
+        self.assertEqual(
+            StepExecutionStatus.FAILED, plan.operations[-1].execution_status
+        )
+        self.assertEqual(3, len(self.sent()))
+        return created
+
+    async def test_a_last_step_that_was_verified_later(self):
+        expected = await self.uninterrupted("create_hvac_plan")
+        for before in ("verification_required", "expired"):
+            with self.subTest(before=before):
+                await self.fresh()
+                created = await self.checked_later()
+                calls = len(self.gateway.calls)
+                if before == "expired":
+                    self.clock[0] += timedelta(hours=30)
+                    self.service.get_plan(created["plan_id"])
+                self.assertEqual(before, self.plan(created).status.value)
+                self.start_again()
+                await self.runtime.recover_once("startup")
+                self.assertEqual([(before, "applied")], self.events())
+                self.assertEqual(expected, result_of(self.plan(created).to_dict()))
+                self.assertEqual(calls, len(self.gateway.calls))
+
     async def test_a_stop_between_the_event_and_the_plan(self):
         async for kind in self.each_kind():
             with self.subTest(kind=kind):
