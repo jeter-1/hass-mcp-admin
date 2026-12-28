@@ -114,28 +114,8 @@ PLANNED_CAPABILITIES = ()
 """,
         )
         self.write(
-            "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.json",
-            json.dumps(
-                {
-                    "reviewed_upstream_version": "1.2.3",
-                    "reviewed_stock_catalog_tool_count": 2,
-                    "tools": [
-                        {"classification": "automatic_read"},
-                        {"classification": "persistent_write"},
-                    ],
-                }
-            ),
-        )
-        self.write(
             "hass_mcp_engineering_beta/ha_mcp_engineering/version.py",
             'SERVER_VERSION = "2.0.0-rc2-dev1"\n',
-        )
-        # HAMCP-290: the retired delegated reads are read from routes.py.
-        # HAMCP-501 W6: so are the internal-only reads.
-        self.write(
-            "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-            'RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_get_hacs_info",)\n'
-            'INTERNAL_ONLY_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_search",)\n',
         )
         self.write(
             "scripts/validate_addon_metadata.py",
@@ -439,20 +419,20 @@ class ContextToolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.fixture = RepositoryFixture()
-        cls.policy_path = (
+        cls.capabilities_path = (
             cls.fixture.root
             / "hass_mcp_engineering_beta"
             / "ha_mcp_engineering"
-            / "upstream_tool_policy.json"
+            / "capabilities.py"
         )
-        cls.policy_text = cls.policy_path.read_text(encoding="utf-8")
+        cls.capabilities_text = cls.capabilities_path.read_text(encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.fixture.close()
 
     def tearDown(self) -> None:
-        self.policy_path.write_text(self.policy_text, encoding="utf-8", newline="\n")
+        self.capabilities_path.write_text(self.capabilities_text, encoding="utf-8", newline="\n")
         (self.fixture.root / "notes.txt").unlink(missing_ok=True)
 
     def context(self, output_format: str = "json", *, env=None) -> subprocess.CompletedProcess[str]:
@@ -514,10 +494,8 @@ class ContextToolTests(unittest.TestCase):
             counts["static_registered"],
             counts["canonical"] + counts["engineering_native"],
         )
-        self.assertEqual(
-            counts["expected_connector_total"],
-            counts["static_registered"] + counts["expected_delegated_reads"],
-        )
+        # HAMCP-652: the catalog is the static registration and nothing else.
+        self.assertEqual(counts["expected_connector_total"], counts["static_registered"])
         for forbidden in (
             "SUPERVISOR_TOKEN",
             "GITHUB_TOKEN",
@@ -526,218 +504,6 @@ class ContextToolTests(unittest.TestCase):
             "fixture-remote-secret",
         ):
             self.assertNotIn(forbidden, output)
-
-    def test_context_counts_only_the_compiled_blueprint_read_projection(self):
-        fixture = RepositoryFixture()
-        self.addCleanup(fixture.close)
-        runtime = "hass_mcp_engineering_beta/ha_mcp_engineering/"
-        # HAMCP-437 I2a-D: the shipped 9.2.0 policy (ANSWER 0755-01 item 5).
-        policy = json.loads((ROOT / runtime / "upstream_tool_policy_9_2_0.json").read_text())
-        adapter_path = runtime + "providers/upstream_blueprint.py"
-        adapter_source = (ROOT / adapter_path).read_text()
-        fixture.write(runtime + "upstream_tool_policy.json", json.dumps(policy))
-
-        def count():
-            result = run([sys.executable, str(CONTEXT_SCRIPT), "--repo-root",
-                          str(fixture.root), "--format", "json"], cwd=fixture.root)
-            return json.loads(result.stdout)["tool_counts"]["expected_delegated_reads"]
-
-        # HAMCP-437 I2a-D: the 9.2.0 policy file has 23 automatic_read
-        # entries; it classifies the retired ha_get_hacs_info unsupported, so
-        # none is subtracted, and the fixture has no platform-read adapter.
-        # HAMCP-501 W6 (G1): the internal-only ha_search read is subtracted,
-        # leaving 22. The ha-mcp-9.2.0-blueprint-list-get-v1 binding (9.2.0,
-        # 51e3aac7, 6a09a0f2) matches the ha_manage_blueprints entry, adding one.
-        self.assertEqual(count(), 22)  # Policy data without compiled code is not a wrapper.
-        fixture.write(adapter_path, adapter_source + "\nraise RuntimeError('must not execute')\n")
-        self.assertEqual(count(), 23)
-        blueprint = next(item for item in policy["tools"]
-                         if item["upstream_name"] == "ha_manage_blueprints")
-        self.assertEqual(blueprint["classification"], "mixed_or_requires_wrapper")
-        blueprint["argument_restrictions"] = ["uncompiled-wrapper"]
-        fixture.write(runtime + "upstream_tool_policy.json", json.dumps(policy))
-        self.assertEqual(count(), 22)
-
-    def test_context_subtracts_retired_read_projections_from_source(self):
-        # HAMCP-730: a retired read projection is subtracted like a retired
-        # automatic read; the gateway retires by upstream name, so the blueprint
-        # projection retires as ha_manage_blueprints.  Only retired projections
-        # are subtracted, and the internal-only subtraction is unchanged.
-        fixture = RepositoryFixture()
-        self.addCleanup(fixture.close)
-        runtime = "hass_mcp_engineering_beta/ha_mcp_engineering/"
-        policy = (ROOT / runtime / "upstream_tool_policy_9_2_0.json").read_text()
-        fixture.write(runtime + "upstream_tool_policy.json", policy)
-        for adapter in ("providers/upstream_blueprint.py", "providers/upstream_platform_reads.py"):
-            fixture.write(runtime + adapter, (ROOT / runtime / adapter).read_text()
-                          + "\nraise RuntimeError('must not execute')\n")
-
-        def counts(retired):
-            fixture.write(runtime + "ha_core_readmission/routes.py",
-                          f"RETIRED_DELEGATED_READ_TOOLS = {tuple(retired)!r}\n"
-                          "INTERNAL_ONLY_DELEGATED_READ_TOOLS = ('ha_search',)\n")
-            result = run([sys.executable, str(CONTEXT_SCRIPT), "--repo-root",
-                          str(fixture.root), "--format", "json"], cwd=fixture.root)
-            payload = json.loads(result.stdout)["tool_counts"]
-            self.assertEqual(payload["expected_connector_total"],
-                             payload["static_registered"] + payload["expected_delegated_reads"])
-            return payload["expected_delegated_reads"]
-
-        # 23 automatic reads less the internal-only ha_search, one blueprint
-        # projection and three platform projections (9.2.0).
-        self.assertEqual(counts(["ha_get_hacs_info"]), 26)
-        self.assertEqual(counts(["ha_get_integration"]), 25)
-        self.assertEqual(counts(["ha_get_integration", "ha_get_app"]), 24)
-        self.assertEqual(counts(["ha_manage_blueprints"]), 25)
-        self.assertEqual(counts(["ha_manage_blueprints", "ha_get_integration"]), 24)
-        # The exposed blueprint name is not an upstream name; nothing retires.
-        self.assertEqual(counts(["ha_get_blueprint"]), 26)
-        # Retiring ha_search with a projection subtracts ha_search once.
-        self.assertEqual(counts(["ha_get_integration", "ha_search"]), 25)
-        self.assertEqual(counts(["ha_get_integration", "ha_get_state"]), 24)
-
-    def test_context_subtracts_retired_delegated_reads_from_source(self):
-        # HAMCP-290: a retired name is subtracted only while it is an automatic
-        # read; an unreadable retired-read literal makes the totals unknown.
-        fixture = RepositoryFixture()
-        self.addCleanup(fixture.close)
-        runtime = "hass_mcp_engineering_beta/ha_mcp_engineering/"
-
-        def counts(tools):
-            fixture.write(runtime + "upstream_tool_policy.json", json.dumps({
-                "reviewed_upstream_version": "1.2.3",
-                "reviewed_stock_catalog_tool_count": len(tools),
-                "tools": tools,
-            }))
-            result = run([sys.executable, str(CONTEXT_SCRIPT), "--repo-root",
-                          str(fixture.root), "--format", "json"], cwd=fixture.root)
-            return json.loads(result.stdout)
-
-        hacs = {"upstream_name": "ha_get_hacs_info", "classification": "automatic_read"}
-        state = {"upstream_name": "ha_get_state", "classification": "automatic_read"}
-        payload = counts([hacs, state])["tool_counts"]
-        self.assertEqual(payload["expected_delegated_reads"], 1)
-        self.assertEqual(payload["expected_connector_total"], 3)
-        payload = counts([dict(hacs, classification="persistent_write"), state])["tool_counts"]
-        self.assertEqual(payload["expected_delegated_reads"], 1)
-        self.assertEqual(payload["expected_connector_total"], 3)
-        fixture.write(runtime + "ha_core_readmission/routes.py",
-                      "RETIRED_DELEGATED_READ_TOOLS = tuple(sorted(NAMES))\n"
-                      "INTERNAL_ONLY_DELEGATED_READ_TOOLS = ('ha_search',)\n")
-        payload = counts([hacs, state])
-        self.assertEqual(payload["tool_counts"]["expected_delegated_reads"], "unknown")
-        self.assertEqual(payload["tool_counts"]["expected_connector_total"], "unknown")
-        self.assertIn("retired_delegated_reads",
-                      {item["field"] for item in payload["unknowns"]})
-        self.assertNotIn("internal_only_delegated_reads",
-                         {item["field"] for item in payload["unknowns"]})
-
-    def test_context_subtracts_internal_only_delegated_reads_from_source(self):
-        # HAMCP-501 W6 (G1): an internal-only name is subtracted only while it
-        # is an automatic read; an unreadable literal makes the totals unknown.
-        fixture = RepositoryFixture()
-        self.addCleanup(fixture.close)
-        runtime = "hass_mcp_engineering_beta/ha_mcp_engineering/"
-
-        def counts(tools):
-            fixture.write(runtime + "upstream_tool_policy.json", json.dumps({
-                "reviewed_upstream_version": "1.2.3",
-                "reviewed_stock_catalog_tool_count": len(tools),
-                "tools": tools,
-            }))
-            result = run([sys.executable, str(CONTEXT_SCRIPT), "--repo-root",
-                          str(fixture.root), "--format", "json"], cwd=fixture.root)
-            return json.loads(result.stdout)
-
-        search = {"upstream_name": "ha_search", "classification": "automatic_read"}
-        state = {"upstream_name": "ha_get_state", "classification": "automatic_read"}
-        baseline = counts([state])["tool_counts"]
-        payload = counts([search, state])["tool_counts"]
-        self.assertEqual(payload["expected_delegated_reads"], 1)
-        self.assertEqual(payload["expected_connector_total"],
-                         baseline["expected_connector_total"])
-        payload = counts([dict(search, classification="held_for_canary"), state])["tool_counts"]
-        self.assertEqual(payload["expected_delegated_reads"], 1)
-        fixture.write(runtime + "ha_core_readmission/routes.py",
-                      'RETIRED_DELEGATED_READ_TOOLS = ("ha_get_hacs_info",)\n'
-                      "INTERNAL_ONLY_DELEGATED_READ_TOOLS = tuple(sorted(NAMES))\n")
-        payload = counts([search, state])
-        self.assertEqual(payload["tool_counts"]["expected_delegated_reads"], "unknown")
-        self.assertEqual(payload["tool_counts"]["expected_connector_total"], "unknown")
-        self.assertIn("internal_only_delegated_reads",
-                      {item["field"] for item in payload["unknowns"]})
-
-    def test_tool_counts_use_newest_exact_reviewed_policy_not_legacy_default(self):
-        fixture = RepositoryFixture()
-        try:
-            policy_root = (
-                "hass_mcp_engineering_beta/ha_mcp_engineering/"
-            )
-            fixture.write(
-                policy_root + "upstream_tool_policy_8_4_1.json",
-                json.dumps(
-                    {
-                        "reviewed_upstream_version": "8.4.1",
-                        "reviewed_stock_catalog_tool_count": 3,
-                        "tools": [
-                            {"classification": "automatic_read"},
-                            {"classification": "automatic_read"},
-                            {"classification": "held_for_canary"},
-                        ],
-                    }
-                ),
-            )
-            fixture.write(
-                policy_root + "upstream_release_registry.json",
-                json.dumps(
-                    {
-                        "default_version": "1.2.3",
-                        "releases": [
-                            {
-                                "approval_status": "reviewed",
-                                "release_tag": "v1.2.3",
-                                "policy_resource": "upstream_tool_policy.json",
-                            },
-                            {
-                                "approval_status": "reviewed",
-                                "release_tag": "v8.4.1",
-                                "policy_resource": (
-                                    "upstream_tool_policy_8_4_1.json"
-                                ),
-                            },
-                            {
-                                "approval_status": "pending",
-                                "release_tag": "v9.0.0",
-                                "policy_resource": "unreviewed.json",
-                            },
-                        ],
-                    }
-                ),
-            )
-            payload = json.loads(
-                run(
-                    [
-                        sys.executable,
-                        str(CONTEXT_SCRIPT),
-                        "--repo-root",
-                        str(fixture.root),
-                        "--format",
-                        "json",
-                    ],
-                    cwd=fixture.root,
-                ).stdout
-            )
-            counts = payload["tool_counts"]
-            self.assertEqual(counts["reviewed_upstream_version"], "8.4.1")
-            self.assertEqual(counts["reviewed_stock_catalog"], 3)
-            self.assertEqual(counts["expected_delegated_reads"], 2)
-            self.assertEqual(counts["expected_connector_total"], 4)
-            self.assertEqual(
-                payload["sources"]["upstream_policy"],
-                policy_root + "upstream_tool_policy_8_4_1.json",
-            )
-        finally:
-            fixture.close()
 
     def test_markdown_contains_required_major_sections(self):
         output = self.context("markdown").stdout
@@ -1157,13 +923,14 @@ class ContextToolTests(unittest.TestCase):
         self.assertEqual(documents["active_acceptance_document"], "unknown")
 
     def test_unknown_values_and_dirty_git_state_are_reported_honestly(self):
-        self.policy_path.unlink()
+        self.capabilities_path.unlink()
         self.fixture.write("notes.txt", "untracked\n")
         payload = json.loads(self.context().stdout)
-        self.assertEqual(payload["tool_counts"]["reviewed_upstream_version"], "unknown")
+        for count in ("canonical", "engineering_native", "static_registered", "expected_connector_total"):
+            self.assertEqual(payload["tool_counts"][count], "unknown")
         fields = {item["field"] for item in payload["unknowns"]}
-        self.assertIn("upstream_policy", fields)
-        self.assertIn("reviewed_upstream_version", fields)
+        self.assertIn("canonical_tool_count", fields)
+        self.assertIn("engineering_native_tool_count", fields)
         repository = payload["repository"]
         self.assertEqual(repository["branch"], "main")
         self.assertEqual(repository["head_sha"], repository["origin_main_sha"])

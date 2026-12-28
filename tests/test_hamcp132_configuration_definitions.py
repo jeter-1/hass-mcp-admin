@@ -2925,18 +2925,14 @@ class InvisibleTextTests(Base):
                     self.assertNotIn("credential_text_withheld", report["omissions"])
 
     async def test_reviewer_cases_through_the_real_reader_and_gateway(self):
-        from ha_mcp_engineering.providers import upstream_yaml_reader as reader
+        from support import native_yaml
 
         for point in self.REVIEWER_POINTS:
             for encoded in (False, True):
                 with self.subTest(codepoint=hex(point), encoded=encoded):
                     marker = percent_encoded(chr(point)) if encoded else chr(point)
                     parsed = [{"sensor": [{"name": "Probe", "state": "{{ '" + query_password(marker) + "' }}"}]}]
-                    payload = {"success": True, "yaml_path": "template", "count": 1, "files_searched": 1,
-                               "files_unreadable": 0, "matches": [{"file": "configuration.yaml",
-                                                                   "yaml_path": "template", "parsed": parsed}]}
-                    result = reader.project_success({"content": [{"type": "text", "text": json.dumps(payload)}]},
-                                                    "template", known_secrets=(HA_TOKEN, ACCESS_SECRET))
+                    result = native_yaml.project(parsed, "template", known_secrets=(HA_TOKEN, ACCESS_SECRET))
                     values = owner_yaml()
                     values["template"]["data"] = result.envelope
                     response, data, audit = await serve_through_gateway({"integrations": ["template"]}, values)
@@ -3689,18 +3685,14 @@ class SquashedFormTests(Base):
                         self.assert_withheld(report, row)
 
     async def test_reviewer_nine_variants_through_the_real_reader_and_gateway(self):
-        from ha_mcp_engineering.providers import upstream_yaml_reader as reader
+        from support import native_yaml
 
         for name, point in LINE_CONTROLS.items():
             for form, marker in encodings(chr(point)).items():
                 with self.subTest(character=name, form=form):
                     parsed = [{"sensor": [{"name": "Probe",
                                            "state": "{{ '" + split_credentials(marker)["query_password"] + "' }}"}]}]
-                    payload = {"success": True, "yaml_path": "template", "count": 1, "files_searched": 1,
-                               "files_unreadable": 0, "matches": [{"file": "configuration.yaml",
-                                                                   "yaml_path": "template", "parsed": parsed}]}
-                    result = reader.project_success({"content": [{"type": "text", "text": json.dumps(payload)}]},
-                                                    "template", known_secrets=(HA_TOKEN, ACCESS_SECRET))
+                    result = native_yaml.project(parsed, "template", known_secrets=(HA_TOKEN, ACCESS_SECRET))
                     values = owner_yaml()
                     values["template"]["data"] = result.envelope
                     response, data, audit = await serve_through_gateway({"integrations": ["template"]}, values)

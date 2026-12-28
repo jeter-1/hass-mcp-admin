@@ -150,7 +150,7 @@ MAX_USERS = 1_000  # approval_identity.MAX_USERS
 MAX_LIST_ITEMS = 500
 OUTPUT_BYTES = 40_000
 
-# Projection bounds (providers/upstream_platform_reads.py).
+# Projection bounds.
 STRING_CAP = 200
 TITLE_CAP = 120
 EMAIL_MASK = "[email]"

@@ -1,7 +1,7 @@
 """One reviewed check for every CI-harness send (HAMCP-363).
 
 Every script under ``scripts/`` that talks to a disposable Home Assistant
-Core, an ``ha-mcp`` peer, an Engineering add-on or a fixture server passes the
+Core, an Engineering add-on or a fixture server passes the
 exact URL it is about to send to through ``harness_url`` first. The harness
 path-safety scanner (tests/test_hamcp200_path_safety.py) refuses a send whose
 destination did not come from it. ``harness_url`` returns its input unchanged,
@@ -38,7 +38,7 @@ ROUTE_REFUSED = "harness_route_refused"
 LANE_ORIGIN_REFUSED = "lane_origin_refused"
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "[::1]"})
-LANE_PORTS = frozenset({8086, 8123})
+LANE_PORTS = frozenset({8123})
 # The RFC 1918 private ranges: a Docker bridge address is in one of these.
 LANE_NETWORKS = tuple(
     ipaddress.IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -78,15 +78,12 @@ ROUTES = tuple(re.compile(pattern) for pattern in (
     r"/api/services/input_select/select_option",
     r"/api/services/(?:automation|script)/reload",
     r"/api/events/dev14_real_contract_trigger",
-    # ha-mcp peers, the Engineering add-on and the lanes' fixture servers.
+    # The Engineering add-on and the lanes' fixture servers.
     r"/",
     r"/healthz",
     r"/ready",
     r"/__fixture__/stats",
     r"/mcp",
-    r"/beta23-real-ha-mcp",
-    r"/disposable-dashboard-mcp",
-    r"/synthetic-upstream-secret/mcp/catalog/full",
     r"/[0-9A-Za-z_-]{1,128}/mcp",
     r"/plans/[0-9A-Za-z_-]{1,160}",
 ))
@@ -147,7 +144,7 @@ def harness_url(url, path=""):
 def register_lane_origin(url):
     """Allow sends to one internal-bridge origin a lane verified; returns ``url``.
 
-    Only ``http://<IPv4 in 10/8, 172.16/12 or 192.168/16>:<8123 or 8086>``,
+    Only ``http://<IPv4 in 10/8, 172.16/12 or 192.168/16>:8123``,
     the address the caller read from the Docker network and container it
     created and checked. Loopback needs no registration and is refused here,
     as are broadcast, documentation, reserved and other non-RFC 1918 ranges.

@@ -4,6 +4,9 @@ Two changes are under way and a third is approved when the stored plan of the
 first is damaged. Until the next start nothing more is sent. One restart sets
 the first change aside and governed changes work again.
 
+A plan that cannot be read for a while is another case: nothing is damaged,
+and approved changes go through again without a restart.
+
 The restart here uses the same parts as the start of the server: the survey
 of the stored records, a task repository that leaves the set aside records
 out, the proof of what was set aside, and the strict first recovery pass.
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
+import errno
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -26,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests import test_hamcp777_set_aside_steps as steps  # noqa: E402
 from tests import test_hamcp797_restored_plans as restored  # noqa: E402
+from tests import test_hamcp937_passing_read_error as reading  # noqa: E402
 from tests.test_hamcp797_intent_projection import stop_the_pass  # noqa: E402
 
 from ha_mcp_engineering import application  # noqa: E402
@@ -46,8 +51,8 @@ from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
 DONE = ("succeeded_verified", 1)
 
 
-class StopUntilTheRestartTests(restored._LaterSteps):
-    """A second healthy plan is in the store, with one of three steps sent."""
+class _RunningServer(restored._LaterSteps):
+    """Changes, recovery passes and starts, as the server makes them."""
 
     def start_again(self):
         """What ``GovernanceRuntime.configure`` does, with these gateways."""
@@ -135,6 +140,10 @@ class StopUntilTheRestartTests(restored._LaterSteps):
 
     def file(self, plan_id):
         return self.root / "plans" / f"{plan_id}.json"
+
+
+class StopUntilTheRestartTests(_RunningServer):
+    """A second healthy plan is in the store, with one of three steps sent."""
 
     async def under_way(self):
         """Two changes sent and not yet confirmed, one approved, none damaged."""
@@ -276,6 +285,280 @@ class StopUntilTheRestartTests(restored._LaterSteps):
         await self.assert_no_change_until_the_restart(
             lambda path, _root: path.write_bytes(record), self.ENDS,
             other_id=other_id)
+
+
+class WhileAPlanCannotBeReadTests(_RunningServer):
+    """HAMCP-937: a disk error on one stored plan, for some recovery passes.
+
+    A change that has not started, or has ended, stops nobody. While the plan
+    of a change that started and has not ended cannot be read, no other
+    approved change goes through, once a pass has met the error. After the
+    error the next pass is enough. Only a change that stopped before its send
+    keeps the others waiting until its own next try, at most RETRY later.
+    No new plan is created while a plan that is still open cannot be read.
+    There is no restart after the error in these tests.
+    """
+
+    RETRY = timedelta(seconds=300)
+
+    async def each(self, make, check):
+        for error in reading.PASSING:
+            for healthy in (False, True):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                with self.subTest(error=errno.errorcode[error],
+                                  beside_a_healthy_plan=healthy):
+                    if healthy:
+                        await self.finished()
+                    self.during = await self.approved("synthetic_during")
+                    self.after = await self.approved("synthetic_after")
+                    change = await make()
+                    before = self.sent()
+                    await check(change, OSError(error, "made up"))
+                    self.assertEqual(before, self.sent()[:len(before)])
+                    self.assertLessEqual(
+                        set(Counter(self.sent()).values()), {1})
+
+    async def assert_applied(self, change):
+        self.assertEqual(
+            "succeeded_verified", (await self.apply(change))["task_state"])
+
+    async def assert_named(self, change):
+        """Health answers and names the plan that cannot be read."""
+
+        health = await self.service.async_health_summary()
+        self.assertEqual("degraded", health["status"])
+        self.assertEqual(
+            [("change_plan", change["plan_id"])],
+            [(row["kind"], row["id"]) for row in health["damaged_records"]])
+
+    def execution_ready(self):
+        return self.runtime.readiness_state()["execution_ready"]
+
+    async def stops_nobody(self, change, error):
+        with reading.unreadable(change["plan_id"], error):
+            for _ in range(3):
+                await self.look()
+                self.assertTrue(self.execution_ready())
+            await self.assert_named(change)
+            await self.assert_applied(self.during)
+            await self.look()
+        await self.assert_named(change)
+        await self.assert_applied(self.after)
+        self.start_again()
+        await self.look("startup", timedelta(seconds=1))
+        self.assertNotIn(
+            "damaged_records", await self.service.async_health_summary())
+
+    async def stops_the_others(self, change, error, wait=timedelta(0)):
+        with reading.unreadable(change["plan_id"], error):
+            before = self.sent()
+            for _ in range(3):
+                await self.look(after=timedelta(seconds=30))
+                self.assertFalse(self.execution_ready())
+                with self.assertRaises(GovernanceError) as refused:
+                    await self.apply(self.during)
+                self.assertEqual(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
+                    refused.exception.code)
+                self.assertIsNone(self.plan(self.during).approval.consumed_at)
+            await self.assert_named(change)
+            self.assertEqual(before, self.sent())
+        end = self.clock[0] + wait
+        await self.look(after=timedelta(seconds=30))
+        while not self.execution_ready() and self.clock[0] <= end:
+            await self.look(after=timedelta(seconds=30))
+        self.assertTrue(self.execution_ready())
+        await self.assert_applied(self.during)
+        await self.assert_applied(self.after)
+        for _ in range(6):
+            await self.look()
+        self.assertEqual(
+            "succeeded_verified", self.task(change).state.value)
+        await self.assert_named(change)
+        self.start_again()
+        self.assertNotIn(
+            "damaged_records", await self.service.async_health_summary())
+
+    async def test_a_change_that_waits_for_its_approval(self):
+        await self.each(
+            lambda: self.change("synthetic_unread"), self.stops_nobody)
+
+    async def test_an_approved_change(self):
+        async def check(change, error):
+            with reading.unreadable(change["plan_id"], error):
+                with self.assertRaises(GovernanceError) as refused:
+                    await self.apply(change)
+                self.assertEqual(ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+                                 refused.exception.code)
+            await self.stops_nobody(change, error)
+            await self.assert_applied(change)
+
+        await self.each(lambda: self.approved("synthetic_unread"), check)
+
+    async def test_the_only_stored_plan(self):
+        """Nothing else is in the store. It is applied after the error."""
+
+        for error in reading.PASSING:
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+            with self.subTest(error=errno.errorcode[error]):
+                change = await self.approved("synthetic_unread")
+                with reading.unreadable(
+                    change["plan_id"], OSError(error, "made up")
+                ):
+                    for _ in range(3):
+                        await self.look()
+                    await self.assert_named(change)
+                await self.assert_applied(change)
+                self.assertEqual({1}, set(Counter(self.sent()).values()))
+
+    async def test_a_change_that_ended(self):
+        async def make():
+            change = await self.approved("synthetic_unread")
+            await self.assert_applied(change)
+            return change
+
+        await self.each(make, self.stops_nobody)
+
+    async def stopped_before_its_send(self):
+        change = await self.approved("synthetic_unread")
+        with (
+            patch.object(self.runtime.children, "commit_dispatch_intent",
+                         side_effect=SystemExit("synthetic kill")),
+            self.assertRaises(SystemExit),
+        ):
+            await self.apply(change)
+        self.start_again()
+        await self.look("startup", timedelta(seconds=1))
+        return change
+
+    async def test_a_change_that_stopped_before_its_send(self):
+        await self.each(
+            self.stopped_before_its_send,
+            lambda change, error: self.stops_the_others(
+                change, error, wait=self.RETRY))
+
+    async def test_the_wait_after_a_long_error_has_a_bound(self):
+        """More than one pass, and at most RETRY, however long the error was."""
+
+        async def check(change, error):
+            with reading.unreadable(change["plan_id"], error):
+                for _ in range(75):
+                    await self.look(after=timedelta(seconds=30))
+            self.assertFalse(self.execution_ready())
+            start = self.clock[0]
+            await self.look(after=timedelta(seconds=30))
+            self.assertFalse(self.execution_ready())
+            while not self.execution_ready() and self.clock[0] < start + self.RETRY:
+                await self.look(after=timedelta(seconds=30))
+            self.assertTrue(self.execution_ready())
+            await self.assert_applied(self.during)
+
+        await self.each(self.stopped_before_its_send, check)
+
+    async def refuses_a_new_plan(self, change, error):
+        with reading.unreadable(change["plan_id"], error):
+            for number in range(2):
+                with self.assertRaises(GovernanceError) as refused:
+                    await self.change(f"synthetic_new_{number}")
+                self.assertEqual(ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+                                 refused.exception.code)
+                await self.look(after=timedelta(seconds=30))
+            await self.assert_named(change)
+        await self.assert_new_plan("synthetic_later")
+
+    async def assert_new_plan(self, name):
+        created = await self.change(name)
+        self.assertEqual(
+            "awaiting_approval", self.plan(created).status.value)
+
+    async def test_no_new_plan_while_a_waiting_plan_cannot_be_read(self):
+        await self.each(
+            lambda: self.change("synthetic_unread"), self.refuses_a_new_plan)
+
+    async def test_no_new_plan_while_an_approved_plan_cannot_be_read(self):
+        await self.each(
+            lambda: self.approved("synthetic_unread"), self.refuses_a_new_plan)
+
+    async def test_no_new_plan_while_a_sent_change_cannot_be_read(self):
+        async def make():
+            change = await self.change("synthetic_unread")
+            await self.cut_off_after_the_send(change)
+            return change
+
+        await self.each(make, self.refuses_a_new_plan)
+
+    async def test_a_new_plan_while_an_ended_plan_cannot_be_read(self):
+        async def make():
+            change = await self.approved("synthetic_unread")
+            await self.assert_applied(change)
+            return change
+
+        await self.each(make, self.takes_a_new_plan)
+
+    async def takes_a_new_plan(self, change, error):
+        with reading.unreadable(change["plan_id"], error):
+            await self.assert_new_plan("synthetic_new_0")
+            await self.look(after=timedelta(seconds=30))
+            await self.assert_new_plan("synthetic_new_1")
+            await self.assert_named(change)
+        await self.assert_new_plan("synthetic_later")
+
+    async def test_a_new_plan_while_a_stopped_change_cannot_be_read(self):
+        """After a restart its plan is stored as failed; its task goes on."""
+
+        await self.each(self.stopped_before_its_send, self.takes_a_new_plan)
+
+    async def test_a_change_that_was_sent_and_not_confirmed(self):
+        async def make():
+            change = await self.change("synthetic_unread")
+            await self.cut_off_after_the_send(change)
+            return change
+
+        await self.each(make, self.stops_the_others)
+
+    async def test_a_change_with_one_of_three_steps_sent(self):
+        async def make():
+            change = await self.create_hvac_plan()
+            await self.cut_off_after_the_send(change)
+            return change
+
+        await self.each(make, self.stops_the_others)
+
+
+class WhileAHeldChangeCannotBeReadTests(steps._Reload):
+    """A reload that ended for a manual check and still holds its lock."""
+
+    async def another(self):
+        with patch.object(
+            self, "create",
+            lambda service: service.create_reload_plan(reload_target="script"),
+        ):
+            return await self.again(self.service)
+
+    async def test_the_hold_stops_nobody(self):
+        await self.make_ended(steps.MANUAL)
+        for _ in range(4):
+            await self.sweep(self.service, self.clock() + timedelta(minutes=10))
+        held = self.rows(self.service)
+        self.assertEqual([True], [row[-1] for row in held])
+        for error in reading.PASSING:
+            with self.subTest(error=errno.errorcode[error]):
+                with reading.unreadable(self.plan_id, OSError(error, "made up")):
+                    for _ in range(3):
+                        await self.sweep(
+                            self.service, self.clock() + timedelta(seconds=30))
+                    self.lifecycle.mode = "success"
+                    self.lifecycle.verification_status = "verified"
+                    result, sends = await self.another()
+                    self.assertEqual(
+                        ("succeeded_verified", 1), (result["task_state"], sends))
+                    self.assertEqual(held, self.rows(self.service))
+                result, sends = await self.another()
+                self.assertEqual(
+                    ("succeeded_verified", 1), (result["task_state"], sends))
+                self.assertEqual(held, self.rows(self.service))
 
 
 if __name__ == "__main__":

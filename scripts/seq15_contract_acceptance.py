@@ -77,7 +77,7 @@ ENTITY_GET, REGISTRY_LIST = "config/entity_registry/get", "config/entity_registr
 CONFIG_ENTRY_GET = "config_entries/get_single"
 SELECT_OPTION = "call_service:input_select.select_option"
 TRACE_LIST, TRACE_GET = "trace/list", "trace/get"
-# The admitted get_dashboard_config read's own Core command (ha-mcp sends it with force).
+# The get_dashboard_config read's own Core command (sent with force).
 LOVELACE_CONFIG = "lovelace/config"
 # Only these count as Home Assistant writes in a lane's Engineering clients.
 SCENE_GET = "GET /config/scene/config/{}"
@@ -510,10 +510,9 @@ class LaneRaw(RawWebSocket):
 
 
 class DashboardContentRead:
-    """Harness stand-in for the admitted ha-mcp ``get_dashboard_config`` read.
+    """Harness stand-in for the ``get_dashboard_config`` read.
 
-    The exact upstream starts only after the seq-15 lanes, so the lane sends
-    ha-mcp's own read command (``lovelace/config`` with ``force``) through
+    The lane sends that read's Core command (``lovelace/config`` with ``force``) through
     Engineering's observed client and hashes the complete raw configuration
     with Engineering's ``engineering_config_hash``. The production reader
     (``governance.runtime._dashboard_content_fingerprint_reader``) consumes it

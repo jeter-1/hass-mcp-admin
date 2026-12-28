@@ -10,9 +10,8 @@ Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
   `delegated_tools` are each exactly `{"status": "retired"}`, and
   `provider_routing.standard_ha_mcp_delegation` is `retired`. `server_info` has
   the same value for its `upstream_read_gateway` and `delegated_tools`. This is
-  not a failure and raises no warning. It is the same whether or not an ha-mcp
-  address is set. The keys stay for readers of the old ones; a later release
-  removes them.
+  not a failure and raises no warning. The keys stay for readers of the old ones;
+  a later release removes them.
 - **`check_ha=true`** checks Home Assistant Core only. It no longer asks ha-mcp.
 - **Start.** The start makes no ha-mcp reconcile and does not wait for one, so
   `/ready` never reports `initial_reconciliation_pending` for ha-mcp. The events
@@ -57,8 +56,7 @@ Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
   in memory only; no stored record has a new field.
 - **Add-on restarts are native.** The runtime always wires the Supervisor add-on
   client (`governance/runtime.py`), so a new plan for `restart_addon` or
-  `restart_self_addon` names `direct_supervisor_addon_lifecycle`, whatever
-  `upstream_dashboard_mcp_url` holds. A plan that an older version made with
+  `restart_self_addon` names `direct_supervisor_addon_lifecycle`. A plan that an older version made with
   ha-mcp is refused (HAMCP-898, above). The full
   health rows of the add-on operations report the provider as available now.
   `start_addon`, `stop_addon`, `update_addon` and `set_addon_options` cannot be
@@ -1978,8 +1976,8 @@ Home Assistant and nothing is sent. The whole behavior after a stop is in
 
 **One stored record that cannot be used (HAMCP-777, HAMCP-829, HAMCP-830).** A
 start sets one damaged change aside when the other records prove which locks it
-needs. Other changes go on. `get_server_health` then answers with
-`governance.status` `degraded` and three more fields:
+needs. Other changes go on after that start. `get_server_health` then answers
+with `governance.status` `degraded` and three more fields:
 
 - `damaged_records`: at most ten rows `{kind, id, state}`. `state` is
   `unusable`, `plan_missing`, `task_missing` or `plan_and_task_missing`. No
@@ -1987,10 +1985,31 @@ needs. Other changes go on. `get_server_health` then answers with
 - `damaged_record_count`: the number of all such records.
 - `damaged_records_next_step`: what to do.
 
-The three fields are absent when no record is damaged. They also name a record
-that was found damaged while the server ran. The plan also counts as a
+The three fields are absent when no record is damaged. The plan also counts as a
 projection failure, so `list_change_plans` answers with `partial: true` instead
 of failing. The state lasts until a restart finds the record usable again.
+
+A set-aside backup, reload or restart that was sent and never confirmed also
+gets the `unconfirmed_24h_release` above, but not before the time to observe its
+result and the step's last claim are over too. One that had ended with a known
+result, and stopped before its locks were released, gives them back when all of
+them have expired. In both cases locks that are not exactly the recorded ones
+stay.
+
+A record that is damaged while the server runs is named in the same three
+fields. Known limit (HAMCP-937): no approved change goes through until the
+add-on is restarted once; then the damaged change is set aside and new changes
+work.
+
+A plan that the disk could not read is not moved. It is counted in `total_plans`
+and named in `projection_failures`.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
 
 **A start without that proof (HAMCP-879).** The server opens with every governed
 change and every new direct control write refused; reads work, and

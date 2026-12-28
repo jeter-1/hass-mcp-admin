@@ -60,7 +60,6 @@ from ha_mcp_engineering.tools.fan import control_fan
 from ha_mcp_engineering.tools.governance import get_execution_task
 from ha_mcp_engineering.tools.helper import control_helper
 from ha_mcp_engineering.tools.power import control_power
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 
 VERSIONS = ('9.2.0',)  # the legacy ha-mcp release rows, kept readable for recovery only
 # Adjacent versions with no reviewed row; each stays absent from the legacy tables.
@@ -321,12 +320,13 @@ class TypedWritePositives(Harness):
         self.assertEqual((home.state, home.percentage), ('on', 30))
 
     def test_legacy_release_rows_stay_exact_and_the_native_contract_is_separate(self):
-        registry = load_reviewed_upstream_release_registry()
+        # The entry id and source commit of the reviewed 9.2.0 release row.
+        rows = {'9.2.0': ('ha-mcp-v9.2.0-9de5bf6c', '51e3aac788482a081807591cd5d58d07dc4e540b')}
+        self.assertEqual(set(rows), set(VERSIONS))
         for kind, family in FAMILIES.items():
             for version in VERSIONS:
                 with self.subTest(kind=kind, version=version):
-                    release = registry.by_version[version]
-                    self.assertEqual(family.releases[version][:2], (release.entry_id, release.source_commit))
+                    self.assertEqual(family.releases[version][:2], rows[version])
                     self.assertEqual(family.semantic[version], f'ha-mcp-{version}-single-' +
                                      {'power': 'power-v2', 'fan': 'fan-v2', 'helper': 'helper-value-v1'}[kind])
                     # The native contract is a new string; it is not any legacy row.

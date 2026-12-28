@@ -167,6 +167,8 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp860_native_addon_restart.py",  # HAMCP-860: f3 event bound and recovery claims
     "tests/test_hamcp879_damaged_record_start.py",  # HAMCP-879: f3 lock and record store errors
     "tests/test_hamcp880_unsent_lock_of_an_operation.py",  # HAMCP-880: f3 executor and locks
+    "tests/test_hamcp777_release_is_stored.py",  # HAMCP-777: f3 lock store and its write errors
+    "tests/test_hamcp777_server_starts.py",  # HAMCP-777: f3 operational adapter only
     "tests/test_hamcp777_set_aside_locks.py",  # HAMCP-777: locks of a set-aside change
     "tests/test_hamcp777_set_aside_steps.py",  # HAMCP-777: steps of a set-aside change
     "tests/test_hamcp892_owed_release_entry.py",  # HAMCP-892: f3 lock and record store errors

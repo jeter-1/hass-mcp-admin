@@ -451,10 +451,10 @@ class ClientErrorNameClassTests(unittest.TestCase):
 
     def test_the_closed_name_set_is_exactly_the_package_exception_classes(self):
         classes = engineering_exception_classes()
-        # Not vacuous: both families are present (40 and 130 names today).
+        # Not vacuous: both families are present (39 and 124 names today).
         self.assertGreaterEqual(len(engineering_error_classes()), 39)
         self.assertGreaterEqual(len({cls for cls in classes
-                                     if not issubclass(cls, errors.EngineeringServerError)}), 130)
+                                     if not issubclass(cls, errors.EngineeringServerError)}), 120)
         # A new Engineering exception class fails here until it is listed.
         self.assertEqual({cls.__name__ for cls in classes}, set(errors.CLIENT_ERROR_NAMES))
         self.assertFalse(CLOSED_LABELS & errors.CLIENT_ERROR_NAMES)
@@ -573,7 +573,7 @@ class ClientFacingSiteTests(unittest.IsolatedAsyncioTestCase):
         classes = sorted((cls for cls in engineering_exception_classes()
                           if issubclass(cls, Exception) and not issubclass(cls, errors.EngineeringServerError)),
                          key=lambda cls: (cls.__name__, cls.__module__))
-        self.assertGreaterEqual(len(classes), 130)
+        self.assertGreaterEqual(len(classes), 120)
         for cls in classes:
             async def action(exc=bare(cls)):
                 raise exc

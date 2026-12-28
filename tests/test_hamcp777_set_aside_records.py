@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
     ChangePlanStorageError,
     SetAsideRecords,
+    move_to_quarantine,
 )
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskRepository,
@@ -411,6 +413,45 @@ class RememberedRecordTests(StoreCase):
             tasks.unusable_records(), ((item.plan_id, item.task_id),)
         )
 
+    def test_an_inspection_of_a_bad_record_does_not_note_it(self):
+        """Only a reader that could change something notes a bad record."""
+
+        plan_id, plans = self.plan(), ChangePlanRepository(self.root)
+        tasks = ExecutionTaskRepository(self.root)
+        item = self.task(tasks)
+        cases = (
+            (plans, plan_id, self.plan_file(plan_id),
+             plans.unusable_plan_ids, plan_id),
+            (tasks, item.task_id, self.task_file(item),
+             tasks.unusable_records, (item.plan_id, item.task_id)),
+        )
+        unread = PermissionError("synthetic")
+        failing = (
+            mock.patch.object(Path, "read_text", side_effect=unread),
+            mock.patch.object(
+                storage_module, "_read_record_text", side_effect=unread),
+        )
+
+        def refused(read, record):
+            with self.assertRaises(
+                (ChangePlanStorageError, ExecutionTaskStorageError)):
+                read(record)
+
+        for store, record, path, noted, name in cases:
+            with self.subTest(store=type(store).__name__, damage="unread"):
+                with failing[0], failing[1]:
+                    refused(store.read_for_inspection, record)
+                self.assertEqual((), noted())
+        for store, record, path, noted, name in cases:
+            with self.subTest(store=type(store).__name__, damage="corrupt"):
+                path.write_bytes(b"{")
+                refused(store.read_for_inspection, record)
+                self.assertEqual((), noted())
+                self.assertEqual(0, store.corruption_count)
+                self.assertEqual(b"{", path.read_bytes())
+                store.list()
+                self.assertEqual((name,), noted())
+
     def test_a_name_that_says_neither_plan_nor_task(self):
         tasks = ExecutionTaskRepository(self.root)
         (self.tasks_root / "note.json").write_bytes(b"{")
@@ -465,6 +506,85 @@ class QuarantineTests(StoreCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(store.corruption_count, 1)
                 self.assertEqual(store.quarantine_outcomes["moved"], 1)
+
+    def test_a_record_that_comes_back_damaged_counts_again(self):
+        for store, path in self.stores():
+            with self.subTest(store=type(store).__name__):
+                for times in (1, 2, 3):
+                    path.write_bytes(b"{broken")
+                    store.list()
+                    self.assertFalse(path.exists())
+                    self.assertEqual(times, store.corruption_count)
+                    self.assertEqual(times, store.quarantine_outcomes["moved"])
+
+    def test_a_record_that_is_already_gone_is_no_outcome(self):
+        for store, path in self.stores():
+            with self.subTest(store=type(store).__name__):
+                before = dict(store.quarantine_outcomes)
+                path.unlink()
+                store._quarantine(path)
+                self.assertEqual(before, store.quarantine_outcomes)
+                self.assertEqual({0}, set(before.values()))
+
+    def deny_look(self, wanted, error):
+        """``lstat`` of matching names fails with ``error``; the disk is not empty."""
+        real = os.lstat
+
+        def look(path, *args, **kwargs):
+            if wanted(Path(path)):
+                raise OSError(error, "synthetic")
+            return real(path, *args, **kwargs)
+
+        return mock.patch.object(os, "lstat", look)
+
+    def test_a_name_that_cannot_be_looked_up_is_not_free(self):
+        """Codex round 1, F1B-06: an unknown name may hold another copy."""
+        for error in (errno.EIO, errno.EACCES):
+            for store, path in self.stores():
+                with self.subTest(error=error, store=type(store).__name__):
+                    raw = path.read_bytes()
+                    # Another copy is there, under every name that is tried.
+                    second = int(datetime.now().timestamp())
+                    store.quarantine.mkdir(exist_ok=True)
+                    copies = [
+                        store.quarantine / f"{path.stem}.{second + later}.corrupt"
+                        for later in range(40)
+                    ]
+                    for copy in copies:
+                        copy.write_bytes(b"another copy")
+                    with self.deny_look(
+                        lambda name: name.suffix == ".corrupt", error):
+                        self.assertEqual(
+                            "failed", move_to_quarantine(path, store.quarantine))
+                        store._quarantine(path)
+                    self.assertEqual(raw, path.read_bytes())
+                    self.assertEqual(
+                        {b"another copy"}, {copy.read_bytes() for copy in copies})
+                    self.assertEqual(1, store.quarantine_outcomes["failed"])
+                    self.assertEqual(0, store.quarantine_outcomes["moved"])
+                    # The names can be read again: a free one is taken.
+                    self.assertEqual(
+                        "moved", move_to_quarantine(path, store.quarantine))
+                    self.assertEqual(
+                        {b"another copy"}, {copy.read_bytes() for copy in copies})
+                    path.write_bytes(raw)
+                    for copy in store.quarantine.glob("*.corrupt"):
+                        copy.unlink()
+
+    def test_a_record_that_cannot_be_looked_up_is_not_gone(self):
+        for error in (errno.EIO, errno.EACCES):
+            for store, path in self.stores():
+                with self.subTest(error=error, store=type(store).__name__):
+                    raw = path.read_bytes()
+                    store.quarantine.mkdir(exist_ok=True)
+                    with self.deny_move(path), self.deny_look(
+                        lambda name, path=path: name == path, error):
+                        self.assertEqual(
+                            "failed", move_to_quarantine(path, store.quarantine))
+                    self.assertEqual(raw, path.read_bytes())
+                    path.unlink()
+                    self.assertIsNone(move_to_quarantine(path, store.quarantine))
+                    path.write_bytes(raw)
 
     def test_no_free_name_leaves_the_record(self):
         for store, path in self.stores():

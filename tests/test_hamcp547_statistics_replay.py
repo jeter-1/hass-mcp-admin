@@ -3,7 +3,8 @@
 ``tests/fixtures/hamcp547`` holds the WebSocket replies a disposable, pinned
 Core 2026.11.3 gave to ``scripts/hamcp547_statistics_capture_local.py run``
 over synthetic statistics (``provenance.json`` names the image digest, the
-harness commit and each file's SHA-256). The replay client below answers a row
+harness commit and each file's SHA-256). HAMCP-899 deleted that script with the
+ha-mcp lanes; the harness commit ``ea389d79`` can still make the files. The replay client below answers a row
 or inventory command only when its payload equals a captured request exactly,
 so every command the reader sends here is one Core answered. Metadata replies
 are the one derivation: the captured all-ids reply filtered to the requested

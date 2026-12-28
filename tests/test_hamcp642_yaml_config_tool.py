@@ -393,6 +393,15 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(reply["details"], {"failure_category": "source_failed"})
         self.assertNotIn(SECRET, json.dumps(reply))
 
+    def test_an_unknown_tag_is_a_parse_failure_without_its_text(self):
+        for node in (f"!HAMCP319_{SECRET} value", f"!synthetic {SECRET}",
+                     f"!!python/object/apply:os.getenv [{SECRET}]", f"!<tag:example.invalid,2026:{SECRET}> v"):
+            with self.subTest(node=node.split()[0][:12]):
+                reply, _, _ = call({"configuration.yaml": f"a:\n  b: {node}\nc: 1\n"}, {"yaml_path": "c"})
+                self.assertEqual(reply["error_code"], yaml_config.PARSE_ERROR)
+                self.assertEqual(reply["details"], {"failure_category": "source_failed"})
+                self.assertNotIn(SECRET, json.dumps(reply))
+
     def test_an_unexpected_error_is_a_fixed_retryable_failure(self):
         with mock.patch.object(config_files, "read_yaml_path", side_effect=RuntimeError("boom " + SECRET)):
             reply, _, _ = call({"configuration.yaml": CONFIGURATION}, {"yaml_path": "recorder"})

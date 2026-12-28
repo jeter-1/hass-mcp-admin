@@ -4,7 +4,7 @@ The gateway attributes only JSON-object bodies, so JSON-RPC batch refusal is
 owned by the SDK transport; these tests prove a batch never dispatches while
 the equivalent single request still does.
 
-HAMCP-652: the server is stateless whatever the retired registry option says.
+HAMCP-652: the server is always stateless.
 The session checks of the pin bump went with the session mode, so the CVE in
 the SDK's session retention is no longer reachable here. HAMCP-877: every call
 sees the telemetry and the Core check of its own request.
@@ -27,7 +27,6 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
     PINNED_MCP_SDK_VERSION,
-    REVIEWED_UPSTREAM_PROTOCOL_VERSION,
 )
 from ha_mcp_engineering.mcp_server import create_mcp_server  # noqa: E402
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
@@ -77,7 +76,7 @@ def _data(response):
 
 
 class _Harness:
-    def __init__(self, directory, *, option_on=False, core_runtime=None):
+    def __init__(self, directory, *, core_runtime=None):
         self.dispatched = {"static_read": 0, "other_read": 0}
         self.seen = []
         settings = Settings(
@@ -89,8 +88,6 @@ class _Harness:
             rate_limit_per_minute=10_000,
             rate_limit_burst=1_000,
             destructive_services=frozenset(),
-            ha_mcp_release_registry_enabled=option_on,
-            ha_mcp_release_registry_public_key=("A" * 44) if option_on else None,
         )
         self.server = create_mcp_server(settings)
 
@@ -197,7 +194,6 @@ class JsonRpcBatchRefusalTests(unittest.TestCase):
 
 class ProtocolNegotiationTests(unittest.TestCase):
     def test_sdk_protocol_constants_are_unchanged(self):
-        self.assertEqual(REVIEWED_UPSTREAM_PROTOCOL_VERSION, "2025-03-26")
         self.assertEqual(
             list(SUPPORTED_PROTOCOL_VERSIONS),
             ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"],
@@ -205,40 +201,34 @@ class ProtocolNegotiationTests(unittest.TestCase):
         self.assertEqual(types.LATEST_PROTOCOL_VERSION, "2025-11-25")
         self.assertEqual(types.DEFAULT_NEGOTIATED_VERSION, "2025-03-26")
 
-    def test_inbound_negotiation_opens_no_session_whatever_the_option_says(self):
-        for option_on in (False, True):
-            with self.subTest(option_on=option_on), tempfile.TemporaryDirectory() as directory:
-                harness = _Harness(directory, option_on=option_on)
-                with harness.client() as client:
-                    for requested, negotiated in (
-                        ("2025-03-26", "2025-03-26"),
-                        ("2024-11-05", "2024-11-05"),
-                        ("1999-01-01", types.LATEST_PROTOCOL_VERSION),
-                    ):
-                        response = _post(client, _initialize(1, requested))
-                        self.assertEqual(response.status_code, 200)
-                        result = _data(response)["result"]
-                        self.assertEqual(result["protocolVersion"], negotiated)
-                        self.assertFalse(
-                            result["capabilities"]
-                            .get("tools", {})
-                            .get("listChanged", False)
-                        )
-                        self.assertNotIn("mcp-session-id", response.headers)
+    def test_inbound_negotiation_opens_no_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            harness = _Harness(directory)
+            with harness.client() as client:
+                for requested, negotiated in (
+                    ("2025-03-26", "2025-03-26"),
+                    ("2024-11-05", "2024-11-05"),
+                    ("1999-01-01", types.LATEST_PROTOCOL_VERSION),
+                ):
+                    response = _post(client, _initialize(1, requested))
+                    self.assertEqual(response.status_code, 200)
+                    result = _data(response)["result"]
+                    self.assertEqual(result["protocolVersion"], negotiated)
+                    self.assertFalse(
+                        result["capabilities"]
+                        .get("tools", {})
+                        .get("listChanged", False)
+                    )
+                    self.assertNotIn("mcp-session-id", response.headers)
 
 
 class StatelessServerTests(unittest.TestCase):
-    """HAMCP-652, HAMCP-877: no session, with the retired option on or off."""
+    """HAMCP-652, HAMCP-877: no session, in either direction."""
 
-    def each_option(self):
-        for option_on in (False, True):
-            with self.subTest(option_on=option_on), tempfile.TemporaryDirectory() as directory:
-                yield option_on, directory
-
-    def test_the_server_is_stateless_with_the_retired_option_on_or_off(self):
+    def test_the_server_is_stateless(self):
         self.assertEqual(PINNED_MCP_SDK_VERSION, "1.30.0")
-        for option_on, directory in self.each_option():
-            harness = _Harness(directory, option_on=option_on)
+        with tempfile.TemporaryDirectory() as directory:
+            harness = _Harness(directory)
             manager = harness.server.session_manager
             self.assertIs(harness.server.settings.stateless_http, True)
             self.assertIs(manager.stateless, True)
@@ -249,8 +239,8 @@ class StatelessServerTests(unittest.TestCase):
                 self.assertEqual(manager._server_instances, {})
 
     def test_a_session_id_sent_by_a_client_is_ignored_and_never_logged(self):
-        for option_on, directory in self.each_option():
-            harness = _Harness(directory, option_on=option_on)
+        with tempfile.TemporaryDirectory() as directory:
+            harness = _Harness(directory)
             records = []
 
             class Keep(logging.Handler):
@@ -292,9 +282,9 @@ class StatelessServerTests(unittest.TestCase):
             self.assertNotIn(CLIENT_SESSION_ID, audit)
 
     def test_each_call_sees_its_own_telemetry_and_core_check(self):
-        for option_on, directory in self.each_option():
+        with tempfile.TemporaryDirectory() as directory:
             core = _Core()
-            harness = _Harness(directory, option_on=option_on, core_runtime=core)
+            harness = _Harness(directory, core_runtime=core)
             with harness.client() as client:
                 def ask(body, request_id):
                     # As a client that keeps the id of an earlier session.

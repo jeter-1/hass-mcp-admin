@@ -958,8 +958,7 @@ class RestartPhase(unittest.TestCase):
                      "_run_governed_configuration_contract",
                      "_run_governed_helper_state_contract",
                      "_run_legacy_automation_compatibility_contract",
-                     "_run_f2_policy_acceptance_contract", "_run_direct_update_contract",
-                     "_remove_exact_upstream"):
+                     "_run_f2_policy_acceptance_contract", "_run_direct_update_contract"):
             replaced[name] = step(name)
 
         async def no_wait(_seconds):

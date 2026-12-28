@@ -112,12 +112,12 @@ def _fetching_steps():
 
 class CodeloadReadClassTests(unittest.TestCase):
     def test_the_class_is_not_empty(self):
-        # ci.yml: ha-mcp source, Alarmo, Core, dashboard ha-mcp source.
-        # core-release-evidence.yml: lane-group Core, ha-mcp source, Alarmo, Core.
+        # ci.yml: Alarmo, Core. core-release-evidence.yml: lane-group Core,
+        # Alarmo, Core. The ha-mcp source reads went with ha-mcp (HAMCP-899).
         counted = {}
         for name, _job_name, _job, _index, _step, run in _fetching_steps():
             counted[name] = counted.get(name, 0) + len(_downloads(run))
-        self.assertEqual(counted, {"ci.yml": 4, "core-release-evidence.yml": 4})
+        self.assertEqual(counted, {"ci.yml": 2, "core-release-evidence.yml": 3})
 
     def test_every_codeload_read_is_the_bounded_helper_with_a_pin_and_the_cache(self):
         for name, job_name, job, _index, step, run in _fetching_steps():
@@ -160,7 +160,7 @@ class CodeloadReadClassTests(unittest.TestCase):
             for arguments in _downloads(run):
                 entry["pins"].add(_resolve(arguments["--sha256"], step, job))
         self.assertEqual(sorted(fetching), [
-            ("ci.yml", "dashboard-disposable"), ("ci.yml", "real-ha-contract-tests"),
+            ("ci.yml", "real-ha-contract-tests"),
             ("core-release-evidence.yml", "lane-groups"), ("core-release-evidence.yml", "lanes")])
         for (name, job_name), entry in sorted(fetching.items()):
             steps = entry["job"]["steps"]
@@ -184,7 +184,7 @@ class CodeloadReadClassTests(unittest.TestCase):
         for name in WORKFLOWS:
             for job_name, job in _workflow(name)["jobs"].items():
                 uses = [str(step.get("uses", "")) for step in job.get("steps", [])]
-                if job_name not in {"dashboard-disposable", "real-ha-contract-tests", "lane-groups", "lanes"}:
+                if job_name not in {"real-ha-contract-tests", "lane-groups", "lanes"}:
                     with self.subTest(workflow=name, job=job_name):
                         self.assertFalse(any("actions/cache" in value for value in uses))
 
@@ -228,7 +228,8 @@ class ImagePullClassTests(unittest.TestCase):
                             image = _resolve("$" + match.group(1), step, job)
                             self.assertTrue(
                                 image.startswith("${{ matrix.") or pull.REFERENCE.fullmatch(image), image)
-        self.assertEqual(counted, {"ci.yml": 3, "core-release-evidence.yml": 3})
+        # One pull less each: the ha-mcp image (HAMCP-899).
+        self.assertEqual(counted, {"ci.yml": 2, "core-release-evidence.yml": 2})
 
 
 class CachedDownloadTests(unittest.TestCase):

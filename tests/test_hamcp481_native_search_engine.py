@@ -27,15 +27,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp481_core_reads import NOW, Base, entity_row  # noqa: E402
 from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
     WITHHELD, OptionsRead, StoredOptions)
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2 as u  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
 from ha_mcp_engineering.search import configs, engine, entities, reply, subcalls  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession, ReadResult  # noqa: E402
+from ha_mcp_engineering.search.public_schema import HA_SEARCH_SCHEMA  # noqa: E402
 from ha_mcp_engineering.search.reply import SearchError, warning_codes  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -43,7 +43,7 @@ PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 # HAMCP-447: the native dashboard search module is held to the same checks.
 W3_MODULES = ("engine", "entities", "configs", "subcalls", "reply", "dashboards")
 BUCKETS = ("entities", "automations", "scripts", "scenes", "helpers", "dashboards")
-ADMITTED = k.ROWS["ha_search"].admitted
+ADMITTED = ha_mcp_920.admitted("ha_search")
 # Design section 5.1 names that Row 25 does not admit yet (W6 admits them).
 NATIVE_ONLY = frozenset({"applied", "partial_reasons"})
 # 9.2.0 top-level names Row 25 does not admit; never emitted, counted.
@@ -283,7 +283,7 @@ class World(Base):
         shown = sum(len(result.get(bucket, ())) for bucket in BUCKETS)
         # HAMCP-558: a projection hides buckets, so fewer rows than counted.
         (self.assertGreaterEqual if projected else self.assertEqual)(result["count"], shown)
-        self.assertLessEqual(set(result), ADMITTED | set(k.ENGINEERING_ADDED) | NATIVE_ONLY)
+        self.assertLessEqual(set(result), ADMITTED | ha_mcp_920.ENGINEERING_ADDED | NATIVE_ONLY)
         for bucket in BUCKETS:
             for record in result.get(bucket, ()):
                 self.assertLessEqual(set(record), ADMITTED, (bucket, record))
@@ -299,7 +299,7 @@ class World(Base):
 class SchemaBindingTests(unittest.TestCase):
     """The engine's arguments are the public ``ha_search`` schema's."""
 
-    schema = u.PUBLIC_SCHEMAS["ha_search"]
+    schema = HA_SEARCH_SCHEMA
 
     def test_parameters_and_defaults_are_the_public_schema(self):
         properties = self.schema["properties"]
@@ -322,8 +322,8 @@ class SchemaBindingTests(unittest.TestCase):
         self.assertEqual((budget[0]["minimum"], budget[0]["maximum"]), configs.TIME_BUDGET_RANGE)
 
     def test_reply_constants_are_bound_to_row_25(self):
-        self.assertEqual(reply.COUNT_CAP, k.COUNT_CAP)
-        self.assertLessEqual(set(reply.ENGINEERING_COUNTS), set(k.ENGINEERING_ADDED))
+        self.assertEqual(reply.COUNT_CAP, ha_mcp_920.COUNT_CAP)
+        self.assertLessEqual(set(reply.ENGINEERING_COUNTS), ha_mcp_920.ENGINEERING_ADDED)
         self.assertLessEqual(set(entities.RECORD_KEYS) | set(entities.ENRICHMENT_FIELDS)
                              | set(entities.MEMBERSHIP_FIELDS), ADMITTED)
         self.assertNotIn(entities.COMPOSED_NAME_FIELD, entities.RECORD_KEYS)
@@ -331,13 +331,12 @@ class SchemaBindingTests(unittest.TestCase):
         self.assertFalse(NATIVE_ONLY & ADMITTED)
         # The 9.2.0 keep set names six keys Row 25 does not admit; the
         # engine withholds them (``engine.withheld_names``) and counts them.
-        self.assertEqual(reply.ALWAYS_KEPT - ADMITTED - set(k.ENGINEERING_ADDED),
+        self.assertEqual(reply.ALWAYS_KEPT - ADMITTED - ha_mcp_920.ENGINEERING_ADDED,
                          NATIVE_ONLY | NINE_TWO_WITHHELD)
 
-    def test_the_scan_deadline_is_the_policy_timeout(self):
-        policy = json.loads((PACKAGE / "upstream_tool_policy_9_2_0.json").read_text(encoding="utf-8"))
-        (entry,) = [tool for tool in policy["tools"] if tool["upstream_name"] == "ha_search"]
-        self.assertEqual(subcalls.SCAN_DEADLINE_SECONDS, float(entry["timeout_seconds"]))
+    def test_the_scan_deadline_is_the_reviewed_timeout(self):
+        # The timeout the reviewed ha-mcp 9.2.0 policy gave ``ha_search``.
+        self.assertEqual(subcalls.SCAN_DEADLINE_SECONDS, 60.0)
 
 
 class ReachabilityTests(unittest.TestCase):

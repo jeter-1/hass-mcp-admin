@@ -765,6 +765,10 @@ class FanService:
             self.locks.release_conflict_hold(
                 owner=owner, tokens=(LockToken(hold.key, hold.generation, hold.mode),),
                 reason_code=HOLD_RELEASE_REASON)
+        elif not self.locks.confirm_written(
+                lambda rows: all(item.task_id != task_id for item in rows)):
+            # Absent rows are proven by a write that succeeded, not by a read.
+            raise LockOwnershipError("fan hold release was fenced")
         release = {**release, "released_at": self.now().isoformat()}
         self._write_release(release)
         return release

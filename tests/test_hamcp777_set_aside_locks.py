@@ -107,10 +107,10 @@ class OneRuleTests(Fixture):
                 )]
                 now = self.clock.now() + timedelta(seconds=61 if expired else 1)
                 publish_set_aside_locks(self.root, None)
-                today = DurableLockStore.holder_blocks(row, asked, now)
+                today = self.store.holder_blocks(row, asked, now)
                 self.assertIs(today, hold or expired or "exclusive" in (held, asked))
                 publish_set_aside_locks(self.root, aside(proven=proven))
-                answer = DurableLockStore.holder_blocks(row, asked, now)
+                answer = self.store.holder_blocks(row, asked, now)
                 if change is None and not hold:
                     self.assertIs(answer, "exclusive" in (held, asked))
                 else:
@@ -294,6 +294,82 @@ class BlockerTests(Fixture):
         self.assertTrue(blocker.conflict_hold)
 
 
+class OtherFolderTests(Fixture):
+    """Codex round 1, F1B-05: a proof counts only for its own folder.
+
+    Two stores hold the same owner on the same key, both leases ran out. Only
+    a proof of the folder that is asked may let another shared request in.
+    """
+
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.other = temporary.name
+        self.addCleanup(publish_set_aside_locks, self.other, None)
+        self.owner = _owner("a")
+        self.shared = _request(KEY, LockMode.SHARED)
+        self.acquire(self.owner, self.shared)
+
+    def each_folder(self, check):
+        for name, folder, refused in (
+            ("nowhere", None, True), ("another", self.other, True),
+            ("its own", self.root, False),
+        ):
+            with self.subTest(proof=name):
+                publish_set_aside_locks(self.root, None)
+                publish_set_aside_locks(self.other, None)
+                if folder is not None:
+                    publish_set_aside_locks(folder, aside(
+                        proven=[identity(self.owner)],
+                        steps={self.owner.task_id: SetAsideStep(self.owner.plan_id, False)},
+                    ))
+                check(refused)
+
+    def test_a_new_request(self):
+        self.clock.advance(61)
+        self.each_folder(lambda refused: self.assertIs(
+            refused, self.refused(_owner("b"), self.shared)))
+
+    def test_a_transfer(self):
+        self.clock.advance(59)
+        handle = self.acquire(_owner("b"), self.shared)
+        self.clock.advance(2)
+        def move():
+            return self.store.transfer_complete(
+                (self.shared,), predecessor=handle,
+                expected_records=tuple(
+                    item for item in self.store.records()
+                    if item.task_id == handle.owner.task_id),
+                owner=replace(handle.owner, owner_id="next", task_id="next",
+                              attempt_id="next"),
+                timing=TIMING, now=self.clock.now())
+
+        def check(refused):
+            before = self.store.state_path.read_bytes()
+            if refused:
+                with self.assertRaises(LockOwnershipError):
+                    move()
+                self.assertEqual(before, self.store.state_path.read_bytes())
+            else:
+                self.assertEqual("next", move().owner.task_id)
+
+        self.each_folder(check)
+
+    def test_the_rule_and_the_named_blockers(self):
+        self.clock.advance(61)
+        (row,) = self.store.records()
+        self.each_folder(lambda refused: self.assertIs(
+            refused, self.store.holder_blocks(row, "shared", self.clock.now())))
+        # The change is known here, its proof only in the other folder.
+        publish_set_aside_locks(self.other, aside(proven=[identity(self.owner)]))
+        publish_set_aside_locks(self.root, aside(
+            steps={self.owner.task_id: SetAsideStep(self.owner.plan_id, False)}))
+        self.assertEqual([self.owner.task_id], [
+            item.task_id for item in
+            self.store.set_aside_blockers((self.shared,), now=self.clock.now())])
+
+
 class BlockingTasksOfADirectCommandTests(fan.ObservingFixture):
     """The refusal of a fan command names the set-aside change behind it."""
 
@@ -339,6 +415,25 @@ class BlockingTasksOfADirectCommandTests(fan.ObservingFixture):
             steps={held: SetAsideStep("plan", True)}))
         self.assertEqual(
             [self.entry(held, ends=True, hold=True)], await self.refusal())
+
+    async def test_a_proof_of_another_folder_hides_no_blocker(self):
+        """An expired shared row still blocks, and is still named."""
+
+        first = self.request()
+        await self.call(first)
+        self.clock.advance(31)
+        rows = self.owned(first.task_id)
+        with tempfile.TemporaryDirectory() as other:
+            self.addCleanup(publish_set_aside_locks, other, None)
+            publish_set_aside_locks(other, aside(
+                proven=[identity(row) for row in rows]))
+            requested = {row.key: "shared" for row in rows}
+            now = self.service.now()
+            self.assertEqual({row.key for row in rows}, {
+                row.key for row in rows
+                if self.service.locks.holder_blocks(row, requested[row.key], now)})
+            self.assertEqual(
+                {first.task_id}, {item["task_id"] for item in await self.refusal()})
 
     async def test_it_comes_first_and_the_list_stays_bounded(self):
         await self.held_task()

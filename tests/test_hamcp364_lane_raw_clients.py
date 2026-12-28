@@ -2690,7 +2690,7 @@ class OtherLaneOrigin(ClientCase):
 # The device-configuration lane. Its clients keep the refusal codes and the settings type of
 # their own lane, so they have a table of their own here and not a row of ``LANES``.
 DEVICE_CORE, DEVICE_SOCKET = "http://127.0.0.1:18297", "ws://127.0.0.1:18297/api/websocket"
-DEVICE_UPSTREAM, DEVICE_STUB = "http://127.0.0.1:18298/beta23-real-ha-mcp", "http://127.0.0.1:18299/_lane/control"
+DEVICE_STUB = "http://127.0.0.1:18299/_lane/control"
 DEVICE_FLOW = "/api/config/config_entries/flow"
 DEVICE_RELOAD = "/api/config/config_entries/entry/01JSYNTHETICSYNTHETICSYNTH/reload"
 DEVICE_COMMAND = {"type": "config_entries/get", "domain": "matter"}
@@ -2698,10 +2698,9 @@ DEVICE_BEARER = {"Authorization": "Bearer " + TOKEN}
 REDIRECT_REFUSED = "lane_redirect_refused"
 
 
-def device_settings(core=DEVICE_CORE, upstream=DEVICE_UPSTREAM):
+def device_settings(core=DEVICE_CORE):
     return Settings(ha_url=core, ha_token=TOKEN, access_secret="synthetic-secret", port=8100, audit_path="unused",
-                    rate_limit_per_minute=120, rate_limit_burst=25, destructive_services=frozenset(),
-                    upstream_dashboard_mcp_url=upstream)
+                    rate_limit_per_minute=120, rate_limit_burst=25, destructive_services=frozenset())
 
 
 # client: the function of the lane script that opens its session, one listed send, the seconds
@@ -2775,10 +2774,10 @@ class DeviceConfigurationClients(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(held), sorted(written + " as session"
                                               for _where, _send, _seconds, written, _dial in DEVICE_CLIENTS.values()))
         # The pins and the frame bound of the table are the script's own.
-        self.assertEqual((device.CORE_URL, device.CORE_WS_URL, device.UPSTREAM_URL, device.STUB_CONTROL_URL),
-                         (DEVICE_CORE, DEVICE_SOCKET, DEVICE_UPSTREAM, DEVICE_STUB))
-        self.assertEqual((device.CORE_PORT, device.UPSTREAM_PORT, device.STUB_PORT, device.FRAME_BYTES),
-                         (18297, 18298, 18299, 8 * 1024 * 1024))
+        self.assertEqual((device.CORE_URL, device.CORE_WS_URL, device.STUB_CONTROL_URL),
+                         (DEVICE_CORE, DEVICE_SOCKET, DEVICE_STUB))
+        self.assertEqual((device.CORE_PORT, device.STUB_PORT, device.FRAME_BYTES),
+                         (18297, 18299, 8 * 1024 * 1024))
 
     async def test_each_client_opens_one_shared_lane_session_and_dials_its_pin(self):
         proxies = {name: "http://proxy.invalid:3128" for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",

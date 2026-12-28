@@ -7,11 +7,11 @@
 # a closed set in that test; a label row is a reviewed claim with no closed set.
 #
 # Josh is the only consumer of the Engineering add-on, so compatibility CI covers
-# only three slots per component:
+# only three Core slots:
 #   current   - what is deployed now
 #   candidate - the next version under evaluation (evaluation only; a passing lane
-#               never admits anything, and admission policy, the signed registries
-#               and any upstream HOLD are decided elsewhere)
+#               never admits anything, and admission policy and the signed registry
+#               are decided elsewhere)
 #   rollback  - the version that ran immediately before current
 #
 # Tiers (scripts/support_window.py derives every lane matrix from this file):
@@ -19,13 +19,12 @@
 #   full - nightly schedule, workflow_dispatch and every workflow_call (the
 #          release/publication gate): current + candidate + rollback
 #
-# Lane pairing varies one component at a time from the current deployment:
-#   real-HA contract   : each Core slot in the tier, paired with ha_mcp.current
-#   exact-image strict-full: ha_mcp.current on amd64 and arm64 (Core is synthetic
-#                        there); the read-gateway lane for the deployed ha-mcp
-#                        (HAMCP-437, I2b lane ruling A). The legacy-URL gateway
-#                        and add-on runtime lanes are retired; a slot that still
-#                        declares addon_runtime refuses.
+# Lanes:
+#   real-HA contract        : each Core slot in the tier
+#   exact-image strict-full : the Engineering image on amd64 and arm64, in every
+#                        tier, over the current Core.
+# HAMCP-652 (release 2.21.0) removed the ha-mcp slots with ha-mcp itself; a window
+# that still declares ha_mcp refuses.
 #
 # Rotation (contract amendment, Josh 2026-10-11): rotating Cores that are
 # already in the window (candidate -> current, current -> rollback, rollback
@@ -37,20 +36,17 @@
 # differs from it (core_<slot>_binding_mismatch) before any matrix is generated,
 # so no row advertises Alarmo or baseline coverage the executable path would not
 # run. All three slot keys are required and the non-empty slots must be distinct;
-# a missing or repeated slot refuses, and current is never optional, for either
-# component. candidate and rollback may be explicitly null: candidate when nothing
-# is under evaluation (HAMCP-173); rollback since Josh 2026-11-19, HAMCP-406 (D1:
-# restore-first recovery), which amends HAMCP-173.
+# a missing or repeated slot refuses, and current is never optional. candidate and
+# rollback may be explicitly null: candidate when nothing is under evaluation
+# (HAMCP-173); rollback since Josh 2026-11-19, HAMCP-406 (D1: restore-first
+# recovery), which amends HAMCP-173.
 #   core.<candidate|rollback>: null   - no lane of that slot, Alarmo job or lane
 #                                       provenance is created or required.
-#   ha_mcp.<candidate|rollback>: null - no registry cross-check for that slot.
 # Every pin must be an immutable digest copied from reviewed evidence. A Core slot
-# also needs tests/fixtures/core_<version>_lane_provenance.json, and every
-# non-empty ha-mcp slot must match its reviewed registry row (image digest and
-# source commit). Alarmo acceptance and the automation
-# baseline proof follow every non-empty Core slot in the tier (HAMCP-159), bound to
-# the slot's exact version, digest and lane provenance, so rotation needs no
-# Alarmo evidence edits; a Core outside the window refuses.
+# also needs tests/fixtures/core_<version>_lane_provenance.json. Alarmo acceptance
+# and the automation baseline proof follow every non-empty Core slot in the tier
+# (HAMCP-159), bound to the slot's exact version, digest and lane provenance, so
+# rotation needs no Alarmo evidence edits; a Core outside the window refuses.
 # The 2026.7.2 migration-fixture writer image in ci.yml is a deliberate constant
 # (it writes the persisted fixture), not a window slot.
 #
@@ -66,12 +62,7 @@
 # stay: a Core the signed registry journal revokes or denies is refused in
 # acceptance and in main mode. The signed registry still gates runtime admission
 # and the owner-gated registry workflow still adds, revokes and extends entries.
-# ha-mcp stays 9.2.0
-# with no candidate or rollback (HAMCP-406). The deployed versions are not known
-# from source. The
-# ha-mcp 9.2.0 source_archive_sha256 is the codeload legacy.tar.gz digest of the
-# registry source_commit, whose extracted content equals that commit's tree
-# (registry source_tree 377909bd).
+# The deployed versions are not known from source.
 schema_version: 1
 
 core:
@@ -84,18 +75,3 @@ core:
   rollback:
     version: "2026.12.1"
     image_index_digest: sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
-
-ha_mcp:
-  current:
-    version: "9.2.0"
-    image_index_digest: sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba
-    source_commit: 51e3aac788482a081807591cd5d58d07dc4e540b
-    source_archive_sha256: 82ce384c9cd09db2b6a81233f44dd61d6f07a80082bc1b8e34aed49ac3f53f6f
-  candidate: null
-  rollback: null
-
-# The optional admission key (HAMCP-319 design section 5.1) names a future ha-mcp
-# candidate that is not a slot: its baseline_version must equal ha_mcp.current and
-# its candidate_version must not be a slot pin. It is absent while no candidate is
-# under evaluation; since HAMCP-437 no CI job consumes its rows, so a future
-# candidate needs its own reviewed lane (HAMCP-424).

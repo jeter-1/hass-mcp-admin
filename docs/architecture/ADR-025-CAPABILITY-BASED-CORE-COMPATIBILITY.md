@@ -1,5 +1,8 @@
 # ADR-025: Core compatibility by capability, not by exact version
 
+> **Note, 2.21.0** (2026-12-27, HAMCP-652). What this record says about the exact ha-mcp
+> registry ended with ha-mcp itself. The rule for Home Assistant Core is unchanged.
+
 Status: accepted for Engineering 2.4.2-beta.19 (release 2.15.0, HAMCP-156,
 register row HAMCP-603)
 

@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering import inbound_topology_observer as observer
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.logging_config import uvicorn_log_config  # noqa: E402
 from ha_mcp_engineering.inbound_topology_observer import (
     BoundaryObserver, MAX_EXPORT_BYTES, MAX_HEADERS, MAX_RECORDS, MARKER_HEADER, REQUEST_HEADER,
@@ -689,7 +688,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

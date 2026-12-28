@@ -118,7 +118,7 @@ class Orchestration(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=True), patch.object(lane, 'ROOT', root), \
                  patch.object(lane, 'command', side_effect=command), \
                  patch.object(lane, 'inputs', return_value={}), \
-                 patch.object(lane, 'images', return_value=('core@sha256:a', 'up@sha256:b', lane.host.FIXTURE_IMAGE)), \
+                 patch.object(lane, 'images', return_value=('core@sha256:a', lane.host.FIXTURE_IMAGE)), \
                  patch.object(lane, 'cached_image', return_value='config'), \
                  patch.object(lane.resources, 'wait_for_admission', side_effect=admission_error,
                               return_value={'other_heavy_jobs': 0}), \
@@ -164,10 +164,9 @@ class Orchestration(unittest.TestCase):
         self.run_lane(admission_error=lane.resources.Refusal('host_admission_timeout'))
 
     def test_explicit_memory_override(self):
-        code, result = self.run_lane(memory_args=('--core-memory', '3g', '--upstream-memory', '1g',
-                                                 '--fixture-memory', '256m'))
+        code, result = self.run_lane(memory_args=('--core-memory', '3g', '--fixture-memory', '256m'))
         self.assertEqual(code, 0)
-        self.assertEqual(result['container_memory'], {'core': '3g', 'upstream': '1g', 'fixture': '256m'})
+        self.assertEqual(result['container_memory'], {'core': '3g', 'fixture': '256m'})
 
     def test_pass_requires_cleanup_true(self):
         code, result = self.run_lane()
@@ -209,29 +208,28 @@ class Orchestration(unittest.TestCase):
 
 
 class PortMappings(unittest.TestCase):
-    def test_actual_mapping_for_both_containers(self):
-        for name, inner, outer in ((lane.CORE, 8123, 18123), (lane.UPSTREAM, 18086, 18086)):
-            data = {'NetworkSettings': {'Networks': {lane.NETWORK: {}},
-                    'Ports': {f'{inner}/tcp': [{'HostIp': '127.0.0.1', 'HostPort': str(outer)}]}}}
-            with self.subTest(name=name), patch.object(lane, 'inspect_owned', return_value=data) as inspect:
-                lane.verify_port_mapping(name, inner, outer, 'run')
-                inspect.assert_called_once_with('container', name, 'run')
+    def test_the_exact_loopback_mapping_is_accepted(self):
+        data = {'NetworkSettings': {'Networks': {lane.NETWORK: {}},
+                'Ports': {'8123/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18123'}]}}}
+        with patch.object(lane, 'inspect_owned', return_value=data) as inspect:
+            lane.verify_port_mapping(lane.CORE, 8123, 18123, 'run')
+        inspect.assert_called_once_with('container', lane.CORE, 'run')
 
     def test_missing_wrong_extra_or_nonloopback_actual_bindings_refuse(self):
-        good = {'HostIp': '127.0.0.1', 'HostPort': '18086'}
-        invalid = [{}, {'18086/tcp': None}, {'18086/tcp': []},
-                   {'18086/udp': [good]}, {'18086/tcp': [good, good]},
-                   {'18086/tcp': [good], '9999/tcp': [good]}]
-        invalid += [{'18086/tcp': [{'HostIp': ip, 'HostPort': '18086'}]}
+        good = {'HostIp': '127.0.0.1', 'HostPort': '18123'}
+        invalid = [{}, {'8123/tcp': None}, {'8123/tcp': []},
+                   {'8123/udp': [good]}, {'8123/tcp': [good, good]},
+                   {'8123/tcp': [good], '9999/tcp': [good]}]
+        invalid += [{'8123/tcp': [{'HostIp': ip, 'HostPort': '18123'}]}
                     for ip in ('0.0.0.0', '::', '', '192.0.2.1')]
-        invalid += [{'18086/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '9999'}]}]
+        invalid += [{'8123/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '9999'}]}]
         for ports in invalid:
-            data = {'HostConfig': {'PortBindings': {'18086/tcp': [good]}},
+            data = {'HostConfig': {'PortBindings': {'8123/tcp': [good]}},
                     'NetworkSettings': {'Networks': {lane.NETWORK: {}}, 'Ports': ports}}
             with self.subTest(ports=ports), lane.diagnostics.lane('helper_value'), \
                     patch.object(lane, 'inspect_owned', return_value=data):
                 with self.assertRaises(lane.Refusal) as caught:
-                    lane.verify_port_mapping(lane.UPSTREAM, 18086, 18086, 'run')
+                    lane.verify_port_mapping(lane.CORE, 8123, 18123, 'run')
                 self.assertEqual(caught.exception._local_lane_check, ('container_start', 'port_mapping'))
 
     def test_missing_container_or_wrong_network_refuses(self):
@@ -240,84 +238,6 @@ class PortMappings(unittest.TestCase):
             with patch.object(lane, 'inspect_owned', return_value=data):
                 with self.assertRaises(lane.Refusal):
                     lane.verify_port_mapping(lane.CORE, 8123, 18123, 'run')
-
-
-class UpstreamStartup(unittest.IsolatedAsyncioTestCase):
-    async def test_exercise_installs_upstream_mapping_guard_before_acceptance(self):
-        import real_ha_contract_tests as harness
-        async def started(token, **kwargs):
-            self.assertEqual(token, 'synthetic-token')
-            kwargs['verify_started']()
-        with tempfile.TemporaryDirectory() as directory, lane.diagnostics.lane('helper_value'), \
-                patch.object(harness, 'bootstrap_disposable_admin', new=AsyncMock(return_value='synthetic-token')), \
-                patch.object(harness, 'wait_for_runtime_ready', new=AsyncMock(return_value={'version': lane.VERSION})), \
-                patch.object(harness, '_start_exact_upstream', side_effect=started), \
-                patch.object(lane, 'inspect_owned', return_value=None) as inspect, \
-                patch.object(acceptance, 'run', new=AsyncMock()) as accept:
-            with self.assertRaises(lane.Refusal) as caught:
-                await lane.exercise(Path(directory), {}, 'core', 'upstream', 'run', '2g', '768m')
-            self.assertEqual(caught.exception._local_lane_check, ('container_start', 'port_mapping'))
-            inspect.assert_called_once_with('container', lane.UPSTREAM, 'run')
-            accept.assert_not_called()
-
-    async def test_mapping_verification_precedes_first_health_request(self):
-        import real_ha_contract_tests as harness
-        from unittest.mock import MagicMock
-        events = []
-        response = MagicMock(status=200)
-        response.content.read = AsyncMock(return_value=b'{"status":"ok","server":"ha-mcp"}')
-        request = MagicMock()
-        request.__aenter__ = AsyncMock(return_value=response)
-        session = MagicMock()
-        session.get.side_effect = lambda *a, **k: (events.append('healthz') or request)
-        session.__aenter__ = AsyncMock(return_value=session)
-        def verify():
-            events.append('mapping')
-            self.assertFalse(environment_paths[0].exists())
-        environment_paths = []
-        async def docker(*args):
-            events.append('start')
-            environment_paths.append(Path(args[args.index('--env-file') + 1]))
-        with patch.object(harness, 'UPSTREAM_IMAGE', 'repo@sha256:synthetic'), \
-                patch.object(harness, '_docker_command', side_effect=docker), \
-                patch.object(harness.aiohttp, 'ClientSession', return_value=session):
-            await harness._start_exact_upstream('synthetic-token', pull_policy='never', memory='768m',
-                                                verify_started=verify)
-        self.assertEqual(events, ['start', 'mapping', 'healthz'])
-
-    async def test_upstream_bad_mapping_never_polls_readiness(self):
-        import real_ha_contract_tests as harness
-        for bindings in (None, [{'HostIp': '0.0.0.0', 'HostPort': '18086'}]):
-            data = {'NetworkSettings': {'Networks': {lane.NETWORK: {}}, 'Ports': {'18086/tcp': bindings}}}
-            with self.subTest(bindings=bindings), lane.diagnostics.lane('helper_value'), \
-                    patch.object(harness, 'UPSTREAM_IMAGE', 'repo@sha256:synthetic'), \
-                    patch.object(harness, '_docker_command', new=AsyncMock()), \
-                    patch.object(lane, 'inspect_owned', return_value=data), \
-                    patch.object(harness.aiohttp, 'ClientSession') as session:
-                with self.assertRaises(lane.Refusal) as caught:
-                    await harness._start_exact_upstream('synthetic-token', pull_policy='never', memory='768m',
-                        verify_started=lambda: lane.verify_port_mapping(lane.UPSTREAM, 18086, 18086, 'run'))
-                self.assertEqual(caught.exception._local_lane_check, ('container_start', 'port_mapping'))
-                session.assert_not_called()
-
-    async def test_local_start_is_explicitly_no_pull_and_labelled(self):
-        import real_ha_contract_tests as harness
-        commands = []
-        async def docker(*args, **kwargs):
-            commands.append(args)
-            # Stop before health polling; env file must still be removed.
-            raise RuntimeError('synthetic-stop')
-        with patch.object(harness, 'UPSTREAM_IMAGE', 'repo@sha256:synthetic'), \
-             patch.object(harness, '_docker_command', side_effect=docker):
-            with self.assertRaisesRegex(RuntimeError, 'synthetic-stop'):
-                await harness._start_exact_upstream('synthetic-token', pull_policy='never', labels=('owned=test',), memory='768m')
-        call, = commands
-        self.assertEqual(call[call.index('--pull') + 1], 'never')
-        self.assertEqual(call[call.index('--label') + 1], 'owned=test')
-        self.assertIn('--memory', call)
-        self.assertEqual(call[call.index('--memory') + 1], '768m')
-        self.assertFalse(Path(call[call.index('--env-file') + 1]).exists())
-        self.assertNotIn('synthetic-token', repr(call))
 
 
 class AcceptanceScript(unittest.IsolatedAsyncioTestCase):

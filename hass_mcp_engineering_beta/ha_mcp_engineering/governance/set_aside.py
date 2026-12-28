@@ -276,10 +276,18 @@ def _read_manifests(root: Path, bad: set[str]) -> dict[str, list[dict[str, Any]]
     journal = folder / ".initialization.json"
     if _there(journal):
         try:
-            plan_ids = _plan_ids_of(_hashed(journal))
+            started = _hashed(journal)
+            plan_ids = _plan_ids_of(started)
         except _UNREADABLE:
             raise ExecutionTaskStorageError("the initialization journal cannot be read") from None
-        if plan_ids & bad:
+        # With the same manifest in place the set-up is finished: the journal
+        # holds nothing more, and the start only removes it (HAMCP-913).
+        finished = any(
+            manifest["manifest_hash"] == started["manifest_hash"]
+            for plan_id in plan_ids & bad
+            for manifest in manifests.get(plan_id, ())
+        )
+        if plan_ids & bad and not finished:
             raise ExecutionTaskStorageError("the initialization journal names a damaged change")
     return manifests
 

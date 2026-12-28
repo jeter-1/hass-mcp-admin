@@ -74,7 +74,7 @@ FIT_MARGIN_BYTES = 1_024
 RECORD_STRING_MAX = 256
 QUERY_ECHO_MAX = 1_024
 DOMAIN_ECHO_MAX = 64
-# The relay's count cap (``providers/upstream_reads_9_2.py``); a test binds it.
+# The cap of each count; a test pins it.
 COUNT_CAP = 999
 ENGINEERING_COUNTS = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced")
 

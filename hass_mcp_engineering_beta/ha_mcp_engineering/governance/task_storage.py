@@ -1534,14 +1534,25 @@ class ExecutionTaskRepository:
             found.append((path, stamp))
         return tuple(found)
 
-    def proven_without_a_task(self, plan_id: str) -> bool:
-        """HAMCP-913: no file and no quarantine copy, and both folders listed."""
+    def proven_to_hold_only(
+        self, plan_id: str, task: ExecutionTask | None
+    ) -> bool:
+        """HAMCP-913: this task's one file, or none, and no quarantine copy.
+
+        Both folders are listed for it. A folder that cannot be listed proves
+        nothing.
+        """
 
         aside = self.quarantined_plan_prefixes()
+        files = self.files_of_plan(plan_id)
+        expected = (
+            () if task is None else (self._path(task.task_id, plan_id=plan_id),)
+        )
         return (
             aside is not None
             and plan_id not in aside
-            and self.files_of_plan(plan_id) == ()
+            and files is not None
+            and tuple(path for path, _stamp in files) == expected
         )
 
     def _past_retention(self, entry: TaskNavigationEntry, now: datetime) -> bool:

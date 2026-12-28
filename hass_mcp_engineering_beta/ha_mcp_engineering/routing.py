@@ -21,7 +21,7 @@ from .audit import (
 )
 from .capabilities import (
     capability_for_tool,
-    reviewed_delegated_read_names,
+    FORMER_DELEGATED_READ_NAMES,
 )
 from .configuration import Settings
 from .inbound_security import bounded_request_id, compile_policy
@@ -1430,7 +1430,7 @@ class AuthenticatedMcpGateway:
                     "The tool has no reviewed Core requirement mapping "
                     "and is refused."
                 )
-                if not capability and tool_name in reviewed_delegated_read_names():
+                if not capability and tool_name in FORMER_DELEGATED_READ_NAMES:
                     # HAMCP-408 (HAAC-E051): a former delegated read says so.
                     # The refusal point and the zero-dispatch guarantee are
                     # unchanged. HAMCP-877: no delegated read is published.
@@ -1438,8 +1438,9 @@ class AuthenticatedMcpGateway:
                     refusal_error = "UpstreamNotAdmitted"
                     core_unmapped_reason = "upstream_not_admitted"
                     refusal_message = (
-                        "Delegated ha-mcp tools are not admitted, so this "
-                        "delegated read is refused."
+                        "This read came from ha-mcp, which this server no "
+                        "longer uses. Use a native tool; list_capabilities "
+                        "names them."
                     )
                 definition = error_definition(refusal_code)
                 telemetry.error_code = refusal_code.value

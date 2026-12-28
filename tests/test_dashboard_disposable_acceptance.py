@@ -27,7 +27,7 @@ class DisposableOwnershipTests(unittest.TestCase):
         lane.out = Path(directory)
         lane.name = "dashboard-gate-0123456789ab"
         lane.label = driver.LABEL_KEY + "=" + lane.name
-        lane.core, lane.upstream, lane.seed = [lane.name + x for x in ("-core", "-mcp", "-seed")]
+        lane.core, lane.seed = [lane.name + x for x in ("-core", "-seed")]
         lane.network, lane.volume = lane.name + "-net", lane.name + "-config"
         lane.commands = []
         lane.attempted = True
@@ -53,7 +53,7 @@ class DisposableOwnershipTests(unittest.TestCase):
     def test_cleanup_removes_only_exact_owned_resources_and_is_repeatable(self):
         with tempfile.TemporaryDirectory() as directory:
             lane = self.lane(directory)
-            existing = {lane.core, lane.upstream, lane.seed, lane.volume, lane.network}
+            existing = {lane.core, lane.seed, lane.volume, lane.network}
             def docker(*args, **kwargs):
                 if args[1] == "inspect":
                     return subprocess.CompletedProcess(args, 0 if args[-1] in existing else 1,
@@ -66,9 +66,9 @@ class DisposableOwnershipTests(unittest.TestCase):
             self.assertEqual(lane.cleanup()["status"], "PASS")
             self.assertFalse(existing)
             removed = [c.args[-1] for c in lane.docker.call_args_list if "rm" in c.args]
-            self.assertCountEqual(removed, [lane.core, lane.upstream, lane.seed, lane.volume, lane.network])
+            self.assertCountEqual(removed, [lane.core, lane.seed, lane.volume, lane.network])
             self.assertEqual(lane.cleanup()["status"], "PASS")
-            self.assertEqual(len([c for c in lane.docker.call_args_list if "rm" in c.args]), 5)
+            self.assertEqual(len([c for c in lane.docker.call_args_list if "rm" in c.args]), 4)
 
     def test_plan_only_cleanup_uses_no_engine(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -89,38 +89,31 @@ class DisposableOwnershipTests(unittest.TestCase):
 
 
 class DisposableWireTests(unittest.IsolatedAsyncioTestCase):
-    async def test_unexpected_endpoint_refuses_before_transport_and_restores_hooks(self):
+    async def test_any_httpx_request_is_refused_before_transport_and_hooks_are_restored(self):
+        # HAMCP-640, HAMCP-652: the analyzer reads dashboards from Core over aiohttp, so
+        # no address is right for httpx. The attempt is recorded, so the window refuses
+        # it even when the caller swallows the error.
         import httpx
-        original = httpx.AsyncHTTPTransport.handle_async_request
-        events = {"path": "dashboard-gate", "mcp": [], "native_http": [], "native_ws": []}
-        with driver.observe_wire(events, "http://127.0.0.1:1234", "http://127.0.0.1:1235/mcp"):
-            with self.assertRaisesRegex(RuntimeError, "unexpected MCP endpoint"):
-                await httpx.AsyncHTTPTransport.handle_async_request(None, httpx.Request("POST", "https://synthetic.invalid/mcp"))
-        self.assertIs(httpx.AsyncHTTPTransport.handle_async_request, original)
-        self.assertFalse(events["mcp"])
-
-    async def test_any_dispatch_to_the_ha_mcp_container_is_recorded_for_the_window_to_refuse(self):
-        # HAMCP-640: the analyzer reads dashboards from Core; the ha-mcp
-        # container stays up but is never dispatched to, so one request fails the window.
-        import httpx
-        events = {"path": "dashboard-gate", "mcp": [], "native_http": [], "native_ws": []}
-        endpoint = "http://127.0.0.1:1235/mcp"
-        request = httpx.Request("POST", endpoint, json={"method": "tools/call", "params": {
-            "name": "ha_config_get_dashboard", "arguments": {}}})
         reached = []
 
         async def transport(self, request):
             reached.append(request)
             return httpx.Response(200)
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", transport):
-            with driver.observe_wire(events, "http://127.0.0.1:1234", endpoint):
-                await httpx.AsyncHTTPTransport.handle_async_request(None, request)
-        self.assertEqual(events["mcp"], ["tools/call"])
-        observed = DisposableRetainedWindowReplayTests.observation(
-            SimpleNamespace(observer_sha256="x"), 2, 1)
-        with self.assertRaisesRegex(RuntimeError, "unexpected upstream I/O"):
-            driver.verify_case_window(events, observed, False, 2, 1, observer_sha256="x")
+        for url in ("https://synthetic.invalid/mcp", "http://127.0.0.1:1234/api/config"):
+            events = {"path": "dashboard-gate", "mcp": [], "native_http": [], "native_ws": []}
+            with self.subTest(url=url), patch.object(
+                    httpx.AsyncHTTPTransport, "handle_async_request", transport):
+                with driver.observe_wire(events, "http://127.0.0.1:1234"):
+                    with self.assertRaisesRegex(RuntimeError, "unexpected HTTP client"):
+                        await httpx.AsyncHTTPTransport.handle_async_request(None, httpx.Request("POST", url))
+                self.assertIs(httpx.AsyncHTTPTransport.handle_async_request, transport)
+                self.assertEqual(reached, [])
+                self.assertEqual(events["mcp"], ["POST"])
+                observed = DisposableRetainedWindowReplayTests.observation(
+                    SimpleNamespace(observer_sha256="x"), 2, 1)
+                with self.assertRaisesRegex(RuntimeError, "unexpected upstream I/O"):
+                    driver.verify_case_window(events, observed, False, 2, 1, observer_sha256="x")
 
 
 class DisposableNetworkTests(unittest.TestCase):
@@ -167,31 +160,11 @@ class DisposableNetworkTests(unittest.TestCase):
                         lane.owned_url(lane.core, 8123)
                     self.assertFalse((lane.out / "endpoint-8123.json").exists())
 
-    def test_upstream_uses_the_9_2_0_strict_full_selector_on_an_allowed_route(self):
-        # HAMCP-437: the 8.5.0-era /disposable-dashboard-mcp path is legacy, which 9.2.0 refuses.
-        from urllib.parse import urlsplit
-        from ha_mcp_engineering.clients import ha_mcp_endpoint as endpoint
-        with tempfile.TemporaryDirectory() as directory:
-            lane = DisposableOwnershipTests().lane(directory)
-            network, container = self.fixtures(lane)
-            container["network"]["IPAddress"] = "172.28.0.3"
-            lane.docker = self.docker(network, container)
-            url = lane.start_upstream("synthetic-token-not-a-credential")
-            run = next(call.args for call in lane.docker.call_args_list if call.args[0] == "run")
-        self.assertEqual(url, "http://172.28.0.3:8086/synthetic-upstream-secret/mcp/catalog/full")
-        self.assertIn("MCP_SECRET_PATH=/synthetic-upstream-secret/mcp", run)
-        self.assertNotIn("synthetic-token-not-a-credential", run)
-        self.assertEqual(run[run.index(driver.MCP) + 1:], ("ha-mcp-web",))
-        self.assertIn("9.2.0", endpoint.STRICT_FULL_SELECTOR_RELEASES)
-        self.assertTrue(url.endswith(endpoint.EXPECTED_SELECTOR_SUFFIX))
-        self.assertEqual(driver.harness_url("http://127.0.0.1:8086", urlsplit(url).path),
-                         "http://127.0.0.1:8086/synthetic-upstream-secret/mcp/catalog/full")
-
     def test_unknown_container_or_port_refuses_before_docker(self):
         with tempfile.TemporaryDirectory() as directory:
             lane = DisposableOwnershipTests().lane(directory)
             lane.docker = Mock(side_effect=AssertionError("unexpected Docker"))
-            for name, port in [("unrelated", 8123), (lane.core, 80), (lane.upstream, 8123)]:
+            for name, port in [("unrelated", 8123), (lane.core, 80), (lane.seed, 8123)]:
                 with self.subTest(name=name, port=port), self.assertRaises(RuntimeError):
                     lane.owned_url(name, port)
             lane.docker.assert_not_called()

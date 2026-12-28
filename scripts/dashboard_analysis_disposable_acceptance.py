@@ -31,14 +31,12 @@ import uuid
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from harness_send import harness_url, register_lane_origin  # noqa: E402
+from harness_send import register_lane_origin  # noqa: E402
 
 REVIEWED = "2791151b27424f686bc16c59f521ce5301517727"
 CORE = "ghcr.io/home-assistant/home-assistant:2026.11.3@sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847"
-MCP = "ghcr.io/homeassistant-ai/ha-mcp:9.2.0@sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba"
 IMAGE_IDS = {
     CORE: "sha256:313029fcb3acece69f9f3294eb1344c8e1ade8ab93d3b42b03e368994da1b587",
-    MCP: "sha256:39969c24073349ddf76bbf3bf94dc6911155079ceb1c6a2cb85eade54a02b7a4",
 }
 LABEL_KEY = "org.hass-mcp.dashboard-acceptance"
 OBSERVER = "dashboard_interval_observer"
@@ -113,8 +111,8 @@ def window_commands(events, *, retry_allowed=False):
 # Each scenario case's (expected success, inventory reads, dashboard read), in
 # order; "continuation-N" pages run between "mixed" and the refusals. The
 # dashboard read is Core's own since HAMCP-640 (two Engineering requests: the
-# dashboard list, then ``lovelace/config``); the ha-mcp container is up but is
-# never dispatched to, so a case never has upstream traffic.
+# dashboard list, then ``lovelace/config``); there is no second provider, so a
+# case has no HTTP traffic but Core's.
 CASES = {"mixed": (True, 2, 1), "invalid": (False, 0, 0), "invalid-cursor": (False, 0, 0),
          "provider-refusal": (False, 0, 1), "retired-new": (False, 0, 0), "retired-continuation": (False, 0, 0)}
 MAX_CONTINUATIONS = 20
@@ -247,7 +245,7 @@ class Lane:
         self.name = "dashboard-gate-" + uuid.uuid4().hex[:12]
         self.label = LABEL_KEY + "=" + self.name
         self.network, self.volume = self.name + "-net", self.name + "-config"
-        self.core, self.upstream, self.seed = [self.name + x for x in ("-core", "-mcp", "-seed")]
+        self.core, self.seed = [self.name + x for x in ("-core", "-seed")]
         (self.out / "docker-client-config").mkdir(mode=0o700)
         self.prefix = ["docker", "--config", str(self.out / "docker-client-config"),
                        "--host", "unix:///var/run/docker.sock"]
@@ -257,13 +255,9 @@ class Lane:
         self.attempted = False
         self.commands = []
 
-    def docker(self, *args, timeout=60, input=None, token=None, checked=True):
-        # argv has no token value. A disposable token is inherited by name only.
+    def docker(self, *args, timeout=60, input=None, checked=True):
         self.commands.append(list(args))
-        env = dict(self.env)
-        if token:
-            env["HOMEASSISTANT_TOKEN"] = token
-        result = subprocess.run([*self.prefix, *args], env=env, input=input,
+        result = subprocess.run([*self.prefix, *args], env=self.env, input=input,
                                 capture_output=True, timeout=timeout, check=False)
         if checked:
             require(result.returncode == 0, "owned Docker operation failed")
@@ -285,21 +279,21 @@ class Lane:
         self.head = head
         plan = {"status": "PREPARED_NOT_EXECUTED", "reviewed_ancestor": REVIEWED, "candidate_sha": head,
                 "platform": "linux/amd64", "images": IMAGE_IDS, "engine": "unix:///var/run/docker.sock",
-                "label": self.label, "containers": [self.seed, self.core, self.upstream],
+                "label": self.label, "containers": [self.seed, self.core],
                 "network": self.network, "volume": self.volume, "bind_mounts": [],
-                "ports": "unpublished; host reads exact owned internal-bridge addresses on 8123/8086", "privileged": False,
-                "resource_limits": {"core": "3 GiB / 2 CPU / 512 pids", "mcp": "1 GiB / 1 CPU / 256 pids"},
+                "ports": "unpublished; host reads exact owned internal-bridge addresses on 8123", "privileged": False,
+                "resource_limits": {"core": "3 GiB / 2 CPU / 512 pids"},
                 "timeouts_seconds": {"overall": 1200, "pull_each": 300, "onboarding": 150,
                     "setup_settle": 210, "each_analysis": 40, "observer_interval": 45, "stop_each": 20},
                 "setup_writes": ["fresh configuration volume", "supported disposable admin onboarding",
                     "power fixture config flow", "two dashboard metadata rows", "one stored synthetic dashboard"],
-                "analysis": "public registered Tool.run in process, real Core/MCP transports and actual signed test authority",
+                "analysis": "public registered Tool.run in process, real Core transports and actual signed test authority",
                 "authority": "existing three profiles; ephemeral test-only registry key, never production signing",
                 "reviewed_execution_argv_source": str(Path(__file__).resolve()),
                 "execution_argv_source_sha256": digest(Path(__file__).read_bytes()),
                 "source_hashes": source_hashes,
-                "cleanup": [self.prefix + ["stop", "--time", "20", n] for n in (self.upstream, self.core, self.seed)]
-                    + [self.prefix + ["rm", "--force", n] for n in (self.upstream, self.core, self.seed)]
+                "cleanup": [self.prefix + ["stop", "--time", "20", n] for n in (self.core, self.seed)]
+                    + [self.prefix + ["rm", "--force", n] for n in (self.core, self.seed)]
                     + [self.prefix + ["volume", "rm", self.volume], self.prefix + ["network", "rm", self.network]],
                 "cleanup_guard": "inspect exact resource label first; no prune or shared-image removal"}
         save(self.out / "plan.json", plan)
@@ -347,7 +341,7 @@ class Lane:
         # Internal bridges deliberately have no published host-port mapping.
         # Use the Linux host's route only after checking the exact owned network
         # and container; never fall back to another interface or caller URL.
-        require((name, port) in {(self.core, 8123), (self.upstream, 8086)}, "unknown endpoint")
+        require((name, port) == (self.core, 8123), "unknown endpoint")
         network_format = ('{"internal":{{json .Internal}},"driver":{{json .Driver}},'
             '"id":{{json .Id}},"label":{{json (index .Labels "' + LABEL_KEY + '")}},'
             '"ipam":{{json .IPAM.Config}}}')
@@ -377,23 +371,10 @@ class Lane:
         # The verified address is this lane's only off-loopback harness origin.
         return register_lane_origin("http://" + str(address) + ":" + str(port))
 
-    def start_upstream(self, token):
-        self.docker("run", "-d", "--name", self.upstream, "--label", self.label,
-                    "--network", self.network, "--memory", "1g", "--cpus", "1", "--pids-limit", "256",
-                    "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/home/mcpuser/.ha-mcp",
-                    "-e", "HOMEASSISTANT_TOKEN",
-                    "-e", "HOMEASSISTANT_URL=http://dashboard-core:8123", "-e", "MCP_HOST=0.0.0.0",
-                    "-e", "MCP_PORT=8086", "-e", "MCP_SECRET_PATH=/synthetic-upstream-secret/mcp",
-                    "-e", "HA_MCP_DISABLE_UPDATE_CHECK=1", "-e", "HA_MCP_DISABLE_SETTINGS_UI=1",
-                    "-e", "ENABLE_AUTO_BACKUP=false", "-e", "ENABLE_TOOL_SEARCH=false",
-                    "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "MCP_HEALTHZ=true", MCP, "ha-mcp-web", token=token)
-        # HAMCP-437: ha-mcp 9.2.0 is admitted only on its strict-full selector, the secret path + /catalog/full.
-        return self.owned_url(self.upstream, 8086) + "/synthetic-upstream-secret/mcp/catalog/full"
-
     def cleanup(self):
         result = {"status": "NOT_NEEDED" if not self.attempted else "PASS", "resources": []}
         if self.attempted:
-            for kind, name in [("container", n) for n in (self.upstream, self.core, self.seed)] + [
+            for kind, name in [("container", n) for n in (self.core, self.seed)] + [
                     ("volume", self.volume), ("network", self.network)]:
                 fmt = '{{ index ' + ('.Config.Labels' if kind == 'container' else '.Labels') + ' "' + LABEL_KEY + '" }}'
                 try:
@@ -425,7 +406,7 @@ class Lane:
 
 
 @contextmanager
-def observe_wire(events, core_url, mcp_url):
+def observe_wire(events, core_url):
     """Transparent client dispatch observation: always call the real transports."""
     import aiohttp
     import httpx
@@ -433,13 +414,10 @@ def observe_wire(events, core_url, mcp_url):
     old_native = aiohttp.ClientRequest.send
     old_ws = aiohttp.ClientWebSocketResponse.send_json
     async def http(self, request):
-        # Any dispatch to the ha-mcp container is recorded; the window refuses it.
-        require(str(request.url) == mcp_url, "unexpected MCP endpoint")
-        operation = "session_cleanup" if request.method == "DELETE" else "unexpected"
-        if request.method == "POST":
-            operation = json.loads(request.content).get("method")
-        events["mcp"].append(operation)
-        return await old_http(self, request)
+        # Nothing here may use httpx: Core's transports are aiohttp's. An attempt
+        # is recorded, so the window refuses it even when the caller swallows this.
+        events["mcp"].append(request.method)
+        require(False, "unexpected HTTP client")
     async def native(self, connection):
         from urllib.parse import urlsplit
         expected = urlsplit(core_url)
@@ -481,11 +459,10 @@ async def scenario(lane, core_url):
     helper.HA_URL, helper.CLIENT_ID = core_url, core_url + "/"
     async with asyncio.timeout(150):
         token = await helper.bootstrap_disposable_admin()
-    mcp_url = lane.start_upstream(token)
     configured = Settings(ha_url=core_url, ha_token=token, access_secret=secrets.token_hex(32),
         port=8100, audit_path=str(lane.out / "audit.jsonl"), rate_limit_per_minute=120,
         rate_limit_burst=25, destructive_services=frozenset(), ha_timeout_seconds=30,
-        upstream_dashboard_mcp_url=mcp_url, prewarm_enabled=False)
+        prewarm_enabled=False)
     ws = HomeAssistantWebSocketClient(configured)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         await helper._advance_config_flow(session, token, "power_contract_fixture", [{}])
@@ -505,19 +482,9 @@ async def scenario(lane, core_url):
         await configure_with_test_authority(core, configured, cache_path=lane.out / "test-authority.json",
                                             expected_image=CORE, core_version="2026.11.3")
         # HAMCP-640: Core's own dashboard reads, configured as application.py does.
-        # The ha-mcp container below stays in the lane to prove it is never dispatched to.
         dashboards = CoreDashboardProvider()
         dashboards.configure(configured, lambda reads: CoreReadSession(
             HomeAssistantRestClient(configured), HomeAssistantWebSocketClient(configured), core, reads))
-        # Readiness is setup only, not repeated admission or an analysis retry.
-        from urllib.parse import urlsplit
-        endpoint = urlsplit(harness_url(mcp_url))
-        for _ in range(60):
-            try:
-                reader, writer = await asyncio.wait_for(asyncio.open_connection(endpoint.hostname, endpoint.port), 1)
-                writer.close(); await writer.wait_closed(); break
-            except (OSError, TimeoutError): await asyncio.sleep(1)
-        else: raise RuntimeError("upstream startup timeout")
         public.SETTINGS = configured
         DASHBOARD_ANALYSIS.configure(configured, core, dashboards)
         service = DASHBOARD_ANALYSIS.require(); tool = public.registered_analysis_tool()
@@ -537,7 +504,7 @@ async def scenario(lane, core_url):
             lease = core.acquire(c.REQUIREMENTS); commits = core.consume(lease) if lease else None
             telemetry.core_dispatch_authorizer = lambda: bool(lease and core.revalidate(lease, commits))
             try:
-                with observe_wire(events, core_url, mcp_url):
+                with observe_wire(events, core_url):
                     async with asyncio.timeout(40): raw = await tool.run(arguments)
                 value = json.loads(raw)
                 require(value["success"] is expected, "unexpected analyzer outcome")
@@ -665,7 +632,7 @@ def main():
         lane = object.__new__(Lane)
         lane.out, lane.name, lane.label = out, name, LABEL_KEY + "=" + name
         lane.network, lane.volume = name + "-net", name + "-config"
-        lane.core, lane.upstream, lane.seed = [name + x for x in ("-core", "-mcp", "-seed")]
+        lane.core, lane.seed = [name + x for x in ("-core", "-seed")]
         lane.prefix = ["docker", "--config", str(out / "docker-client-config"), "--host", "unix:///var/run/docker.sock"]
         lane.env, lane.attempted = dict(os.environ), True
         prior = out / "docker-argv.json"

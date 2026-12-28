@@ -32,10 +32,6 @@ from ha_mcp_engineering.clients import (  # noqa: E402
     HomeAssistantWebSocketClient,
 )
 from ha_mcp_engineering.clients.paths import rest_path  # noqa: E402
-from ha_mcp_engineering.clients.ha_mcp_endpoint import (  # noqa: E402
-    EXPECTED_SELECTOR_SUFFIX,
-    STRICT_FULL_SELECTOR_RELEASES,
-)
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 from harness_routes import harness_request  # noqa: E402
@@ -191,19 +187,12 @@ def accepted_lane_core():
 EXPECTED_HA_VERSION = os.environ.get("REAL_HA_EXPECTED_VERSION", "2026.7.2")
 DEVICE_FIXTURE_PATH = _environment_path("REAL_HA_DEVICE_FIXTURE")
 TOKEN_PATH = _environment_path("REAL_HA_TOKEN_FILE")
-UPSTREAM_IMAGE = os.environ.get("REAL_HA_UPSTREAM_IMAGE", "")
-UPSTREAM_VERSION = os.environ.get("REAL_HA_UPSTREAM_VERSION", "8.2.0")
-UPSTREAM_CONTAINER = os.environ.get(
-    "REAL_HA_UPSTREAM_CONTAINER", "beta23-real-ha-upstream"
-)
 HA_CONTRACT_CONTAINER = os.environ.get(
     "HA_CONTRACT_CONTAINER", "beta25-real-ha"
 )
-UPSTREAM_PORT = int(os.environ.get("REAL_HA_UPSTREAM_PORT", "18086"))
-UPSTREAM_SECRET_PATH = "/beta23-real-ha-mcp"
-# Exact child-device Core releases, their disposable-lane test authority,
-# device-registry schema and paired ha-mcp child consumer all come from the one
-# reviewed list in scripts/core_lane_bindings.py (HAMCP-159).
+# Exact child-device Core releases, their disposable-lane test authority and
+# device-registry schema all come from the one reviewed list in
+# scripts/core_lane_bindings.py (HAMCP-159).
 CHILD_CONTRACT_PHASE = "core_2026_9_child_device_semantics"
 MIGRATION_CONTRACT_PHASE = "device_registry_migration_and_analysis"
 MIGRATION_AUTOMATION_ID = "beta23_composite_device_reference"
@@ -885,24 +874,7 @@ def settings(token: str) -> Settings:
         rate_limit_burst=25,
         destructive_services=frozenset(),
         ha_timeout_seconds=30,
-        upstream_dashboard_mcp_url=(
-            upstream_gateway_url(UPSTREAM_VERSION) if UPSTREAM_IMAGE else ""
-        ),
     )
-
-
-def upstream_gateway_url(version: str) -> str:
-    """Return the upstream URL form Engineering admits for this release.
-
-    Engineering refuses the short form for its strict-full releases before
-    tools/list (``require_selector_agreement``), so those get the full-catalog
-    selector. Both values come from Engineering, never a local copy.
-    """
-
-    base = f"http://127.0.0.1:{UPSTREAM_PORT}{UPSTREAM_SECRET_PATH}"
-    if version in STRICT_FULL_SELECTOR_RELEASES:
-        return base + EXPECTED_SELECTOR_SUFFIX
-    return base
 
 
 @lane_diagnostics.checked("core_boot", "runtime_ready")
@@ -1020,12 +992,6 @@ async def prepare_migration_fixture() -> None:
                 FIXTURE_PLATFORM,
                 [{"slot": slot}],
             )
-        await _advance_config_flow(
-            session,
-            token,
-            "ha_mcp_tools",
-            [{"next_step_id": "tools"}, {}],
-        )
 
     fixture_entities, devices = await _wait_for_writer_fixture(websocket)
     old_device_id = str(fixture_entities[0]["device_id"])
@@ -2583,112 +2549,6 @@ async def _docker_command(*arguments: str, allow_failure: bool = False) -> str:
     return stdout.decode("utf-8", errors="replace")[:256]
 
 
-@lane_diagnostics.checked("container_start", "upstream_start")
-async def _start_exact_upstream(token: str, *, pull_policy=None, labels=(), environment_directory=None,
-                                memory=None, verify_started=None) -> None:
-    """Start the exact reviewed ha-mcp release against disposable HA only."""
-
-    if not UPSTREAM_IMAGE:
-        raise RuntimeError("The exact upstream image identity is required")
-    if pull_policy not in (None, "never"):
-        raise ValueError("Unsupported disposable pull policy")
-    if pull_policy == "never" or memory is not None:
-        from core_evidence_host import memory_bytes
-        memory_bytes(memory)
-    network = os.environ.get("HA_CONTRACT_NETWORK", "").strip()
-    upstream_home_assistant_url = HA_URL
-    upstream_host = "127.0.0.1"
-    network_arguments = ["--network", "host"]
-    if network:
-        upstream_home_assistant_url = f"http://{HA_CONTRACT_CONTAINER}:8123"
-        upstream_host = "0.0.0.0"
-        network_arguments = [
-            "--network",
-            network,
-            "--publish",
-            f"127.0.0.1:{UPSTREAM_PORT}:{UPSTREAM_PORT}",
-        ]
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        prefix="beta23-real-ha-upstream-",
-        suffix=".env",
-        dir=environment_directory,
-        delete=False,
-    ) as handle:
-        environment_path = Path(handle.name)
-        handle.write(f"HOMEASSISTANT_URL={upstream_home_assistant_url}\n")
-        handle.write(f"HOMEASSISTANT_TOKEN={token}\n")
-        handle.write(f"MCP_HOST={upstream_host}\n")
-        handle.write(f"MCP_PORT={UPSTREAM_PORT}\n")
-        handle.write(f"MCP_SECRET_PATH={UPSTREAM_SECRET_PATH}\n")
-        # Exact ha-mcp 8.4.3 exposes this fixed, unauthenticated liveness
-        # route only when explicitly enabled.  The disposable contract uses
-        # it to separate container startup from MCP catalog admission without
-        # issuing an upstream tool request or learning the secret path.
-        handle.write("MCP_HEALTHZ=true\n")
-        handle.write("HA_MCP_DISABLE_SETTINGS_UI=true\n")
-    environment_path.chmod(0o600)
-    try:
-        await _docker_command(
-            "run",
-            "--detach",
-            *(["--pull", "never"] if pull_policy == "never" else []),
-            *(argument for label in labels for argument in ("--label", label)),
-            *network_arguments,
-            *(["--memory", memory] if memory is not None else []),
-            "--name",
-            UPSTREAM_CONTAINER,
-            "--read-only",
-            "--tmpfs",
-            "/tmp",
-            "--tmpfs",
-            "/home/mcpuser/.ha-mcp",
-            "--env-file",
-            str(environment_path),
-            UPSTREAM_IMAGE,
-            "ha-mcp-web",
-        )
-    finally:
-        environment_path.unlink(missing_ok=True)
-
-    # Local lanes verify actual published ports before any readiness request.
-    # Existing Actions callers retain their startup and readiness semantics.
-    if verify_started is not None:
-        verify_started()
-
-    timeout = aiohttp.ClientTimeout(total=2)
-    health = harness_url(f"http://127.0.0.1:{UPSTREAM_PORT}/healthz")
-    for _ in range(60):
-        try:
-            async with lane_session(timeout=timeout) as session:
-                async with session.get(
-                    health,
-                    allow_redirects=False,
-                ) as response:
-                    refuse_redirect(response.status)
-                    body = await response.content.read(257)
-                    if (
-                        response.status == 200
-                        and len(body) <= 256
-                        and json.loads(body) == {
-                            "status": "ok",
-                            "server": "ha-mcp",
-                        }
-                    ):
-                        return
-        except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
-            pass
-        await asyncio.sleep(1)
-    raise RuntimeError("Exact upstream liveness did not become ready")
-
-
-async def _remove_exact_upstream() -> None:
-    """Remove only the named disposable exact-upstream container."""
-
-    await _docker_command("rm", "-f", UPSTREAM_CONTAINER, allow_failure=True)
-
-
 def _contains_exact_projection(value: Any, expected: str) -> bool:
     """Return whether one bounded decoded result contains an exact token."""
 
@@ -2719,8 +2579,6 @@ def _contains_exact_value(value: Any, key: str, expected: str) -> bool:
 
 _DEVICE_CONTRACT_SCENARIOS = frozenset(
     {
-        "component_lookup",
-        "child_consumer_catalog",
         "child_consumer_ha_search",
         "child_device_registry",
         "child_effective_area",
@@ -2819,30 +2677,6 @@ async def _run_device_migration_contract(
         {str(item.get("device_id")) for item in fixture_entities}
         == expected_device_ids,
         "split_projection",
-    )
-
-    component_lookup = await websocket.command(
-        {
-            "type": "ha_mcp_tools/device_get",
-            "device_id": old_device_id,
-            "include_entities": True,
-        }
-    )
-    component_device = component_lookup.get("device")
-    _assert_device_contract(
-        isinstance(component_device, dict), "component_lookup"
-    )
-    _assert_device_contract(
-        component_device.get("id") == old_device_id, "component_lookup"
-    )
-    _assert_device_contract(
-        {
-            str(item.get("entity_id"))
-            for item in component_lookup.get("entities", ())
-            if isinstance(item, dict)
-        }
-        == set(entity_ids),
-        "component_lookup",
     )
 
     automation = await rest.request(
@@ -3554,9 +3388,6 @@ async def _run_core_2026_9_child_contract(
         binding is not None,
         "child_device_registry",
     )
-    _assert_device_contract(
-        UPSTREAM_VERSION == binding.child_consumer, "child_consumer_catalog"
-    )
     devices = await websocket.command({"type": "config/device_registry/list"})
     entities = await websocket.command({"type": "config/entity_registry/list"})
     _assert_device_contract(isinstance(devices, list), "child_device_registry")
@@ -4141,12 +3972,6 @@ async def run_contracts() -> None:
     except Exception as exc:
         failure = exc
     finally:
-        try:
-            await _remove_exact_upstream()
-        except Exception as upstream_cleanup_error:
-            if failure is None:
-                phase = "exact_upstream_cleanup"
-                failure = upstream_cleanup_error
         if gateway is not None:
             cleanup_attempted = True
             try:

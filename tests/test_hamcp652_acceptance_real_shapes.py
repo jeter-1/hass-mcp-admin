@@ -1,11 +1,11 @@
-"""HAMCP-652, HAMCP-897: the exact-image acceptance on the real reviewed 9.2.0 shapes.
+"""HAMCP-652, HAMCP-897: the exact-image acceptance and its failure report.
 
 The lane asks a running Engineering image for every read ha-mcp once served and
 expects each one refused. These tests derive that list with the script's own
-function from the real policy, the real static tool names and the real optional
-names; nothing is a fake. The last tests run the script in a fresh isolated
-interpreter to prove that a failing check prints its name, bounded observed and
-expected values, and no secret.
+function from the real fixed list and the real static tool names; nothing is a
+fake. The last tests run the script in a fresh isolated interpreter to prove
+that a failing check prints its name, bounded observed and expected values, and
+no secret.
 """
 
 from __future__ import annotations
@@ -30,55 +30,42 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(acceptance)
 
 from ha_mcp_engineering.tools import ENGINEERING_STATIC_TOOL_NAMES  # noqa: E402
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
-)
 
-VERSION = "9.2.0"
-POLICY = load_reviewed_upstream_release_registry().by_version[VERSION].policy
 BASE = frozenset(ENGINEERING_STATIC_TOOL_NAMES)
-YAML_READER = acceptance.upstream_yaml_reader.TOOL_NAME
-SIBLINGS = frozenset({"ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file"})
-# What the strict-full peer advertises beyond the stock policy names.
-OPTIONAL_ON_WIRE = frozenset(
-    name
-    for name in acceptance.upstream_yaml_reader.optional_names(VERSION)
-    if name not in POLICY.by_name
-)
+# What the lane asked for before HAMCP-652 removed the 9.2.0 policy: its 27
+# reads and the five optional file tools, under the names on the wire.
+FORMER_920_NAMES = frozenset({
+    "ha_config_get_automation", "ha_config_get_calendar_events", "ha_config_get_category",
+    "ha_config_get_label", "ha_config_get_scene", "ha_config_get_script",
+    "ha_config_list_dashboard_resources", "ha_config_list_groups", "ha_config_list_helpers",
+    "ha_delete_file", "ha_eval_template", "ha_get_automation_traces", "ha_get_blueprint",
+    "ha_get_device", "ha_get_entity", "ha_get_entity_exposure", "ha_get_history",
+    "ha_get_integration", "ha_get_overview", "ha_get_state", "ha_get_system_health",
+    "ha_get_todo", "ha_get_zone", "ha_list_files", "ha_list_floors_areas", "ha_list_services",
+    "ha_mcp__ha_config_get_yaml", "ha_mcp__ha_get_app", "ha_mcp__ha_get_skill_guide",
+    "ha_mcp__ha_search", "ha_read_file", "ha_write_file",
+})
 
 
 class FormerDelegatedNames(unittest.TestCase):
     """HAMCP-897: the lane must ask for every former name, under the name that was on the wire."""
 
-    def test_the_real_9_2_0_list(self):
-        names = acceptance.former_delegated_names(POLICY, OPTIONAL_ON_WIRE, BASE)
-        reads = {entry.exposed_name for entry in POLICY.tools if entry.is_read_route}
-        # 27 policy reads plus the five optional filesystem tools of the fs-on peer.
-        self.assertEqual(len(reads), 27)
-        self.assertEqual(OPTIONAL_ON_WIRE, SIBLINGS | {YAML_READER})
-        self.assertEqual(len(names), 32)
+    def test_the_real_list(self):
+        names = acceptance.former_delegated_names(BASE)
         self.assertEqual(list(names), sorted(set(names)))
-        native_owned = {"ha_config_get_yaml", "ha_get_app", "ha_get_skill_guide", "ha_search"}
-        self.assertEqual((reads | OPTIONAL_ON_WIRE) & BASE, native_owned)
-        self.assertEqual(
-            set(names),
-            ((reads | OPTIONAL_ON_WIRE) - native_owned)
-            | {f"{acceptance.ALIAS_PREFIX}{name}" for name in native_owned},
-        )
+        self.assertEqual(len(FORMER_920_NAMES), 32)
+        self.assertEqual(FORMER_920_NAMES - set(names), set())
+
+    def test_a_name_that_is_native_today_is_asked_for_by_its_alias_only(self):
+        names = set(acceptance.former_delegated_names(BASE))
+        for name in ("ha_config_get_yaml", "ha_get_app", "ha_get_skill_guide", "ha_search"):
+            with self.subTest(name=name):
+                self.assertIn(name, BASE)
+                self.assertNotIn(name, names)
+                self.assertIn(f"{acceptance.ALIAS_PREFIX}{name}", names)
 
     def test_no_name_of_an_engineering_tool_is_ever_asked_for(self):
-        for optional in (OPTIONAL_ON_WIRE, frozenset()):
-            with self.subTest(optional=sorted(optional)):
-                names = acceptance.former_delegated_names(POLICY, optional, BASE)
-                self.assertEqual(set(names) & BASE, set())
-
-    def test_the_fs_off_peer_leaves_out_only_the_optional_names(self):
-        names = set(acceptance.former_delegated_names(POLICY, OPTIONAL_ON_WIRE, BASE))
-        without = set(acceptance.former_delegated_names(POLICY, frozenset(), BASE))
-        self.assertEqual(
-            names - without, SIBLINGS | {f"{acceptance.ALIAS_PREFIX}{YAML_READER}"}
-        )
-        self.assertEqual(without - names, set())
+        self.assertEqual(set(acceptance.former_delegated_names(BASE)) & BASE, set())
 
 
 class BoundedFailureReport(unittest.TestCase):
@@ -164,14 +151,11 @@ class BoundedFailureReport(unittest.TestCase):
         secret_path = "synthetic-access-secret-value"
         with tempfile.TemporaryDirectory(dir=ROOT / ".artifacts" if (ROOT / ".artifacts").is_dir() else None) as tmp:
             output = Path(tmp) / "result.json"
-            # An unreachable upstream: the first step fails, which must still print one line.
+            # An unreachable endpoint: the first step fails, which must still print one line.
             dead = f"http://127.0.0.1:9/{secret_path}/mcp"
             completed = subprocess.run(
                 [
                     sys.executable, "-I", str(ROOT / "scripts" / "exact_image_read_gateway_acceptance.py"),
-                    "--upstream-endpoint", dead,
-                    "--configured-upstream-endpoint", dead,
-                    "--expected-upstream-version", VERSION,
                     "--engineering-endpoint", dead,
                     "--fixture-stats-url", "http://127.0.0.1:9/stats",
                     "--ha-url", "http://127.0.0.1:9",

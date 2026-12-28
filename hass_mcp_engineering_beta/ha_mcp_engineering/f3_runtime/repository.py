@@ -962,7 +962,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
         stored = task_repository.plan_task_for_inspection(task.plan_id)
         if stored is not None:
             task_repository.require_continuation(task, stored)
-        elif not task_repository.proven_without_a_task(task.plan_id):
+        # That look passes over a folder it cannot list; this one does not.
+        if not task_repository.proven_to_hold_only(task.plan_id, stored):
             raise ExecutionStorageError("F3 task files cannot be listed")
         missing = []
         for declaration in declarations:

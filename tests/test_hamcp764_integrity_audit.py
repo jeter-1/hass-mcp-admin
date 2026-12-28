@@ -211,5 +211,13 @@ class FailingIntegrityService:
         raise self.error
 
 
+def tearDownModule():
+    # HAMCP-726: create_application installs the process-wide known-secret set;
+    # reset it so it does not reach another module in the same test process.
+    from ha_mcp_engineering import secret_set as _hamcp726_secret_set
+
+    _hamcp726_secret_set.reset()
+
+
 if __name__ == "__main__":
     unittest.main()

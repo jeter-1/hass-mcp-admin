@@ -58,11 +58,6 @@ EXPECTED_BETA_SCHEMA = {
     "mcp_allowed_origins": ["str"],
     "access_secret": "str",
     "approval_notification_service": "str",
-    "upstream_dashboard_mcp_url": "password",
-    "upstream_trust_registry_enabled": "bool",
-    "upstream_trust_registry_public_key": "str",
-    "ha_mcp_release_registry_enabled": "bool",
-    "ha_mcp_release_registry_public_key": "str",
     "ha_core_release_registry_enabled": "bool",
     "ha_core_release_registry_public_key": "str",
     "dependency_index_prewarm": "bool",
@@ -262,14 +257,6 @@ def validate_config_pair(production: dict, beta: dict, *, minimum_secret_length:
     if options["approval_notification_service"] != "":
         raise MetadataValidationError(
             "Approval notification service must default to disabled"
-        )
-    if options["ha_mcp_release_registry_enabled"] is not False:
-        raise MetadataValidationError(
-            "ha-mcp release registry must default to disabled"
-        )
-    if options["ha_mcp_release_registry_public_key"] != "":
-        raise MetadataValidationError(
-            "ha-mcp release registry public key must default to empty"
         )
     if options["ha_core_release_registry_enabled"] is not False:
         raise MetadataValidationError("Core release registry must default to disabled")

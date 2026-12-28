@@ -13,7 +13,6 @@ synthetic and unmistakable. Nothing is contacted.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from pathlib import Path
 import sys
@@ -34,12 +33,9 @@ from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 PLANTED_ACCESS = "synthetic-646-access-secret-value"
 PLANTED_TOKEN = "synthetic-646-ha-token-value"
-PLANTED_ENDPOINT = "synthetic646endpointsecretsegment"
-ENDPOINT_URL = f"https://synthetic-ha.invalid/{PLANTED_ENDPOINT}/mcp"
 LISTENERS = {"all": False, "entities": ["sensor.synthetic"], "domains": [], "time": False}
 # One table: class name -> planted value. The class names are proposals.
-CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN),
-           ("endpoint_secret", PLANTED_ENDPOINT))
+CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN))
 ALL_VALUES = tuple(value for _cls, value in CLASSES)
 
 
@@ -66,9 +62,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
                     patch.object(compatibility, "WEBSOCKET_CLIENT",
                                  new=type("Ws", (), {"read_template_render": read})()), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
                 text = await compatibility.render_template(template)
         finally:
             end_request(token)
@@ -111,12 +105,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         for value in ALL_VALUES:
             self.assertNotIn(value, text)
         self.assertEqual(reply["data"]["redaction"]["classes"],
-                         ["access_secret", "ha_token", "endpoint_secret"])
-
-    async def test_the_endpoint_url_form_is_redacted_whole(self):
-        reply, text, _rest, _read = await self.render("{{ x }}", core_text=ENDPOINT_URL)
-        self.assertNotIn(PLANTED_ENDPOINT, text)
-        self.assertEqual(reply["data"]["redaction"]["classes"], ["endpoint_secret"])
+                         ["access_secret", "ha_token"])
 
     async def test_a_rejection_that_echoes_a_secret_carries_no_raw_value(self):
         for cls, value in CLASSES:
@@ -239,9 +228,7 @@ class RejectionDetail(unittest.IsolatedAsyncioTestCase):
                     patch.object(compatibility, "WEBSOCKET_CLIENT",
                                  new=type("Ws", (), {"read_template_render": read})()), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
                 text = await compatibility.render_template("{{ x }}")
         finally:
             end_request(token)
@@ -257,13 +244,6 @@ class RejectionDetail(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["details"]["redaction"],
                          {"applied": True, "classes": [], "categories": ["token"]})
         self.assertEqual(reply["details"]["status"], 400)
-
-    async def test_the_endpoint_secret_the_rest_pass_did_not_know_is_still_removed_and_named(self):
-        reply, text = await self.reject(f"bad segment {PLANTED_ENDPOINT} in template")
-        self.assertNotIn(PLANTED_ENDPOINT, text)
-        self.assertEqual(reply["details"]["redaction"]["classes"], ["endpoint_secret"])
-        self.assertIn("bad segment [REDACTED:token] in template",
-                      reply["details"]["provider_reason"]["message"])
 
     async def test_a_secret_shaped_reason_keeps_its_marker_and_names_its_category(self):
         reply, text = await self.reject("rejected password: hunter2hunter2")
@@ -327,8 +307,7 @@ class RejectionDetail(unittest.IsolatedAsyncioTestCase):
 class RedactionHelper(unittest.TestCase):
     """``_redact_template_reply`` named directly: where a value hides and what the notice carries."""
 
-    CLASSES = (("access_secret", (PLANTED_ACCESS,)), ("ha_token", (PLANTED_TOKEN,)),
-               ("endpoint_secret", (PLANTED_ENDPOINT,)))
+    CLASSES = (("access_secret", (PLANTED_ACCESS,)), ("ha_token", (PLANTED_TOKEN,)))
 
     def redact(self, value):
         return compatibility._redact_template_reply(value, self.CLASSES)

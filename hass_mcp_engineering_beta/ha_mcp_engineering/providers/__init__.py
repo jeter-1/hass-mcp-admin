@@ -23,7 +23,6 @@ from .routing import (
     direct_ha_policy_for_tool,
     routing_for_tool,
 )
-from .standard_mcp import StandardHaMcpGateway
 from .dispatch import CANONICAL_DISPATCHER, CanonicalProviderDispatcher
 
 __all__ = [
@@ -42,7 +41,6 @@ __all__ = [
     "ProviderResult",
     "RoutingDecision",
     "RoutingPolicy",
-    "StandardHaMcpGateway",
     "TOOL_CAPABILITY_POLICY",
     "direct_ha_exception_for_tool",
     "direct_ha_policy_for_tool",

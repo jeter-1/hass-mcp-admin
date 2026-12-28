@@ -1,5 +1,9 @@
 # ADR-003: Reviewed argument-constrained upstream dashboard reads
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). Dashboards are read from Home Assistant Core itself;
+> the ha-mcp dashboard provider is deleted.
+> See [No tool is delegated to ha-mcp](../SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 ## Status
 
 Accepted for the RC3A single-operator development release.

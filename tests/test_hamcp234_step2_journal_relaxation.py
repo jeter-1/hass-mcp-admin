@@ -65,7 +65,6 @@ import test_hamcp225_trace_snapshots as traces  # noqa: E402
 import test_hamcp234_journal_usability as step1  # noqa: E402
 
 from ha_mcp_engineering.configuration_definitions import credentials  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.trace_normalization import IDENTITY_KEYS, screen_trace_value  # noqa: E402
 
 hj = author.hj
@@ -830,7 +829,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

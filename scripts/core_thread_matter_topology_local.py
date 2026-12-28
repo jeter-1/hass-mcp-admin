@@ -160,7 +160,7 @@ def ci_inputs(ctx, archive_path):
 
 
 def images():
-    return LANE_HOST.images(upstream=False)
+    return LANE_HOST.images()
 
 
 @diagnostics.checked("helper_setup", "helper_contract")
@@ -171,8 +171,6 @@ async def exercise(run_dir, entry, core_image, run_id, core_memory, *, version=V
     with diagnostics.check("auth", "bootstrap"):
         token = await harness.bootstrap_disposable_admin()
     configured = replace(harness.settings(token), audit_path=str(run_dir / "audit.jsonl"))
-    if configured.upstream_dashboard_mcp_url:
-        raise Refusal("upstream_not_expected")
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     with diagnostics.check("core_boot", "runtime_ready"):
         observed = await harness.wait_for_runtime_ready(HomeAssistantRestClient(configured))
@@ -212,7 +210,7 @@ def _main(argv=None):
     if args.mode == "ci":
         ctx, revision, (entry, reference, sources), (core_image, fixture_image), run_dir = LANE_HOST.ci_admission(
             args.run_dir, lambda ctx: ci_inputs(ctx, args.source_archive),
-            upstream=False, containers=(CORE,), network=NETWORK)
+            containers=(CORE,), network=NETWORK)
         admission, version = None, ctx["provenance"]["version"]
     else:
         if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CORE_EVIDENCE_CONTEXT"):
@@ -234,9 +232,6 @@ def _main(argv=None):
         HA_CONTRACT_LANE=LANE, HA_FIXTURE_WRITER_IMAGE=fixture_image,
         HA_CONTRACT_CONTAINER=CORE, HA_CONTRACT_NETWORK=NETWORK,
         REAL_HA_URL=f"http://127.0.0.1:{PORT}", REAL_HA_EXPECTED_VERSION=version)
-    for name in ("REAL_HA_UPSTREAM_IMAGE", "REAL_HA_UPSTREAM_VERSION",
-                 "REAL_HA_UPSTREAM_CONTAINER", "REAL_HA_UPSTREAM_PORT"):
-        os.environ.pop(name, None)
     result = {"model": "core-thread-matter-topology-local-evidence-v1", "group": "thread_matter_topology",
               "result": "WITHHELD", "started_utc": utc(), "source_commit": revision,
               "journal_sha256": JOURNAL_SHA256, "core_version": VERSION,

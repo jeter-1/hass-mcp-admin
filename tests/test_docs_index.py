@@ -17,6 +17,16 @@ CODE_SPAN = re.compile(r"(`+)[^`]*?\1")
 LINK = re.compile(r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 EXTERNAL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.IGNORECASE)
 VERSION = re.compile(r"\d+\.\d+\.\d+")
+# A checksummed record of a past capture stays byte for byte; 2.21.0 deleted these link targets (HAMCP-652).
+RECORDED_BROKEN_LINKS = {
+    "docs/evidence/hamcp319/phase1/README.md": [
+        "../../../../scripts/upstream_catalog_capture.py",
+        "../../../../tests/test_upstream_catalog_capture.py",
+        "../../../../hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py",
+        "../../../../hass_mcp_engineering_beta/ha_mcp_engineering/upstream_release_registry.json",
+        "../../../../scripts/upstream_catalog_capture.py",
+    ],
+}
 
 
 def broken_links(path):
@@ -81,8 +91,8 @@ class RelativeLinkTests(unittest.TestCase):
     def test_no_relative_link_is_broken(self):
         paths = [ROOT / "README.md", ROOT / "hass_mcp_engineering_beta" / "README.md",
                  *sorted(DOCS.rglob("*.md"))]
-        broken = {str(p.relative_to(ROOT)): links for p in paths if (links := broken_links(p))}
-        self.assertEqual(broken, {})
+        broken = {p.relative_to(ROOT).as_posix(): links for p in paths if (links := broken_links(p))}
+        self.assertEqual(broken, RECORDED_BROKEN_LINKS)
 
     def test_checker_reports_broken_links_and_ignores_code(self):
         with tempfile.TemporaryDirectory() as tmp:

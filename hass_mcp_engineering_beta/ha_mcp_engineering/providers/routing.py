@@ -21,10 +21,10 @@ from .models import (
 
 class CapabilityRoute(str, Enum):
     ENGINEERING_NATIVE = "engineering_native"
-    STANDARD_MCP_PREFERRED = "standard_mcp_preferred"
     DIRECT_HA_REQUIRED = "direct_ha_required"
     TRANSITIONAL_DIRECT = "transitional_direct"
     UPSTREAM_DASHBOARD = "upstream_dashboard"
+    UNAVAILABLE = "unavailable"
     UNSUPPORTED = "unsupported"
     PROHIBITED = "prohibited"
 
@@ -70,7 +70,8 @@ _ENGINEERING_NATIVE = {
     ProviderCapability.AUDIT,
     ProviderCapability.HANDOFF_GENERATION,
 }
-_STANDARD_PREFERRED = {
+# HAMCP-899: no provider serves these; the call is always refused.
+_UNAVAILABLE = {
     ProviderCapability.ORDINARY_SERVICE_EXECUTION,
 }
 _DIRECT_REQUIRED = {
@@ -115,12 +116,8 @@ class RoutingPolicy:
             return RoutingDecision(capability, CapabilityRoute.ENGINEERING_NATIVE, "supervisor_incident_logs")
         if capability in _ENGINEERING_NATIVE:
             return RoutingDecision(capability, CapabilityRoute.ENGINEERING_NATIVE, "engineering")
-        if capability in _STANDARD_PREFERRED:
-            return RoutingDecision(
-                capability,
-                CapabilityRoute.STANDARD_MCP_PREFERRED,
-                "standard_ha_mcp",
-            )
+        if capability in _UNAVAILABLE:
+            return RoutingDecision(capability, CapabilityRoute.UNAVAILABLE, None)
         if capability in _DIRECT_REQUIRED:
             return RoutingDecision(capability, CapabilityRoute.DIRECT_HA_REQUIRED, "direct_ha_api")
         if capability in _TRANSITIONAL_DIRECT:
@@ -381,7 +378,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "ha_search": {
         "policy_id": "native_search_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "the fixed Core reads in search.core_contracts.READS only (states; area, floor, label, entity and device registries; entity registry entries; search/related; input_* lists; the dashboard list and storage dashboard configurations, under core.dashboard_configuration_read when dashboards are searched, a YAML dashboard never read and a configuration scored, then dropped) under the request's Core lease; automation and script bodies from the read-only configuration mount as saved (search.core_contracts.CONFIG_FILES: configuration.yaml and its includes, packages and blueprints, secrets.yaml never opened, !secret and !env_var never resolved), no Core lease; flow-helper matches only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, never listed or aliased; bounded reply",
+        "scope": "the fixed Core reads in search.core_contracts.READS only (states; area, floor, label, entity and device registries; entity registry entries; search/related; input_* lists; the dashboard list and storage dashboard configurations, under core.dashboard_configuration_read when dashboards are searched, a YAML dashboard never read and a configuration scored, then dropped) under the request's Core lease; automation and script bodies from the read-only configuration mount as saved (search.core_contracts.CONFIG_FILES: configuration.yaml and its includes, packages and blueprints, secrets.yaml never opened, !secret and !env_var never resolved), no Core lease; flow-helper matches from the config_entries read and the stored options in the configuration mount, screened; bounded reply",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_unregistered_entities": {
@@ -794,7 +791,7 @@ def automation_run_counts_policy_allows_read() -> bool:
 
 
 def native_search_policy_allows_read() -> bool:
-    """HAMCP-501: native ha_search reads and its internal sub-call pages only; no fallback."""
+    """HAMCP-501: native ha_search reads only; no fallback."""
     decision = routing_for_tool("ha_search")
     return (
         decision.capability == ProviderCapability.NATIVE_SEARCH

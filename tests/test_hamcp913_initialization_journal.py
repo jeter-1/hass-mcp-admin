@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import shutil
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +32,8 @@ from tests.hamcp878_fixtures import MIDDLE, OPENING, FailedListing
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3_runtime import repository as repository_module
+from ha_mcp_engineering.f3_runtime.runtime import publish_set_aside_locks
+from ha_mcp_engineering.governance.runtime import GovernanceRuntime
 from ha_mcp_engineering.governance.task_storage import (
     ExecutionTaskRepository,
     ExecutionTaskStorageError,
@@ -492,6 +495,25 @@ class RefusedJournalTests(_Journal):
             value["manifest_hash"] = repository_module.canonical_hash(value)
         self.journal.write_text(json.dumps(value), encoding="utf-8")
 
+    def files_of(self, created):
+        return {name: digest for name, digest in self.files().items()
+                if created["plan_id"] in name}
+
+    def start_with_the_survey(self):
+        """A new process that sets a damaged change aside, as the server does."""
+
+        settings = SimpleNamespace(
+            governance_path=str(self.root / "plans"), governance_retention_days=90)
+        repository, survey, _restored = GovernanceRuntime._surveyed_plans(
+            settings, ())
+        self.addCleanup(
+            publish_set_aside_locks, settings.governance_path, None)
+        self.service.repository = repository
+        self.service.task_repository = ExecutionTaskRepository(
+            self.root / "plans", retention_days=90, set_aside=survey.records)
+        self.start()
+        self.runtime.prove_set_aside(survey)
+
     async def refused_without_a_change(self, damage, reason):
         """The next change and the next start refuse; no file changes."""
 
@@ -566,37 +588,141 @@ class RefusedJournalTests(_Journal):
                 self.assertEqual((0, 0), self.sent())
 
     async def test_a_task_is_not_made_again_when_its_folder_cannot_be_listed(self):
-        """The task moved on; its first state must not replace that."""
+        """The task moved on; its first state must not replace that.
 
-        for name in ("tasks", "quarantine"):
+        With a task that can be read too (Codex round 1, F1B-03): another file
+        or a quarantine copy of the same change may be behind the error.
+        """
+
+        for name, stored, live in (
+            ("tasks", True, True), ("tasks", False, False),
+            ("quarantine", True, False), ("quarantine", False, False),
+            ("quarantine", True, True), ("quarantine", False, True),
+        ):
             for how in (OPENING, MIDDLE):
-                for stored in (True, False):
-                    with self.subTest(folder=name, how=how, stored=stored):
-                        await self.fresh()
-                        await self.cut_off("manifest")
-                        await self.cancel(self.a)
+                with self.subTest(folder=name, how=how, stored=stored, live=live):
+                    await self.fresh()
+                    await self.cut_off("manifest")
+                    await self.cancel(self.a)
+                    tasks = self.service.task_repository
+                    tasks.quarantine.mkdir(exist_ok=True)
+                    path = next(tasks.root.glob(f"{self.a['plan_id']}.*.json"))
+                    folder = tasks.root
+                    if name == "quarantine":
+                        folder = tasks.quarantine
+                        copy_path = folder / f"{path.stem}.1700000000.corrupt"
+                        if stored:
+                            shutil.copy(path, copy_path)
+                        if not live:
+                            path.unlink()
+                    elif not stored:
+                        path.unlink()
+                    before = self.files()
+                    failed = FailedListing(folder, how)
+                    children = self.runtime.children
+                    with patch.object(os, "scandir", failed):
+                        with self.assertRaisesRegex(
+                            StorageError, "^F3 task files cannot be listed$"
+                        ):
+                            children._settle_initialization(tasks)
+                    self.assertTrue(failed.failed)
+                    self.assertEqual(before, self.files())
+
+    async def test_what_only_the_second_look_finds_is_refused_too(self):
+        """The first look passes over an error that has gone at the second."""
+
+        for name, live in (
+            ("quarantine", False), ("quarantine", True), ("tasks", True),
+        ):
+            with self.subTest(folder=name, live=live):
+                await self.fresh()
+                await self.cut_off("manifest")
+                await self.cancel(self.a)
+                tasks = self.service.task_repository
+                tasks.quarantine.mkdir(exist_ok=True)
+                path = next(tasks.root.glob(f"{self.a['plan_id']}.*.json"))
+                if name == "quarantine":
+                    folder = tasks.quarantine
+                    shutil.copy(
+                        path, folder / f"{path.stem}.1700000000.corrupt")
+                    if not live:
+                        path.unlink()
+                else:
+                    folder = tasks.root
+                    second = path.with_name(
+                        f"{self.a['plan_id']}.{'c' * 32}.json")
+                    shutil.copy(path, second)
+                before = self.files()
+                glob = Path.glob
+
+                def first_look(self_path, pattern, *args, **kwargs):
+                    found = list(glob(self_path, pattern, *args, **kwargs))
+                    if self_path != folder:
+                        return iter(found)
+                    return iter([item for item in found if item == path])
+
+                children = self.runtime.children
+                with patch.object(Path, "glob", first_look):
+                    with self.assertRaisesRegex(
+                        StorageError, "^F3 task files cannot be listed$"
+                    ):
+                        children._settle_initialization(tasks)
+                self.assertEqual(before, self.files())
+
+    async def test_a_finished_change_ends_the_journal_whatever_its_task_is(self):
+        """The manifest holds all that the journal holds, so nothing is lost.
+
+        The journal goes, or is replaced by the next change. The damaged
+        change stays set aside and no file of it is made or changed; another
+        change goes through.
+        """
+
+        for live in (False, True):
+            for way in ("start", "change"):
+                with self.subTest(live=live, way=way):
+                    await self.fresh()
+                    self.broken["delete"] = 1
+                    await self.apply(self.a)
+                    self.assertTrue(self.journal.exists())
+                    before = []
+
+                    def damage():
                         tasks = self.service.task_repository
+                        path = next(
+                            tasks.root.glob(f"{self.a['plan_id']}.*.json"))
                         tasks.quarantine.mkdir(exist_ok=True)
-                        path = next(tasks.root.glob(f"{self.a['plan_id']}.*.json"))
-                        folder = tasks.root
-                        if name == "quarantine":
-                            folder = tasks.quarantine
-                            copy_path = folder / f"{path.stem}.1700000000.corrupt"
-                            if stored:
-                                shutil.copy(path, copy_path)
+                        shutil.copy(path, tasks.quarantine / (
+                            f"{path.stem}.1700000000.corrupt"))
+                        if not live:
                             path.unlink()
-                        elif not stored:
-                            path.unlink()
-                        before = self.files()
-                        failed = FailedListing(folder, how)
-                        children = self.runtime.children
-                        with patch.object(os, "scandir", failed):
-                            with self.assertRaisesRegex(
-                                StorageError, "^F3 task files cannot be listed$"
-                            ):
-                                children._settle_initialization(tasks)
-                        self.assertTrue(failed.failed)
-                        self.assertEqual(before, self.files())
+                        tasks.rebuild_navigation_index()
+                        before.append(self.files_of(self.a))
+
+                    if way == "start":
+                        damage()
+                        self.start_with_the_survey()
+                        self.assertFalse(self.journal.exists())
+                        self.assertEqual(before, [self.files_of(self.a)])
+                    else:
+                        async def damaged():
+                            damage()
+
+                        await self.while_b_prepares(damaged)
+                        self.assertEqual(before, [self.files_of(self.a)])
+                        self.assertTrue(self.has_manifest(self.b))
+                        self.start_with_the_survey()
+                    self.assertEqual(
+                        {self.a["plan_id"]},
+                        set(self.service.task_repository.set_aside.plan_ids))
+                    await self.runtime.recover_once("startup")
+                    await self.apply(self.b)
+                    await self.passes()
+                    self.assertEqual(DONE, self.state(self.b))
+                    self.assertEqual((STEPS, 1), self.sent())
+                    self.assertFalse(self.journal.exists())
+                    self.assertEqual(before, [self.files_of(self.a)])
+                    with self.assertRaises(ExecutionTaskStorageError):
+                        self.state(self.a)
 
     async def test_every_step_is_looked_at_before_the_first_write(self):
         """Each of the three step files is missing, right or another one."""

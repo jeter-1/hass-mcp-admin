@@ -200,7 +200,7 @@ def ci_inputs(group, ctx, archive_path):
 
 def images(version=VERSION):
     """The exact Core image of ``version`` and the fixture writer; no ha-mcp child."""
-    return LANE_HOST.images(upstream=False, version=version)
+    return LANE_HOST.images(version=version)
 
 
 def verify_port_mapping(name, network, container_port, host_port, run_id):
@@ -217,8 +217,6 @@ async def exercise(group, run_dir, entry, core_image, run_id, core_memory, *, ve
     with diagnostics.check("auth", "bootstrap"):
         token = await harness.bootstrap_disposable_admin()
     configured = replace(harness.settings(token), audit_path=str(run_dir / "audit.jsonl"))
-    if configured.upstream_dashboard_mcp_url:
-        raise Refusal("upstream_not_expected")
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     with diagnostics.check("core_boot", "runtime_ready"):
         observed = await harness.wait_for_runtime_ready(HomeAssistantRestClient(configured))
@@ -261,7 +259,7 @@ def _main(argv=None):
     if args.mode == "ci":
         ctx, revision, (entry, reference, sources), (core_image, fixture_image), run_dir = LANE_HOST.ci_admission(
             args.run_dir, lambda ctx: ci_inputs(group, ctx, args.source_archive),
-            upstream=False, containers=(core_name,), network=network_name)
+            containers=(core_name,), network=network_name)
         admission, version = None, ctx["provenance"]["version"]
         # CI mode's receipt fields are unchanged; ci_fields records the context's own identity.
         journal_sha256, receipt_core = JOURNAL_SHA256, VERSION
@@ -289,9 +287,6 @@ def _main(argv=None):
         HA_CONTRACT_LANE=lane_name, HA_FIXTURE_WRITER_IMAGE=fixture_image,
         HA_CONTRACT_CONTAINER=core_name, HA_CONTRACT_NETWORK=network_name,
         REAL_HA_URL="http://127.0.0.1:18123", REAL_HA_EXPECTED_VERSION=version)
-    for name in ("REAL_HA_UPSTREAM_IMAGE", "REAL_HA_UPSTREAM_VERSION",
-                 "REAL_HA_UPSTREAM_CONTAINER", "REAL_HA_UPSTREAM_PORT"):
-        os.environ.pop(name, None)
     result = {"model": "core-created-object-local-evidence-v1", "group": group,
               "result": "WITHHELD", "started_utc": utc(), "source_commit": revision,
               "journal_sha256": journal_sha256, "core_version": receipt_core,

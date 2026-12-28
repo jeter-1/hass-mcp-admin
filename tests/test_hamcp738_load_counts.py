@@ -186,8 +186,10 @@ PINS: dict[str, dict[str, int]] = {
         "task_full_history_scans": 1,
         "task_name_checks": 1,
     },
+    # HAMCP-777: the older open plans are looked through before the new one is
+    # stored, so the new one is not read again: one read less.
     "create plan": {
-        "plan_records_deserialized": 17,
+        "plan_records_deserialized": 16,
         "task_name_checks": 9,
     },
     # HAMCP-738 D2: ownership uniqueness answers from a current task index

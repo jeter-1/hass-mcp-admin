@@ -81,9 +81,8 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
-import test_hamcp319_parity_config as cfg  # noqa: E402
-import test_hamcp319_parity_entities as ent  # noqa: E402
 
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.support.delegated_replies import delegated_properties, delegated_reply  # noqa: E402
 
 from ha_mcp_engineering.errors import (  # noqa: E402
@@ -451,12 +450,12 @@ def equivalent_misses(delegated, reply, table):
 class Pair1StateTests(unittest.IsolatedAsyncioTestCase):
     """``ha_get_state`` (9.2.0) against ``get_entity``."""
 
-    SINGLE = ent.V92["ha_get_state"]["single"]
-    BULK = ent.V92["ha_get_state"]["bulk_partial"]
+    SINGLE = ha_mcp_920.ENTITIES["ha_get_state"]["single"]
+    BULK = ha_mcp_920.ENTITIES["ha_get_state"]["bulk_partial"]
     BULK_IDS = ["light.synthetic_lamp", "light.synthetic_absent"]
 
     async def delegated(self, arguments, template):
-        result = delegated_reply("ha_get_state", arguments, ent.wrap(template))
+        result = delegated_reply("ha_get_state", arguments, ha_mcp_920.ok(template))
         self.assertTrue(result["success"], result)
         return result
 
@@ -560,7 +559,7 @@ class Pair1StateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_entity_error_is_parity(self):
         delegated = delegated_reply("ha_get_state", {"entity_id": "light.synthetic_absent"},
-                                    ent.error_result("ENTITY_NOT_FOUND"))
+                                    ha_mcp_920.error_code("ENTITY_NOT_FOUND"))
         reply, _ = await native(lambda: compatibility.get_entity("light.synthetic_absent"),
                                 error=EntityNotFoundError())
         self.assertEqual(delegated["error_code"], "entity_not_found")
@@ -654,8 +653,8 @@ class Pair2AutomationTests(unittest.IsolatedAsyncioTestCase):
     """``ha_config_get_automation`` (9.2.0) against ``get_automation_config``."""
 
     async def delegated(self, payload=None):
-        arguments, structured = cfg.success("row_1_automation")
-        result = delegated_reply(cfg.AUTOMATION, arguments, cfg.ok(payload or structured))
+        arguments, structured = ha_mcp_920.success("row_1_automation")
+        result = delegated_reply(ha_mcp_920.AUTOMATION, arguments, ha_mcp_920.ok(payload or structured))
         self.assertTrue(result["success"], result)
         return result, structured
 
@@ -665,7 +664,7 @@ class Pair2AutomationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_parity_rows_serve_equal_values(self):
         # The same input the delegated fixture was captured with: the entity_id.
-        arguments, structured = cfg.success("row_1_automation")
+        arguments, structured = ha_mcp_920.success("row_1_automation")
         delegated, _ = await self.delegated()
         reply, rest = await native(lambda: compatibility.get_automation_config(arguments["identifier"]),
                                    ws=structured["config"], core=structured["config"],
@@ -740,7 +739,7 @@ class Pair2AutomationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("validation", reply["data"])
 
     async def test_input_rows_cover_the_delegated_schema(self):
-        properties = delegated_properties(cfg.AUTOMATION)
+        properties = delegated_properties(ha_mcp_920.AUTOMATION)
         self.assertEqual(set(properties), {name for name, _ in AUTOMATION_INPUTS})
         self.assertIn("entity_id", properties["identifier"]["description"])
         self.assertIn("unique_id", properties["identifier"]["description"])
@@ -839,8 +838,8 @@ class Pair2AutomationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reply["metadata"]["config_hash"])
 
     async def test_missing_automation_error_is_parity(self):
-        entry = cfg.FIXTURES_92["errors"]["row_1_missing_automation"]
-        delegated = delegated_reply(entry["tool"], entry["arguments"], cfg.error(entry["error"]))
+        entry = ha_mcp_920.CONFIG["errors"]["row_1_missing_automation"]
+        delegated = delegated_reply(entry["tool"], entry["arguments"], ha_mcp_920.error(entry["error"]))
         self.assertEqual(delegated["error_code"], "automation_not_found")
         # The same entity_id input, through Core's WebSocket not-found.
         reply, _ = await native(

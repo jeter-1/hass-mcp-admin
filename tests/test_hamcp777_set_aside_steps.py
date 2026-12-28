@@ -30,6 +30,7 @@ from ha_mcp_engineering.f3.operational_adapter import (
     OperationalAdministrationAdapter,
 )
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
+from ha_mcp_engineering.f3_runtime.repository import ChildExecutionRepository
 from ha_mcp_engineering.f3_runtime.runtime import (
     F3RuntimeIntegration,
     RuntimeLockStore,
@@ -110,8 +111,10 @@ CHANGED_ROWS = (_generation, _owner, _mode, _one_gone, _all_gone)
 #   lease     the rows go when their lease has expired; no release entry
 #   stay      the rows stay until the whole add-on backup is restored
 #   24 hours  the rows go 24 hours after the send, with one release entry
-ROW_STATES = ("no row", "exact", "changed", "hold")
-_ENDED_NEVER_SENT = _ENDED_SENT = ("none", "lease", "stay", "stay")
+# "hold": the hold is stored, the note of it in the child's record is not.
+# "recorded hold": both are, as after a hold that was made as a whole.
+ROW_STATES = ("no row", "exact", "changed", "hold", "recorded hold")
+_ENDED_NEVER_SENT = _ENDED_SENT = ("none", "lease", "stay", "stay", "stay")
 ENDED_NEVER_SENT = {
     "succeeded_verified": _ENDED_NEVER_SENT,
     "failed_pre_dispatch": _ENDED_NEVER_SENT,
@@ -125,7 +128,8 @@ ENDED_SENT = {
     "verification_mismatch": _ENDED_SENT,
     "dispatch_failed_confirmed": _ENDED_SENT,
     "failed_post_dispatch": _ENDED_SENT,
-    "manual_review_required": ("none", "24 hours", "stay", "24 hours"),
+    "manual_review_required": (
+        "none", "24 hours", "stay", "24 hours", "24 hours"),
 }
 # Outcomes that are only ever stored while the step has not ended.
 NOT_ENDED = {"dispatch_indeterminate", "observing"}
@@ -300,6 +304,22 @@ class _SetAside:
             row for row in _state["records"]
             if row["task_id"] != self.child_id or row["key"] in keys]
 
+    def record_the_hold(self, root):
+        """The second half of a hold: its tokens in the child's own record."""
+
+        children = ChildExecutionRepository(root)
+        path = next(root.rglob("f3-operation-locks-v1/state.json"))
+        children.update_runtime(self.child_id, changes={
+            "selective_hold_tokens": [
+                {key: row[key] for key in ("key", "generation", "mode")}
+                for row in sorted(
+                    json.loads(path.read_text(encoding="utf-8"))["records"],
+                    key=lambda row: row["key"])
+                if row["task_id"] == self.child_id],
+            "selective_hold_promoted_at": self.clock().isoformat(),
+            "selective_hold_reason": "manual_review_unresolved_dispatch",
+        })
+
     async def granted(self, service):
         # The fixture grants through its own service.
         with patch.object(self, "service", service):
@@ -311,7 +331,8 @@ class _SetAside:
         (path,) = (item for item in Path(root).rglob(name))
         return path
 
-    def damaged_copy(self, which, damage="corrupt", change=None):
+    def damaged_copy(self, which, damage="corrupt", change=None, *,
+                     recorded=False):
         """A copy of the store with one damaged record."""
 
         folder = Path(tempfile.mkdtemp(dir=self.temp.name))
@@ -324,6 +345,8 @@ class _SetAside:
             change(state, [row for row in state["records"]
                            if row["task_id"] == self.child_id])
             path.write_text(json.dumps(state), encoding="utf-8")
+        if recorded:
+            self.record_the_hold(root)
         if which is not None:
             DAMAGES[damage](self.stored(root, which), root)
         self.forget_sends(self.sent)
@@ -440,9 +463,7 @@ class _TimedSteps(_SetAside):
                     self.assertTrue(self.reserved(service))
                     self.assertEqual(0, self.release_entries(root))
 
-                    due = service.f3_runtime._timed_end(self.step(service))
-                    self.assertLess(due - self.sent_at, DAY + timedelta(minutes=1))
-                    await self.sweep(service, due)
+                    await self.sweep(service, self.sent_at + DAY)
                     self.assert_done(service, root)
                     health = await service.f3_runtime.async_health()
                     found = health["downgrade_inventory"]
@@ -489,8 +510,7 @@ class _TimedSteps(_SetAside):
                 await self.sweep(service, self.sent_at + DAY - timedelta(seconds=1))
                 self.assertEqual(held, self.rows(service))
                 self.assertEqual(self.sent, self.sends())
-                await self.sweep(
-                    service, service.f3_runtime._timed_end(self.step(service)))
+                await self.sweep(service, self.sent_at + DAY)
                 self.assert_done(service, root)
                 self.assertEqual(
                     task.plan_id,
@@ -516,7 +536,7 @@ class _TimedSteps(_SetAside):
                     self.at(self.sent_at + timedelta(seconds=60))
                     service = self.start(root)
                     await self.sweep(service, self.clock(), "startup")
-                    due = service.f3_runtime._timed_end(self.step(service))
+                    due = self.sent_at + DAY
                     with patch.object(F3RuntimeIntegration, name,
                                       side_effect=_Stop()):
                         with self.assertRaises(_Stop):
@@ -557,23 +577,24 @@ class _TimedSteps(_SetAside):
         await self.make_ended(outcome)
         table = ENDED_SENT if self.sent_at else ENDED_NEVER_SENT
         expected = dict(zip(ROW_STATES, table[outcome], strict=True))
-        cases = [("exact", None), ("hold", self.held_as_the_product_does)]
+        cases = [("exact", None), ("hold", self.held_as_the_product_does),
+                 ("recorded hold", self.held_as_the_product_does)]
         cases += [("no row" if change is _all_gone else "changed", change)
                   for change in self.changed_rows]
         for rows, change in cases:
             for which in ("plan", "task"):
                 name = getattr(change, "__name__", None)
                 with self.subTest(rows=rows, change=name, record=which):
-                    root = self.damaged_copy(which, change=change)
+                    root = self.damaged_copy(
+                        which, change=change, recorded=rows == "recorded hold")
                     self.at(self.ended_at + timedelta(seconds=5))
                     service = self.start(root)
                     stored = self.rows(service)
                     await self.sweep(service, self.clock(), "startup")
                     self.assertEqual(stored, self.rows(service))
-                    await self.assert_cell(expected[rows], service, root, stored,
-                                           change is _mode)
+                    await self.assert_cell(expected[rows], service, root, stored)
 
-    async def assert_cell(self, cell, service, root, stored, changed):
+    async def assert_cell(self, cell, service, root, stored):
         outcome = self.step(service).normalized_outcome
         begin = self.sent_at or self.ended_at
         await self.sweep(service, begin + timedelta(minutes=15))
@@ -589,14 +610,68 @@ class _TimedSteps(_SetAside):
         self.assertEqual(int(cell == "24 hours"), self.release_entries(root))
         self.assertEqual(self.sent, self.sends())
         self.assertTrue(service.f3_runtime.readiness_state()["execution_ready"])
-        # An ended step holds with its rows alone. Without its exclusive row
-        # the rest, a shared one, stops nothing; no version removes one row.
-        blocked = cell == "stay" and (
-            changed or any(mode == "exclusive" for _, _, mode, *_ in stored))
+        # An ended step holds with its rows alone. A row that stays stops the
+        # same change, a shared one too: an expired lease is never shared.
+        blocked = cell == "stay"
         result, sent = await self.again(service)
         self.assertEqual(int(not blocked), sent)
         if blocked:
             self.assertEqual("failed_pre_dispatch", result["task_state"])
+
+    async def assert_the_latest_time_decides(self, state):
+        """Send + 24 hours, the evidence deadline and the claim: the last one.
+
+        The two later times are put into the record that the store answers.
+        """
+
+        # What is later, and the hours after the send at which the step ends.
+        for latest, intent, claim, due in (
+            ("send", 1, 2, 24), ("evidence deadline", 27, 25, 27),
+            ("claim", 26, 28, 28),
+        ):
+            for which in ("plan", "task"):
+                with self.subTest(state=state, latest=latest, record=which):
+                    root = self.damaged_copy(
+                        which, recorded=state == "recorded hold",
+                        change=None if state == "not ended"
+                        else self.held_as_the_product_does)
+                    get = ChildExecutionRepository.get
+
+                    def later(children, child_id):
+                        record = get(children, child_id)
+                        if child_id != self.child_id:
+                            return record
+                        return dataclasses.replace(
+                            record,
+                            claim_expires_at=(
+                                self.sent_at + timedelta(hours=claim)).isoformat(),
+                            dispatch_intent={
+                                **record.dispatch_intent, "evidence_deadline": (
+                                    self.sent_at + timedelta(hours=intent)
+                                ).isoformat()})
+
+                    with patch.object(ChildExecutionRepository, "get", later):
+                        self.at(self.sent_at + timedelta(minutes=30))
+                        service = self.start(root)
+                        await self.sweep(service, self.clock(), "startup")
+                        held = self.rows(service)
+                        self.assertTrue(held)
+                        end = self.sent_at + timedelta(hours=due)
+                        for before in (timedelta(hours=1), timedelta(seconds=1)):
+                            await self.sweep(service, end - before)
+                            self.assertEqual(held, self.rows(service))
+                            self.assertEqual(0, self.release_entries(root))
+                        await self.sweep(service, end)
+                        self.assert_done(service, root)
+
+    async def test_the_latest_time_decides_for_a_step_that_has_not_ended(self):
+        await self.make()
+        await self.assert_the_latest_time_decides("not ended")
+
+    async def test_the_latest_time_decides_for_a_hold(self):
+        await self.make_ended(MANUAL)
+        for state in ("hold", "recorded hold"):
+            await self.assert_the_latest_time_decides(state)
 
     async def test_never_sent_and_not_ended_stays(self):
         await self.make_ended("not ended", stop_before_the_send=True)

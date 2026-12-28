@@ -153,7 +153,7 @@ class CIEfficiencyTests(unittest.TestCase):
             "Verify committed build inputs", "Audit Engineering dependencies",
             "Compile Python", "Validate deployment metadata",
             "Validate exact materialized release transition", "Validate staged promotion candidate",
-            "Validate reviewed upstream registry evidence", "Validate PowerShell deployment script syntax",
+            "Validate PowerShell deployment script syntax",
             "Validate add-on YAML",
         ):
             self.assertIn(name, by_name)
@@ -307,17 +307,14 @@ def generated_runner_labels(module, job_name="exact-image-admission-lanes"):
     """Every ``runner`` value the matrix generator for ``job_name`` emits.
 
     ``exact-image-admission-lanes`` consumes
-    ``prepare_exact_image_matrix.outputs.admission`` (the strict-full rows)
-    (support_window.strict_full_matrix over the reviewed registry, every tier;
-    HAMCP-437 retired the add-on runtime lanes). Rows without ``runner`` take
+    ``prepare_exact_image_matrix.outputs.admission``, the strict-full rows of
+    support_window.strict_full_matrix, which are the same for every event
+    (HAMCP-437 retired the add-on runtime lanes). Rows without ``runner`` take
     the job's quoted literal fallback, which the guard resolves separately.
     """
     if job_name != "exact-image-admission-lanes":
         raise KeyError(job_name)
-    from support.support_window_matrix import registry_matrix
-    window = module.load(ROOT)
-    rows = [row for tier in sorted(module.TIERS)
-            for row in module.strict_full_matrix(window, tier, registry_matrix())["include"]]
+    rows = module.strict_full_matrix()["include"]
     return sorted({row["runner"] for row in rows if "runner" in row})
 
 
@@ -445,18 +442,16 @@ class RunnerImagePinningTests(unittest.TestCase):
         # exact-image-admission-lanes resolves only to explicit native images
         # that the committed generator emits from support_window.RUNNERS,
         # amd64 and arm64 both (no emulation, no literal fallback).
-        from support.support_window_matrix import registry_matrix, support_window
+        from support.support_window_matrix import support_window
         module = support_window()
         labels = generated_runner_labels(module)
         self.assertEqual(labels, sorted(module.RUNNERS.values()))
         for label in labels:
             self.assertRegex(label, PINNED_RUNNER)
             self.assertNotIn("latest", label.casefold())
-        window = module.load(ROOT)
-        for tier in sorted(module.TIERS):
-            for row in module.strict_full_matrix(window, tier, registry_matrix())["include"]:
-                with self.subTest(tier=tier, row=row["architecture"]):
-                    self.assertEqual(row["runner"], module.RUNNERS[row["architecture"]])
+        for row in module.strict_full_matrix()["include"]:
+            with self.subTest(row=row["architecture"]):
+                self.assertEqual(row["runner"], module.RUNNERS[row["architecture"]])
 
     def test_unpinned_generated_runner_fails_the_guard(self):
         # Mutation: an unpinned value reaching a generated matrix row must fail
@@ -483,8 +478,8 @@ class RunnerImagePinningTests(unittest.TestCase):
         module = support_window()
         original = module.strict_full_matrix
 
-        def drifted(window, tier, registry):
-            matrix = original(window, tier, registry)
+        def drifted():
+            matrix = original()
             return {**matrix, "include": [{**row, "runner": "ubuntu-latest"} for row in matrix["include"]]}
 
         with patch.object(module, "strict_full_matrix", drifted):
@@ -575,6 +570,22 @@ class RunnerImagePinningTests(unittest.TestCase):
         floating_runner_labels("x.yml", {"jobs": {"m": {"runs-on": "${{ matrix.os }}",
                                                         "strategy": {"matrix": static}}}}, {})
         self.assertEqual(static, {"os": ["ubuntu-24.04"]})
+
+    def test_pull_request_ci_cannot_publish_or_access_signing_environment(self):
+        ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        self.assertEqual(ci["permissions"], {"contents": "read"})
+        serialized = json.dumps(ci)
+        self.assertNotIn("packages", serialized)
+        self.assertNotIn("docker/login-action", serialized)
+        self.assertNotIn("upstream-attestation-signing", serialized)
+
+    def test_pull_request_ci_has_no_signing_environment(self):
+        ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        self.assertEqual(ci["permissions"], {"contents": "read"})
+        serialized = json.dumps(ci)
+        self.assertNotIn("HA_MCP_RELEASE_REGISTRY_SIGNING_KEY", serialized)
+        self.assertNotIn("ha-mcp-release-registry-signing", serialized)
+
 
 if __name__ == "__main__":
     unittest.main()

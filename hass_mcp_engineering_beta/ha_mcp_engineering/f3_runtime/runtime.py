@@ -241,6 +241,7 @@ from ..governance.storage import (
     TERMINAL_STATUSES,
     fence_follows,
     is_terminal_plan,
+    name_is_free,
 )
 from ..governance.task_storage import ExecutionTaskStorageError
 from ..request_context import begin_request, current_telemetry, end_request
@@ -3080,7 +3081,7 @@ class AddonOutcomeStore:
             raise ValueError("add-on outcome operation is not supported")
         with self._lock:
             existing = self.get(child_id)
-            if existing is None and os.path.lexists(self._path(child_id)):
+            if existing is None and not name_is_free(self._path(child_id)):
                 # A1-03: a present record that does not read back is kept as
                 # evidence; it is never replaced by a value missing its facts.
                 raise ValueError("add-on outcome record is unreadable")
@@ -3860,6 +3861,12 @@ class F3RuntimeIntegration:
                 if stored and stored != tokens:
                     raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
                 if not stored:
+                    try:
+                        if not self._hold_is_stored(held):
+                            continue
+                    except LockStorageError:
+                        # The recovery sweep stores them, as its own duty.
+                        continue
                     self.children.update_runtime(
                         declaration["child_id"],
                         changes={
@@ -4015,6 +4022,16 @@ class F3RuntimeIntegration:
         )
         return None if exact else "undetermined"
 
+    def _hold_is_stored(self, held: tuple[Any, ...]) -> bool:
+        """The hold rows are on the disk, not merely in what a read shows.
+
+        Tokens without their hold stop the next start, so they come second.
+        """
+
+        return self.locks.confirm_written(
+            lambda rows: all(item in rows for item in held)
+        )
+
     def _finish_hold(
         self, declaration: dict[str, Any], step: str, lock_records: Any
     ) -> None:
@@ -4040,6 +4057,8 @@ class F3RuntimeIntegration:
             )
             if not held:
                 return
+        elif not self._hold_is_stored(held):
+            return
         self.children.update_runtime(
             child_id,
             changes={
@@ -4250,12 +4269,14 @@ class F3RuntimeIntegration:
     ) -> _TerminalDuties:
         """Today's duties of a set-aside step, but no new hold before its time.
 
-        A stored release goes on. A hold is made or recorded only for a sent
-        step of the five timed operations, and only 24 hours after its send.
+        A decided release goes on. A hold is made, recorded or released by
+        time only for a sent step of the five timed operations, and only when
+        24 hours since its send and both times of the step itself are over.
         """
 
         if (
-            duties.lock_step not in {"promote", "record", "release_unsent"}
+            duties.lock_step
+            not in {"promote", "record", "release_unsent", "timed_release"}
             or declaration["child_id"] not in self.locks.set_aside_locks().steps
         ):
             return duties
@@ -4263,7 +4284,7 @@ class F3RuntimeIntegration:
             duties.lock_step != "release_unsent"
             and self._ends_after_send(declaration, record)
             and (
-                duties.lock_step == "record"
+                duties.lock_step in {"record", "timed_release"}
                 or self._whole_lock_set(declaration, record, lock_records)
             )
         ):
@@ -5032,14 +5053,18 @@ class F3RuntimeIntegration:
         """Deliver the release event, then clear tokens and authority together.
 
         Until the audit log has accepted the event the authority stays: it is
-        the durable note that the event is owed.
+        the durable note that the event is owed. The event follows a lock
+        write that succeeded while the rows were gone; rows that are merely
+        absent can come back after a power loss.
         """
 
         child_id = declaration["child_id"]
         authority = self.children.runtime(child_id)["hold_release_authority"]
         if authority is None:
             return True
-        if self._authorized_rows(authority, self.locks.records()):
+        if not self.locks.confirm_written(
+            lambda rows: not self._authorized_rows(authority, rows)
+        ):
             return False
         audit = self.service.audit
         if audit is not None and audit.write_batch(

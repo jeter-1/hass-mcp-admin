@@ -379,7 +379,13 @@ class UnclearTests(SurveyCase):
         self.manifest(self.good, path=journal)
         self.damage_plan()
         self.assertEqual({self.bad.plan_id}, set(self.survey().changes))
+        # The same as the manifest in place: that set-up is finished.
         self.manifest(self.bad, path=journal)
+        self.assertEqual({self.bad.plan_id}, set(self.survey().changes))
+        self.manifest(self.bad, path=journal, sequence_hash="1" * 64)
+        self.assert_unproven("the initialization journal names a damaged change")
+        self.manifest(self.bad, path=journal)
+        self.manifest_file(self.bad).unlink()
         self.assert_unproven("the initialization journal names a damaged change")
         journal.write_text("{", encoding="utf-8")
         self.assert_unproven("the initialization journal cannot be read")

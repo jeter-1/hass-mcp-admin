@@ -1,5 +1,9 @@
 # Upstream trust registry
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). The registry, its options and the workflow that
+> prepared its entries are deleted.
+> See [No tool is delegated to ha-mcp](SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 The RC2dev9 registry is a signed data channel for exact upstream release
 attestations. It is not a plugin system and cannot change executable policy.
 Under

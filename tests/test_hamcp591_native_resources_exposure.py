@@ -30,6 +30,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, Base, registry_row,
 )
@@ -40,9 +41,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUI
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, projections, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_1_config as upstream_config  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_1_entities as upstream_entities  # noqa: E402
-from ha_mcp_engineering.providers.upstream_reads_9_2_keys import ROWS as TWIN_ROWS  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
 from ha_mcp_engineering.search import configs, engine  # noqa: E402
@@ -801,7 +799,7 @@ class RegistrationTests(unittest.TestCase):
                                     if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
             weakened = {
                 "other_capability": {"capability": other_capability},
-                "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+                "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
                 "other_provider": {"preferred_provider": "ha_mcp"},
                 "fallback_provider": {"fallback_providers": ("ha_mcp",)},
                 "direct_fallback": {"explicit_direct_fallback_allowed": True},
@@ -811,14 +809,6 @@ class RegistrationTests(unittest.TestCase):
                 with self.subTest(name=name, change=label), patch.object(routing, "routing_for_tool",
                                                                           return_value=decision):
                     self.assertFalse(routing.native_list_policy_allows_read(name))
-
-    def test_the_delegated_twins_stay_routed(self):
-        # B8: both twins are kept until their gaps close.
-        for twin, projections_ in (("ha_config_list_dashboard_resources", upstream_config.PROJECTIONS),
-                                   ("ha_get_entity_exposure", upstream_entities.PROJECTIONS)):
-            with self.subTest(twin):
-                self.assertIn(twin, projections_)
-                self.assertIn(twin, TWIN_ROWS)
 
     def test_the_exposure_list_is_reachable_only_as_its_one_read(self):
         # B3 kept the list command never-sent; HAMCP-683 (D5, ADR-022)
@@ -1007,8 +997,8 @@ class ParityTests(unittest.TestCase):
     }
 
     def test_every_twin_key_is_mapped(self):
-        self.assertEqual(set(self.RESOURCES), set(TWIN_ROWS["ha_config_list_dashboard_resources"].admitted))
-        self.assertEqual(set(self.EXPOSURE), set(TWIN_ROWS["ha_get_entity_exposure"].admitted))
+        self.assertEqual(set(self.RESOURCES), ha_mcp_920.admitted("ha_config_list_dashboard_resources"))
+        self.assertEqual(set(self.EXPOSURE), ha_mcp_920.admitted("ha_get_entity_exposure"))
         for table in (self.RESOURCES, self.EXPOSURE):
             for key, (kind, target) in table.items():
                 with self.subTest(key=key):
