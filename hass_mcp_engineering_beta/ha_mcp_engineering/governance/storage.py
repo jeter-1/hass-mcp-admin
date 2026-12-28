@@ -611,6 +611,8 @@ class ChangePlanRepository:
         self._known_secrets: Callable[[], tuple[str, ...]] = tuple
         self._lock = threading.RLock()
         self._entries: dict[str, PlanNavigationEntry] = {}
+        # HAMCP-937: the files the last full scan refused, as it found them.
+        self._refused: dict[Path, tuple[int, int, int, int] | None] = {}
         self._ordered_keys: list[tuple[float, str]] = []
         self._status_keys: dict[str, list[tuple[float, str]]] = {}
         self._active_ids: set[str] = set()
@@ -885,17 +887,28 @@ class ChangePlanRepository:
         except ChangePlanStorageError:
             self._observed_directory_token = None
 
+    def _refused_by_last_scan(self, path: Path) -> bool:
+        """HAMCP-937: the last full scan refused this file, and it is the same.
+
+        Such a file is not a record that an empty index has missed. Building
+        the index again finds nothing more, and made each health start over.
+        """
+
+        stamp = self._refused.get(path)
+        return stamp is not None and stamp == file_stamp(path)
+
     def _empty_index_has_persisted_records(self) -> bool:
         if self._entries:
             return False
         return any(
-            not self._left_out(path)
+            not self._left_out(path) and not self._refused_by_last_scan(path)
             for root in (self.root, self.operational_root)
             for path in root.glob("*.json")
         )
 
     def _reset_navigation_index(self) -> None:
         self._entries.clear()
+        self._refused = {}
         self._ordered_keys.clear()
         self._status_keys.clear()
         self._active_ids.clear()
@@ -920,9 +933,11 @@ class ChangePlanRepository:
             paths = self._record_paths()
             plans: list[ChangePlan] = []
             for path in paths:
+                stamp = file_stamp(path)
                 try:
                     plan = self._load(path)
                 except ChangePlanStorageError:
+                    self._refused[path] = stamp
                     continue
                 if plan is not None:
                     plans.append(plan)
@@ -1598,6 +1613,7 @@ class ChangePlanRepository:
         staged._refresh_expected_active_signatures()
         plans = []
         corrupt: dict[Path, Any] = {}
+        refused: dict[Path, Any] = {}
         self.full_history_scan_count += 1
         for root in (self.root, self.operational_root):
             with os.scandir(root) as entries:
@@ -1619,6 +1635,7 @@ class ChangePlanRepository:
                             )
                     except ChangePlanStorageError:
                         check()
+                        refused[path] = stamp
                         continue
                     check()
                     if plan is None:
@@ -1657,6 +1674,7 @@ class ChangePlanRepository:
                 self.index_rebuild_count += 1
                 self.index_invalidation_count += 1
                 self._mark_navigation_current()
+            self._refused = refused
         return sorted(plans, key=lambda plan: plan.created_at, reverse=True)
 
     def _quarantine(self, path: Path, *, remove: bool = False) -> None:
