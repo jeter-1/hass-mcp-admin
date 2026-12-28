@@ -1999,11 +1999,17 @@ stay.
 A record that is damaged while the server runs is named in the same three
 fields. Known limit (HAMCP-937): no approved change goes through until the
 add-on is restarted once; then the damaged change is set aside and new changes
-work. A plan that the disk could not read is not moved. It is counted in
-`total_plans` and named in `projection_failures`, and every new plan is refused
-with `change_plan_storage_error` while it cannot be read. When the disk can read
-it again, it is back without a restart, and the three fields name it until the
-next start.
+work.
+
+A plan that the disk could not read is not moved. It is counted in `total_plans`
+and named in `projection_failures`.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
 
 **A start without that proof (HAMCP-879).** The server opens with every governed
 change and every new direct control write refused; reads work, and

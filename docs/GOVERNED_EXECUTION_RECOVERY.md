@@ -77,10 +77,14 @@ next start. A file that holds another change's record stays where it is.
 
 A plan that the disk could not read is not taken for a damaged or a missing
 one, and it is not moved. While it cannot be read, it is not on the approval
-page, and every new plan is refused with `change_plan_storage_error`, because
-the server cannot tell whether that plan is for the same target. Health answers
-and counts it. When the disk can read the file again, the plan is back without a
-restart. Health names it until the next start.
+page.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
 
 ### The restricted mode
 
