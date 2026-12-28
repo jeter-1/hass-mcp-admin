@@ -33,6 +33,7 @@ from ..f3_runtime.repository import (
     canonical_hash,
     declared_record_operation,
 )
+from ..sanitization import SegmentMemo
 from .models import ChangePlan
 from .normalize import stable_hash
 from .resources import persistence_safety_errors
@@ -146,14 +147,18 @@ def _files(folder: Path, pattern: str) -> list[Path]:
     return [folder / name for name in listed_names(folder, pattern)]
 
 
-def _holds_a_known_secret(value: Any, sensitive_values: tuple[str, ...]) -> bool:
+def _holds_a_known_secret(
+    value: Any, sensitive_values: tuple[str, ...], memo: SegmentMemo
+) -> bool:
     """The check that ``ChangePlanRepository.save`` would refuse this plan by."""
 
     if not sensitive_values:
         return False
     try:
         return bool(
-            persistence_safety_errors(value, sensitive_values, stored_plan=True)
+            persistence_safety_errors(
+                value, sensitive_values, segment_memo=memo, stored_plan=True
+            )
         )
     except Exception:
         return True
@@ -173,6 +178,8 @@ class _Findings:
 
 def _read_plans(root: Path, found: _Findings, sensitive: tuple[str, ...]) -> None:
     folders = (root, root / OPERATIONAL_NAMESPACE)
+    # Scans of equal text, for this one reading and these secrets only.
+    memo = SegmentMemo(sensitive)
     for folder in folders:
         for path in _files(folder, "*.json"):
             plan_id = path.stem
@@ -191,7 +198,7 @@ def _read_plans(root: Path, found: _Findings, sensitive: tuple[str, ...]) -> Non
                 found.bad_plans.add(plan_id)
                 continue
             found.readable_plans[plan_id] = plan
-            if not ended and _holds_a_known_secret(value, sensitive):
+            if not ended and _holds_a_known_secret(value, sensitive, memo):
                 found.bad_plans.add(plan_id)
     for folder in folders:
         for path in _files(folder / "quarantine", "*.corrupt"):
