@@ -382,16 +382,16 @@ accepts.
 - **A stop in the middle of a change** has its own limits (HAMCP-934, HAMCP-932 and
   HAMCP-935), under
   [Changes with several steps after a restart](#changes-with-several-steps-after-a-restart-unit-f3-hamcp-882-hamcp-883-hamcp-911-hamcp-912).
-- **Open: waits for F1b. A record that is damaged while the server runs (HAMCP-937).**
-  The owner accepted this as a known limit of this release (D217b); a fix is considered
-  for a later release. If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; once the file can be read, it answers again, and it names that plan as damaged until the next start.
-  - 2.20.0 is 2.4.2-beta.25.
-  - **The same rule holds for a damaged task record** of an older change that has no
-    stored list of steps: no further change is made until you restart the add-on
-    once, and if this stays, restore the whole add-on backup from before the damage.
-  - **For both, the rule for restoring:** Restore an add-on backup only when more than
-    24 hours have passed since that backup finished. If not, stop the add-on and wait
-    before you restore. The add-on starts by itself after a restore.
+- **Open: waits for F1b. A stored record that goes bad while the server runs (HAMCP-937).**
+  There are two cases. The owner accepted the second one as a known limit of this
+  release (D217b); a fix is considered for a later release.
+  - **The disk cannot read the file.** While the disk cannot read a stored plan, health answers and names that plan. If its change has not ended, new plans are usually refused. If its change has started and has not ended, other approved changes are refused too, from the next recovery check on (about every 30 seconds). Once the file can be read, both end without a restart: usually after the next recovery check, at the latest after about five minutes. Health names the plan as damaged until the next start.
+  - **The content of the file is damaged.** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. (2.20.0 is 2.4.2-beta.25.)
+  - **The rule for damaged content also holds for a damaged task record** of an older
+    change that has no stored list of steps (manifest).
+  - **Before you restore,** read the rule for restoring under
+    [Before you upgrade](#before-you-upgrade).
+- **A stopped change can get in the way of another one (HAMCP-940).** After a restart, a change that was stopped before its send can wait up to about five minutes for its next try. Another change applied in that time can end with lock_conflict; nothing of it was sent, and it needs a new plan.
 - **A plan file that is gone without a trace blocks all changes (HAMCP-915).** This
   needs a stop between the result and the release of the lock, and then the loss of
   that one file. The way back is the whole add-on backup.
