@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -31,7 +32,7 @@ from ha_mcp_engineering.clients.websocket import CONDITION_REFUSAL_MESSAGE  # no
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.sanitization import REDACTION_MARKER, sanitize_untrusted_data  # noqa: E402
+from ha_mcp_engineering.sanitization import REDACTION_MARKER  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 LIMIT = rest_module.PROVIDER_REASON_MAX_TEXT_CHARS
@@ -297,10 +298,51 @@ OUTER, INNER = "e1qzOuterHostnameInnerQz", "HostnameInner"
 LEFT, RIGHT = "e1qzAlphaBravoCharlie", "CharlieDeltaEcho9q"
 
 
+# What ``_reason_text`` of the base revision replied, made by running that code
+# (tests/generate_hamcp728_base_replies.py). HAMCP-779 changed the answers of
+# the shared sanitizer on purpose, so it no longer stands for that revision.
+BASE_COMMIT = "ee2cb6a2b09f303860471b98f5ebc95772eb7eb4"
+BASE_REPLIES = ROOT / "tests/fixtures/hamcp728_base_replies.json"
+BASE_REPLIES_SHA256 = "981d6e724f41f8ec8b30146c6f9d5a9368c938534b09fed66dee033d50d8715c"
+
+
+def base_replies() -> dict[tuple[str, tuple[str, ...]], str]:
+    raw = BASE_REPLIES.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != BASE_REPLIES_SHA256:
+        raise AssertionError("the recorded replies are not the generated ones")
+    data = json.loads(raw)
+    if data["commit"] != BASE_COMMIT:
+        raise AssertionError("the recorded replies are of another revision")
+    return {(item["message"], tuple(item["known_secrets"])): item["reply"] for item in data["replies"]}
+
+
 def base_reply(message: str, known: tuple[str, ...]) -> str:
-    """What the base revision (ee2cb6a2) replied: collapse, one screen with the secrets as passed, cut."""
-    safe = sanitize_untrusted_data(" ".join(message.split()), known_secrets=known).value
-    return safe if len(safe) <= LIMIT else safe[:LIMIT - len(CUT)] + CUT
+    """What the base revision (ee2cb6a2) replied, for exactly this message and order of secrets."""
+    replies = base_replies()
+    if (message, tuple(known)) not in replies:
+        raise AssertionError("no recorded reply for this message and order of secrets")
+    return replies[message, tuple(known)]
+
+
+class BaseReplyDataTests(unittest.TestCase):
+    def test_changed_data_fails(self):
+        raw = BASE_REPLIES.read_bytes()
+        self.assertEqual(len(base_replies()), 30)
+        with patch.object(Path, "read_bytes", return_value=raw.replace(b"bad", b"bed", 1)):
+            with self.assertRaisesRegex(AssertionError, "not the generated ones"):
+                base_replies()
+
+    def test_an_unknown_message_or_order_of_secrets_fails(self):
+        (message, known), reply = next(pair for pair in base_replies().items() if len(pair[0][1]) == 2)
+        self.assertEqual(base_reply(message, known), reply)
+        for asked in ((message + " ", known), (message, known[:1]), (message, ())):
+            with self.subTest(asked=asked), self.assertRaisesRegex(AssertionError, "no recorded reply"):
+                base_reply(*asked)
+        # Both orders are recorded, each on its own.
+        self.assertIn((message, known[::-1]), base_replies())
+        with patch.object(sys.modules[__name__], "base_replies", return_value={(message, known): reply}):
+            with self.assertRaisesRegex(AssertionError, "no recorded reply"):
+                base_reply(message, known[::-1])
 
 
 class ScreenNeighbourTests(Leakage, unittest.TestCase):

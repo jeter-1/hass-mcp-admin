@@ -530,9 +530,6 @@ class F3IngressReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "csrf": self._hidden(body, "csrf"),
             "record_generation": self._hidden(body, "record_generation"),
             "prepared_hash": self._hidden(body, "prepared_hash"),
-            "hold_generation_binding": self._hidden(
-                body, "hold_generation_binding"
-            ),
             "action": action,
         }
 
@@ -550,6 +547,12 @@ class F3IngressReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.runtime.calls[0]["authorized_principal"],
             "home_assistant_admin_ingress:admin-fixture",
+        )
+        # The holds as the page showed them are kept with its token; a hold
+        # key names a target, so the form does not carry them.
+        self.assertNotIn("hold_generation_binding", review.text)
+        self.assertEqual(
+            self.runtime.calls[0]["hold_generation_binding"], "automation:fixture:7"
         )
         replay = await self.client.post(
             "/f3/child-f3-ingress/reconcile", data=form

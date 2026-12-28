@@ -715,7 +715,7 @@ class UnrecordedProofTests(unittest.TestCase):
 
     def settle(self, **overrides):
         args = dict(owner=self.owner, expected_records=self.snapshot,
-                    complete_request_hash=lock_set_hash(requests(3)),
+                    complete_request_hash=lock_set_hash(requests(3)), plan_contract_version=2,
                     execution_created_at=NOW.isoformat(), execution_updated_at=NOW.isoformat(),
                     persist_tokens=self.bound.append, timing=LOCK_TIMING,
                     now=NOW + timedelta(seconds=121))

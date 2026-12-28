@@ -7,11 +7,12 @@ characters, the last one of ``AQgw``. This module pins
 
 - each clause of the rule, both ways, and that names a person writes are kept;
 - which functions of ``secret_paths`` know the shape and which keep to the
-  exact configured value, so no verdict on a stored record changes;
+  exact configured value; a new record with the shape is refused, one stored
+  before is judged as it was (HAMCP-779);
 - every exit: tool reply, error, approval page, process log, journal text, and
   that a Home Assistant notification carries no plan text;
 - that text masked in a reply is refused when it is sent back in a write;
-- a stored plan that holds a generated path through its whole life;
+- that no new plan holds a generated path;
 - the cost on hostile and large text;
 - that a cut of a long log line, or a configured value that shares characters
   with a generated path, leaves no piece of the path.
@@ -40,6 +41,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), st
 import test_beta30_approval_notifications as beta30  # noqa: E402
 import test_f3_runtime_integration as f3_support  # noqa: E402
 import test_hamcp288_secret_path_containment as hamcp288  # noqa: E402
+from hamcp779_stored_support import FINDS, STORES, StoredCase, holds  # noqa: E402
 from test_dev14_configuration_plans import (  # noqa: E402
     PROPOSED_AUTOMATION,
     ConfigurationPlanTestCase,
@@ -48,13 +50,10 @@ from test_hamcp541_parity_matrix import native  # noqa: E402
 
 from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering import secret_paths as SP  # noqa: E402
-from ha_mcp_engineering.approval_web import _render_review  # noqa: E402
-from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
+from ha_mcp_engineering.governance.approval_notifications import ApprovalNotificationManager  # noqa: E402
 from ha_mcp_engineering.configuration import parse_upstream_dashboard_endpoint  # noqa: E402
-from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
-from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noqa: E402
-from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
 from ha_mcp_engineering.models.responses import (  # noqa: E402
     FailureResponse,
     dump_json,
@@ -234,14 +233,19 @@ class FunctionGroupTests(Unconfigured):
             self.assertNotEqual(SP.mask_bytes(text.encode()), text.encode())
         self.assertTrue(SP.configured())
 
-    def test_the_shared_sanitizer_and_the_stored_record_checks_are_unchanged(self):
+    def test_a_new_record_is_refused_and_a_stored_one_is_not(self):
         from ha_mcp_engineering.governance import resources
 
         value = {"description": "calls " + URL, "url": PATH}
         result = S.sanitize_untrusted_data(value, max_string=4096)
-        self.assertEqual(result.value, value)
-        self.assertFalse(result.redaction_applied)
-        self.assertEqual(resources.persistence_safety_errors(value), [])
+        # HAMCP-779: the shared sanitizer knows the shape too, so a new plan
+        # that holds it is refused. One stored before is judged as it was.
+        self.assertEqual(result.value, {
+            "description": f"calls http://local-ha-mcp:9583/{M}/mcp", "url": "/" + M})
+        self.assertTrue(result.redaction_applied)
+        self.assertEqual(resources.persistence_safety_errors(value), [
+            "secret-bearing, webhook, or other prohibited sensitive data "
+            "cannot be persisted in a change plan"])
         self.assertEqual(resources.persistence_safety_errors(value, stored_plan=True), [])
 
     def test_the_configured_value_is_still_masked_beside_another_generated_one(self):
@@ -616,7 +620,8 @@ class JournalTextTests(hamcp288.IncidentLogTests):
         for text in ("/" + LOWER, "/" + SECRET[:-6]):
             with self.subTest(length=len(text)):
                 messages, shown = await self.entry(text)
-                self.assertIn("saw " + text, messages)
+                # HAMCP-779: masked in the entry already, not only on the way out.
+                self.assertIn("saw /" + M, messages)
                 self.assertNotIn(text, shown)
                 self.assertIn('"saw /' + M + '"', shown)
         messages, shown = await self.entry("/" + NAMES[0])
@@ -703,85 +708,55 @@ class SentBackTests(PlanBase):
         self.assertEqual(len(self.repository.list()), 1)
 
 
-class StoredPlanTests(PlanBase):
-    """A plan that holds a generated path works as in 2.4.2-beta.25; only what
-    is shown of it changes."""
+class NewPlanTests(PlanBase):
+    """HAMCP-779: no new plan holds a generated path. One that 2.4.2-beta.25
+    stored lives on: ``test_hamcp779_stored_plans``, find ``generated_path``."""
 
-    def stored(self, plan_id: str) -> str:
-        return json.dumps(self.repository.get(plan_id).to_dict())
+    async def refused(self, call) -> None:
+        with self.assertRaises(GovernanceError) as refusal:
+            await call
+        self.assertEqual(refusal.exception.code, ErrorCode.CONFIGURATION_VALIDATION_FAILED)
+        self.assertNotIn(TOKEN, str(refusal.exception) + json.dumps(refusal.exception.details))
+        self.assertEqual(self.writes(), 0)
 
-    async def test_its_whole_life(self):
+    async def test_a_plan_that_would_write_one(self):
+        for name, call in {
+            "configuration": lambda: self.create(),
+            "title": lambda: self.create("ordinary text", title="Synthetic " + PATH),
+        }.items():
+            with self.subTest(place=name):
+                await self.refused(call())
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_a_plan_over_an_object_that_holds_one(self):
+        # The plan would keep the present text for its undo.
         self.gateway.configs[("automation", "apply_hvac_comfort")]["description"] = "before " + PATH
-        created = await self.create()
-        plan_id, plan_hash = created["plan_id"], created["plan_hash"]
-        self.assertIn(TOKEN, self.stored(plan_id))
-        # Start again over the same store.
-        self.service = ChangeGovernanceService(
-            ChangePlanRepository(self.root / "plans"), self.gateway,
-            AuditLogger(str(self.audit_path), "dev14-test-access-secret"), now=self.service.now)
-        self.repository = self.service.repository
-        self.runtime = self.make_runtime(self.service)
-        await self.runtime.recover_once("startup")
-        # Read, list and health serve it; every reply masks it.
-        for view in (self.service.get_plan(plan_id), self.service.list_plans(), self.service.health_summary()):
-            self.assertNotIn(TOKEN, dump_json(view))
-        self.assertIn(plan_id, dump_json(self.service.list_plans()))
-        self.assertIn(M, dump_json(self.service.get_plan(plan_id)))
-        self.assertEqual(self.service.plan_hash(self.repository.get(plan_id)), plan_hash)
-        # The approver's page is masked on its way out, and the plan applies.
-        pending, review, _granted = await self.approve(created)
-        page = _render_review("", review, "synthetic-csrf").encode()
-        _header, shown = await asyncio.to_thread(hamcp288.guard_response, b"/x", page)
-        self.assertNotIn(TOKEN.encode(), shown)
-        self.assertTrue(pending["challenge_id"])
-        applied = await self.service.apply(plan_id, plan_hash)
-        self.assertEqual(applied["task_state"], "succeeded_verified")
-        self.assertNotIn(TOKEN, dump_json(applied))
-        # What was approved is what was written, never the marker.
-        written = self.gateway.configs[("automation", "apply_hvac_comfort")]
-        self.assertEqual(written["description"], "calls " + URL)
-        # Its rollback restores the old text, also a generated path.
-        rollback = await self.service.rollback_change(plan_id, plan_hash)
-        self.assertEqual(rollback["status"], "rollback_plan_created")
-        request = {"plan_id": rollback["rollback_plan_id"], "plan_hash": rollback["plan_hash"]}
-        await self.approve(request)
-        undone = await self.service.apply(request["plan_id"], request["plan_hash"])
-        self.assertEqual(undone["task_state"], "succeeded_verified")
-        self.assertEqual(self.gateway.configs[("automation", "apply_hvac_comfort")]["description"],
-                         "before " + PATH)
+        await self.refused(self.create("ordinary text"))
+        self.assertEqual(self.repository.list(), [])
 
-    async def test_a_new_plan_beside_it(self):
-        old = await self.create()
+    async def test_an_ordinary_plan(self):
         new = await self.create("ordinary text")
-        self.assertNotEqual(old["plan_id"], new["plan_id"])
-        self.assertIn(TOKEN, self.stored(old["plan_id"]))
         await self.approve(new)
         applied = await self.service.apply(new["plan_id"], new["plan_hash"])
         self.assertEqual(applied["task_state"], "succeeded_verified")
 
-    async def test_recovery_after_a_lost_response(self):
-        created = await self.create()
-        await self.approve(created)
-        self.gateway.fail_after_write_target = ("automation", "apply_hvac_comfort")
-        applied = await self.service.apply(created["plan_id"], created["plan_hash"])
-        self.assertEqual((applied["task_state"], self.writes()), ("succeeded_verified", 1))
 
-
-class NotificationTests(unittest.IsolatedAsyncioTestCase):
+class NotificationTests(StoredCase):
     async def test_a_notification_carries_no_plan_text(self):
-        case = beta30.NotificationGovernanceTests()
-        await case.asyncSetUp()
-        self.addAsyncCleanup(case.asyncTearDown)
-        SP.reset()
-        proposed = dict(copy.deepcopy(beta30.CURRENT), description="calls " + URL)
-        created = await case.service.create_plan(
-            title="Synthetic " + PATH, description="Synthetic " + URL, operation="update_automation",
-            automation_id="fixture", proposed_config=proposed)
-        case.service.approve(created["plan_id"], created["plan_hash"])
-        await case.notifications.process_next()
-        [(_method, _path, body)] = case.rest.calls
-        self.assertNotIn(TOKEN, json.dumps(body))
-        self.assertNotIn("Synthetic", json.dumps(body))
+        store = STORES["automation_v1"]["generated_path"]
+        await self.open(store, start=False)
+        created = self.plans["open"]
+        self.assertIn(FINDS["generated_path"], self.plan_file(created["plan_id"]).read_text("utf-8"))
+        rest = beta30.FakeRestClient()
+        notifications = ApprovalNotificationManager(
+            rest, self.service.audit, service="notify.mobile_app_josh_test_phone", timeout_seconds=2,
+            addon_identity_resolver=beta30.NotificationGovernanceTests.addon_identity)
+        self.service.approval_notifications = notifications
+        self.service.approve(created["plan_id"], created["plan_hash"])
+        await notifications.process_next()
+        [(_method, _path, body)] = rest.calls
+        self.assertFalse(holds(json.dumps(body), "generated_path"))
+        self.assertNotIn("HAMCP-191 fixture", json.dumps(body))
 
 
 class CostTests(Unconfigured):

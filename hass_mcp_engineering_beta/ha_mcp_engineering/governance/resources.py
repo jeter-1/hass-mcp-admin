@@ -24,9 +24,11 @@ from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import AuthorizationError, HomeAssistantApiError
 from ..request_context import mark_provider_send
 from ..sanitization import (
+    MARKER_COLLISION_CATEGORY,
     SegmentMemo,
     record_marker_collision_refusal,
     rescan_stored_plan,
+    sanitize_stored_record,
     sanitize_untrusted_data,
 )
 from .normalize import (
@@ -536,7 +538,12 @@ def validate_resource(
 
     if isinstance(proposed_config, dict):
         errors.extend(
-            persistence_safety_errors(proposed_config, sensitive_values)
+            # Also run at approve, apply and recovery of a stored plan, so it
+            # judges as the release that stored it. A new plan passes the
+            # strict gate on its complete record as well.
+            persistence_safety_errors(
+                proposed_config, sensitive_values, stored_record=True
+            )
         )
     return not errors, _deduplicate(errors), warnings
 
@@ -2855,12 +2862,18 @@ def _unknown_field_errors(
     ]
 
 
+MARKER_LIKE_TEXT_ERROR = (
+    "text that looks like a redaction marker cannot be persisted in a change plan"
+)
+
+
 def persistence_safety_errors(
     value: Any,
     sensitive_values: tuple[str, ...] = (),
     *,
     segment_memo: SegmentMemo | None = None,
     stored_plan: bool = False,
+    stored_record: bool = False,
 ) -> list[str]:
     """Detect secret material without returning or persisting a redacted copy.
 
@@ -2875,11 +2888,22 @@ def persistence_safety_errors(
     persisted plan has lost the in-memory identity of Engineering's own
     markers, so it keeps the pre-HAMCP-191 marker tolerance (owner decision
     D11; removal tracked by HAMCP-207).
+
+    HAMCP-779: ``stored_record=True`` is the strict mode with the verdict of
+    the release before it, for a value a stored plan is judged by again
+    (``sanitize_stored_record``). In strict mode, text that only looks like
+    a redaction marker has its own message when it is the only find.
     """
 
     errors: list[str] = []
     if stored_plan:
         sanitized = rescan_stored_plan(
+            value,
+            known_secrets=sensitive_values,
+            segment_memo=segment_memo,
+        )
+    elif stored_record:
+        sanitized = sanitize_stored_record(
             value,
             known_secrets=sensitive_values,
             segment_memo=segment_memo,
@@ -2892,8 +2916,16 @@ def persistence_safety_errors(
         )
     if sanitized.failed_closed or sanitized.redaction_applied:
         record_marker_collision_refusal(sanitized)
+        marker_only = (
+            not stored_plan
+            and not stored_record
+            and not sanitized.failed_closed
+            and sanitized.redaction_categories == (MARKER_COLLISION_CATEGORY,)
+        )
         errors.append(
-            "secret-bearing, webhook, or other prohibited sensitive data "
+            MARKER_LIKE_TEXT_ERROR
+            if marker_only
+            else "secret-bearing, webhook, or other prohibited sensitive data "
             "cannot be persisted in a change plan"
         )
     if any(

@@ -161,8 +161,11 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp797_window_limits.py",  # HAMCP-797: f3 record store and models
     "tests/test_hamcp797_window_recovery.py",  # HAMCP-797: f3 executor and record store
     "tests/test_hamcp848_lock_store_unreadable.py",  # HAMCP-848: f3 executor
+    "tests/test_hamcp878_records_a_lock_needs.py",  # HAMCP-878: f3 lock and record store errors
     "tests/test_hamcp860_native_addon_restart.py",  # HAMCP-860: f3 event bound and recovery claims
     "tests/test_hamcp879_damaged_record_start.py",  # HAMCP-879: f3 lock and record store errors
+    "tests/test_hamcp880_unsent_lock_of_an_operation.py",  # HAMCP-880: f3 executor and locks
+    "tests/test_hamcp892_owed_release_entry.py",  # HAMCP-892: f3 lock and record store errors
     "tests/test_hamcp695_config_entry_read_lease.py",  # HAMCP-695: f3.contracts.OperationTarget for the 40 reviewed F3 identities
 }
 
@@ -505,6 +508,7 @@ class F3ImportBoundaryTests(unittest.TestCase):
             "helper_value/adapter.py",  # HAMCP-311: f3.contracts only, as power
             "device_configuration/adapter.py",  # HAMCP-297: f3.contracts, as power/helper_value
             "device_configuration/service.py",  # HAMCP-297: f3.models validators, as fan/service
+            "models/responses.py",  # HAMCP-859: the pattern of a hold key only, to mask a shown key
             "governance/configuration_reverification.py",
             "governance/reverification_storage.py",
             "f3_runtime/registry.py",

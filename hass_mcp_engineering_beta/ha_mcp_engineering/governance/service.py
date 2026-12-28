@@ -53,6 +53,7 @@ from ..sanitization import (
     ReferenceMarkerRegistry,
     SegmentMemo,
     record_marker_collision_refusal,
+    cut_text,
     rescan_stored_plan,
     sanitize_untrusted_data,
 )
@@ -185,6 +186,7 @@ from .resources import (
     normalize_resource_config,
     resource_fingerprint,
     resource_identity_matches,
+    MARKER_LIKE_TEXT_ERROR,
     persistence_safety_errors,
     storage_helper_restore_proposal,
     storage_helper_stricter_findings,
@@ -3506,17 +3508,73 @@ class ChangeGovernanceService:
         here, before any supersession, persistence or response, so Home
         Assistant text such as a version, location name or dependency
         profile cannot reach the store wrapped or marker-like.
+
+        HAMCP-779: the automation and configuration plans pass it too. It
+        judges the complete record, so it also covers what the sites let
+        through that judge as the release that stored a plan (called
+        scripts, projections, dependency evidence). The refusal names the
+        reason and the resource, never the text.
         """
 
+        operations: Any = None
         try:
-            unsafe = bool(persistence_safety_errors(plan.to_dict(), self.sensitive_values))
+            record = plan.to_dict()
+            operations = record.get("operations")
+            errors = persistence_safety_errors(record, self.sensitive_values)
         except Exception:
-            unsafe = True
-        if unsafe:
+            errors = ["unreadable"]
+        if errors:
             raise GovernanceError(
                 ErrorCode.CONFIGURATION_VALIDATION_FAILED,
-                details={"reason": "plan_contains_prohibited_sensitive_data"},
+                details={
+                    "reason": (
+                        "plan_contains_text_like_a_redaction_marker"
+                        if errors == [MARKER_LIKE_TEXT_ERROR]
+                        else "plan_contains_prohibited_sensitive_data"
+                    ),
+                    **self._refused_resource(
+                        operations or [{"target_id": plan.target_id}]
+                    ),
+                },
             )
+
+    def _refused_resource(self, operations: Any) -> dict[str, Any]:
+        """The identifiers of the operation a creation screen refuses: the
+        only one, or the first with a find. ``_identifier_details`` leaves
+        out an identifier that is itself such text."""
+
+        rows = [item for item in operations if isinstance(item, dict)] if isinstance(operations, list) else []
+        for row in rows if len(rows) > 1 else ():
+            try:
+                found = bool(persistence_safety_errors(row, self.sensitive_values))
+            except Exception:
+                found = True
+            if found:
+                rows = [row]
+                break
+        if len(rows) != 1:
+            return {}
+        return self._identifier_details(**{
+            name: rows[0][key]
+            for name, key in (("resource_id", "target_id"), ("operation_id", "operation_id"))
+            if isinstance(rows[0].get(key), str)
+        })
+
+    def _creation_refusal(
+        self, errors: list[str], message: str, **identifiers: Any
+    ) -> dict[str, Any]:
+        """Details of a refusal by a creation screen: ``message``, and the
+        reason when text like a redaction marker is the only find."""
+
+        if errors != [MARKER_LIKE_TEXT_ERROR]:
+            return {"validation_errors": [message]}
+        return {
+            "reason": "plan_contains_text_like_a_redaction_marker",
+            **identifiers,
+            "validation_errors": [
+                "The text looks like a redaction marker and cannot be persisted in a change plan."
+            ],
+        }
 
     def _require_v2_persisted_plan_safe(
         self, plan: ChangePlan, values: tuple[str, ...] | None = None
@@ -5203,8 +5261,10 @@ class ChangeGovernanceService:
                     elif (
                         not isinstance(current, dict)
                         or "use_blueprint" in current
+                        # Also read before each dispatch, where it must
+                        # give the answer the plan was made with.
                         or persistence_safety_errors(
-                            current, self.sensitive_values
+                            current, self.sensitive_values, stored_record=True
                         )
                     ):
                         entry = {"unresolved": "called_script_unreadable"}
@@ -7004,7 +7064,7 @@ class ChangeGovernanceService:
         # becomes the plan target and is echoed, so it is checked here too,
         # before the Home Assistant read; an invalid identifier is persisted
         # as a validation-failed plan, so schema rejection is not a gate.
-        if persistence_safety_errors(
+        if errors_found := persistence_safety_errors(
             {
                 "automation_id": automation_id,
                 "plan_title": title,
@@ -7016,22 +7076,27 @@ class ChangeGovernanceService:
         ):
             raise GovernanceError(
                 ErrorCode.AUTOMATION_VALIDATION_FAILED,
-                details={"validation_errors": ["The proposal contains prohibited sensitive data."]},
+                details=self._creation_refusal(
+                    errors_found,
+                    "The proposal contains prohibited sensitive data.",
+                    **self._identifier_details(resource_id=automation_id),
+                ),
             )
         current = await self.gateway.get(automation_id) if valid else None
-        if current is not None and persistence_safety_errors(
-            current, self.sensitive_values
+        if current is not None and (
+            errors_found := persistence_safety_errors(current, self.sensitive_values)
         ):
             # The before-value is persisted verbatim and returned in the plan.
             raise GovernanceError(
                 ErrorCode.AUTOMATION_VALIDATION_FAILED,
                 details={
                     "resource_id": automation_id,
-                    "validation_errors": [
+                    **self._creation_refusal(
+                        errors_found,
                         "The current automation contains prohibited "
                         "sensitive data and cannot be persisted in a "
-                        "change plan."
-                    ],
+                        "change plan.",
+                    ),
                 },
             )
         failure_code = ErrorCode.AUTOMATION_VALIDATION_FAILED
@@ -7092,6 +7157,7 @@ class ChangeGovernanceService:
         )
         plan.policy_decision = evaluate_change_policy(plan)
         self._bind_new_plan_policy(plan)
+        self._require_strict_new_plan(plan)
         self._record(
             plan,
             "change_plan_created" if valid else "change_plan_validation_failed",
@@ -9156,7 +9222,7 @@ class ChangeGovernanceService:
         # read or other persistence. Redacting proposed configuration would
         # mutate the exact operational payload, so secret detection rejects the
         # complete request instead.
-        if persistence_safety_errors(
+        if errors_found := persistence_safety_errors(
             {
                 "plan_title": title,
                 "plan_description": description,
@@ -9166,11 +9232,11 @@ class ChangeGovernanceService:
         ):
             raise GovernanceError(
                 ErrorCode.CONFIGURATION_VALIDATION_FAILED,
-                details={
-                    "validation_errors": [
-                        "The proposal contains prohibited sensitive data."
-                    ]
-                },
+                details=self._creation_refusal(
+                    errors_found,
+                    "The proposal contains prohibited sensitive data.",
+                    **self._refused_resource(operations),
+                ),
             )
 
         prepared: list[ConfigurationOperation] = []
@@ -9602,19 +9668,20 @@ class ChangeGovernanceService:
                 current = await self._read_configuration_resource(
                     resolved_type, target_id
                 )
-            if current is not None and persistence_safety_errors(
-                current, self.sensitive_values
+            if current is not None and (
+                errors_found := persistence_safety_errors(current, self.sensitive_values)
             ):
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_VALIDATION_FAILED,
                     details={
                         "resource_id": target_id,
                         "operation_id": operation_id,
-                        "validation_errors": [
+                        **self._creation_refusal(
+                            errors_found,
                             "The current resource contains prohibited "
                             "sensitive data and cannot be persisted in a "
-                            "configuration plan."
-                        ],
+                            "configuration plan.",
+                        ),
                     },
                 )
             if action == "create" and current is not None:
@@ -10166,6 +10233,8 @@ class ChangeGovernanceService:
             )
         plan.policy_decision = evaluate_change_policy(plan)
         self._bind_new_plan_policy(plan)
+        # Before both ends below: the first saves a link in the source plan.
+        self._require_strict_new_plan(plan)
         if dormant_profiles:
             # The final persistence boundary re-checks admission itself.
             self._require_dormant_profile_admission(
@@ -12298,20 +12367,20 @@ class ChangeGovernanceService:
             sanitized = rescan_stored_plan(
                 item,
                 known_secrets=self.sensitive_values,
-                max_string=500,
             )
             item = sanitized.value if isinstance(sanitized.value, dict) else {}
             changed_fields.append(
                 {
-                    "field": str(item.get("field") or "")[:160],
-                    "before": str(item.get("before") or "")[:500],
-                    "after": str(item.get("after") or "")[:500],
+                    "field": cut_text(str(item.get("field") or ""), 160),
+                    "before": cut_text(str(item.get("before") or ""), 500),
+                    "after": cut_text(str(item.get("after") or ""), 500),
                 }
             )
         summary = {
             "plan_id": plan.plan_id,
-            "title": plan.title[:160],
-            "description": plan.description[:MAX_DESCRIPTION_CHARS],
+            # Screened whole below, then cut.
+            "title": plan.title,
+            "description": plan.description,
             "plan_hash": self.plan_hash(plan),
             "plan_version": plan.plan_version,
             "approval_kind": plan.approval.approval_kind,
@@ -12354,16 +12423,15 @@ class ChangeGovernanceService:
             "same_principal_requirement": (
                 second_action_kind(plan.policy_decision) is not None
             ),
-            "request_note": str(
+            "request_note": cut_text(str(
                 # Stored-plan re-scan: D11 exception (HAMCP-207).
                 rescan_stored_plan(
                     plan.approval.request_note or "",
                     known_secrets=self.sensitive_values,
-                    max_string=500,
                 ).value
-            )[:500],
+            ), 500),
             "changed_fields": changed_fields,
-            "warnings": [str(value)[:500] for value in plan.warnings[:20]],
+            "warnings": [str(value) for value in plan.warnings[:20]],
             "validation_valid": bool(plan.validation_results.get("valid")),
             "apply_allowed": self._public(plan, include_configs=False)["apply_allowed"],
             "approval_state": plan.approval.state.value,
@@ -12592,13 +12660,53 @@ class ChangeGovernanceService:
                 "Operations execute in order and stop on first failure; "
                 "successful earlier operations are not automatically rolled back."
             )
+        # HAMCP-779: what the approval page checks against a hash, or
+        # compares with a projection, keeps the text the plan was stored
+        # with; the page masks it where it shows it. The projections are
+        # judged alone, at the keys and depth they have here, so a find in
+        # another field cannot change them.
+        projections: dict[str, Any] = {}
+        compared: dict[str, Any] = {"challenge_id": summary["challenge_id"]}
+        rows = summary.get("operation_summaries")
+        if rows is not None:
+            projections["operation_summaries"] = [
+                {"semantic_projection": row["semantic_projection"]} for row in rows
+            ]
+            compared["operation_summaries"] = [
+                {name: row[name] for name in _REVIEW_COMPARED_FIELDS} for row in rows
+            ]
+        review = summary.get("dashboard_review")
+        if isinstance(review, dict) and "approval_projection" in review:
+            projections["dashboard_review"] = {
+                "approval_projection": review["approval_projection"]
+            }
         # Stored-plan re-scan: D11 exception (HAMCP-207).
-        sanitized = rescan_stored_plan(
-            summary,
-            known_secrets=self.sensitive_values,
-        ).value
-        if not isinstance(sanitized, dict):
+        sanitized, *kept = (
+            rescan_stored_plan(
+                value, known_secrets=self.sensitive_values, judge=judge
+            ).value
+            for value, judge in (
+                (_without_projections(summary), False),
+                (projections, True),
+                (compared, True),
+            )
+        )
+        if not all(isinstance(value, dict) for value in (sanitized, *kept)):
             raise GovernanceError(ErrorCode.INTERNAL_SERVER_ERROR)
+        for part in kept:
+            for name, value in part.items():
+                if name == "operation_summaries":
+                    for row, own in zip(sanitized[name], value, strict=True):
+                        row.update(own)
+                elif name == "dashboard_review":
+                    sanitized[name].update(value)
+                else:
+                    sanitized[name] = value
+        sanitized["title"] = cut_text(sanitized["title"], 160)
+        sanitized["description"] = cut_text(
+            sanitized["description"], MAX_DESCRIPTION_CHARS
+        )
+        sanitized["warnings"] = [cut_text(value, 500) for value in sanitized["warnings"]]
         return sanitized
 
     def _safety_critical_review(self, plan: ChangePlan) -> dict[str, Any]:
@@ -15080,11 +15188,42 @@ class ChangeGovernanceService:
         Not in the constructor: a start that later meets a damaged record
         turns governed changes off, and must not have removed anything then.
         The start calls this once, as the last step of a start that ended well.
+
+        HAMCP-878: what a lock, a hold, an unfinished step or an owed audit
+        entry still names stays. Only F3 can say that, from the task it reads:
+        a plan goes only while its task's file is still that one, and a task
+        goes only when its plan is gone, with no copy left in quarantine.
         """
 
-        now = self.now()
+        now, tasks = self.now(), self.task_repository
+        plans, ended_tasks = self.repository.aged(now), tasks.aged(now)
+        files = ended_tasks | {
+            plan_id: ended_tasks.get(plan_id) or tasks.files_of_plan(plan_id)
+            for plan_id in plans
+        }
+        if not files:
+            return 0
+        keep = (
+            None if self.f3_runtime is None
+            else self.f3_runtime.plans_still_needed(files)
+        )
+        if keep is None:
+            log_event(
+                self.logger,
+                logging.WARNING,
+                "governance_retention_skipped",
+                "Aged records were kept: a list that says what still needs "
+                "them cannot be read.",
+                context={"aged_plans": len(files)},
+            )
+            return 0
         try:
-            removed = self.repository.cleanup(now=now)
+            removed = self.repository.cleanup(
+                keep=keep,
+                aged=plans,
+                unchanged=lambda plan_id: files[plan_id] is not None
+                and tasks.files_of_plan(plan_id) == files[plan_id],
+            )
         finally:
             # Health and the plan list name plans from these two; the store's
             # own counters already make the health totals count again.
@@ -15092,7 +15231,14 @@ class ChangeGovernanceService:
                 self._projection_failure_index)
             self._historical_policy_projection_index = self._still_stored(
                 self._historical_policy_projection_index)
-        return removed + self.task_repository.cleanup(now=now)
+        stored = frozenset(self._still_stored(ended_tasks))
+        # A plan in quarantine is not gone: a later start may put it back.
+        copies = self.repository.quarantine_listing()
+        if copies is None:
+            return removed
+        aside = {name.split("/")[-1].split(".")[0] for name in copies}
+        return removed + tasks.cleanup(
+            keep=keep | stored | aside, aged=ended_tasks)
 
     def _still_stored(self, index: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -22853,6 +22999,28 @@ def _automation_id_mismatch(
         and config.get("id") is not None
         and str(config["id"]) != expected_automation_id
     )
+
+
+# The fields of one operation that ``approval_web`` compares with its
+# semantic projection.
+_REVIEW_COMPARED_FIELDS = (
+    "order", "operation_id", "action", "resource_type", "helper_type",
+    "target_id", "risk_level",
+)
+
+
+def _without_projections(summary: dict[str, Any]) -> dict[str, Any]:
+    """A review summary with its projections emptied, the keys kept."""
+
+    shown = dict(summary)
+    if "operation_summaries" in shown:
+        shown["operation_summaries"] = [
+            {**row, "semantic_projection": None} for row in shown["operation_summaries"]
+        ]
+    review = shown.get("dashboard_review")
+    if isinstance(review, dict) and "approval_projection" in review:
+        shown["dashboard_review"] = {**review, "approval_projection": None}
+    return shown
 
 
 def _require_safe_persisted_plan(
