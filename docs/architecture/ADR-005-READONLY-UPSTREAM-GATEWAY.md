@@ -51,7 +51,7 @@ tools, but clients caching an earlier list must re-list or reconnect. This
 decision does not claim `tools/list_changed` notification delivery.
 
 The committed machine-readable inventory is
-[`upstream_tool_policy_9_2_0.json`](../../hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json).
+[`upstream_tool_policy_9_2_0.json`](https://github.com/jeter-1/hass-mcp-admin/blob/a1ccce956e40f664f93d22c04e7101c9ffcbb7fe/hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json).
 It is the complete classification table for the 77-tool stock fixture reviewed
 from `ha-mcp` 9.2.0 source tag `v9.2.0`, commit
 `51e3aac788482a081807591cd5d58d07dc4e540b`. 9.2.0 is the only reviewed release

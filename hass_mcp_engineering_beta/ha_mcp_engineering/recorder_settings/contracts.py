@@ -77,9 +77,8 @@ YAML_NUMERIC_SPELLING_LIMITATION = (
 )
 YAML_PARSE_DISCLOSURE = (
     "Read from the file with YAML 1.1 rules, as Home Assistant does. A quoted on, off, "
-    "yes or no in a filter list or a number setting, a quoted value like 1:30, and a "
-    "number written with a decimal point can still be marked parser_dependent. The mark "
-    "alone does not mean that your file is wrong."
+    "yes or no (filter list, number setting), a quoted 1:30 and a number with a decimal "
+    "point can still be marked parser_dependent; that alone is not a fault in your file."
 )
 
 # recorder/info reply keys (basic_websocket_api.py:21-54) and their JSON types.
