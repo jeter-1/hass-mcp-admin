@@ -554,7 +554,6 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         self.settings = dataclasses.replace(
             beta.beta_settings(str(Path(directory.name) / "audit.jsonl")),
             rate_limit_per_minute=6000, rate_limit_burst=1000,
-            upstream_dashboard_mcp_url=HA_MCP_URL,
         )
         self.fence = Fence()
         self.replies: dict[str, dict] = {}
@@ -831,10 +830,7 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         await self.serve(body)
         self.assertEqual([], self.fence.attempts)
 
-    async def health_says_retired(self, address):
-        self.settings = dataclasses.replace(
-            self.settings, upstream_dashboard_mcp_url=address)
-
+    async def test_health_says_retired(self):
         async def body(_client):
             await asyncio.sleep(0.05)  # the background start-up tasks run
             for name, arguments in (
@@ -870,20 +866,13 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         await self.serve(body)
         self.assertEqual([], self.fence.attempts)
 
-    async def test_health_says_retired_with_an_address(self):
-        await self.health_says_retired(HA_MCP_URL)
-
-    async def test_health_says_retired_without_an_address(self):
-        await self.health_says_retired("")
-
 
 def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both, so this module's
     # synthetic values do not reach another module in the same test process.
-    from ha_mcp_engineering import secret_paths, secret_set
+    from ha_mcp_engineering import secret_set
 
-    secret_paths.reset()
     secret_set.reset()
 
 

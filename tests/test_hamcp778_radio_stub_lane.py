@@ -583,7 +583,7 @@ class StubCore(RadioCore):
 class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core, self.runtime = StubCore(), LeaseRuntime()
-        self.configured = SimpleNamespace(ha_token=TOKEN, access_secret=SECRET, upstream_dashboard_mcp_url="",
+        self.configured = SimpleNamespace(ha_token=TOKEN, access_secret=SECRET,
                                           websocket_url="ws://127.0.0.1:9/ws")
         spec = json.loads(EXPECTATIONS.read_text(encoding="utf-8"))
         # The committed expectations, so a stub or projection change cannot leave them behind.
@@ -1113,7 +1113,6 @@ class SyntheticSettings:
     ha_url: str
     ha_token: str
     access_secret: str
-    upstream_dashboard_mcp_url: str = ""
     audit_path: str = ""
 
 
@@ -1210,12 +1209,6 @@ class ExerciseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Refusal, "harness_core_address_mismatch"):
             await self.exercise(ha_url="http://192.0.2.8:8123")
         self.assertEqual(self.calls, [])
-
-    async def test_an_upstream_refuses(self):
-        self.settings = SyntheticSettings(self.URL, TOKEN, SECRET, upstream_dashboard_mcp_url="http://192.0.2.9/mcp")
-        with self.assertRaisesRegex(Refusal, "upstream_not_expected"):
-            await self.exercise()
-        self.assertEqual(self.calls, ["bootstrap"])
 
     async def test_the_running_core_must_be_the_version_with_both_integrations(self):
         for observed in ({"version": "2026.12.2", "components": ["zwave_js", "zha"]},

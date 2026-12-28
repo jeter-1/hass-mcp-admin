@@ -97,7 +97,6 @@ from tests.test_2_1a_operational_backup import (  # noqa: E402
 
 
 from ha_mcp_engineering import application
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from tests import test_beta24_pre_rc_hardening as gateway_fixtures
 from tests.test_beta_observability import preserve_create_application_state
 from tests.test_catalog_readiness import application_gateway
@@ -2150,7 +2149,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

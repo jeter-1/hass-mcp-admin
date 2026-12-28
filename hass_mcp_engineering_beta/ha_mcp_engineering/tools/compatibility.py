@@ -45,7 +45,7 @@ from ..clients.websocket import (
 )
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
-from ..configuration import load_settings, parse_upstream_dashboard_endpoint
+from ..configuration import load_settings
 from ..health import HEALTH, HEALTH_SECTIONS, KEEP_LAST_HEALTH_PATHS, compact_health, health_section
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
@@ -1484,18 +1484,15 @@ async def get_error_log(tail_lines: int = 200) -> str:
 def _template_secret_classes() -> tuple[tuple[str, tuple[str, ...]], ...]:
     """HAMCP-646: the secret classes a template reply is checked against, by name.
 
-    The add-on access secret, the Core token and the upstream ha-mcp
-    endpoint's secret values (until 652 removes the upstream). Only the class
-    names ever leave in a reply.
+    The add-on access secret and the Core token. Only the class names ever
+    leave in a reply.
     """
 
-    endpoint = parse_upstream_dashboard_endpoint(SETTINGS.upstream_dashboard_mcp_url)
     return tuple(
         (name, tuple(dict.fromkeys(value for value in values if value)))
         for name, values in (
             ("access_secret", (ACCESS_SECRET,)),
             ("ha_token", (HA_TOKEN,)),
-            ("endpoint_secret", endpoint.secret_values if endpoint else ()),
         )
     )
 
@@ -3427,7 +3424,7 @@ async def call_service(domain: str, service: str, data_json: str = "{}", confirm
     """Compatibility schema only; the standard execution provider is unavailable."""
     raise GovernanceError(
         ErrorCode.PROVIDER_UNAVAILABLE,
-        details={"provider": "standard_ha_mcp", "fallback": "none"},
+        details={"provider": "none", "fallback": "none"},
     )
 
 
@@ -3436,7 +3433,7 @@ async def reload_domain(domain: str) -> str:
     """Compatibility schema only; the standard execution provider is unavailable."""
     raise GovernanceError(
         ErrorCode.PROVIDER_UNAVAILABLE,
-        details={"provider": "standard_ha_mcp", "fallback": "none"},
+        details={"provider": "none", "fallback": "none"},
     )
 
 

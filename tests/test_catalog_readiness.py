@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance.runtime import GovernanceRuntime  # noqa: E402
 
@@ -65,7 +64,6 @@ def application_gateway(runtime):
         )
         gateway = application.create_application(gateway_fixtures.settings(
             'unused', audit_enabled=False, rate_limit_burst=10000,
-            upstream_dashboard_mcp_url='http://127.0.0.1:18086/synthetic-only/mcp',
         ))
     # The composition's late-bound facade remains replaced only for each call.
     gateway._test_governance = governance
@@ -228,7 +226,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

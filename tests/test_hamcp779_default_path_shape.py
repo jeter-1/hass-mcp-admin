@@ -1,28 +1,25 @@
 """HAMCP-859 (S1a): the path ha-mcp generates by default is masked in outgoing
-text, with no upstream URL configured.
+text.
 
 ``"/private_" + secrets.token_urlsafe(16)`` (ha-mcp 9.2.0,
 ``homeassistant-addon/start.py``) is recognized by its shape: 22 base64url
 characters, the last one of ``AQgw``. This module pins
 
 - each clause of the rule, both ways, and that names a person writes are kept;
-- which functions of ``secret_paths`` know the shape and which keep to the
-  exact configured value; a new record with the shape is refused, one stored
-  before is judged as it was (HAMCP-779);
+- which functions of ``secret_paths`` know the shape; a new record with the
+  shape is refused, one stored before is judged as it was (HAMCP-779);
 - every exit: tool reply, error, approval page, process log, journal text, and
   that a Home Assistant notification carries no plan text;
 - that text masked in a reply is refused when it is sent back in a write;
 - that no new plan holds a generated path;
 - the cost on hostile and large text;
-- that a cut of a long log line, or a configured value that shares characters
-  with a generated path, leaves no piece of the path.
+- that a cut of a long log line leaves no piece of the path.
 
 Every token is synthetic and assembled here. No live Home Assistant.
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import io
 import json
@@ -51,7 +48,6 @@ from test_hamcp541_parity_matrix import native  # noqa: E402
 from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering import secret_paths as SP  # noqa: E402
 from ha_mcp_engineering.governance.approval_notifications import ApprovalNotificationManager  # noqa: E402
-from ha_mcp_engineering.configuration import parse_upstream_dashboard_endpoint  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.models.responses import (  # noqa: E402
@@ -104,13 +100,7 @@ def out(value):
     return json.loads(dump_json({"value": value}))["value"]
 
 
-class Unconfigured(unittest.TestCase):
-    def setUp(self) -> None:
-        SP.reset()
-        self.addCleanup(SP.reset)
-
-
-class RuleTests(Unconfigured):
+class RuleTests(unittest.TestCase):
     def test_the_generated_shape_is_what_the_rule_says(self):
         self.assertEqual(len(TOKEN), SP._SHAPE_LENGTH)
         for _ in range(500):
@@ -206,9 +196,9 @@ class RuleTests(Unconfigured):
             self.assertEqual(out("at /" + name), "at /" + name)
 
 
-class FunctionGroupTests(Unconfigured):
-    """Which functions know the shape. The exact ones feed the shared
-    sanitizer and the checks of stored records."""
+class FunctionGroupTests(unittest.TestCase):
+    """Which functions know the shape. The others are constant since ha-mcp's
+    address is no longer an option (HAMCP-899); their callers still read them."""
 
     TEXTS = (PATH, SECRET, URL, "/" + LOWER, "at /" + SECRET[:-4], quote(URL, safe=""))
 
@@ -216,10 +206,10 @@ class FunctionGroupTests(Unconfigured):
         for text in self.TEXTS:
             with self.subTest(text=len(text)):
                 self.assertEqual(SP.spans(text), [])
-                self.assertEqual(SP.spans(text, per_line=True, cut_before=True, cut_after=True), [])
+                self.assertEqual(SP.spans(text, per_line=True), [])
                 self.assertFalse(SP.contains(text))
                 self.assertEqual(SP.redact(text), text)
-        self.assertEqual((SP.fragments(), SP.fragment_count()), ((), 0))
+        self.assertEqual((SP.fragments(), SP.generation()), ((), 0))
 
     def test_the_outgoing_functions_do(self):
         for text in self.TEXTS:
@@ -248,25 +238,6 @@ class FunctionGroupTests(Unconfigured):
             "cannot be persisted in a change plan"])
         self.assertEqual(resources.persistence_safety_errors(value, stored_plan=True), [])
 
-    def test_the_configured_value_is_still_masked_beside_another_generated_one(self):
-        SP.configure("http://local-ha-mcp:9583/" + "Synthetic-custom-859" + "/mcp")
-        text = "a /Synthetic-custom-859/mcp b " + URL
-        self.assertEqual(out(text), f"a /{M}/mcp b http://local-ha-mcp:9583/{M}/mcp")
-        self.assertEqual(SP.redact(text), f"a /{M}/mcp b " + URL)
-
-    def test_the_outgoing_functions_still_know_the_configured_value(self):
-        # Whole, and cut at an edge where the caller says it cut the line.
-        custom = "Synthetic-custom-859"
-        SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
-        self.assertEqual(SP.redact_tree({"a": f"at /{custom} {PATH}"}), {"a": f"at /{M} /{M}"})
-        self.assertEqual(SP.redact_tree(["at " + custom]), ["at " + M])
-        self.assertEqual(SP.redact_lines(f"at {custom[:12]}\nnext\n"), f"at {M}\nnext\n")
-        self.assertEqual(SP.redact_lines(custom[:12]), custom[:12])
-        self.assertEqual(SP.redact_lines(custom[:12], cut_after=True), M)
-        self.assertEqual(SP.redact_lines(custom[-12:], cut_before=True), M)
-        self.assertEqual(SP.mask_bytes(f"/{custom} {PATH}".encode()),
-                         ("/" + "*" * len(custom) + " /" + "*" * len(SECRET)).encode())
-
     def test_values_that_are_not_text_are_kept(self):
         class Shown:
             def __str__(self):
@@ -286,7 +257,7 @@ class FunctionGroupTests(Unconfigured):
         self.assertEqual(list(SP.redact_tree(odd).values()), ["/" + M])
 
 
-class ExitTests(Unconfigured):
+class ExitTests(unittest.TestCase):
     def test_a_reply_is_masked_before_the_size_bound(self):
         # Cut anywhere by the bound, no piece of the path is left.
         value = {"rows": [{"text": "at " + URL} for _ in range(200)]}
@@ -369,7 +340,7 @@ class ExitTests(Unconfigured):
             self.assertNotIn(TOKEN[:8], sink.getvalue())
 
 
-class LongLineTests(Unconfigured):
+class LongLineTests(unittest.TestCase):
     """A line longer than ``MAX_PENDING`` is masked as the whole line is,
     wherever the bound falls (Codex round 1 on PR #825, R1-01)."""
 
@@ -437,41 +408,6 @@ class LongLineTests(Unconfigured):
             stream.write(" end\n")
             self.assertEqual(sink.getvalue(), expected + " end\n")
 
-    def test_a_configured_value_beside_and_inside_a_path(self):
-        for custom in ("private_", LOWER[:18], "Synthetic-custom-859"):
-            SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
-            with self.subTest(configured=custom):
-                self.assert_same_at_every_split(f"/{LOWER} ", 1)
-                # Beside a second path that the value does not touch.
-                self.assert_same_at_every_split(f"/{LOWER} /{SECRET} /{LOWER} ", 3)
-        SP.configure("http://local-ha-mcp:9583/mcp?key=Synthetic-custom-859")
-        # Right behind the token: one marker or, with the bound between, two.
-        target = f"/{LOWER}Synthetic-custom-859 "
-        for held in range(self.Small.MAX_PENDING // 2 - len(target) - 4, self.Small.MAX_PENDING // 2 + 4):
-            line = "x" * self.Small.MAX_PENDING + " " + target + "y" * held
-            for shown in (self.shown(line, " end\n"), self.shown(line + " end\n")):
-                self.assertEqual(shown.replace(M + M, M), SP.redact_lines(line + " end\n"), held)
-
-
-    def test_the_streams_own_cut_is_evidence_on_both_sides(self):
-        # A piece of a configured value that is all of a written part.
-        class Tiny(SP.RedactingStream):
-            MAX_PENDING = 24
-
-        custom = "Synthetic-custom-859"
-        SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
-        for name, writes, want in (
-            ("before the cut", [custom[:13] + "x" * 12, "\n"], M + "x" * 12 + "\n"),
-            ("behind the cut", ["x" * 13 + custom[-12:], " " + "y" * 12, "\n"],
-             "x" * 13 + M + " " + "y" * 12 + "\n"),
-        ):
-            with self.subTest(name):
-                sink = io.StringIO()
-                stream = Tiny(sink)
-                for text in writes:
-                    stream.write(text)
-                self.assertEqual(sink.getvalue(), want)
-
     def test_the_bound_moves_out_of_overlapping_matches(self):
         for split, regions, place in (
             (35, [(10, 30), (20, 40)], 10), (25, [(20, 40), (10, 30)], 10), (5, [(10, 30)], 5),
@@ -483,125 +419,8 @@ class LongLineTests(Unconfigured):
                 self.assertEqual(SP._clear(split, regions), place)
 
 
-class OverlapTests(Unconfigured):
-    """A configured value that shares characters with a generated path never
-    hides the rest of it from a later mask (R1-02)."""
-
-    # Each shares some characters with ``/homestead/private_<token>``, or none.
-    OVERLAPS = {
-        "prefix": "/" + PREFIX, "before_and_prefix": "/homestead/private", "start": "/" + SECRET[:18],
-        "inside": "/" + TOKEN[4:14], "end": "/" + TOKEN[-12:], "whole": PATH,
-        "around": "/homestead/" + SECRET,
-    }
-
-    def configure(self, path: str) -> None:
-        url = "http://local-ha-mcp:9583" + path + "/mcp"
-        self.assertIsNotNone(parse_upstream_dashboard_endpoint(url))
-        SP.configure(url)
-
-    def exits(self, text: str) -> dict[str, str]:
-        """``text`` as it leaves through every mask, alone and in turn."""
-
-        sink = io.StringIO()
-        stream = SP.RedactingStream(sink)
-        stream.write(text + "\n")
-        clean = S.sanitize_untrusted_data({"text": text}, max_string=4096).value["text"]
-        header, body = hamcp288.guard_response(text.encode(), json.dumps({"text": text}).encode())
-        return {
-            "tree": SP.redact_tree({"text": text})["text"],
-            "reply": json.loads(dump_json({"text": text}))["text"],
-            "sanitized_reply": json.loads(dump_json({"text": clean}))["text"],
-            "exact_then_tree": SP.redact_tree(SP.redact(text)),
-            "log": sink.getvalue(),
-            "header": header.decode(), "body": json.loads(body)["text"],
-        }
-
-    def test_no_piece_of_the_token_is_left(self):
-        text = "at http://local-ha-mcp:9583/homestead" + PATH + "/kept end"
-        pieces = [TOKEN[at:at + 4] for at in range(len(TOKEN) - 3)]
-        for name, path in self.OVERLAPS.items():
-            self.configure(path)
-            for exit_name, shown in self.exits(text).items():
-                with self.subTest(configured=name, exit=exit_name):
-                    self.assertFalse([piece for piece in pieces if piece in shown.replace(M, "")])
-                    self.assertTrue(shown.startswith("at http://local-ha-mcp:9583/"))
-                    self.assertTrue(shown.rstrip("\n").endswith("/kept end"))
-
-    def test_the_byte_mask_keeps_the_length_and_every_other_byte(self):
-        text = f"a {PATH} b /homestead{PATH}/x c /home/kept d".encode()
-        shape = b"*" * len(SECRET)
-        expected = text.replace(SECRET.encode(), shape)
-        for name, path in self.OVERLAPS.items():
-            self.configure(path)
-            with self.subTest(configured=name):
-                want = expected
-                if name in ("before_and_prefix", "around"):
-                    want = expected.replace(b"/homestead/" + shape, b"/" + b"*" * 10 + shape)
-                self.assertEqual(SP.mask_bytes(text), want)
-
-    def test_a_disjoint_value_is_masked_on_its_own(self):
-        custom = "Synthetic-custom-859"
-        self.configure("/" + custom)
-        text = f"/{custom}{PATH} /{custom} {PATH}"
-        for exit_name, shown in self.exits(text).items():
-            if exit_name in ("header", "body"):
-                one, two = "*" * len(custom), "*" * len(SECRET)
-            else:
-                one = two = M
-            with self.subTest(exit=exit_name):
-                self.assertEqual(shown.rstrip("\n"), f"/{one}/{two} /{one} /{two}")
-        self.assertEqual(SP.redact(text), f"/{M}{PATH} /{M} {PATH}")
-
-    def test_a_value_that_takes_only_the_slash_or_the_cut_mark(self):
-        # A lowercase or cut token is recognized by them, so they count.
-        for value, text in (("Synthetic859/", f"a=Synthetic859/{LOWER} "),
-                            ("...Synthetic859", f"at /{LOWER[:22]}...Synthetic859 and more")):
-            SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote(value))
-            with self.subTest(value=value):
-                self.assertIn(value, text)
-                shown = SP.redact_tree(SP.redact(text))
-                self.assertNotIn(LOWER[8:16], shown)
-                self.assertNotIn("Synthetic859", shown)
-
-    def test_a_value_right_behind_a_token_ends_it(self):
-        custom = "Synthetic_custom_859"
-        SP.configure("http://local-ha-mcp:9583/mcp?key=" + custom)
-        for path in (PATH, "/" + LOWER):
-            text = "at " + path + custom + " end"
-            token = path[len("/" + PREFIX):]
-            with self.subTest(path=path):
-                for name, shown in self.exits(text).items():
-                    self.assertNotIn(token, shown, name)
-                    self.assertNotIn(custom, shown, name)
-                self.assertNotIn(token, SP.redact(text))
-                want = f"at /{'*' * len(path[1:] + custom)} end"
-                self.assertEqual(SP.mask_bytes(text.encode()), want.encode())
-
-    def test_the_verdict_on_a_text_is_the_configured_value_alone(self):
-        self.configure("/Synthetic-custom-859")
-        self.assertFalse(SP.contains("at " + URL))
-        self.assertEqual(SP.redact("at " + URL), "at " + URL)
-        self.assertTrue(SP.contains("at /Synthetic-custom-859"))
-        # Values in front of a path that none of them touches.
-        text = "Synthetic-custom-859 " * 4 + "at " + URL
-        self.assertEqual(SP.redact(text), f"{M} " * 4 + "at " + URL)
-        # A value that only touches a path does not change what is stored of it.
-        SP.configure("http://local-ha-mcp:9583/mcp?key=.Synthetic859")
-        self.assertEqual(SP.redact(PATH + ".Synthetic859"), PATH + M)
-
-    def test_every_path_between_many_values_is_covered(self):
-        self.configure("/" + PREFIX)
-        text = f"{PREFIX} x {PATH} y " * 3 + PATH
-        self.assertEqual(SP.redact(text), f"{M} x /{M} y " * 3 + "/" + M)
-        self.assertEqual(SP.redact(f"{PREFIX} " * 4 + PATH), f"{M} " * 4 + "/" + M)
-
-
 class JournalTextTests(hamcp288.IncidentLogTests):
     """An app log entry read back through ``get_incident_logs``."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        SP.reset()
 
     async def entry(self, text: str) -> tuple[list[str], str]:
         journal_reader, _planned = self.recording({b"after reboot": ("saw " + text).encode()})
@@ -638,10 +457,6 @@ class AutomationConfigTests(unittest.IsolatedAsyncioTestCase):
     BODY = {"id": "gateway_fixture", "alias": "Gateway Fixture", "mode": "single",
             "triggers": [], "conditions": [], "actions": []}
 
-    def setUp(self) -> None:
-        SP.reset()
-        self.addCleanup(SP.reset)
-
     async def test_a_body_with_the_shape_has_no_hash(self):
         for name, body in {
             "value": dict(self.BODY, description="calls " + URL),
@@ -656,8 +471,6 @@ class AutomationConfigTests(unittest.IsolatedAsyncioTestCase):
 
 class PlanBase(ConfigurationPlanTestCase):
     async def asyncSetUp(self) -> None:
-        SP.reset()
-        self.addCleanup(SP.reset)
         await super().asyncSetUp()
         self.runtime = self.make_runtime(self.service)
         await self.runtime.recover_once("startup")
@@ -759,7 +572,7 @@ class NotificationTests(StoredCase):
         self.assertNotIn("HAMCP-191 fixture", json.dumps(body))
 
 
-class CostTests(Unconfigured):
+class CostTests(unittest.TestCase):
     def timed(self, call) -> float:
         started = time.perf_counter()
         call()
@@ -781,41 +594,27 @@ class CostTests(Unconfigured):
                     self.assertLess(self.timed(lambda: call(text)), 2.0)
 
     def test_long_backslash_runs_without_a_path_cost_one_pass(self):
-        # R1-03. The prefix never matches, or only at the end; also with a
-        # value configured, whose own pattern reads the same run.
+        # R1-03. The prefix never matches, or only at the end.
         run = "\\" * 60_000
-        for url in (None, "http://local-ha-mcp:9583/Synthetic-custom-859/mcp", "http://local-ha-mcp:9583/%41%42C/mcp"):
-            SP.configure(url)
-            for name, text in {
-                "run": run, "run_then_path": run + PATH, "run_then_prefix": run + "u0070rivate",
-                "runs": ("\\" * 20_000 + "u00") * 3, "run_then_other": run + "u0071",
-            }.items():
-                for call in (SP._may_hold_shape, SP._shape_spans, SP.redact, SP.redact_tree, SP.redact_lines,
-                             lambda value: SP.redact_tree({"a": value, value: 1}),
-                             lambda value: SP.mask_bytes(value.encode())):
-                    with self.subTest(text=name, configured=url):
-                        self.assertLess(self.timed(lambda: call(text)), 1.0)
-
-        # A value that starts with a backslash.
-        SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote("\\Synthetic859"))
-        self.assertLess(self.timed(lambda: SP.mask_bytes(b"\\" * 4_000)), 1.0)
+        for name, text in {
+            "run": run, "run_then_path": run + PATH, "run_then_prefix": run + "u0070rivate",
+            "runs": ("\\" * 20_000 + "u00") * 3, "run_then_other": run + "u0071",
+        }.items():
+            for call in (SP._may_hold_shape, SP._shape_spans, SP.redact, SP.redact_tree, SP.redact_lines,
+                         lambda value: SP.redact_tree({"a": value, value: 1}),
+                         lambda value: SP.mask_bytes(value.encode())):
+                with self.subTest(text=name):
+                    self.assertLess(self.timed(lambda: call(text)), 1.0)
 
     def test_a_long_run_before_a_path_hides_nothing(self):
         run = "\\" * 5_000
         escaped = "".join(f"u{ord(char):04x}" if at == 0 else f"\\u{ord(char):04x}"
                           for at, char in enumerate(SECRET))
-        custom = "Synthetic-custom-859"
-        SP.configure("http://local-ha-mcp:9583/" + custom + "/mcp")
-        for text in (run + escaped, run + PATH, run + "u0053" + custom[1:]):
+        for text in (run + escaped, run + PATH):
             shown = SP.redact_tree(text)
             self.assertIn(M, shown)
             self.assertLess(len(shown), len(run) + len(M) + 2)
             self.assertNotIn(TOKEN[-6:], shown)
-
-    def test_a_configured_value_that_ends_with_a_backslash(self):
-        # Its match can end inside a run; the next one starts there.
-        SP.configure("http://local-ha-mcp:9583/mcp?key=" + quote("Synthetic\\") + "&k2=" + quote("/Other-859"))
-        self.assertEqual(SP.redact("a Synthetic\\\\/Other-859 b"), f"a {M} b")
 
     def test_ordinary_text_is_not_searched(self):
         with patch.object(SP, "_SHAPE", None):
@@ -824,7 +623,6 @@ class CostTests(Unconfigured):
 
 # Building a module's application would configure the process-wide screens.
 def tearDownModule():
-    SP.reset()
     from ha_mcp_engineering import secret_set
 
     secret_set.reset()

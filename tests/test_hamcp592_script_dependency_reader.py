@@ -39,7 +39,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
@@ -641,7 +640,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

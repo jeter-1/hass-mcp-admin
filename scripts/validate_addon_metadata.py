@@ -58,7 +58,6 @@ EXPECTED_BETA_SCHEMA = {
     "mcp_allowed_origins": ["str"],
     "access_secret": "str",
     "approval_notification_service": "str",
-    "upstream_dashboard_mcp_url": "password",
     "ha_core_release_registry_enabled": "bool",
     "ha_core_release_registry_public_key": "str",
     "dependency_index_prewarm": "bool",

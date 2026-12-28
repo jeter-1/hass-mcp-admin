@@ -32,7 +32,6 @@ assert production_spec.loader is not None
 production_spec.loader.exec_module(production_server)
 
 from ha_mcp_engineering.application import create_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
@@ -56,7 +55,6 @@ from ha_mcp_engineering.integrity import CONFIGURATION_INTEGRITY_ANALYSIS  # noq
 from ha_mcp_engineering.integrity.models import IntegrityAnalysisOutput  # noqa: E402
 from ha_mcp_engineering.incident import INCIDENT_CORRELATION  # noqa: E402
 from ha_mcp_engineering.incident.models import IncidentAnalysisOutput  # noqa: E402
-from ha_mcp_engineering.providers import CANONICAL_DISPATCHER  # noqa: E402
 from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
 from ha_mcp_engineering.providers.dashboard_results import _engineering_config_hash
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
@@ -2313,7 +2311,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

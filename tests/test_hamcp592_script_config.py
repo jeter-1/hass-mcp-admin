@@ -33,7 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
 
-from ha_mcp_engineering import capabilities, secret_paths  # noqa: E402
+from ha_mcp_engineering import capabilities, secret_set  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
@@ -54,7 +54,8 @@ BODY = {"alias": "Gateway Fixture Script", "description": "Synthetic read-only a
 BODY_HASH = "69cdb2b38b8ec66a"
 LOADED = {"alias": "Synthetic YAML Script", "sequence": [{"delay": {"seconds": 1}}]}
 CATEGORY = "01SYNTHETIC"
-SECRET = "Synthetic592ScriptPathQx7"
+# The shape of the path ha-mcp makes by default.
+SECRET = "private_Synthetic592ScriptPatA"
 
 
 def entry(entity_id=ENTITY_ID, unique_id=KEY, platform="script", categories=None):
@@ -498,11 +499,7 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
 
 class RedactionTests(unittest.IsolatedAsyncioTestCase):
 
-    def tearDown(self):
-        secret_paths.reset()
-
     async def test_a_body_the_reply_redacts_has_no_hash(self):
-        secret_paths.configure(f"http://127.0.0.1:9592/{SECRET}/mcp")
         for body in ({**BODY, "description": f"see {SECRET}"},
                      {**BODY, "sequence": [{"data": {"url": f"/{SECRET}/x"}}]},
                      {**BODY, "fields": {SECRET: {"name": "synthetic"}}}):
@@ -513,8 +510,9 @@ class RedactionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["metadata"]["config_hash_unavailable_reason"], "redacted")
                 self.assertNotIn(SECRET, json.dumps(reply))
 
-    async def test_with_a_secret_configured_an_unredacted_body_keeps_its_hash(self):
-        secret_paths.configure(f"http://127.0.0.1:9592/{SECRET}/mcp")
+    async def test_with_a_known_secret_an_unredacted_body_keeps_its_hash(self):
+        self.addCleanup(secret_set.reset)
+        secret_set.configure((SECRET,))
         reply, _, _, _ = await run()
         self.assertEqual(reply["metadata"]["config_hash"], BODY_HASH)
 

@@ -109,9 +109,8 @@ def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both, so this module's
     # synthetic values do not reach another module in the same test process.
-    from ha_mcp_engineering import secret_paths, secret_set
+    from ha_mcp_engineering import secret_set
 
-    secret_paths.reset()
     secret_set.reset()
 
 
@@ -142,7 +141,6 @@ class RetiredOptionTests(unittest.TestCase):
 
         with (
             patch.object(application.secret_paths, "install_stream_guard"),
-            patch.object(application.secret_paths, "configure"),
             patch.object(application, "configure_secret_set"),
             patch.object(application, "configure_logging"),
             patch.object(application, "load_settings", return_value=settings),

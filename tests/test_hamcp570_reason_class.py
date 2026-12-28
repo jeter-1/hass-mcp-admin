@@ -451,7 +451,7 @@ class ClientErrorNameClassTests(unittest.TestCase):
 
     def test_the_closed_name_set_is_exactly_the_package_exception_classes(self):
         classes = engineering_exception_classes()
-        # Not vacuous: both families are present (39 and 126 names today).
+        # Not vacuous: both families are present (39 and 124 names today).
         self.assertGreaterEqual(len(engineering_error_classes()), 39)
         self.assertGreaterEqual(len({cls for cls in classes
                                      if not issubclass(cls, errors.EngineeringServerError)}), 120)

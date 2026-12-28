@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path[:0] = [str(BETA), str(ROOT)]
 
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -37,9 +36,6 @@ def settings(response_size_limit=60_000):
         rate_limit_burst=25,
         destructive_services=frozenset(),
         response_size_limit=response_size_limit,
-        upstream_dashboard_mcp_url=(
-            "http://upstream:9583/synthetic-upstream-secret/mcp"
-        ),
     )
 
 
@@ -270,7 +266,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

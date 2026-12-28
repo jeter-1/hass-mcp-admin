@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering import application  # noqa: E402
-from ha_mcp_engineering import secret_paths  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.logging_config import (  # noqa: E402
     JsonFormatter,
@@ -80,16 +80,16 @@ class LogTimestampTests(unittest.TestCase):
         """HAMCP-358 (7): a known secret equal to the timestamp text leaves it raw.
 
         The formatter's sanitization pass has no per-call secret; the
-        process-wide secret path is the known secret it does see. With that
+        process-wide known-secret set is what it does see. With that
         secret equal to the record's timestamp text, the pass redacts the
         text in the message and the context. The timestamp stays raw only
         because it is added to the payload after that pass.
         """
-        secret_paths.configure(f"http://127.0.0.1:9583/{EXPECTED}/mcp")
-        self.addCleanup(secret_paths.reset)
+        self.addCleanup(secret_set.reset)
+        secret_set.configure((EXPECTED,))
         # The premise: this pass redacts the timestamp text in any field it sees.
         seen = sanitize_untrusted_data({"timestamp": EXPECTED}, max_string=2048)
-        self.assertEqual(seen.value, {"timestamp": secret_paths.MARKER})
+        self.assertEqual(seen.value, {"timestamp": secret_set.MARKER})
         captured = []
         logger = logging.getLogger("ha_mcp_engineering.hamcp358_probe")
         handler = logging.Handler()
@@ -322,7 +322,6 @@ class StartupPhaseTimingTests(unittest.IsolatedAsyncioTestCase):
 def tearDownModule():
     # HAMCP-288: _serve may install the process-wide secret-path redaction;
     # reset it so it cannot redact another module's data in this process.
-    secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

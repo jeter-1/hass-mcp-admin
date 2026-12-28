@@ -56,12 +56,12 @@ from test_hamcp582_automation_family import (  # noqa: E402
     BODY, ENTITY_ID, REGISTRY, CountingCore, by_entity_id, by_storage_id,
 )
 
-from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
-SECRET = "Synthetic680PathValueQx7"
+# The shape of the path ha-mcp makes by default.
+SECRET = "private_Synthetic680PathValQxA"
 # Core 2026.12.2 ``extended_dict`` for an automation entity.
 FULL_ENTRY = {
     "area_id": "synthetic_area",
@@ -202,9 +202,6 @@ class EntityEntryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ValidationTests(unittest.IsolatedAsyncioTestCase):
-    def tearDown(self):
-        secret_paths.reset()
-
     async def test_only_this_automations_validation_issues_are_returned_whole(self):
         reply, _ = await by_entity_id(frames=frames())
         self.assertTrue(reply["success"], reply)
@@ -339,7 +336,6 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("validation_unavailable", reply["metadata"]["enrichment_notes"])
 
     async def test_a_secret_in_the_error_text_is_redacted_and_the_hash_stays(self):
-        secret_paths.configure(f"http://127.0.0.1:9680/{SECRET}/mcp")
         placeholders = dict(issue()["translation_placeholders"], error=f"calls /{SECRET}/mcp")
         reply, _ = await by_entity_id(frames=frames(issues=[issue(translation_placeholders=placeholders)]))
         self.assertTrue(reply["success"], reply)
@@ -349,7 +345,6 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reply["metadata"]["config_hash_unavailable_reason"])
 
     async def test_a_secret_in_the_learn_more_url_is_redacted(self):
-        secret_paths.configure(f"http://127.0.0.1:9680/{SECRET}/mcp")
         url = f"https://www.example.invalid/{SECRET}/mcp"
         reply, _ = await by_entity_id(frames=frames(issues=[issue(learn_more_url=url)]))
         self.assertTrue(reply["success"], reply)

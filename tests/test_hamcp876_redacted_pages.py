@@ -48,9 +48,7 @@ def source(tool, text, count=ROWS):
 
 class RedactedPages(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.addCleanup(secret_paths.reset)
         self.addCleanup(secret_set.reset)
-        secret_paths.reset()
         secret_set.configure([SECRET])
 
     async def page(self, tool, rows, *, size_limit=None, **arguments):
@@ -90,19 +88,6 @@ class WalkTests(RedactedPages):
                 self.assertEqual(self.seen(tool, pages), expected)
                 self.assertEqual({page["total"] for page in pages}, {ROWS})
                 self.assertIn(MARKER, json.dumps(pages))
-
-    async def test_every_row_is_on_one_page_with_a_configured_path(self):
-        secret_set.reset()
-        # The shortest form that is replaced, so that the marker is longer.
-        short = PATH_TOKEN[:secret_paths.MIN_FRAGMENT]
-        secret_paths.configure("http://synthetic.invalid:9583/" + short)
-        self.assertIn(MARKER, secret_paths.redact("/" + short))
-        for tool in TOOLS:
-            with self.subTest(tool=tool):
-                rows, expected = source(tool, ("/" + short + " ") * 60)
-                pages = await self.walk(tool, rows)
-                self.assertEqual(self.seen(tool, pages), expected)
-                self.assertNotIn(short, json.dumps(pages))
 
     async def test_a_page_is_as_full_as_the_limit_allows(self):
         size_limit = 20_000

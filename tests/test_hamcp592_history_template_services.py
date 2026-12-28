@@ -379,9 +379,7 @@ class HistoryTests(Case):
         self.assertLessEqual(abs(counts[0] - counts[1]), 1)
 
     async def test_the_secret_path_is_redacted_before_the_reply_is_sized(self):
-        secret = "private_SYNTH592" + secrets.token_urlsafe(12)
-        secret_paths.configure(url(secret))
-        self.addCleanup(secret_paths.reset)
+        secret = "private_SYNTH592" + secrets.token_hex(6) + "xA"
         row = state(TEMPERATURE, url(secret), "2026-10-19T01:00:00+00:00")
         reply, _, _ = await served(
             lambda: compatibility.get_history(TEMPERATURE, minimal=False, **WINDOW),
@@ -391,13 +389,12 @@ class HistoryTests(Case):
         self.assertIn(secret_paths.MARKER, reply["data"]["entities"][0]["states"][0]["state"])
 
     async def test_rows_are_sized_as_redacted(self):
-        # Cursor r1 R1-01: a secret path of 8 characters grows into the
-        # marker and a long one shrinks; either way the page is sized on
-        # the redacted rows, so a budget that fits one form and not the
-        # other decides the trim.
-        self.addCleanup(secret_paths.reset)
+        # Cursor r1 R1-01: a secret path shrinks into the marker; the page is
+        # sized on the redacted rows, so a budget that fits only those keeps
+        # every row.
+        secret = "private_SYNTH592" + secrets.token_hex(6) + "xA"
 
-        def data(secret):
+        def data():
             rows = [{"state": f"see {secret} here", "last_changed": "2026-10-19T01:00:00+00:00"}
                     for _ in range(20)]
             entity = {"entity_id": TEMPERATURE, "states": rows, "total_count": 20, "offset": 40,
@@ -408,30 +405,18 @@ class HistoryTests(Case):
             return len(json.dumps(value, separators=(",", ":")))
 
         reserve = compatibility.HISTORY_ENVELOPE_RESERVE
-        for secret, grows in (("s592" + secrets.token_hex(2), True),
-                              ("private_SYNTH592" + secrets.token_hex(12), False)):
-            with self.subTest(grows=grows):
-                secret_paths.reset()
-                secret_paths.configure(url(secret))
-                raw = data(secret)
-                redacted = deepcopy(raw)
-                redacted["entities"][0]["states"] = [
-                    secret_paths.redact_tree(row) for row in redacted["entities"][0]["states"]]
-                self.assertEqual(size(redacted) > size(raw), grows)
-                # The budget fits the raw rows when they grow, the redacted ones when they shrink.
-                budget = min(size(raw), size(redacted))
-                self.limited(budget + reserve)
-                compatibility._fit_history(raw, "states", [])
-                entity = raw["entities"][0]
-                self.assertNotIn(secret, json.dumps(raw))
-                self.assertLessEqual(size(raw), budget)
-                if grows:
-                    self.assertTrue(0 < entity["count"] < 20, entity["count"])
-                    self.assertEqual((entity["has_more"], entity["next_offset"]),
-                                     (True, 40 + entity["count"]))
-                else:
-                    self.assertEqual((entity["count"], entity["has_more"], entity["next_offset"]),
-                                     (20, False, None))
+        raw = data()
+        redacted = deepcopy(raw)
+        redacted["entities"][0]["states"] = [
+            secret_paths.redact_tree(row) for row in redacted["entities"][0]["states"]]
+        budget = size(redacted)
+        self.assertLess(budget, size(raw))
+        self.limited(budget + reserve)
+        compatibility._fit_history(raw, "states", [])
+        entity = raw["entities"][0]
+        self.assertNotIn(secret, json.dumps(raw))
+        self.assertLessEqual(size(raw), budget)
+        self.assertEqual((entity["count"], entity["has_more"], entity["next_offset"]), (20, False, None))
 
     async def test_a_row_too_large_for_any_page_is_skipped_and_named(self):
         # Cursor r1 R1-02: the newest row is larger than the budget; the

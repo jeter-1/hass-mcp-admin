@@ -2,17 +2,15 @@
 
 Each screen used to see only the secrets its caller passed; the audit sink,
 structured log events and the dependency analysis passed the access secret
-alone. Startup now configures one set (the access secret, the Core token and
-the endpoint's credential parts, never a query key name or a credential key
-word), and every primitive that compares text with known secrets reads it.
-D68b: the endpoint's ``secret_values`` keeps query values and drops query key
-names. Every value here is synthetic.
+alone. Startup now configures one set (the access secret and the Core token),
+and every primitive that compares text with known secrets reads it. Until
+2.21.0 the set also held the credential parts of the ha-mcp address; that
+address is gone (HAMCP-652). Every value here is synthetic.
 """
 
 from __future__ import annotations
 
 import ast
-import dataclasses
 import io
 import json
 import logging
@@ -26,14 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from ha_mcp_engineering import application  # noqa: E402
-from ha_mcp_engineering import secret_paths as SP  # noqa: E402
 from ha_mcp_engineering import secret_set as SS  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.audit_baseline import capture_contracts, storage_screen  # noqa: E402
 from ha_mcp_engineering.backup_inventory.projection import Projector  # noqa: E402
 from ha_mcp_engineering.clients.rest import bounded_provider_reason  # noqa: E402
 from ha_mcp_engineering.clients.websocket import CONDITION_REFUSAL_MESSAGE  # noqa: E402
-from ha_mcp_engineering.configuration import Settings, parse_upstream_dashboard_endpoint  # noqa: E402
+from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.configuration_definitions.credentials import (  # noqa: E402
     RULE_KNOWN_SECRET, credential_rules,
 )
@@ -58,43 +55,34 @@ ACCESS = "synthetic-hamcp726-access-secret"
 TOKEN = "synthetic-hamcp726-core-zq4"
 HOST = "synthetic-mcp-726.invalid"
 NETLOC = HOST + ":9583"
-PATH_SEGMENT = "private_synthetic726path"
 PASS_VALUE = "synthetic726passvalue"
-TOKEN_VALUE = "synthetic726tokenvalue"
-ENDPOINT = f"http://{NETLOC}/{PATH_SEGMENT}/mcp?password={PASS_VALUE}&token={TOKEN_VALUE}"
-KEY_WORDS = ("password", "token", "api_key", "access_token")
-KEYWORD_ENDPOINT = (f"https://{HOST}/mcp?password={PASS_VALUE}&token={TOKEN_VALUE}"
-                    "&api_key=synthetic726apikeyvalue&access_token=synthetic726accessvalue")
-# R-726-K: a value the endpoint does not hold, behind the ``password=`` rule.
+# R-726-K: a value the set does not hold, behind the ``password=`` rule.
 RULE_VALUE = "synthetic726RuleValue"
 RULE_REASON = f"bad password={RULE_VALUE} here"
 MARKER = "[REDACTED:token]"
 
 
-def settings(endpoint: str = ENDPOINT) -> Settings:
+def settings() -> Settings:
     return Settings(
         ha_url="http://supervisor/core", ha_token=TOKEN, access_secret=ACCESS, port=8100,
         audit_path="unused-synthetic-audit.jsonl", rate_limit_per_minute=120, rate_limit_burst=20,
-        destructive_services=frozenset(), upstream_dashboard_mcp_url=endpoint,
+        destructive_services=frozenset(),
     )
 
 
-def configure(endpoint: str = ENDPOINT) -> None:
-    """What both startup paths run, in their order."""
-    SP.configure(endpoint)
-    application.configure_secret_set(settings(endpoint))
-
-
 class Configured(unittest.TestCase):
-    endpoint = ENDPOINT
+    """The set as startup configures it, with the test's own values beside it."""
+
+    extra: tuple[str, ...] = ()
 
     def setUp(self):
         self.addCleanup(SS.reset)
-        self.addCleanup(SP.reset)
-        configure(self.endpoint)
+        application.configure_secret_set(settings())
+        if self.extra:
+            SS.configure((*SS.values(), *self.extra))
 
 
-async def serialized_reply(message: str, *, condition: bool, endpoint: str = ENDPOINT) -> tuple[dict, str]:
+async def serialized_reply(message: str, *, condition: bool) -> tuple[dict, str]:
     """The template or condition refusal reply, through the registered tool (as in HAMCP-728)."""
     if condition:
         refusal = HomeAssistantApiError(details={
@@ -114,17 +102,11 @@ async def serialized_reply(message: str, *, condition: bool, endpoint: str = END
         with patch.object(compatibility, "rest", new=AsyncMock(return_value="ok")), \
                 patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
                 patch.object(compatibility, "ACCESS_SECRET", ACCESS), \
-                patch.object(compatibility, "HA_TOKEN", TOKEN), \
-                patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                    compatibility.SETTINGS, upstream_dashboard_mcp_url=endpoint)):
+                patch.object(compatibility, "HA_TOKEN", TOKEN):
             text = await compatibility.render_template(**arguments)
     finally:
         end_request(token)
     return json.loads(text), text
-
-
-def full_endpoint_list(endpoint: str = ENDPOINT) -> tuple[str, ...]:
-    return parse_upstream_dashboard_endpoint(endpoint).secret_values
 
 
 class SecretSetPrimitiveTests(unittest.TestCase):
@@ -168,99 +150,6 @@ class SecretSetPrimitiveTests(unittest.TestCase):
         self.assertEqual(SS.redact("x synthetic-726-longer y"), f"x {MARKER} y")
 
 
-class KeyWordTests(Configured):
-    """A-726-K: no entry of the set or of the full endpoint list is a query key name or a key word."""
-
-    endpoint = KEYWORD_ENDPOINT
-
-    def test_the_full_endpoint_list_holds_query_values_never_key_names(self):
-        values = full_endpoint_list(KEYWORD_ENDPOINT)
-        for key in KEY_WORDS:
-            with self.subTest(key=key):
-                self.assertNotIn(key, values)
-        for value in (PASS_VALUE, TOKEN_VALUE, "synthetic726apikeyvalue", "synthetic726accessvalue"):
-            self.assertIn(value, values)
-        # Unchanged (D68b): the host, the netloc, the path and the whole query.
-        self.assertIn(HOST, values)
-        self.assertIn("/mcp", values)
-        self.assertIn(KEYWORD_ENDPOINT.split("?", 1)[1], values)
-
-    def test_the_set_holds_the_secrets_and_the_credential_values_only(self):
-        self.assertEqual(set(SS.values()), {ACCESS, TOKEN, PASS_VALUE, TOKEN_VALUE,
-                                            "synthetic726apikeyvalue", "synthetic726accessvalue"})
-        for word in KEY_WORDS:
-            self.assertNotIn(word, SS.values())
-        self.assertIn(HOST, SS.public())
-
-    def test_a_credential_that_is_a_key_word_never_joins_the_set(self):
-        for endpoint in (f"https://synthetic726user:password@{HOST}/mcp",
-                         f"https://synthetic726user:PASSWORD@{HOST}/mcp?q={PASS_VALUE}",
-                         f"https://synthetic726user:Authorization@{HOST}/mcp"):
-            with self.subTest(endpoint=endpoint.split("@")[0]):
-                configure(endpoint)
-                folded = {value.casefold() for value in SS.values()}
-                self.assertNotIn("password", folded)
-                self.assertNotIn("authorization", folded)
-                self.assertIn("synthetic726user", SS.values())
-
-    def test_a_query_key_equal_to_a_credential_part_drops_that_part(self):
-        endpoint = f"https://synthetic726user:synthetic726keyname@{HOST}/mcp?synthetic726keyname={PASS_VALUE}"
-        configure(endpoint)
-        for values in (SS.values(), full_endpoint_list(endpoint)):
-            self.assertNotIn("synthetic726keyname", values)
-            self.assertIn(PASS_VALUE, values)
-
-    def test_a_mixed_case_query_key_drops_a_credential_part_it_matches(self):
-        # The key name and the credential part differ only in case, either way round.
-        for user_part, key in (("Synthetic726KeyName", "Synthetic726KeyName"),
-                               ("synthetic726keyname", "Synthetic726KeyName"),
-                               ("SYNTHETIC726KEYNAME", "synthetic726KeyName")):
-            endpoint = f"https://synthetic726user:{user_part}@{HOST}/mcp?{key}={PASS_VALUE}"
-            with self.subTest(user_part=user_part, key=key):
-                configure(endpoint)
-                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
-                    folded = {value.casefold() for value in values}
-                    self.assertNotIn("synthetic726keyname", folded, name)
-                    self.assertIn(PASS_VALUE, values, name)
-                    self.assertIn("synthetic726user", values, name)
-
-    def test_a_blank_valued_query_key_drops_its_name_elsewhere_in_the_url(self):
-        # A key with an empty value, or with no ``=`` at all, is still a key name.
-        for query in ("synthetic726blankkey=", f"synthetic726blankkey=&q={PASS_VALUE}",
-                      f"q={PASS_VALUE}&synthetic726blankkey"):
-            endpoint = f"https://synthetic726user:synthetic726blankkey@{HOST}/mcp?{query}"
-            with self.subTest(query=query):
-                configure(endpoint)
-                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
-                    self.assertNotIn("synthetic726blankkey", values, name)
-                    self.assertIn("synthetic726user", values, name)
-        # Control: the same name with no such key stays in both lists.
-        endpoint = f"https://synthetic726user:synthetic726blankkey@{HOST}/mcp?q={PASS_VALUE}"
-        configure(endpoint)
-        for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
-            self.assertIn("synthetic726blankkey", values, name)
-
-    def test_a_key_word_from_any_field_is_in_neither_list(self):
-        # The 726 ruling: one rule for both lists, whatever field it came from.
-        for endpoint in (f"https://password:{PASS_VALUE}@{HOST}/mcp",
-                         f"https://PASSWORD:{PASS_VALUE}@{HOST}/mcp",
-                         f"https://synthetic726user:Authorization@{HOST}/mcp",
-                         f"https://access_token:{PASS_VALUE}@{HOST}/mcp?access_token={TOKEN_VALUE}"):
-            with self.subTest(endpoint=endpoint.split("@")[0]):
-                configure(endpoint)
-                for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
-                    folded = {value.casefold() for value in values}
-                    for word in ("password", "authorization", "access_token"):
-                        self.assertNotIn(word, folded, name)
-
-    def test_an_ordinary_userinfo_value_stays_in_both_lists(self):
-        endpoint = f"https://synthetic726user:{PASS_VALUE}@{HOST}/mcp"
-        configure(endpoint)
-        for values in (SS.values(), full_endpoint_list(endpoint)):
-            self.assertIn("synthetic726user", values)
-            self.assertIn(PASS_VALUE, values)
-
-
 class KeyWordSetTests(unittest.TestCase):
     """#756 moves the key words into ``secret_set``; every word still refuses everywhere."""
 
@@ -268,7 +157,6 @@ class KeyWordSetTests(unittest.TestCase):
 
     def setUp(self):
         self.addCleanup(SS.reset)
-        self.addCleanup(SP.reset)
 
     def test_the_key_words_are_the_seven_governance_words(self):
         self.assertEqual(SS.KEY_WORDS, frozenset(self.WORDS))
@@ -293,28 +181,15 @@ class KeyWordSetTests(unittest.TestCase):
                     safe = sanitize_context({key: "synthetic726value", "synthetic726key": "kept"})
                     self.assertEqual(safe, {"synthetic726key": "kept"})
 
-    def test_each_word_as_a_credential_part_is_in_neither_list(self):
-        for word in self.WORDS:
-            for form in (word, word.upper()):
-                endpoint = f"https://{form}:synthetic726partner@{HOST}/mcp"
-                with self.subTest(form=form):
-                    configure(endpoint)
-                    for name, values in (("set", SS.values()), ("full E", full_endpoint_list(endpoint))):
-                        self.assertNotIn(word, {value.casefold() for value in values}, name)
-                        self.assertIn("synthetic726partner", values, name)
-
 
 class KeyWordRegressionTests(Configured):
-    """R-726-K: query key ``password``; "bad password=<value> here" never publishes the value."""
-
-    endpoint = f"https://{HOST}/mcp?password={PASS_VALUE}"
+    """R-726-K: "bad password=<value> here" never publishes a value the set does not hold."""
 
     def known(self) -> tuple[str, ...]:
-        # What the full-endpoint sites pass, with the access secret and token.
-        return (ACCESS, TOKEN, *full_endpoint_list(self.endpoint))
+        return (ACCESS, TOKEN)
 
     def test_the_rest_provider_reason(self):
-        for known in ((), (ACCESS, TOKEN), self.known()):
+        for known in ((), self.known()):
             with self.subTest(known=len(known)):
                 reply = bounded_provider_reason(json.dumps({"message": RULE_REASON}), known)
                 self.assertEqual(reply, {"message": "bad password=[REDACTED:password] here"})
@@ -323,7 +198,7 @@ class KeyWordRegressionTests(Configured):
         async def run():
             for condition in (False, True):
                 with self.subTest(condition=condition):
-                    reply, text = await serialized_reply(RULE_REASON, condition=condition, endpoint=self.endpoint)
+                    reply, text = await serialized_reply(RULE_REASON, condition=condition)
                     self.assertNotIn(RULE_VALUE, text)
                     self.assertEqual(reply["details"]["provider_reason"]["message"],
                                      "bad password=[REDACTED:password] here")
@@ -361,13 +236,13 @@ class KeyWordRegressionTests(Configured):
 
 
 class ConfiguredValueRegressionTests(Configured):
-    """R-726-K as written: query key ``password``; "bad password=<that value> here"."""
+    """R-726-K as written: "bad password=<a value of the set> here"."""
 
-    endpoint = f"https://{HOST}/mcp?password={PASS_VALUE}"
+    extra = (PASS_VALUE,)
     REASON = f"bad password={PASS_VALUE} here"
 
     def known(self) -> tuple[str, ...]:
-        return (ACCESS, TOKEN, *full_endpoint_list(self.endpoint))
+        return (ACCESS, TOKEN, PASS_VALUE)
 
     def test_the_rest_provider_reason(self):
         for known in ((), (ACCESS, TOKEN), self.known()):
@@ -380,7 +255,7 @@ class ConfiguredValueRegressionTests(Configured):
         async def run():
             for condition in (False, True):
                 with self.subTest(condition=condition):
-                    reply, text = await serialized_reply(self.REASON, condition=condition, endpoint=self.endpoint)
+                    reply, text = await serialized_reply(self.REASON, condition=condition)
                     self.assertNotIn(PASS_VALUE, text)
                     self.assertIn(MARKER, reply["details"]["provider_reason"]["message"])
         import asyncio
@@ -418,17 +293,10 @@ class ConfiguredValueRegressionTests(Configured):
                                                   "diagnostics": []}, known)
 
 
-class UserinfoKeyWordRegressionTests(ConfiguredValueRegressionTests):
-    """The 726 ruling: userinfo user name ``password``; "bad password=<the password> here"."""
-
-    endpoint = f"https://password:{PASS_VALUE}@{HOST}/mcp"
-
-
 class PrimitiveGuardTests(Configured):
     """G1: each primitive sees the set with no secret from its caller."""
 
-    # The Core token, the access secret and each endpoint credential part.
-    VALUES = (TOKEN, ACCESS, PASS_VALUE, TOKEN_VALUE, PATH_SEGMENT)
+    VALUES = (TOKEN, ACCESS)
 
     def detections(self, value: str = TOKEN) -> dict[str, bool]:
         text = f"seen {value} here"
@@ -464,25 +332,17 @@ class PrimitiveGuardTests(Configured):
                     self.assertTrue(detected)
 
     def test_without_the_set_no_primitive_does(self):
-        # The control: each value is caught by the set, not by a rule or by
-        # the secret-path screen (which also holds the endpoint parts).
+        # The control: each value is caught by the set, not by a rule.
         SS.reset()
-        SP.reset()
-        # These synthetic names hit the yaml screen's connection_string rule
-        # on their own; its scanner row still shows the set's part.
-        named = (ACCESS, TOKEN_VALUE, PATH_SEGMENT)
+        # This synthetic name hits the yaml screen's connection_string rule
+        # on its own; its scanner row still shows the set's part.
+        named = (ACCESS,)
         for value in self.VALUES:
             for row, detected in self.detections(value).items():
                 with self.subTest(value=value[:12], row=row):
                     if row == "P7" and value in named:
                         continue
                     self.assertFalse(detected)
-
-    def test_each_endpoint_credential_part_is_caught_alone(self):
-        for value in (PASS_VALUE, TOKEN_VALUE, PATH_SEGMENT, ACCESS):
-            with self.subTest(value=value[:12]):
-                self.assertIn(RULE_KNOWN_SECRET, credential_rules(f"seen {value} here"))
-                self.assertTrue(SS.contains(value))
 
 
 def _function(tree: ast.Module, dotted: str) -> ast.AST | None:
@@ -569,40 +429,27 @@ class PrimitiveTableTests(unittest.TestCase):
 
 
 class StartupTests(unittest.TestCase):
-    """G2: both startup paths configure the set, right after the secret-path redaction."""
+    """G2: both startup paths configure the set, before anything is logged."""
 
-    def test_both_startup_paths_configure_the_set_after_the_secret_paths(self):
+    def test_both_startup_paths_configure_the_set(self):
         tree = ast.parse((PACKAGE / "application.py").read_text(encoding="utf-8"))
         functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
         for name in ("create_application", "main"):
             with self.subTest(path=name):
                 body = [ast.unparse(statement) for statement in functions[name].body]
-                at = body.index("secret_paths.configure(settings.upstream_dashboard_mcp_url)")
-                self.assertEqual(body[at + 1], "configure_secret_set(settings)")
+                self.assertEqual(body.count("configure_secret_set(settings)"), 1)
         main = [ast.unparse(statement) for statement in functions["main"].body]
         self.assertLess(main.index("configure_secret_set(settings)"), main.index("configure_logging(settings.log_level)"))
 
-    def test_the_configured_set_holds_the_access_secret_and_the_token(self):
+    def test_the_configured_set_is_the_access_secret_and_the_token(self):
         self.addCleanup(SS.reset)
-        self.addCleanup(SP.reset)
-        configure()
-        self.assertEqual(SS.values()[:2], (ACCESS, TOKEN))
-        self.assertEqual(set(SS.values()), {ACCESS, TOKEN, PASS_VALUE, TOKEN_VALUE, PATH_SEGMENT})
-        self.assertEqual(SS.public(), (NETLOC, HOST))
-
-    def test_no_endpoint_and_an_unparsable_endpoint_still_configure_the_secrets(self):
-        self.addCleanup(SS.reset)
-        self.addCleanup(SP.reset)
-        for endpoint in ("", "   ", "http://[synthetic-bad"):
-            with self.subTest(endpoint=endpoint):
-                SP.reset()
-                application.configure_secret_set(settings(endpoint))
-                self.assertEqual(SS.values(), (ACCESS, TOKEN))
-                self.assertEqual(SS.public(), ())
+        application.configure_secret_set(settings())
+        self.assertEqual(SS.values(), (ACCESS, TOKEN))
+        self.assertEqual(SS.public(), ())
 
     def test_every_test_module_that_builds_the_application_resets_the_set(self):
-        # The set is process-wide like the secret-path redaction (HAMCP-288):
-        # a module that builds the application must reset it.
+        # The set is process-wide: a module that builds the application must
+        # reset it.
         targets = {"create_application", "_serve"}
         trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in (ROOT / "tests").glob("test_*.py")}
 
@@ -640,11 +487,6 @@ class StartupTests(unittest.TestCase):
         self.assertGreaterEqual(len(building), 14)
         for module in sorted(building):
             with self.subTest(module=module):
-                source = ast.unparse(trees[module])
-                if module == "test_hamcp288_secret_path_containment":
-                    # Its main() tests run in one class; that class resets it.
-                    self.assertIn("self.addCleanup(secret_set.reset)", source)
-                    continue
                 teardown = [node for node in trees[module].body
                             if isinstance(node, ast.FunctionDef) and node.name == "tearDownModule"]
                 self.assertEqual(len(teardown), 1)
@@ -720,7 +562,13 @@ class MemoTests(Configured):
 
 
 class PublicEntryTests(Configured):
-    """G5 / G6: the host and a query key are words, not secrets."""
+    """G5 / G6: a public entry of the set and a key word are words, not secrets."""
+
+    extra = (PASS_VALUE,)
+
+    def setUp(self):
+        super().setUp()
+        SS.configure(SS.values(), public=(NETLOC, HOST))
 
     def test_the_host_and_the_word_token_are_not_redacted(self):
         text = f"open {HOST} on {NETLOC}; the token count and the password field"
@@ -730,16 +578,13 @@ class PublicEntryTests(Configured):
         data = {"host": HOST, "word": "token", "text": text}
         self.assertEqual(dump_json_with_truncation(data)[0], json.dumps(data, indent=2))
 
-    def test_a_wrapped_host_on_the_refusal_paths_is_not_redacted(self):
+    def test_a_wrapped_public_entry_is_not_redacted(self):
         message = f"bad {HOST[:9]} {HOST[9:]} here"
-
-        async def run():
-            for condition in (False, True):
-                with self.subTest(condition=condition):
-                    reply, _text = await serialized_reply(message, condition=condition)
-                    self.assertEqual(reply["details"]["provider_reason"]["message"], message)
-        import asyncio
-        asyncio.run(run())
+        known = (ACCESS, TOKEN, HOST)
+        self.assertEqual(bounded_provider_reason(json.dumps({"message": message}), known), {"message": message})
+        # Control: the same value is redacted when the set does not name it public.
+        SS.configure(SS.values())
+        self.assertNotEqual(bounded_provider_reason(json.dumps({"message": message}), known), {"message": message})
 
     def test_a_wrapped_credential_on_the_refusal_paths_is_still_redacted(self):
         message = f"bad {PASS_VALUE[:9]}\n{PASS_VALUE[9:]} here"
@@ -756,6 +601,8 @@ class PublicEntryTests(Configured):
 
 class ResponseBackstopTests(Configured):
     """E2-3: a response never carries a value of the set, whatever produced it."""
+
+    extra = (PASS_VALUE,)
 
     def test_a_value_in_text_and_in_a_key_is_replaced(self):
         data = {"note": f"see {TOKEN} and {ACCESS}", f"key {TOKEN}": [f"{PASS_VALUE}"], "n": 3}
@@ -825,7 +672,6 @@ class ResponseBackstopTests(Configured):
 
 def tearDownModule():
     SS.reset()
-    SP.reset()
 
 
 if __name__ == "__main__":

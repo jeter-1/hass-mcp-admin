@@ -676,7 +676,7 @@ class RadioStep(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core, self.runtime = RadioCore(), LeaseRuntime()
         self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
-                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+                                          websocket_url="ws://127.0.0.1:9/ws")
         self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
         search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
         search.start()
@@ -824,7 +824,7 @@ class EntryRadioStep(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core, self.runtime = RadioCore(), LeaseRuntime()
         self.configured = SimpleNamespace(ha_token=RADIO_TOKEN, access_secret=RADIO_SECRET,
-                                          upstream_dashboard_mcp_url="", websocket_url="ws://127.0.0.1:9/ws")
+                                          websocket_url="ws://127.0.0.1:9/ws")
         self.canaries = (NETWORK_KEY, RADIO_TOKEN, RADIO_SECRET)
         search = patch.multiple(acceptance.native_search.SEARCH, session_factory=None, known_secrets=())
         search.start()

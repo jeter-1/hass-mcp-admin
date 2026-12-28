@@ -318,16 +318,13 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((client.calls, reader.core_reads), ([], 0))
 
     def test_factory_shares_one_client_and_carries_the_gateway_redaction_set(self):
-        endpoint = f"http://local-ha-mcp:9583/{ENDPOINT_SECRET}/mcp"
-        factory = native.reader_factory(settings(upstream_dashboard_mcp_url=endpoint))
+        factory = native.reader_factory(settings())
         first, second = factory(), factory()
         self.assertIsNot(first, second)
         self.assertIs(first.client, second.client)
         self.assertIsInstance(first.client, HomeAssistantRestClient)
         self.assertEqual(first.core_reads, 0)
-        self.assertEqual(first.known_secrets[:2], (ACCESS_SECRET, HA_TOKEN))
-        self.assertTrue(any(ENDPOINT_SECRET in secret for secret in first.known_secrets[2:]))
-        self.assertEqual(native.reader_factory(settings())().known_secrets, (ACCESS_SECRET, HA_TOKEN))
+        self.assertEqual(first.known_secrets, (ACCESS_SECRET, HA_TOKEN))
         self.assertEqual((first.version, first.contract), (c.NATIVE_VERSION, native.CONTRACT))
         self.assertEqual(c.REVIEWED_VERSIONS, {c.NATIVE_VERSION})
 

@@ -11,10 +11,9 @@ the cooperative projection rebuild and the stale records view, never reach a
 lifecycle write (H4).
 
 Rotation is one input at a time: rebinding ``sensitive_values`` to an equal
-but new tuple, a synthetic secret-path reconfiguration
-(``secret_paths.reset()``, which moves the generation and adds no fragment),
-or a synthetic known-secret set reconfiguration (``secret_set.reset()``,
-which moves its generation and adds no value).
+but new tuple, or a synthetic known-secret set reconfiguration
+(``secret_set.reset()``, which moves its generation and adds no value). The
+secret-path generation is constant since the ha-mcp address is gone (HAMCP-899).
 Synthetic fixtures only.
 """
 
@@ -39,7 +38,7 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BETA_DIR))
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime.health_scan import HealthScanFence  # noqa: E402
 from ha_mcp_engineering import paging  # noqa: E402
@@ -73,7 +72,7 @@ from tests.test_hamcp626_list_plans_budget import _freeze_clock  # noqa: E402
 S = ChangeGovernanceService
 SERVICE_SOURCE = Path(inspect.getsourcefile(service_module))
 PACKAGE = BETA_DIR / "ha_mcp_engineering"
-KINDS = ("values", "path_generation", "set_generation")
+KINDS = ("values", "set_generation")
 SUPERSEDED = {"reason": "health_snapshot_superseded"}
 APPLY_HELPERS = (
     "_apply_plan_expiration_state",
@@ -95,8 +94,6 @@ def rotate(service: ChangeGovernanceService, kind: str) -> None:
         assert values, "an empty tuple is a singleton; rotation needs values"
         service.sensitive_values = tuple(list(values))
         assert service.sensitive_values is not values
-    elif kind == "path_generation":
-        secret_paths.reset()
     else:
         assert kind == "set_generation", kind
         secret_set.reset()
@@ -157,7 +154,6 @@ class _Lifecycle(ConfigurationPlanTestCase):
         self.clock = Clock()
         self.clock.value = self.service.now()
         self.service.now = self.clock
-        self.addCleanup(secret_paths.reset)
         self.addCleanup(secret_set.reset)
 
     async def plan(self) -> dict:
@@ -475,20 +471,6 @@ class _Health(_Lifecycle):
 
 
 class HealthContextTests(_Health):
-    async def test_secret_path_generation_change_misses_every_171_entry(self):
-        """1a: the 171 key carries the digest, which covers the generation."""
-
-        def run():
-            return self.service._safety_verdict_last_run
-
-        await self.service.async_health_summary()
-        await self.service.async_health_summary()
-        self.assertEqual(run()["hits"], self.PLANS)
-        secret_paths.reset()
-        await self.service.async_health_summary()
-        self.assertEqual(run()["hits"], 0)
-        self.assertEqual(run()["misses"], self.PLANS)
-
     async def test_secret_set_generation_change_misses_every_171_entry(self):
         """Mx7: the digest covers the known-secret set generation too."""
 
@@ -745,20 +727,18 @@ class HealthContextTests(_Health):
     async def test_assembly_memo_is_restored_only_under_the_scan_context(self):
         """24d: the fingerprint carries the scan's digest."""
 
-        for reconfigure in (secret_paths.reset, secret_set.reset):
-            with self.subTest(reconfigure=reconfigure.__module__):
-                await self.service.async_health_summary()
-                await self.service.async_health_summary()
-                self.assertEqual(
-                    self.service._health_incremental_last_run["assembly"],
-                    "reused",
-                )
-                reconfigure()
-                await self.service.async_health_summary()
-                self.assertEqual(
-                    self.service._health_incremental_last_run["assembly"],
-                    "rebuilt",
-                )
+        await self.service.async_health_summary()
+        await self.service.async_health_summary()
+        self.assertEqual(
+            self.service._health_incremental_last_run["assembly"],
+            "reused",
+        )
+        secret_set.reset()
+        await self.service.async_health_summary()
+        self.assertEqual(
+            self.service._health_incremental_last_run["assembly"],
+            "rebuilt",
+        )
 
     async def test_acknowledgement_memo_misses_after_rotation(self):
         """24a: the acknowledgement memo key gains the context digest."""
@@ -774,12 +754,9 @@ class HealthContextTests(_Health):
             first = self.service._acknowledgement_health()
             self.service._acknowledgement_health()
             self.assertEqual(len(reads), 1)
-            secret_paths.reset()
-            self.assertEqual(self.service._acknowledgement_health(), first)
-            self.assertEqual(len(reads), 2)
             secret_set.reset()
             self.assertEqual(self.service._acknowledgement_health(), first)
-            self.assertEqual(len(reads), 3)
+            self.assertEqual(len(reads), 2)
             # The read-only (Ingress) branch never rebuilds the index, so a
             # context change leaves every other key input unchanged there:
             # only the digest tells the memo the screen moved. (Above, the
@@ -792,7 +769,7 @@ class HealthContextTests(_Health):
                 )
 
             self.assertEqual(await health(), first)
-            self.assertEqual(len(reads), 3)
+            self.assertEqual(len(reads), 2)
             generations = (
                 self.service.repository.generation,
                 self.service.task_repository.generation,
@@ -808,7 +785,7 @@ class HealthContextTests(_Health):
                 ),
                 generations,
             )
-            self.assertEqual(len(reads), 4)
+            self.assertEqual(len(reads), 3)
 
     async def test_sync_health_build_refuses_a_superseded_history(self):
         """The sync build's own capture: a move during resolution refuses."""
@@ -1126,7 +1103,7 @@ class DetectorInputMemoTests(_Lifecycle):
     not."""
 
     TERMINAL = 3
-    INPUTS = ("values", "path_generation", "set_generation")
+    INPUTS = ("values", "set_generation")
 
     async def terminal_plans(self) -> list[str]:
         plan_ids = []
@@ -1422,7 +1399,6 @@ class _ListStore(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "plans"
         _write_terminal_history(self.root, self.PLANS)
-        self.addCleanup(secret_paths.reset)
         self.addCleanup(secret_set.reset)
         self.service = self.make_service()
 
@@ -1843,30 +1819,28 @@ class ProjectionCurrencyTests(_ListStore):
                 self.assertEqual(reads, [])
                 self.assertNotIn("projection_failed_plans_status", records)
 
-    async def test_a_secret_path_change_mid_pass_discards_the_pass(self):
-        """G6c: the rebuild pass checks both generations as well as values."""
+    async def test_a_secret_set_change_mid_pass_discards_the_pass(self):
+        """G6c: the rebuild pass checks the set generation as well as values."""
 
         original = S._index_projection
-        for reconfigure in (secret_paths.reset, secret_set.reset):
-            with self.subTest(reconfigure=reconfigure.__module__):
-                fired: list[int] = []
+        fired: list[int] = []
 
-                def index(service, *args, **kwargs):
-                    if not fired:
-                        fired.append(1)
-                        reconfigure()
-                    return original(service, *args, **kwargs)
+        def index(service, *args, **kwargs):
+            if not fired:
+                fired.append(1)
+                secret_set.reset()
+            return original(service, *args, **kwargs)
 
-                self.service.repository.rebuild_navigation_index()
-                with patch.object(S, "_index_projection", index):
-                    self.assertFalse(
-                        await self.service._projection_rebuild_pass()
-                    )
-                    self.assertFalse(self.service._projection_index_current())
-                    self.assertTrue(
-                        await self.service._projection_rebuild_pass()
-                    )
-                self.assertTrue(self.service._projection_index_current())
+        self.service.repository.rebuild_navigation_index()
+        with patch.object(S, "_index_projection", index):
+            self.assertFalse(
+                await self.service._projection_rebuild_pass()
+            )
+            self.assertFalse(self.service._projection_index_current())
+            self.assertTrue(
+                await self.service._projection_rebuild_pass()
+            )
+        self.assertTrue(self.service._projection_index_current())
 
 
 # --- Static pins -----------------------------------------------------------
@@ -2066,8 +2040,6 @@ class StaticPinTests(unittest.TestCase):
     # Condition 1: every reconfiguration entry point, pinned with the
     # function that runs it. Each runs on the event-loop thread at startup.
     RECONFIGURATION_SITES = {
-        ("application.py", "create_application"),
-        ("application.py", "main"),
         ("application.py", "configure_secret_set"),
     }
     # run_bulk: the bounded bulk pool (HAMCP-801/804).
@@ -2104,17 +2076,13 @@ class StaticPinTests(unittest.TestCase):
             "sensitive_values",
         }
         self.assertEqual(off_loop_targets & reconfigurers, set())
-        # Each module defines reset() over configure(); neither is
-        # reachable from a thread target elsewhere.
-        for module in (secret_paths, secret_set):
-            with self.subTest(module=module.__name__):
-                configure = inspect.getsource(module.configure)
-                self.assertIn("with _LOCK:", configure)
+        # reset() is defined over configure(); neither is reachable from a
+        # thread target elsewhere.
+        self.assertIn("with _LOCK:", inspect.getsource(secret_set.configure))
 
 
 def tearDownModule() -> None:
     # The known-secret set is process-wide (HAMCP-726); this module rotates it.
-    secret_paths.reset()
     secret_set.reset()
 
 
