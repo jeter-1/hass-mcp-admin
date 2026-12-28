@@ -254,8 +254,9 @@ for everything.
 **Open: waits for F3 (#836).** The rule that the owner approved (D201b), word
 for word: "After a restart, the change continues, and each step is sent at most once. It only continues while your approval is valid. If the approval runs out, or a step fails or is refused, the remaining steps are not sent. The plan then shows which steps were done and which weren't, and asks for a manual check."
 
-The rule has one known exception, the first of these limits. The owner has not yet
-decided on it. All three are also in 2.4.2-beta.25.
+The rule has one known exception, the first of these limits. The owner accepted it
+as a known limit of this release (D215b); a fix has its own task for a later release.
+All three limits are also in 2.4.2-beta.25.
 
 - **A stop at one exact moment holds up all changes for a time (HAMCP-934).** The
   moment is when an approval is already recorded as used on the plan, but not yet on
@@ -264,8 +265,17 @@ decided on it. All three are also in 2.4.2-beta.25.
   - The server is not ready and refuses other approved changes, until just after the
     approval of the stuck change ends (up to about 2 hours). Then the stuck change is
     recorded as failed, and the server is ready again.
-  - **Way out:** cancel the stuck task with `cancel_execution_task`. Another restart
-    does not help.
+  - **Way out:** cancel the stuck task. Another restart does not help.
+    1. Find the task: call `list_execution_tasks` with the `plan_id` of the change
+       that was being applied when the server stopped. Its state is `created` or
+       `preflight`.
+    2. Call `cancel_execution_task` with its `task_id`. The answer is
+       `cancelled_pre_dispatch`. Nothing was sent, so there is nothing to undo. If a
+       step was already sent, the tool refuses and cancels nothing.
+    3. Wait a few minutes. In our test with made-up data, the server was ready again
+       at the next check, 3 minutes later.
+    4. If you still want the cancelled change, make a new plan and approve it. The old
+       plan cannot be applied again.
   - A change that was refused meanwhile stays approved, but it is not sent later by
     itself. Apply it again while its own approval is valid.
 - **An old text can stay on a change that succeeded (HAMCP-935).** A change that
