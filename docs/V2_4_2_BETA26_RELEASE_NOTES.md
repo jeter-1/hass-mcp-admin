@@ -512,6 +512,10 @@ contract has the checks.
 - **Open: waits for H4.** What happens to saved ha-mcp options at the update. After H4,
   a private ha-mcp path that you chose yourself is no longer hidden, because
   Engineering does not know it any more. A generated one still is.
+- **Open: waits for H4, and holds only once H4 is in the release.** An ha-mcp add-on
+  whose name does not contain ha_mcp is no longer recognized. Its log and its settings
+  can then be read, and a change of its settings can be planned, like for any other
+  add-on. A custom ha-mcp path in them is not hidden.
 
 ## Evidence
 
