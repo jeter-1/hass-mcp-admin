@@ -72,7 +72,6 @@ from tests.test_hamcp476_automation_run_counts import (  # noqa: E402
 )
 from tests.test_hamcp809_793_r1_fixes import app_settings  # noqa: E402
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
-    LEGACY_PROVIDER,
     RUNTIME,
     SELF,
     UPSTREAM_SLUG,
@@ -119,7 +118,7 @@ class _F3Harness(_ServiceHarness):
         self.supervisor.addons[UPSTREAM_SLUG] = info(UPSTREAM_SLUG)
 
     def lifecycle(self, supervisor=None):
-        return gateway(supervisor or self.supervisor, legacy=self.legacy,
+        return gateway(supervisor or self.supervisor,
                        runtime=RUNTIME)
 
     async def f3(self, lifecycle=None):
@@ -147,7 +146,6 @@ class NativeRestartTests(_F3Harness):
                 result = await service.apply(plan["plan_id"], plan["plan_hash"])
                 self.assertIs(result["provider_dispatch_occurred"], True, result)
                 self.assertEqual(self.supervisor.posts, [post])
-                self.assertEqual(self.legacy.calls, [])
 
     async def test_the_locks_name_the_target_and_not_ha_mcp(self):
         service = await self.f3()
@@ -171,22 +169,6 @@ class NativeRestartTests(_F3Harness):
              ("addon:home-assistant-supervisor", "shared")},
         )
 
-    async def test_a_plan_stored_with_ha_mcp_is_not_moved(self):
-        old = await self.f3(gateway(None, legacy=self.legacy))
-        created = await old.create_addon_restart_plan(addon_slug=SLUG)
-        plan = await self.grant(old, created)
-        self.assertEqual(
-            self.repository.get(plan["plan_id"]).operational.provider,
-            LEGACY_PROVIDER,
-        )
-        new = await self.f3()
-        await new.apply(plan["plan_id"], plan["plan_hash"])
-        self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(
-            self.repository.get(plan["plan_id"]).operational.provider,
-            LEGACY_PROVIDER,
-        )
-
     async def test_the_other_four_are_refused_before_any_request(self):
         service = await self.f3()
         self.supervisor.requests.clear()
@@ -204,7 +186,6 @@ class NativeRestartTests(_F3Harness):
                     self.assertEqual(raised.exception.code,
                                      ErrorCode.OPERATIONAL_VALIDATION_FAILED)
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(self.legacy.calls, [])
         self.assertEqual(self.repository.list(), [])
 
 
@@ -260,7 +241,7 @@ class ExactIdentityTests(_F3Harness):
 
     def lossy_lifecycle(self, slug, changes, **options):
         identity = self.bound(changes) if slug == "self" else SELF
-        return gateway(self.supervisor, legacy=self.legacy, runtime=RUNTIME,
+        return gateway(self.supervisor, runtime=RUNTIME,
                        self_identity=identity, **options)
 
     async def test_no_plan_is_made(self):
@@ -362,38 +343,6 @@ class ExactIdentityTests(_F3Harness):
                     self.assertEqual(result["status"], "failed", result)
                     self.assertEqual(
                         result["mismatch_fields"], ["addon_identity"])
-
-    async def test_the_ha_mcp_route_of_an_old_plan_is_unchanged(self):
-        # Its provider reports what it always did; equal values still settle.
-        class Lossy(type(self.legacy)):
-            changes: dict = {}
-
-            async def get_addon(self, slug):
-                return await super().get_addon(slug) | self.changes
-
-        legacy = Lossy()
-        lifecycle = gateway(self.supervisor, legacy=legacy, runtime=RUNTIME)
-        for name, (planned, current) in {
-            "no version": ({"version": None}, {"version": None}),
-            "no name": ({"name": None}, {"name": None}),
-            "a name of 200 characters": ({"name": "n" * 200}, {"name": "n" * 200}),
-            "a version that is gone": ({}, {"version": None}),
-        }.items():
-            with self.subTest(name):
-                legacy.changes = planned
-                evidence = await lifecycle.planning_evidence(
-                    "restart_addon", SLUG, provider=LEGACY_PROVIDER)
-                self.assertEqual(
-                    evidence["provider"]["provider"], LEGACY_PROVIDER)
-                legacy.changes = current
-                result = await lifecycle.verify_addon_restart(
-                    SLUG, baseline=evidence["baseline"],
-                    provider_response_received=True,
-                    provider_evidence=evidence["provider"])
-                self.assertEqual(
-                    result["status"],
-                    "verified" if planned == current else "failed", result)
-        self.assertEqual(self.supervisor.requests, [])
 
     async def test_an_acknowledged_restart_stays_open_through_the_service(self):
         # The add-on was ordinary when it was sent; the read-back is not.
@@ -499,7 +448,6 @@ class WiringTests(unittest.TestCase):
                 )
                 lifecycle = GOVERNANCE.require().lifecycle_gateway
                 self.assertIsInstance(lifecycle.addons, sa.SupervisorAddonClient)
-                self.assertTrue(lifecycle._addon_restart_is_native(None))
 
 
 class PlanToolTests(_F3Harness):
@@ -655,7 +603,6 @@ class ServerCallPathTests(_F3Harness):
                     self.assertNotIn("stop", rendered)
             planner.assert_not_called()
             self.assertEqual(self.supervisor.requests, [])
-            self.assertEqual(self.legacy.calls, [])
             self.assertEqual(self.repository.list(), [])
             self.assertEqual(service.task_repository.list(), [])
             reply, _ = await self.call(service, {"addon_slug": SLUG})

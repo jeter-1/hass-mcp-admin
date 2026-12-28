@@ -15,12 +15,12 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping
 
-from ..clients.mcp import REQUIRED_DASHBOARD_TOOL
 from ..upstream_tool_policy import (
     runtime_policy_state_fingerprint_projection,
 )
 
 
+REQUIRED_DASHBOARD_TOOL = "ha_config_get_dashboard"
 CONTRACT_FAMILY = "ha_mcp_dashboard_read_v2"
 CONTRACT_FAMILY_V3 = "ha_mcp_dashboard_read_v3"
 TRUST_MODE = "reviewed_argument_constrained"

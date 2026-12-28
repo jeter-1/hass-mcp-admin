@@ -63,10 +63,6 @@ from ha_mcp_engineering.providers.routing import (  # noqa: E402
     TOOL_CAPABILITY_POLICY,
     ProviderCapability,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    ALLOWED_UPSTREAM_TOOLS,
-    PROHIBITED_UPSTREAM_TOOLS,
-)
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.tools.governance import (  # noqa: E402
@@ -81,7 +77,6 @@ import tests.test_core_2026_10_device_registry as october  # noqa: E402
 import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
 from tests.hamcp069a_entity_fixtures import (  # noqa: E402
     EntityMetadataServiceTestCase,
-    _provider_identity,
 )
 from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _evidence,
@@ -811,7 +806,6 @@ class RealPreparedTargetBindingTests(EntityMetadataServiceTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )
@@ -850,8 +844,6 @@ class UpstreamEntityWriteTests(EntityMetadataServiceTestCase):
     """Upstream ``ha_set_entity`` is never a route for entity metadata."""
 
     def test_upstream_entity_write_stays_prohibited(self):
-        self.assertIn("ha_set_entity", PROHIBITED_UPSTREAM_TOOLS)
-        self.assertNotIn("ha_set_entity", ALLOWED_UPSTREAM_TOOLS)
         self.assertNotIn("ha_set_entity", ENGINEERING_STATIC_TOOL_NAMES)
         for path in sorted(ENGINE.glob("upstream_tool_policy_*.json")):
             policy = json.loads(path.read_text())

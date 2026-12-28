@@ -10,7 +10,6 @@ the SDK's session retention is no longer reachable here. HAMCP-877: every call
 sees the telemetry and the Core check of its own request.
 """
 
-from datetime import timedelta
 import json
 import logging
 from pathlib import Path
@@ -18,19 +17,13 @@ import sys
 import tempfile
 import unittest
 
-import httpx
-from mcp import ClientSession, types
-from mcp.client.streamable_http import streamablehttp_client
+from mcp import types
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    _classified_transport_error,
-    _iter_exceptions,
-)
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
     PINNED_MCP_SDK_VERSION,
@@ -335,75 +328,6 @@ class StatelessServerTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 413)
                 self.assertEqual(response.json()["error"], "RequestTooLarge")
                 self.assertEqual(harness.dispatched["static_read"], 0)
-
-
-class _RedirectingUpstream(httpx.AsyncBaseTransport):
-    """Synthetic upstream whose endpoint redirects; records every hit."""
-
-    def __init__(self, location):
-        self.location = location
-        self.hits = []
-
-    async def handle_async_request(self, request):
-        await request.aread()
-        self.hits.append((request.method, str(request.url)))
-        if str(request.url) == "http://upstream.invalid/mcp":
-            return httpx.Response(307, headers={"location": self.location})
-        return httpx.Response(500)
-
-
-class UpstreamClientRedirectTests(unittest.IsolatedAsyncioTestCase):
-    async def initialize_through(self, upstream):
-        def factory(headers=None, timeout=None, auth=None):
-            # 1.28.1's default client factory followed every redirect.
-            return httpx.AsyncClient(
-                transport=upstream,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            )
-
-        with self.assertRaises(BaseException) as raised:
-            async with streamablehttp_client(
-                "http://upstream.invalid/mcp",
-                timeout=2,
-                sse_read_timeout=2,
-                terminate_on_close=True,
-                httpx_client_factory=factory,
-            ) as (read_stream, write_stream, _session_id):
-                async with ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=timedelta(seconds=2),
-                ) as session:
-                    await session.initialize()
-        return raised.exception
-
-    async def test_cross_origin_redirect_is_not_followed(self):
-        upstream = _RedirectingUpstream("http://other.invalid/mcp")
-        exc = await self.initialize_through(upstream)
-        self.assertEqual(upstream.hits, [("POST", "http://upstream.invalid/mcp")])
-        leaves = list(_iter_exceptions(exc))
-        self.assertTrue(
-            any(
-                isinstance(leaf, httpx.HTTPStatusError)
-                and leaf.response.status_code == 307
-                for leaf in leaves
-            )
-        )
-        self.assertEqual(_classified_transport_error(exc).category, "upstream_error")
-
-    async def test_same_origin_method_preserving_redirect_is_followed(self):
-        upstream = _RedirectingUpstream("http://upstream.invalid/mcp/")
-        exc = await self.initialize_through(upstream)
-        self.assertEqual(
-            upstream.hits,
-            [
-                ("POST", "http://upstream.invalid/mcp"),
-                ("POST", "http://upstream.invalid/mcp/"),
-            ],
-        )
-        self.assertEqual(_classified_transport_error(exc).category, "upstream_error")
 
 
 if __name__ == "__main__":

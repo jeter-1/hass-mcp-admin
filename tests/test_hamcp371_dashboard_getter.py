@@ -1,42 +1,25 @@
 """HAMCP-371 S10 (N30): the 9.2.0 dashboard getter's counts and warning rule.
 
-``upstream_reads_9_2_dashboard.apply`` is reached from one 9.2.0 gate in the
-shared ``upstream_dashboard.py`` getter. These tests cover:
-
-* the module itself: the reviewed get-mode key set, the four reviewed warning
-  templates (and near misses), per-occurrence replacement, the provider's own
-  partial sentence kept last and uncounted, and the 999 cap;
-* the gate's wiring through the real getter, the real pinned MCP
-  ClientSession and the synthetic 9.1 peer of ``test_hamcp319_dashboard``.
-  Before SB the 9.2.0 getter was not reachable end-to-end, so the first
-  wiring tests patch the module's ``RELEASES`` to the peer's 9.1.2 (the call
-  site). Since SB (reviewed 9.2.0 attestation, 9.2.0 in
-  ``EXACT_GETTER_RELEASES``) a 9.2.0 peer reaches the gate unpatched: the
-  peer serves the committed 9.2.0 catalog and the 9.1 reply shape, which the
-  byte-identical 9.2.0 getter descriptor (S4 diff) allows;
-* the gate is keyed on the module's ``RELEASES``: with 9.2.0 taken out of
-  it, ``apply`` is never called and the injected payload returns no count
-  fields. HAMCP-437: only 9.2.0 is admitted (D1), so the 9.1.2-patched wiring
-  cases now run on the 9.2.0 peer and the 8.5.0/9.1.x comparison is retired.
+The getter that called ``upstream_reads_9_2_dashboard.apply`` is deleted
+(HAMCP-652); the module itself goes with the other reviewed ha-mcp release
+modules. Until then these tests cover the module itself: the reviewed get-mode
+key set, the four reviewed warning templates (and near misses), per-occurrence
+replacement, the provider's own partial sentence kept last and uncounted, and
+the 999 cap.
 
 Synthetic values only; no endpoint is contacted.
 """
 from __future__ import annotations
 
-import json
 import sys
 import unittest
-from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_dashboard as dash_9_2  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys  # noqa: E402
-import test_hamcp319_dashboard as dash  # noqa: E402
 
 STRATEGY = ("Strategy dashboard views are generated at runtime; only the dashboard "
             "base render path is available.")
@@ -140,106 +123,6 @@ class Module(unittest.TestCase):
         many = {f"hamcp371_{i}": i for i in range(1500)}
         data, _m, _o, _s = _apply(many, [])
         self.assertEqual(data["fields_withheld"], keys.COUNT_CAP)
-
-
-class GetterGate(dash.Harness):
-    """The real getter, ClientSession and synthetic 9.1 peer."""
-
-    def _peer(self, version, extra=None):
-        peer = dash.DashboardPeer(version)
-        config = deepcopy(peer.configuration)
-
-        def get(args):
-            # The shipped peer reply, then the injected keys.
-            peer.get_payload = None
-            try:
-                payload, error = peer._get(args)
-            finally:
-                peer.get_payload = get
-            payload = deepcopy(payload)
-            payload.update(deepcopy(extra or {}))
-            return payload, error
-
-        peer.get_payload = get
-        self.assertEqual(peer.configuration, config)
-        return peer
-
-    async def _get(self, peer):
-        provider = self.provider(peer)
-        return await provider.get_dashboard_config(
-            url_path=dash.URL_PATH, force_reload=True, response_limit=60_000)
-
-    INJECTED = {
-        "hamcp371_top": {"hamcp371_secret": "synthetic-not-a-secret-371"},
-        "render_paths": [{"url_path": "operations", "view_index": 0, "view_path": None,
-                          "title": "Home", "render_path": "operations/0", "stable": False,
-                          "hamcp371_row": True}],
-        "warnings": [FALLBACK, "hamcp371 unreviewed upstream warning"],
-        "hint": HINT,
-    }
-
-    async def test_gate_adds_counts_and_rule_through_the_getter(self):
-        got = await self._get(self._peer("9.2.0"))
-        self.assertEqual({k: got.data[k] for k in COUNTS}, dict.fromkeys(COUNTS, 0))
-        self.assertEqual(got.warnings, [])
-        self.assertEqual(got.completeness, "complete")
-        got = await self._get(self._peer("9.2.0", self.INJECTED))
-        self.assertEqual(got.data["fields_withheld"], 3)
-        self.assertEqual(got.data["fields_dropped_by_policy"], 0)
-        self.assertEqual(got.data["upstream_warnings_replaced"], 1)
-        self.assertEqual(got.warnings, [FALLBACK, HINT, keys.REPLACED_WARNING,
-                                        keys.REPLACED_PARTIAL])
-        self.assertEqual(got.completeness, "partial")
-        self.assertEqual(got.metadata["completeness"], "partial")
-        text = json.dumps([got.data, got.warnings, got.metadata])
-        for absent in ("hamcp371_top", "hamcp371_secret", "hamcp371_row",
-                       "synthetic-not-a-secret-371", "hamcp371 unreviewed"):
-            self.assertNotIn(absent, text)
-        # The reported size includes the counts (one measure, HAMCP-306).
-        self.assertEqual(
-            got.data["estimated_serialized_size"],
-            upstream_dashboard._estimated_configuration_response_size(
-                got.data, got.warnings, got.metadata))
-        self.balanced()
-
-    async def test_920_peer_reaches_the_gate_unpatched(self):
-        with patch.dict(dash.URLS, {"9.2.0": dash.STRICT_URL}), patch.object(
-                dash, "NINE_ONE", (*dash.NINE_ONE, "9.2.0")):
-            got = await self._get(self._peer("9.2.0"))
-            self.assertEqual({k: got.data[k] for k in COUNTS}, dict.fromkeys(COUNTS, 0))
-            self.assertEqual(got.completeness, "complete")
-            got = await self._get(self._peer("9.2.0", self.INJECTED))
-        self.assertEqual({k: got.data[k] for k in COUNTS},
-                         {"fields_withheld": 3, "fields_dropped_by_policy": 0,
-                          "upstream_warnings_replaced": 1})
-        self.assertEqual(got.warnings, [FALLBACK, HINT, keys.REPLACED_WARNING,
-                                        keys.REPLACED_PARTIAL])
-        self.assertEqual(got.completeness, "partial")
-        self.assertNotIn("synthetic-not-a-secret-371", json.dumps([got.data, got.warnings]))
-        self.balanced()
-
-    async def test_gate_still_fails_closed_on_size(self):
-        big = {"title": "Before", "views": [{"title": "Home", "cards": [
-            {"type": "markdown", "content": "x" * 1500} for _ in range(30)]}]}
-        peer = self._peer("9.2.0")
-        peer.configuration = big
-        provider = self.provider(peer)
-        with self.assertRaises(upstream_dashboard.DashboardProviderError) as raised:
-            await provider.get_dashboard_config(
-                url_path=dash.URL_PATH, force_reload=True, response_limit=20_000)
-        self.assertEqual(raised.exception.code.value, "upstream_dashboard_response_too_large")
-        self.assertIs(raised.exception.details["configuration_returned"], False)
-
-    async def test_a_release_outside_the_module_set_never_calls_it(self):
-        with patch.object(dash_9_2, "RELEASES", frozenset()), patch.object(
-                dash_9_2, "apply", side_effect=AssertionError("9.2.0 only")) as spy:
-            got = await self._get(self._peer("9.2.0", self.INJECTED))
-            spy.assert_not_called()
-        self.assertFalse(set(COUNTS) & set(got.data))
-        # Without the module the upstream text passes after sanitizing.
-        self.assertEqual(got.warnings, [FALLBACK, "hamcp371 unreviewed upstream warning", HINT])
-        self.assertEqual(got.completeness, "complete")
-        self.assertNotIn("hamcp371_top", json.dumps(got.data))
 
 
 if __name__ == "__main__":

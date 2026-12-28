@@ -1560,11 +1560,6 @@ async def _run_governed_helper_state_with_authority(
         dependency_index, binding_builder=build_input_boolean_dependency_binding
     )
 
-    async def forbidden_upstream_identity() -> dict[str, str]:
-        raise AssertionError(
-            "exact helper state unexpectedly requested delegated identity"
-        )
-
     with tempfile.TemporaryDirectory(
         prefix="beta37-real-ha-helper-state-"
     ) as directory:
@@ -1588,7 +1583,6 @@ async def _run_governed_helper_state_with_authority(
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=exact_gateway,
-            provider_identity_reader=forbidden_upstream_identity,
             retention_days=90,
             core_runtime=core_runtime,
         )

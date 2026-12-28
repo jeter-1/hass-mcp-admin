@@ -31,8 +31,10 @@ from ha_mcp_engineering.f3.operational_models import (
     CAPABILITY_IDENTITIES,
     CONTROLLED_RELOAD,
     CREATE_FULL_BACKUP,
+    LEGACY_PROVIDER_IDENTITIES,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
     PROVIDER_CONTRACT_MODELS,
+    PROVIDER_IDENTITIES,
     PROVIDER_OPERATIONS,
     RELOAD_PROVIDER_TARGETS,
     RESTART_ADDON,
@@ -41,6 +43,7 @@ from ha_mcp_engineering.f3.operational_models import (
     SET_INPUT_BOOLEAN_STATE,
     SUPPORTED_OPERATIONS,
     OperationalPreparationRequest,
+    accepted_providers,
     canonical_json,
     recompute_operational_prepared_hash,
     stable_hash,
@@ -216,6 +219,29 @@ class OperationalCapabilityAndPreparationTests(unittest.IsolatedAsyncioTestCase)
                 mutate(context)
                 with self.assertRaises((OperationalAdapterError, ValueError, AttributeError)):
                     await prepare_context(context)
+
+    async def test_only_the_provider_of_today_is_accepted(self):
+        retired = set(LEGACY_PROVIDER_IDENTITIES.values())
+        for operation in SUPPORTED_OPERATIONS:
+            with self.subTest(operation=operation):
+                self.assertEqual(
+                    accepted_providers(operation), (PROVIDER_IDENTITIES[operation],)
+                )
+                self.assertFalse(retired & set(accepted_providers(operation)))
+
+    async def test_a_plan_with_the_retired_provider_name_is_not_prepared(self):
+        for operation, retired in LEGACY_PROVIDER_IDENTITIES.items():
+            with self.subTest(operation=operation):
+                context = make_context(self.root / operation, operation)
+                # The same plan prepares with the name of today.
+                await prepare_context(context)
+                context.plan.operational.provider = retired
+                with self.assertRaises(OperationalAdapterError) as caught:
+                    await prepare_context(context)
+                self.assertEqual(
+                    caught.exception.category, "provider_identity_mismatch"
+                )
+                self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
     async def test_provider_slug_is_explicit_evidence_not_endpoint_inference(self):
         context = make_context(self.root, CREATE_FULL_BACKUP)
@@ -601,7 +627,8 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             },
             RESTART_ADDON: {
                 "addon:local_example": "exclusive",
-                "addon:local_ha_mcp": "shared",
+                # HAMCP-898: restarted by Supervisor, never by ha-mcp.
+                "addon:home-assistant-supervisor": "shared",
                 "home_assistant:core": "shared",
             },
             RESTART_HOME_ASSISTANT: {
@@ -761,34 +788,23 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
         strategy = context.adapter.strategies[SET_INPUT_BOOLEAN_STATE]
         self.assertEqual(strategy.gateway.provider_dispatches, 0)
 
-    async def test_upstream_addon_restart_unions_provider_and_resource_lock(self):
+    async def test_ha_mcp_addon_restart_is_an_ordinary_addon_restart(self):
+        # HAMCP-898: Supervisor restarts the ha-mcp add-on like any other; it
+        # is no provider, so its restart takes no ha-mcp provider lock.
         context = make_context(
-            self.root,
-            RESTART_ADDON,
-            target_id=PROVIDER_SLUG,
-            target_class="upstream_ha_mcp_addon",
+            self.root, RESTART_ADDON, target_id=PROVIDER_SLUG
         )
         prepared = await prepare_context(context)
-        request = {
+        requests = {
             item.key: item for item in context.adapter.lock_requests(prepared)
-        }[f"addon:{PROVIDER_SLUG}"]
+        }
+        request = requests[f"addon:{PROVIDER_SLUG}"]
         self.assertEqual(request.mode.value, "exclusive")
         self.assertEqual(
-            tuple(scope.value for scope in request.scopes),
-            ("provider", "resource"),
+            tuple(scope.value for scope in request.scopes), ("resource",)
         )
-        self.assertEqual(
-            request.reason_codes,
-            ("installed_addon_restart", "upstream_provider_dependency"),
-        )
-        canonical = {
-            item.key: item for item in context.adapter.lock_requests(prepared)
-        }[HA_MCP_PROVIDER_LOCK_KEY]
-        self.assertEqual(canonical.mode.value, "exclusive")
-        self.assertEqual(
-            canonical.reason_codes,
-            ("selected_upstream_provider_restart",),
-        )
+        self.assertEqual(request.reason_codes, ("installed_addon_restart",))
+        self.assertNotIn(HA_MCP_PROVIDER_LOCK_KEY, requests)
 
     async def test_self_restart_holds_its_own_addon_lock_exclusively(self):
         # HAMCP-809 (D54): a second plan on the Engineering add-on waits for
@@ -807,44 +823,6 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             request.reason_codes, ("engineering_addon_self_restart",)
         )
         self.assertNotIn(HA_MCP_PROVIDER_LOCK_KEY, requests)
-
-    async def test_installed_provider_restart_conflicts_with_dashboard_provider_lock(self):
-        context = make_context(
-            self.root,
-            RESTART_ADDON,
-            target_id=PROVIDER_SLUG,
-            target_class="upstream_ha_mcp_addon",
-        )
-        prepared = await prepare_context(context)
-        restart_locks = context.adapter.lock_requests(prepared)
-        dashboard_locks = (
-            LockRequest(
-                key=HA_MCP_PROVIDER_LOCK_KEY,
-                scopes=(LockScope.PROVIDER,),
-                mode=LockMode.SHARED,
-                reason_codes=("upstream_provider_dependency",),
-            ),
-        )
-        timing = LockTiming(60, 10, 0)
-        for first, second, first_name, second_name in (
-            (dashboard_locks, restart_locks, "dashboard", "restart"),
-            (restart_locks, dashboard_locks, "restart", "dashboard"),
-        ):
-            with self.subTest(first=first_name):
-                with tempfile.TemporaryDirectory() as temporary:
-                    store = DurableLockStore(temporary)
-                    handle = store.acquire_once(
-                        first,
-                        owner=self._lock_owner(first_name),
-                        timing=timing,
-                    )
-                    with self.assertRaises(LockConflict):
-                        store.acquire_once(
-                            second,
-                            owner=self._lock_owner(second_name),
-                            timing=timing,
-                        )
-                    store.release(handle)
 
     async def test_reload_keys_exactly_conflict_with_beta18_configuration_writes(self):
         for domain in RELOAD_PROVIDER_TARGETS:
@@ -1500,11 +1478,11 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.eligible)
             self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
-    async def test_addon_identity_version_repository_endpoint_and_state_drift_reject(self):
+    async def test_addon_identity_version_repository_name_and_state_drift_reject(self):
         mutations = {
             "version": lambda baseline: baseline["addon"].update(version="9.9.9"),
             "repository": lambda baseline: baseline["target_identity"].update(resolved_repository="wrong"),
-            "endpoint": lambda baseline: baseline["upstream_addon_identity"].update(endpoint_host="wrong-host"),
+            "name": lambda baseline: baseline["addon"].update(name="Other add-on"),
             "stopped": lambda baseline: baseline["addon"].update(state="stopped"),
         }
         for name, mutate in mutations.items():
@@ -1517,8 +1495,12 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.eligible)
             self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
-    async def test_provider_release_and_protocol_drift_fail_closed(self):
-        for field, value in (("server_version", "8.0.1"), ("protocol_version", "2099-01-01")):
+    async def test_provider_contract_and_operation_drift_fail_closed(self):
+        for field, value in (
+            ("provider_contract_model", "changed-v9"),
+            ("provider_operation", "supervisor_rest_addon_stop"),
+            ("transport", "changed"),
+        ):
             context = make_context(self.root / field, RESTART_ADDON)
             prepared = await prepare_context(context)
             context.lifecycle.evidence[field] = value

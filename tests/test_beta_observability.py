@@ -106,7 +106,6 @@ def preserve_create_application_state(test):
         application.HEALTH,
         application.GOVERNANCE,
         application.CORE_READMISSION,
-        application.UPSTREAM_OPERATIONAL_LIFECYCLE,
         application.DEPENDENCY_ANALYSIS,
         application.RELIABILITY_ANALYSIS,
         application.CHANGE_IMPACT_ANALYSIS,

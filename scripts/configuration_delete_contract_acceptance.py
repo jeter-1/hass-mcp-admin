@@ -597,8 +597,6 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
             resource_gateway.availability_exposure_snapshot_reader = read_runtime_dependency_snapshot
             audit_secret = "hamcp155-disposable-configuration-delete-audit"
 
-            async def provider_identity():
-                return dict(SYNTHETIC_PROVIDER_IDENTITY)
             composed = ChangeGovernanceService(
                 ChangePlanRepository(root / ("plans-" + name)), resource_gateway,
                 AuditLogger(str(root / ("audit-" + name + ".jsonl")), audit_secret),
@@ -609,7 +607,7 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
             composed.f3_runtime = F3RuntimeIntegration(
                 service=composed, storage_root=str(root / ("plans-" + name)),
                 configuration_gateway=resource_gateway, backup_gateway=None, lifecycle_gateway=None,
-                provider_identity_reader=provider_identity, retention_days=90, core_runtime=runtime)
+                retention_days=90, core_runtime=runtime)
             return composed
 
         async def plan(runtime, service, arguments):

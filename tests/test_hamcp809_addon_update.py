@@ -237,7 +237,6 @@ class Harness:
             raise AssertionError("add-on update never validates configuration")
 
         return OperationalLifecycleGateway(
-            None,
             None,  # type: ignore[arg-type]
             None,  # type: ignore[arg-type]
             configuration_validator=no_validation,

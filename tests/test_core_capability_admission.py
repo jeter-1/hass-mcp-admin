@@ -581,18 +581,21 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
 
 
 class OperationalPinsUnaffectedTests(unittest.TestCase):
-    """The lifecycle and backup providers gate on the ha-mcp version, never on Core."""
+    """The operational providers never gate on a selected Core release."""
 
-    def test_operational_gates_key_on_the_upstream_version_and_not_on_core_selection(self):
-        base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers"
-        # HAMCP-644: backup create no longer has an ha-mcp gate (native
-        # provider); only the add-on-restart lifecycle provider keeps one.
-        for name, provider in (("operational_lifecycle.py", "lifecycle"),):
+    def test_operational_providers_do_not_key_on_core_selection(self):
+        base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
+        # HAMCP-898: every one of them is native; none has an ha-mcp gate.
+        for name in (
+            "providers/native_operational.py",
+            "providers/operational_backup.py",
+            "providers/supervisor_addons.py",
+            "governance/operational_lifecycle.py",
+        ):
             source = (base / name).read_text()
             with self.subTest(file=name):
-                self.assertIn("registry.by_version.get(catalog.server_version)", source)
-                self.assertIn('self._fail("upstream_version_mismatch", dispatched=False)', source)
-                self.assertIn(f'release.provider_disposition("{provider}") != "admitted"', source)
+                self.assertNotIn("registry.by_version", source)
+                self.assertNotIn("provider_disposition(", source)
                 self.assertNotIn("CoreReleaseRegistry", source)
                 self.assertNotIn("ha_core_readmission.registry", source)
                 self.assertNotIn(".selections(", source)

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,23 +22,13 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_contract_fingerprint,
     validate_reviewed_release_catalog,
 )
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    DashboardTransportError,
-    McpDashboardHandshake,
-    validate_dashboard_read_arguments,
-)
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.providers.upstream_contracts import (  # noqa: E402
     CONTRACT_FAMILY_V3,
     decide_admission,
     load_attestations,
     normalize_runtime_contract,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UpstreamDashboardProvider,
-)
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
-from tests.test_hamcp401_lifecycle_9_2_0 import catalog_920  # noqa: E402
+from tests.support.reviewed_ha_mcp_catalog import reviewed_tools as captured_tools  # noqa: E402
 from support import frozen_signed_reuse  # noqa: E402
 
 
@@ -72,7 +61,7 @@ def reviewed_tools(version: str) -> list[dict]:
 def tools_920() -> list[dict]:
     """The reviewed 9.2.0 catalog in its runtime order."""
 
-    return [deepcopy(tool) for tool in catalog_920().tools]
+    return captured_tools()
 
 
 def addon_8_tools() -> list[dict]:
@@ -143,23 +132,6 @@ def dashboard_decision(tool: dict, server_version: str = "9.2.0"):
     )
 
 
-def dashboard_settings() -> Settings:
-    return Settings(
-        ha_url="http://supervisor/core",
-        ha_token="synthetic-supervisor-token",
-        access_secret="synthetic-access-secret-value",
-        port=8100,
-        audit_path="audit.jsonl",
-        rate_limit_per_minute=120,
-        rate_limit_burst=25,
-        destructive_services=frozenset(),
-        response_size_limit=60_000,
-        upstream_dashboard_mcp_url=(
-            "http://ha-mcp:9583/synthetic-dashboard-secret/mcp"
-        ),
-    )
-
-
 def validate(version: str, tools: list[dict], **overrides):
     release = overrides.pop("release", None)
     if release is None:
@@ -173,21 +145,6 @@ def validate(version: str, tools: list[dict], **overrides):
         ),
         tools=tools,
     )
-
-
-class DashboardCatalogTransport:
-    def __init__(self, tool: dict, server_version: str = "9.2.0") -> None:
-        self.handshake = McpDashboardHandshake(
-            protocol_version="2025-03-26",
-            server_name="ha-mcp",
-            server_version=server_version,
-            tools=(tool,),
-            connection_latency_ms=1.0,
-        )
-        self.dispatch_count = 0
-
-    async def discover(self) -> McpDashboardHandshake:
-        return self.handshake
 
 
 class ReviewedCatalogValidatorTests(unittest.TestCase):
@@ -497,22 +454,16 @@ class ReviewedCatalogValidatorTests(unittest.TestCase):
 # a retired release:
 # - test_backup_accepts_each_exact_reviewed_deployment and
 #   test_backup_accepts_exact_addon_catalog_without_dispatch: 7.14.2 and 8.0.0
-#   backup admission. Backup is held on 9.2.0
-#   (test_hamcp436_dispatch_scoped_catalog.BackupDispatchScopedCatalogTests).
+#   backup admission. Backup is native.
 # - test_lifecycle_accepts_exact_addon_catalog_for_each_operation and
 #   test_lifecycle_accepts_7_14_2_and_8_0_0_standalone_catalogs: 7.14.2 and
-#   8.0.0 lifecycle admission. 9.2.0 lifecycle admission is covered by
-#   test_hamcp436_dispatch_scoped_catalog.LifecycleComponentCatalogTests
-#   and test_hamcp401_lifecycle_9_2_0.
+#   8.0.0 lifecycle admission. The ha-mcp lifecycle provider is deleted
+#   (HAMCP-652); the native restart is covered by test_hamcp809_addon_lifecycle.
 # - test_catalog_drift_fails_before_special_provider_dispatch and
 #   test_unused_tool_drift_is_recorded_not_rejected: 8.0.0 _meta.ha_mcp.pinned
-#   drift. The lifecycle guards on 9.2.0 are
-#   test_drift_on_a_dispatched_or_versioned_addon_tool_is_refused and
-#   test_other_unused_tool_drift_is_recorded_not_rejected in hamcp436. The
-#   backup drift guards stay in hamcp436 BackupDispatchScopedCatalogTests
-#   (test_drift_on_the_dispatched_tool_is_refused and
-#   test_unused_tool_drift_is_recorded_and_backup_dispatches_once), on 7.14.2
-#   until I2a-D moves them to a synthetic test-only release.
+#   drift. The shared admission helper's drift guards are in
+#   test_hamcp436_dispatch_scoped_catalog.AdmissionHelperTests until the
+#   helper itself is deleted.
 
 
 class DashboardV3RuntimeAdmissionTests(unittest.IsolatedAsyncioTestCase):
@@ -552,49 +503,6 @@ class DashboardV3RuntimeAdmissionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(dashboard_decision(standalone_tool, "8.0.0").accepted)
         self.assertTrue(dashboard_decision(addon_tool, "8.0.0").accepted)
-
-    async def test_addon_dashboard_admission_reports_exact_release_model(self):
-        # HAMCP-437 I2a-D: moved from the retired 8.0.0 row to the frozen
-        # 8.2.0 row, injected by patching the provider module's registry
-        # loader. Its subject is the _meta.ha_mcp descriptor block, which no
-        # 9.2.0 descriptor carries. 8.0.0 and 8.2.0 share this getter's
-        # reviewed runtime fingerprint.
-        tool = dashboard_tool(addon_frozen_tools())
-        transport = DashboardCatalogTransport(
-            tool, server_version=frozen_signed_reuse.VERSION
-        )
-        provider = UpstreamDashboardProvider()
-        provider.configure(dashboard_settings(), transport=transport)
-
-        with patch.object(
-            upstream_dashboard,
-            "load_reviewed_upstream_release_registry",
-            return_value=frozen_signed_reuse.registry(),
-        ):
-            await provider.refresh_capabilities()
-
-        health = provider.health_snapshot()
-        exact_release_fingerprint = (
-            "fb7f3789c8c020d8636a96b85a207635e94eefe9e0944c8814de59aba17e532e"
-        )
-        self.assertEqual(health["admission_status"], "admitted_builtin_attestation")
-        self.assertEqual(health["contract_family"], CONTRACT_FAMILY_V3)
-        self.assertEqual(
-            health["release_runtime_contract_fingerprint_model"],
-            "ha-mcp-operational-tool-descriptor-v2",
-        )
-        self.assertEqual(
-            health["expected_release_runtime_contract_fingerprint"],
-            exact_release_fingerprint,
-        )
-        self.assertEqual(
-            health["observed_release_runtime_contract_fingerprint"],
-            exact_release_fingerprint,
-        )
-        self.assertTrue(health["release_runtime_contract_match"])
-        self.assertEqual(health["runtime_contract_diff_fields"], [])
-        self.assertTrue(health["runtime_policy_state_normalized"])
-        self.assertEqual(transport.dispatch_count, 0)
 
     def test_all_four_valid_policy_values_are_normalized(self):
         # HAMCP-437: kept on 8.0.0 and reported. Its subject is the
@@ -723,44 +631,8 @@ class DashboardV3RuntimeAdmissionTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(label=label):
                 self.assertFalse(dashboard_decision(tool).accepted)
 
-    def test_dashboard_argument_surface_remains_exact(self):
-        validate_dashboard_read_arguments(
-            {"list_only": True, "include_screenshot": False}
-        )
-        validate_dashboard_read_arguments(
-            {
-                "url_path": "operator-dashboard",
-                "list_only": False,
-                "force_reload": False,
-                "include_screenshot": False,
-            }
-        )
-        rejected = (
-            {"list_only": True, "include_screenshot": True},
-            {"list_only": True, "preferences": {}},
-            {"list_only": True, "mode": "search"},
-        )
-        for arguments in rejected:
-            with self.subTest(arguments=arguments):
-                with self.assertRaises(DashboardTransportError):
-                    validate_dashboard_read_arguments(arguments)
-
 
 class SourceAndExactAddonRuntimeGuardTests(unittest.TestCase):
-    def test_special_providers_use_shared_catalog_admission_not_raw_equality(self):
-        # operational_backup.py no longer dispatches to ha-mcp (HAMCP-644):
-        # only the add-on restart provider still gates on a release catalog.
-        for relative in (
-            "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-        ):
-            with self.subTest(path=relative):
-                source = (ROOT / relative).read_text(encoding="utf-8")
-                self.assertIn("validate_reviewed_release_catalog(", source)
-                self.assertEqual(
-                    raw_catalog_admission_comparison_lines(source),
-                    (),
-                )
-
     def test_raw_catalog_guard_allows_evidence_but_rejects_renamed_equality(self):
         diagnostic_only = """
 reviewed_raw = selected_release.catalog_fingerprint
@@ -779,22 +651,16 @@ if actual_raw == selected_release.catalog_fingerprint:
             (2,),
         )
 
-    def test_dashboard_and_exception_group_guards_remain_model_aware(self):
+    def test_the_dashboard_contract_guard_remains_model_aware(self):
         dashboard = (
             ROOT
             / "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py"
-        ).read_text(encoding="utf-8")
-        client = (
-            ROOT
-            / "hass_mcp_engineering_beta/ha_mcp_engineering/clients/mcp.py"
         ).read_text(encoding="utf-8")
         self.assertIn(
             "runtime_policy_state_fingerprint_projection(policy)",
             dashboard,
         )
         self.assertNotIn('"deployment": "standalone"', dashboard)
-        self.assertIn("_classified_transport_error", client)
-        self.assertIn("grouped_categories", client)
 
 
 if __name__ == "__main__":

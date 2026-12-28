@@ -1106,8 +1106,6 @@ async def run(lane, configured, entry, directory, *, mode):
         helper_state = HelperStateGateway(engineering_rest, engineering_ws)
         audit_secret = "hamcp329-298-disposable-lane-audit"
 
-        async def provider_identity():
-            return dict(SYNTHETIC_PROVIDER_IDENTITY)
         service = ChangeGovernanceService(
             ChangePlanRepository(root / ("plans-" + name)),
             _RuntimeGovernanceGateway(engineering_rest, engineering_ws, gateway),
@@ -1125,7 +1123,7 @@ async def run(lane, configured, entry, directory, *, mode):
         service.f3_runtime = F3RuntimeIntegration(
             service=service, storage_root=str(root / ("plans-" + name)), configuration_gateway=gateway,
             backup_gateway=None, lifecycle_gateway=None, helper_state_gateway=helper_state,
-            provider_identity_reader=provider_identity, retention_days=90, core_runtime=runtime)
+            retention_days=90, core_runtime=runtime)
         await service.f3_runtime.recover_once("startup")
         return service
 

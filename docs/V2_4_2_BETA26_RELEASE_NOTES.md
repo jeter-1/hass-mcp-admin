@@ -18,8 +18,9 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
-Nothing is published or deployed. The code for ha-mcp is still in the source
-until units H3 and H4 land; what still uses it is stated below.
+Nothing is published or deployed. The code that could connect to ha-mcp is
+deleted (unit H3). The ha-mcp settings, checks and CI lanes are still in the
+source until unit H4 lands.
 
 **Open** marks a part whose unit has not landed. An open part makes no claim
 about this release.
@@ -53,7 +54,8 @@ After the update:
   its approval page.
 - **Some old plans must be made again.** A stored plan can be refused as out of
   date, because its evidence held text that is now hidden, or because Engineering
-  now finds more automations that a change can affect. Make a new plan.
+  now finds more automations that a change can affect. A plan that was made with
+  ha-mcp and not carried out is always refused (unit H3 below). Make a new plan.
 - **Some undos are refused.** An undo of a change made before the update is
   refused when it would store text that looks like a secret. Make that change in
   Home Assistant itself.
@@ -108,9 +110,8 @@ of each one.
 - **A wrong argument is refused.** The tool used to ignore an argument it does
   not know, so a request with `action: stop` made a plan to restart. Now it is
   refused and no plan is made.
-- **Plans made before the update** keep the way they were made with. One that you
-  approved but did not apply still goes through ha-mcp. Making a new plan is
-  simpler.
+- **Plans made before the update** through ha-mcp are refused; make a new one.
+  See unit H3 below.
 
 ### No more calls to ha-mcp (unit H1: HAMCP-731, HAMCP-675, HAMCP-897 in part)
 
@@ -123,9 +124,6 @@ of each one.
   only that word. It is not an error, and it does not matter whether an ha-mcp
   address is still set.
 - **A faster start.** Engineering no longer waits up to 20 seconds for ha-mcp.
-- **One exception, until unit H3 has landed.** A plan that an older version made
-  with ha-mcp and that is not finished still goes there. An old plan to restart
-  ha-mcp itself is refused; make a new one.
 
 ### The old read path is deleted (unit H2: HAMCP-652 in part, HAMCP-877)
 
@@ -137,16 +135,31 @@ of each one.
   the first call's record and could pass an outdated Core check. That mode is
   gone.
 
-### The rest of ha-mcp is deleted (units H3 and H4: HAMCP-652, HAMCP-826, HAMCP-559, HAMCP-470, HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-897 in part)
+### The connection to ha-mcp is deleted (unit H3: HAMCP-652 in part, HAMCP-898, HAMCP-897 in part, HAMCP-826, HAMCP-559, HAMCP-470)
 
-**Open: waits for H3 and H4.** H3 deletes the connection to ha-mcp and what used
-it, also for old plans, and corrects the label that `list_capabilities` shows
-for `create_dashboard_update_plan`. H4 deletes the ha-mcp settings, checks and
-CI lanes.
+- **Engineering cannot reach ha-mcp any more.** The code that could connect to it is
+  gone, also for old plans. The settings stay until unit H4: a malformed ha-mcp
+  address still stops the start.
+- **You can still read old plans.** Plans and tasks that an older version made with
+  ha-mcp stay in the list and in the audit record. A finished one keeps its result.
+- **They are not carried out any more.** Approving or applying one is refused and
+  nothing is sent. The reply says `retryable: false`, because the same call can never
+  succeed later. Make the plan again.
+- **One that you applied but that was not sent** ends as not sent. The target is free
+  then. Make the plan again.
+- **One that was sent and has no result yet** goes to manual review when its time for a
+  result has passed. Engineering neither sends it again nor reads the result. Look at
+  the result in Home Assistant before you make a new plan. The target of a backup, a
+  reload or a restart is free again 24 hours after the send; that of a dashboard as
+  soon as the change is in manual review.
+- **One name is corrected.** `list_capabilities` names `core_dashboard` as the
+  provider of `create_dashboard_update_plan`. It has saved that way since
+  2.4.2-beta.20; only the label was old.
 
-- **An old change that needs ha-mcp and was not sent (#837):** make the plan again.
-  One that was sent and has no result yet asks for a manual check; look at the
-  result before you make a new plan.
+### The rest of ha-mcp (unit H4: HAMCP-652 in part, HAMCP-465, HAMCP-467, HAMCP-468)
+
+**Open: waits for H4.** It is planned to delete the ha-mcp settings, checks and CI
+lanes. Until then they are in the add-on, but nothing uses them to reach ha-mcp.
 
 ### Secrets are found in more shapes (units S1a and S1: HAMCP-859, HAMCP-779, HAMCP-761)
 
@@ -474,7 +487,7 @@ into a recovery run is refused, so repeat it.
 
 ## Uninstalling ha-mcp
 
-**Open: waits for H3 and H4. Do not uninstall ha-mcp on the strength of this
+**Open: waits for H4. Do not uninstall ha-mcp on the strength of this
 section until this line is gone.** This is the planned order. The acceptance
 contract has the checks.
 

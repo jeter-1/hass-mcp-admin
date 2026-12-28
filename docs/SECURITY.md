@@ -15,22 +15,24 @@ at start describe versions until 2.4.2-beta.25.
 - **No fallback.** A retired name is not listed, and a call to it is refused
   before anything is sent. When a native read fails, nothing asks ha-mcp instead.
 - **The address opens nothing.** Setting a valid `upstream_dashboard_mcp_url`
-  adds no reconcile at the start and no tool, and the ha-mcp health blocks say
-  `retired` with or without it. Until the option is removed, three things still
-  read it: a malformed value stops the start, the `server_starting` log line
-  says whether one is configured, and `lifecycle_provider` in
-  `get_server_health` reports the same for the stored plans named below. Its
+  adds no reconcile at the start and no tool, and the ha-mcp health blocks,
+  `lifecycle_provider` included, say `retired` with or without it. Until the
+  option is removed, two things still read it: a malformed value stops the
+  start, and the `server_starting` log line says whether one is configured. Its
   value is still treated as a secret and is never shown.
-- **The one exception, until HAMCP-898.** A plan or task that was stored earlier
-  with ha-mcp as its provider still reaches ha-mcp when it is applied, recovered
-  or read back. No new plan names ha-mcp. An old plan that restarts the ha-mcp
-  add-on itself can no longer be confirmed that way, because the evidence came
-  from the retired gateway: not yet sent, it is refused; already sent, it ends in
-  manual review with the timed hold of 24 hours.
+- **Plans stored with ha-mcp (HAMCP-898).** The add-on holds no ha-mcp client and
+  no ha-mcp provider any more. A plan or task that an older version stored with
+  ha-mcp as its provider still loads and can be read. It is never sent, never
+  sent again and never read back through another provider. Not yet sent, it is
+  refused by name and gives its locks back. Already sent, it ends in manual
+  review with the reason `retired_provider_unverified`. A backup, reload, add-on
+  restart or Core restart then keeps its lock until 24 hours after the send; a
+  dashboard save gives its lock back at once.
 - **ha-mcp visibility.** The hidden set kept by ha-mcp has no effect on any
   Engineering read, because none passes through ha-mcp.
 - **How it is held.** `tests/test_hamcp897_no_ha_mcp_call.py` blocks every way to
-  open an ha-mcp session and runs the start, health and every tool.
+  open an ha-mcp session and runs the start, health and every tool, also with
+  each kind of plan that an older version stored with ha-mcp.
 
 ## Source-only Alarmo inspection
 

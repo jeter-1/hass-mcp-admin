@@ -4,9 +4,8 @@ On beta.10 one unrelated upstream tool changed the catalog fingerprint, the
 ha-mcp lifecycle provider's whole-catalog gate refused, and Home Assistant
 restart, reload and add-on restart all failed with
 ``operational_contract_mismatch``.  Reload and Home Assistant restart are now
-native and never consult that provider.  The add-on restart stays on ha-mcp
-until the 2.17 add-on build and keeps the exact gate; that is disclosed, and
-this file pins both halves so neither changes silently.
+native.  HAMCP-898 removed that provider, so nothing can consult it; the
+drifted ha-mcp fields of an older stored baseline still hold nothing back.
 """
 import asyncio
 from copy import deepcopy
@@ -21,8 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
-    ENGINEERING_ADDON_SLUG,
-    LifecycleGatewayError,
     OperationalLifecycleGateway,
     _engineering_runtime_ready,
     _runtime_identity_available,
@@ -38,30 +35,11 @@ from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalProvider,
     native_provider_evidence,
 )
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleProviderError,
-)
 
 SERVICES = {
     "homeassistant": {"restart": {}, "reload_config_entry": {}},
     "automation": {"reload": {}},
 }
-
-
-class CatalogDriftedProvider:
-    """The ha-mcp provider after an unrelated tool changed: every use refuses."""
-
-    def __init__(self):
-        self.calls = []
-
-    async def probe(self, operation):
-        self.calls.append(operation)
-        raise OperationalLifecycleProviderError(
-            "operational_contract_mismatch", dispatched=False
-        )
-
-    def health_snapshot(self):
-        return {"provider": "upstream_operational_lifecycle"}
 
 
 class FakeWebSocket:
@@ -86,11 +64,10 @@ async def valid_configuration():
     return {"result": "valid", "errors": None}
 
 
-def gateway(provider):
+def gateway():
     ws = FakeWebSocket()
     return (
         OperationalLifecycleGateway(
-            provider,
             FakeRest(),
             ws,
             configuration_validator=valid_configuration,
@@ -107,9 +84,8 @@ def run(coro):
 
 
 class NativeWorkIgnoresTheUpstreamCatalogTests(unittest.TestCase):
-    def test_reload_and_restart_plan_while_the_upstream_catalog_has_drifted(self):
-        provider = CatalogDriftedProvider()
-        lifecycle, _ = gateway(provider)
+    def test_reload_and_restart_plan_name_the_native_provider(self):
+        lifecycle, _ = gateway()
         for operation, target in (
             ("controlled_reload", "automation"),
             ("restart_home_assistant", "core"),
@@ -120,26 +96,13 @@ class NativeWorkIgnoresTheUpstreamCatalogTests(unittest.TestCase):
                     evidence["provider"]["provider"],
                     "direct_home_assistant_operational",
                 )
-        self.assertEqual(provider.calls, [])
 
     def test_native_evidence_carries_no_upstream_catalog_fingerprint(self):
-        lifecycle, _ = gateway(CatalogDriftedProvider())
+        lifecycle, _ = gateway()
         evidence = run(lifecycle.planning_evidence("controlled_reload", "automation"))
         provider = evidence["provider"]
         self.assertIsNone(provider.get("catalog_fingerprint"))
         self.assertFalse(provider.get("tool_contract_fingerprints"))
-
-    def test_add_on_restart_keeps_the_exact_catalog_gate(self):
-        # Disclosed for the release docs: until the 2.17 add-on build, an
-        # unrelated ha-mcp tool change blocks restart_addon, as on beta.10.
-        provider = CatalogDriftedProvider()
-        lifecycle, ws = gateway(provider)
-        with self.assertRaises(LifecycleGatewayError) as ctx:
-            run(lifecycle.planning_evidence("restart_addon", "local_test_addon"))
-        self.assertEqual(ctx.exception.category, "operational_contract_mismatch")
-        self.assertFalse(ctx.exception.dispatched)
-        self.assertEqual(provider.calls, ["restart_addon"])
-        self.assertEqual([p for p in ws.sent if p["type"] == "call_service"], [])
 
 
 RUNTIME = {
@@ -253,9 +216,7 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                     return json.dumps([entry])
                 return dict(HOME if live_home is None else live_home)
 
-        provider = CatalogDriftedProvider()
         lifecycle = OperationalLifecycleGateway(
-            provider,
             Rest(),
             None,
             configuration_validator=valid_configuration,
@@ -279,15 +240,14 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                 restart_window_start=started.isoformat(),
             )
         )
-        return result, provider
+        return result
 
-    def test_verification_ignores_upstream_state_and_the_provider_probe(self):
+    def test_verification_ignores_upstream_state(self):
         for drift in UPSTREAM_DRIFT:
             with self.subTest(drift=drift):
-                result, provider = self.verify_restart({**RUNTIME, **drift})
+                result = self.verify_restart({**RUNTIME, **drift})
                 self.assertEqual(result["status"], "verified", result)
                 self.assertEqual(result["mismatch_fields"], [])
-                self.assertEqual(provider.calls, [])
 
     def test_verification_still_refuses_a_changed_engineering_identity(self):
         # R3: the narrowed compare keeps every Engineering-owned field.  The start
@@ -298,7 +258,7 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
             {"engineering_tool_count": 49},
         ):
             with self.subTest(drift=drift):
-                result, _provider = self.verify_restart({**RUNTIME, **drift})
+                result = self.verify_restart({**RUNTIME, **drift})
                 self.assertNotEqual(result["status"], "verified", result)
                 self.assertIn("engineering_runtime", result["mismatch_fields"])
 
@@ -353,18 +313,18 @@ class NativeRestartKeepsItsOwnGuardsTests(unittest.TestCase):
         )
 
     def test_verification_control_is_verified(self):
-        result, _provider = self.verify()
+        result = self.verify()
         self.assertEqual(result["status"], "verified", result)
 
     def test_verification_refuses_each_changed_identity_field(self):
         for drift in self.DRIFTED_HOME:
             with self.subTest(drift=drift):
-                result, _provider = self.verify(live_home={**HOME, **drift})
+                result = self.verify(live_home={**HOME, **drift})
                 self.assertNotEqual(result["status"], "verified", result)
                 self.assertEqual(result["mismatch_fields"], ["home_assistant_identity"])
 
     def test_verification_refuses_an_invalid_configuration(self):
-        result, _provider = self.verify(configuration="invalid")
+        result = self.verify(configuration="invalid")
         self.assertNotEqual(result["status"], "verified", result)
         self.assertEqual(result["mismatch_fields"], ["configuration_validation"])
 
@@ -374,7 +334,7 @@ class NativeRestartKeepsItsOwnGuardsTests(unittest.TestCase):
             ("audit_storage_status", "audit_storage"),
         ):
             with self.subTest(field=field):
-                result, _provider = NativeRestartIgnoresUpstreamStateTests.verify_restart(
+                result = NativeRestartIgnoresUpstreamStateTests.verify_restart(
                     {**RUNTIME, field: "degraded"}
                 )
                 self.assertNotEqual(result["status"], "verified", result)
@@ -382,10 +342,10 @@ class NativeRestartKeepsItsOwnGuardsTests(unittest.TestCase):
 
 
 class AddonRestartKeepsTheExactCountGateTests(unittest.TestCase):
-    """HAMCP-644 D41: ``restart_addon`` still compares both upstream-derived counts.
+    """HAMCP-644 D41: the Engineering add-on restart still compares both counts.
 
-    The native restart ignores them (R3); the Engineering add-on restart keeps
-    its exact gate, and these cases fail if either count leaves it.
+    The Home Assistant restart ignores them (R3); the restart of the Engineering
+    add-on keeps its exact gate, and these cases fail if either count leaves it.
     """
 
     COUNTS = ("registered_tool_count", "delegated_tool_count")
@@ -412,40 +372,36 @@ class AddonRestartKeepsTheExactCountGateTests(unittest.TestCase):
                     self.assertFalse(_engineering_runtime_ready(deepcopy(RUNTIME), current))
 
     def verify_addon(self, runtime):
-        class AddonProvider:
-            async def get_addon(self, slug):
-                return {"slug": slug, "name": "Engineering",
-                        "version": RUNTIME["server_version"], "state": "started"}
+        from tests.test_hamcp809_addon_lifecycle import (
+            RUNTIME as self_runtime, SELF, gateway, self_supervisor,
+        )
+        from ha_mcp_engineering.providers import supervisor_addons
 
-        lifecycle = OperationalLifecycleGateway(
-            AddonProvider(),
-            None,
-            None,
-            configuration_validator=valid_configuration,
-            runtime_snapshot=lambda: deepcopy(runtime),
-            process_instance_id="restarted-process",
+        supervisor = self_supervisor()
+        planned = run(
+            gateway(supervisor, runtime=self_runtime).planning_evidence(
+                "restart_self_addon", SELF.slug
+            )
         )
         return run(
-            lifecycle.verify_addon_restart(
-                ENGINEERING_ADDON_SLUG,
-                baseline={
-                    "addon": {"slug": ENGINEERING_ADDON_SLUG, "name": "Engineering",
-                              "version": RUNTIME["server_version"], "state": "started"},
-                    "target_class": "engineering_addon",
-                    "process_instance_id": "original-process",
-                    "runtime": deepcopy(RUNTIME),
-                },
+            gateway(
+                supervisor, process_instance_id="restarted-process", runtime=runtime
+            ).verify_self_addon_restart(
+                SELF.slug,
+                baseline=planned["baseline"],
                 provider_response_received=False,
-                provider_evidence={},
+                provider_evidence=supervisor_addons.provider_evidence("self_restart"),
             )
         )
 
     def test_a_restarted_addon_with_a_changed_count_is_not_verified(self):
-        result = self.verify_addon(RUNTIME)
+        from tests.test_hamcp809_addon_lifecycle import RUNTIME as self_runtime
+
+        result = self.verify_addon(self_runtime)
         self.assertEqual(result["status"], "verified", result)
         for field in self.COUNTS:
             with self.subTest(field=field):
-                result = self.verify_addon({**RUNTIME, field: RUNTIME[field] - 1})
+                result = self.verify_addon({**self_runtime, field: self_runtime[field] - 1})
                 self.assertEqual(result["status"], "pending", result)
                 self.assertEqual(result["mismatch_fields"], ["engineering_runtime"])
 

@@ -53,7 +53,6 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.sanitization import TRUNCATION_SUFFIX  # noqa: E402
 from test_dashboard_update_mvp import (  # noqa: E402
     _DashboardGateway,
-    _unrelated_lifecycle_provider_identity,
     _UnusedConfigurationGateway,
 )
 
@@ -170,7 +169,6 @@ class DashboardReviewProjectionBoundTests(unittest.IsolatedAsyncioTestCase):
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             sensitive_values=(KNOWN_SECRET,),
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
         )
         runtime = F3RuntimeIntegration(
             service=self.service,
@@ -179,7 +177,6 @@ class DashboardReviewProjectionBoundTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = runtime

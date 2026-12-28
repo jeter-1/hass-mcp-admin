@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tests import test_hamcp135_configuration_eligibility as fixtures
 from tests.test_dev14_configuration_plans import ConfigurationPlanTestCase
-from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway, _provider_identity
+from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime.runtime import (
     F3RuntimeIntegration, RECOVERY_SWEEP_TIME_BUDGET_SECONDS,
@@ -39,7 +39,7 @@ class RollbackTests(ConfigurationPlanTestCase):
             service=self.service, storage_root=str(self.root/'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity, retention_days=90)
+            retention_days=90)
         self.service.f3_runtime = self.runtime
         if before_recovery is not None:
             before_recovery(self.runtime)
@@ -561,7 +561,7 @@ class RollbackTests(ConfigurationPlanTestCase):
             AuditLogger(str(self.audit_path),'synthetic-rollback-audit'),now=lambda:clock[0])
         second=F3RuntimeIntegration(service=service2,storage_root=str(self.root/'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),backup_gateway=None,
-            lifecycle_gateway=None,provider_identity_reader=_provider_identity,retention_days=90)
+            lifecycle_gateway=None,retention_days=90)
         service2.f3_runtime=second
         other=DurableLockStore(self.root/'plans');acquire=first.locks.acquire;seen={}
         async def recover_in_gap(*args,**kwargs):

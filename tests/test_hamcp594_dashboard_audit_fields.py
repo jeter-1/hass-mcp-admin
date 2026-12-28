@@ -12,7 +12,6 @@ accepts it, else ``None``. Synthetic arguments only.
 
 from __future__ import annotations
 
-from dataclasses import replace
 import inspect
 import json
 from pathlib import Path
@@ -163,16 +162,12 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         self.assertEqual(self.initialize(f"/{beta.SECRET}/mcp").status_code, 200)
         audit_path = Path(self.tempdir.name) / "audit.jsonl"
         configured = beta.beta_settings(str(audit_path))
-        beta.UPSTREAM_DASHBOARD.configure(configured)
         with native_dashboard() as socket:
-            try:
-                _response, body = self.rpc(
-                    "tools/call",
-                    {"name": "get_dashboard_config", "arguments": arguments},
-                    request_id=request_id,
-                )
-            finally:
-                beta.UPSTREAM_DASHBOARD.configure(beta.beta_settings("audit.jsonl"))
+            _response, body = self.rpc(
+                "tools/call",
+                {"name": "get_dashboard_config", "arguments": arguments},
+                request_id=request_id,
+            )
         dispatched = [call for call in socket.calls if call[0] == "batch"]
         text = audit_path.read_text(encoding="utf-8")
         tool_calls = [

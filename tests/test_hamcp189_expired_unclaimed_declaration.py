@@ -20,7 +20,6 @@ F3 runtime and persistence; provider I/O is synthetic and offline.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 from pathlib import Path
 import tempfile
@@ -173,7 +172,6 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
     asyncSetUp = cancel_fixtures.DurableCancelTests.asyncSetUp
     asyncTearDown = cancel_fixtures.DurableCancelTests.asyncTearDown
     build = cancel_fixtures.DurableCancelTests.build
-    read_identity = cancel_fixtures.DurableCancelTests.read_identity
     initialized = cancel_fixtures.DurableCancelTests.initialized
     _grant = cancel_fixtures.DurableCancelTests._grant
     provider_contacts = cancel_fixtures.DurableCancelTests.provider_contacts
@@ -188,69 +186,12 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
         approved, task, declaration, operation = await self.unclaimed()
         self.move_to(self.deadline(approved["plan_id"]) + timedelta(seconds=1))
         # The provider is down: terminalization must not need it.
-        self.provider = "down"
         self.lifecycle.outage = True
         before = self.provider_contacts()
         await self.runtime.recover_once("startup")
-        # The whole sweep is local: identity, planning, dispatch and
+        # The whole sweep is local: planning, dispatch and
         # verification counters are all unchanged (M2-R).
         self.assertEqual(self.provider_contacts(), before)
-        self.assert_unclaimed_rejected(approved, task, declaration, operation)
-
-    async def test_recovery_sweep_never_invokes_the_identity_reader(self):
-        # Review probe (M2-R): an identity reader that fails the test if it
-        # is invoked at all, after a restart and past the deadline.
-        approved, task, declaration, operation = await self.unclaimed()
-        self.move_to(self.deadline(approved["plan_id"]) + timedelta(seconds=1))
-        invoked = []
-
-        async def forbidden_identity():
-            invoked.append(True)
-            raise AssertionError("provider identity contacted after expiry")
-
-        self.runtime.provider_identity_reader = forbidden_identity
-        before = self.provider_contacts()
-        await self.runtime.recover_once("reviewer-expired-no-child")
-        self.assertEqual(invoked, [])
-        self.assertEqual(self.provider_contacts(), before)
-        self.assert_unclaimed_rejected(approved, task, declaration, operation)
-
-    async def test_slow_identity_does_not_delay_local_termination(self):
-        # Review probe (M2-R): a provider identity response that never
-        # arrives must not delay or block the expiry outcome.
-        approved, task, declaration, operation = await self.unclaimed()
-        self.move_to(self.deadline(approved["plan_id"]) + timedelta(seconds=1))
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
-        async def delayed_identity():
-            entered.set()
-            await release.wait()
-            return await self.read_identity()
-
-        self.runtime.provider_identity_reader = delayed_identity
-        pending = asyncio.create_task(
-            self.runtime.recover_once("reviewer-slow-identity")
-        )
-        identity_entered = asyncio.create_task(entered.wait())
-        # Ordering, not wall-clock time: the sweep must finish while the
-        # identity reader is still unentered (and so unreleased). The timeout
-        # is a hang guard only.
-        try:
-            async with asyncio.timeout(10):
-                done, _ = await asyncio.wait(
-                    {pending, identity_entered},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            self.assertIn(pending, done, "local expiry waited for provider identity")
-            self.assertNotIn(identity_entered, done)
-            self.assertFalse(entered.is_set())
-        finally:
-            release.set()
-            identity_entered.cancel()
-            await asyncio.gather(identity_entered, return_exceptions=True)
-            await pending
-        self.assertFalse(entered.is_set())
         self.assert_unclaimed_rejected(approved, task, declaration, operation)
 
     async def test_expired_claimed_child_ends_before_provider_contact(self):
@@ -263,7 +204,6 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
         self.competing_claim(declaration, prepared[0])
         self.restart()
         self.move_to(self.deadline(approved["plan_id"]) + timedelta(seconds=1))
-        self.provider = "down"
         self.lifecycle.outage = True
         before = self.provider_contacts()
         await self.runtime.recover_once("startup")
@@ -283,9 +223,7 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
 
     async def test_before_deadline_recovery_still_prepares(self):
         # Preservation: before the deadline the local-first branch does not
-        # run; the sweep prepares as before and keeps the bounded retry.  A
-        # reload is a native operation (HAMCP-644), so preparing it reads no
-        # ha-mcp add-on identity.
+        # run; the sweep prepares as before and keeps the bounded retry.
         approved, task, declaration, _operation = await self.unclaimed()
         self.move_to(self.deadline(approved["plan_id"]) - timedelta(seconds=1))
         with patch.object(
@@ -293,9 +231,7 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
             "_terminate_expired_pre_intent",
             side_effect=AssertionError("local expiry ran before the deadline"),
         ):
-            before = self.identity_reads
             await self.runtime.recover_once("startup")
-        self.assertEqual(self.identity_reads, before)
         self.assertIsNone(self.runtime.children.get(declaration["child_id"]))
         self.assertEqual(
             self.runtime.children.runtime(declaration["child_id"])[
@@ -308,7 +244,6 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
     async def test_terminalization_step_contacts_no_provider(self):
         approved, task, declaration, operation = await self.unclaimed()
         self.move_to(self.deadline(approved["plan_id"]) + timedelta(seconds=1))
-        self.provider = "down"
         self.lifecycle.outage = True
         before = self.provider_contacts()
         self.assertTrue(
@@ -492,7 +427,6 @@ class HelperStateUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=helper_fixtures.forbidden_upstream_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -527,9 +461,6 @@ class DashboardUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCase
             dashboard_fixtures._UnusedConfigurationGateway(),
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=(
-                dashboard_fixtures._unrelated_lifecycle_provider_identity
-            ),
             now=self.clock,
         )
         self.restart()
@@ -546,9 +477,6 @@ class DashboardUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCase
             backup_gateway=None,
             lifecycle_gateway=None,
             dashboard_gateway=self.dashboard,
-            provider_identity_reader=(
-                dashboard_fixtures._unrelated_lifecycle_provider_identity
-            ),
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

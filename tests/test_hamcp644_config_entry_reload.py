@@ -85,7 +85,6 @@ async def valid_configuration():
 def gateway(ws, *, native_provider=True):
     return OperationalLifecycleGateway(
         None,
-        None,
         ws,
         configuration_validator=valid_configuration,
         runtime_snapshot=lambda: {},

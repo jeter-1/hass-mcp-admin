@@ -50,7 +50,7 @@ purpose needs, after its file list has been checked (D171b).
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | landed (#835) |
-| H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
+| H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | landed (#837) |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
 | F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | Other changes go on beside a damaged one | planned; not landed |
@@ -159,7 +159,17 @@ A stop in the middle of a change (unit F3):
 - A stop in the middle of a change is not tried on the live system. Its proof is
   offline (#836).
 
-**Open:** the reads for F1b, F2b, H3 and H4 follow when those units land.
+The deleted connection to ha-mcp (unit H3):
+
+- `list_capabilities` names `core_dashboard` as the provider of
+  `create_dashboard_update_plan`.
+- `get_server_health` with `detail="operational_administration"`:
+  `lifecycle_provider` is `{"status": "retired"}`.
+- If `list_change_plans` shows a plan that an older version made with ha-mcp,
+  `get_change_plan` still answers for it. Do not approve or apply such a plan as a
+  test; its refusal is proven offline (#837).
+
+**Open:** the reads for F1b, F2b and H4 follow when those units land.
 
 ### 4.3 Live steps, with ha-mcp still installed
 
@@ -247,7 +257,7 @@ approval, `apply_change_plan`, `get_execution_task`.
 
 ### 4.4 Stopping and uninstalling ha-mcp
 
-**Open: waits for H3 and H4. Nothing here may run before both have landed.** Each step
+**Open: waits for H4. Nothing here may run before it has landed.** Each step
 needs Josh's own approval.
 
 1. Stop the ha-mcp add-on. Repeat the reads of 4.2. Expected: every answer is as before,

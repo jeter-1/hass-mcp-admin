@@ -54,7 +54,6 @@ from tests.test_dev14_configuration_plans import (  # noqa: E402
 )
 from tests.test_f3_runtime_integration import (  # noqa: E402
     _ExactFakeConfigurationGateway,
-    _provider_identity,
 )
 from ha_mcp_engineering.f3.models import (  # noqa: E402
     ExecutionIdentity,
@@ -128,7 +127,6 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
             ),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -384,7 +382,6 @@ class OrphanChildRecoveryTests(ConfigurationPlanTestCase):
             ),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = restarted

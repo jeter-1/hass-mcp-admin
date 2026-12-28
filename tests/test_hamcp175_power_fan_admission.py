@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -37,8 +38,6 @@ from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, 
 from native_control_fixtures import FakeHomeAssistant, SECRET
 from support.core_gate import reconcile_through_gate
 from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
-from ha_mcp_engineering.clients import upstream_read
-from ha_mcp_engineering.clients.mcp import DashboardTransportError
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantUnavailableError, map_exception
 from ha_mcp_engineering.fan.authority import FanCoreAuthority
 from ha_mcp_engineering.fan.audit import request_summary as fan_audit_summary
@@ -85,7 +84,8 @@ def catalog(extra_names=(), *, version='9.2.0', protocol='2025-03-26'):
     tools.extend({'name': name, 'description': 'Synthetic unreviewed tool; never called.',
                   'inputSchema': {'type': 'object', 'properties': {}}}
                  for name in extra_names)
-    return upstream_read.McpReadCatalog(protocol, 'ha-mcp', version, tuple(deepcopy(tools)), 0)
+    return SimpleNamespace(protocol_version=protocol, server_name='ha-mcp',
+                           server_version=version, tools=tuple(deepcopy(tools)))
 
 
 def drifted(tools, name, component):
@@ -271,7 +271,7 @@ class DependencyScopedAdmission(Harness):
 
 class AdmissionRefusals(Harness):
     def test_dependency_helper_preserves_release_identity_and_contract_components(self):
-        # Still the dashboard's dependency-scoped admission (providers/upstream_dashboard.py).
+        # The compatibility registry still offers this check (HAMCP-899 removes it).
         release = load_reviewed_upstream_release_registry().by_version['9.2.0']
         c = catalog(EXTRAS)
         def check(rel=release, *, name='ha-mcp', version='9.2.0', protocol='2025-03-26',
@@ -333,22 +333,6 @@ class TruthfulRefusal(Harness):
                     await provider.state(KINDS[kind][6], authorize)
                 self.assertEqual(str(caught.exception), f'{kind}_connector_authorization_required')
                 self.assertEqual(home.calls, [])
-
-    def test_operation_error_mapper_unwraps_only_a_sole_typed_leaf(self):
-        # The remaining ha-mcp transport (read gateway, dashboard) still groups errors.
-        validator = upstream_read.CatalogValidationFailure(PowerRefusal('power_provider_contract_mismatch'))
-        before = upstream_read.BeforeDispatchFailure(ValueError(SECRET))
-        mapper = upstream_read.McpReadGatewayTransport._map_operation_error
-        self.assertIs(mapper(ExceptionGroup('g', [validator])), validator)
-        self.assertIs(mapper(BaseExceptionGroup('g', [ExceptionGroup('n', [before])])), before)
-        for ambiguous in (ExceptionGroup('g', [validator, OSError(SECRET)]),
-                          ExceptionGroup('g', [validator, before]),
-                          ExceptionGroup('g', [OSError(SECRET)])):
-            mapped = mapper(ambiguous)
-            self.assertIsInstance(mapped, DashboardTransportError)
-            self.assertNotIn(SECRET, str(mapped))
-        cancelled = asyncio.CancelledError()
-        self.assertIs(mapper(cancelled), cancelled)
 
     def test_admission_refusals_map_to_non_retryable_provider_unavailable(self):
         for kind in KINDS:

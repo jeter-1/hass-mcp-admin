@@ -38,8 +38,8 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     validate_reviewed_release_catalog,
 )
 from ha_mcp_engineering.tools import search as search_tool  # noqa: E402
-import test_hamcp319_dashboard as dashboard_fixtures  # noqa: E402
 import test_hamcp371_admission_core as core  # noqa: E402
+from support.reviewed_ha_mcp_catalog import reviewed_tools  # noqa: E402
 
 
 SR = ROOT / "docs/evidence/hamcp371/sr"
@@ -73,7 +73,7 @@ def catalog(variant=None, search=None):
     """The reviewed 77-tool 9.2.0 catalog with ``ha_search`` replaced."""
     replacement = search if search is not None else descriptor(variant)
     return tuple(deepcopy(replacement) if tool["name"] == SEARCH else tool
-                 for tool in dashboard_fixtures.catalog("9.2.0"))
+                 for tool in reviewed_tools("9.2.0"))
 
 
 def third_descriptors():
@@ -196,7 +196,7 @@ class ResolutionTests(unittest.TestCase):
         # Neither module's pair crosses into the other's release.
         self.assertIsNone(search_8_6.resolve_search_variant(RELEASE, self.entry, unified))
         release_86 = core.FOREIGN.by_version["8.6.0"]
-        for tool in (t for t in dashboard_fixtures.catalog("8.6.0") if t["name"] == SEARCH):
+        for tool in (t for t in reviewed_tools("8.6.0") if t["name"] == SEARCH):
             self.assertIsNone(reads_9_2.resolve_search_variant(
                 release_86, release_86.policy.by_name[SEARCH], tool))
 

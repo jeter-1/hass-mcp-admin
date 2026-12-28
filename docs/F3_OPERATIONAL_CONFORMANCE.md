@@ -27,7 +27,7 @@ tool, or issue #92 helper-state execution.
 | --- | --- | --- | --- |
 | `create_full_backup` | Core WebSocket `backup/generate` (one local agent, no database) through the code-owned `direct_home_assistant_operational` provider (HAMCP-644; no ha-mcp) | standard administration; moderate risk delta; indirect consequence | recorder is excluded; archive integrity, restore, download, deletion, and retention are not validated or exposed |
 | `controlled_reload` | Core WebSocket `call_service` `<domain>.reload` for automation, script, input_boolean, or input_number only, through `direct_home_assistant_operational` (HAMCP-644; no ha-mcp) | standard administration; moderate risk delta; indirect consequence | valid readiness after a lost response cannot prove that reload occurred |
-| `restart_addon` | Supervisor `POST /addons/<planned installed slug>/restart` through `direct_supervisor_addon_lifecycle` (HAMCP-860; a plan made before 2.21.0 keeps `ha_manage_addon` through `upstream_operational_lifecycle`) | elevated administration; high risk delta; indirect consequence | unchanged running state is not restart evidence |
+| `restart_addon` | Supervisor `POST /addons/<planned installed slug>/restart` through `direct_supervisor_addon_lifecycle` (HAMCP-860; a plan made earlier through `upstream_operational_lifecycle` is refused, HAMCP-898) | elevated administration; high risk delta; indirect consequence | unchanged running state is not restart evidence |
 | `restart_home_assistant` | Core WebSocket `call_service` `homeassistant.restart` through `direct_home_assistant_operational` (HAMCP-644; no ha-mcp) | elevated administration; high risk delta; indirect consequence | current reachability or a provider response alone is not restart evidence |
 
 Preparation is a read-only projection of an exact operational plan contract 3.
@@ -114,6 +114,8 @@ prepared operation: backup 86,400 seconds, reload 900 seconds, add-on restart
 rounds executor timing and rejects shorter, longer, or generic timing.
 
 ## Provider admission
+
+Until 2.20 only: since 2.21.0 no strategy uses an ha-mcp provider (HAMCP-898).
 
 All strategies reuse the reviewed Beta 15 backup and lifecycle gateways. Final
 preflight compares fresh evidence with the hash-bound plan descriptor. Only
