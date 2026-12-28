@@ -38,7 +38,7 @@ from .approval_identity import (
     ingress_user_id,
 )
 from .audit import AuditRecord
-from .errors import EngineeringServerError, GovernanceError
+from .errors import EngineeringServerError, ErrorCode, GovernanceError
 from .f3_dashboard.approval_projection import (
     validate_dashboard_approval_projection,
 )
@@ -77,6 +77,10 @@ _INGRESS_PATH = re.compile(r"^/api/hassio_ingress/[A-Za-z0-9_-]{8,128}$")
 _TYPED_TASK_ID = re.compile(r"^[a-f0-9]{32}$")
 TYPED_HOLD_KINDS = ("fan", "power", "device_configuration")
 _RECORD_KINDS = ("change_plan", "execution_task")
+_RECORD_NOT_FOUND = (
+    ErrorCode.CHANGE_PLAN_NOT_FOUND,
+    ErrorCode.EXECUTION_TASK_NOT_FOUND,
+)
 _MAX_RECORD_ROWS = 8
 # HAMCP-738 D1a (J-D1a): why the stuck list does not list plans.
 _UNLISTED_PLANS = {
@@ -1111,14 +1115,25 @@ class IngressApprovalApplication:
         prefix, principal = context
         kind = request.path_params["kind"]
         record_id = request.path_params["record_id"]
+        # HAMCP-900: with governed changes off this raises, and the page answers
+        # like the other governed pages. "No such record" needs a real look.
+        governance = self.governance.require()
         view = None
         if kind in _RECORD_KINDS and _TYPED_TASK_ID.fullmatch(record_id):
             try:
-                view = self.governance.require().inspect_governance_record(
+                view = governance.inspect_governance_record(
                     record_kind=kind, record_id=record_id
                 )
-            except Exception:
-                view = None
+            except Exception as exc:
+                if getattr(exc, "code", None) not in _RECORD_NOT_FOUND:
+                    return self._response(
+                        _page("Record could not be read",
+                              "<p>The server could not look up this record, so it "
+                              "is not known whether it exists. Nothing was changed. "
+                              "Try again.</p>",
+                              prefix=prefix),
+                        503,
+                    )
         if view is None:
             return self._response(
                 _page("Record unavailable",

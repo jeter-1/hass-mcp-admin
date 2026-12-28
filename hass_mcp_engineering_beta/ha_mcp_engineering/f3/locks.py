@@ -102,6 +102,15 @@ class StaleRecoveryResult:
     transferred_handle: LockHandle | None
 
 
+class HoldReleaseResult(str, Enum):
+    """HAMCP-878: what is known about a hold after its release was tried."""
+
+    RELEASED = "released"  # removed, and the write was confirmed
+    UNCHANGED = "unchanged"  # every expected row is still there
+    GONE_UNCONFIRMED = "gone_unconfirmed"  # no row is left, no confirmed write
+    UNKNOWN = "unknown"  # partly changed, or the rows cannot be read
+
+
 def _bytewise(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(set(values), key=lambda item: item.encode("utf-8")))
 
@@ -1075,6 +1084,94 @@ class DurableLockStore:
             }
         )
         return released
+
+    @staticmethod
+    def _stored_hold_rows(
+        state: Mapping[str, Any],
+        owner: LockOwner,
+        expected: list[dict[str, Any]],
+    ) -> list[LockRecord]:
+        """Every row of the task, and every expected row under any task."""
+
+        identities = {(row["key"], row["generation"]) for row in expected}
+        return [
+            item
+            for item in state["records"]
+            if item.task_id == owner.task_id
+            or (item.key, item.generation) in identities
+        ]
+
+    def release_exact_conflict_hold(
+        self,
+        *,
+        owner: LockOwner,
+        rows: Iterable[LockRecord],
+        reason_code: str,
+    ) -> HoldReleaseResult:
+        """HAMCP-878: release a hold that is exactly the rows the caller saw.
+
+        ``rows`` are all rows of the task. They are compared in full, in the
+        transaction that removes them. A release that was refused or failed is
+        read again, so the answer says what is stored and not what was tried.
+        """
+
+        owner.validate()
+        reason = bounded_codes((reason_code,))[0]
+        expected = sorted(
+            (row.to_dict() for row in rows),
+            key=lambda row: (row["key"].encode("utf-8"), row["generation"]),
+        )
+        if not expected:
+            raise LockOwnershipError("conflict-hold release is empty")
+
+        def mutate(state: dict[str, Any]) -> tuple[None, bool]:
+            stored = self._stored_hold_rows(state, owner, expected)
+            if [item.to_dict() for item in stored] != expected or not all(
+                item.conflict_hold and self._same_owner(item, owner)
+                for item in stored
+            ):
+                raise LockOwnershipError("conflict-hold release was fenced")
+            self._inject("during_conflict_hold_release")
+            for item in stored:
+                state["records"].remove(item)
+            return None, True
+
+        try:
+            self._transact(mutate)
+        except Exception:
+            return self._hold_after_failed_release(owner, expected)
+        try:
+            self.event_sink(
+                {
+                    "event_type": "conflict_hold_released",
+                    "task_id": owner.task_id,
+                    "attempt_id": owner.attempt_id,
+                    "owner_id": owner.owner_id,
+                    "reason_code": reason,
+                }
+            )
+        except Exception:
+            pass  # The confirmed release stands without its event.
+        return HoldReleaseResult.RELEASED
+
+    def _hold_after_failed_release(
+        self, owner: LockOwner, expected: list[dict[str, Any]]
+    ) -> HoldReleaseResult:
+        """Read the rows again in a transaction of its own; write nothing."""
+
+        def read(state: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+            stored = self._stored_hold_rows(state, owner, expected)
+            return [item.to_dict() for item in stored], False
+
+        try:
+            left = self._transact(read)
+        except Exception:
+            return HoldReleaseResult.UNKNOWN
+        if left == expected:
+            return HoldReleaseResult.UNCHANGED
+        return (
+            HoldReleaseResult.UNKNOWN if left else HoldReleaseResult.GONE_UNCONFIRMED
+        )
 
     def expired_records(self, *, now: datetime | None = None) -> tuple[LockRecord, ...]:
         instant = now or utc_now()
