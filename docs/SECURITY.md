@@ -497,8 +497,9 @@ the original text, and the found parts are replaced together, so one rule cannot
 a secret from the next (HAMCP-779). Redaction occurs before any truncation, ensuring a
 truncated response cannot reveal a prefix or suffix.
 
-A configured secret and a known token are also found with whitespace between their
-characters (HAMCP-761). GitHub tokens and the known `sk-` forms are found without a
+A configured secret of at least 8 characters, whitespace not counted, is also found
+with whitespace between its characters (HAMCP-761). A token that is not configured
+here is found only in one piece. GitHub tokens and the known `sk-` forms are found without a
 label, and so is the generated ha-mcp path of the next section (HAMCP-859).
 
 Stable markers identify only the category:
@@ -511,18 +512,21 @@ Stable markers identify only the category:
   keys (`network_key`, `pskc`, `pskd`, `active_dataset_tlvs`, `pending_dataset_tlvs`,
   `dataset_tlvs`, `tlv`), a second line of defense behind the `ha_get_device`
   radio-field allowlist (HAMCP-319 section 6.5);
-- `[REDACTED:url_credentials]`; and
+- `[REDACTED:url_credentials]`;
+- `[REDACTED:redaction_marker_collision]` when the original text itself reads like a
+  marker; and
 - `[REDACTED:sanitization_failure]` when a field cannot be processed safely.
 
 Markers disclose no original length, fragment, hash, prefix, suffix, character set, or
-reversible encoding. Existing markers are preserved unchanged, but no rule trusts text
-because it is shaped like a marker (HAMCP-191). Sanitization is
-deterministic and idempotent. If one field raises during sanitation, that field is
+reversible encoding. No rule trusts text because it is shaped like a marker
+(HAMCP-191): such text is replaced as a whole by the collision marker. Only output that
+the sanitizer itself produced in the same request is kept, by object identity and never
+by its text. Sanitization is deterministic. If one field raises during sanitation, that field is
 replaced and a safe warning is reported; raw content is never used as a fallback.
 
 When overlapping key-aware and free-text detection identifies the same Matter setup
 payload, adjacent identical markers collapse to one stable marker. This does not skip
-either detection pass and remains idempotent.
+either detection pass.
 
 Useful diagnostics such as entity IDs, integration/logger names, filenames and line
 numbers, timestamps, occurrence counts, ordinary error codes, device names, private IP
@@ -546,7 +550,8 @@ disk is rewritten.
 Limits of the sanitizer:
 
 - Still visible: a configured secret of fewer than 8 characters that arrives with
-  whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
+  whitespace inside; all or part of a token that is not configured here, when it
+  arrives with whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
   without a label; a token whose own characters run into the text after it; and
   encodings that the rules do not decode.
 - Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.

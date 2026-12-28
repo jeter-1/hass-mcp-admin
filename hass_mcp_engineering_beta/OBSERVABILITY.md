@@ -1284,14 +1284,14 @@ error; it does not raise into a read-only tool call.
 
 ## Redaction rules
 
-Redaction is centralized, recursive, deterministic, idempotent, and fail-closed.
+Redaction is centralized, recursive, deterministic, and fail-closed.
 Key-aware rules cover verified authentication, webhook, Matter commissioning, auth
 flow, cookie, and password fields without treating every field named `code` as secret.
 Every string leaf is then scanned for credential-bearing URLs, query/fragment
 parameters, login-flow and webhook paths, bearer/JWT-like credentials, Matter `MT:`
 payloads, and quoted Python/JSON assignments. It is also scanned for GitHub and known
 `sk-` tokens without a label, for the generated private path of ha-mcp, and for
-configured secrets and known tokens with whitespace inside. Every rule reads the
+configured secrets of at least 8 characters with whitespace inside. Every rule reads the
 original text. Stable category markers are emitted.
 Redaction always precedes string and payload bounding.
 
@@ -1305,9 +1305,10 @@ Never log or audit:
 - unbounded request/response payloads.
 
 If sanitation of one field raises, that field becomes
-`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Existing
-markers are kept, but text is never trusted because it looks like one. System Log redaction telemetry contains only the applied
-flag, field count, bounded unique categories, and fail-closed state.
+`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Text
+that itself looks like a marker is never trusted: it becomes
+`[REDACTED:redaction_marker_collision]`. System Log redaction telemetry contains only
+the applied flag, field count, bounded unique categories, and fail-closed state.
 
 `redaction_enabled` must remain true; startup validation rejects false.
 

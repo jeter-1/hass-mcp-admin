@@ -148,8 +148,8 @@ CI lanes.
   private path when you set none. Whoever knows it can use ha-mcp's access to
   Home Assistant. Engineering now recognizes it by its shape in replies, errors,
   its log and its approval pages.
-- **A secret split by whitespace is found.** A line break or a space inside a
-  configured secret or a known token no longer lets it through.
+- **A configured secret split by whitespace is found.** A line break or a space inside
+  it no longer lets it through, when it has at least 8 other characters.
 - **Tokens without a label are found.** This covers GitHub tokens and the known
   `sk-` forms.
 - **Each rule reads the original text.** Before, one rule could change the text so
@@ -314,6 +314,8 @@ Engineering accepts.
 - **Still visible:**
   - a configured secret of fewer than 8 characters, when it arrives with whitespace
     inside;
+  - a token that is not configured here, when it arrives with whitespace inside:
+    all of it or a part can stay visible;
   - an `sk-` value of an unknown form, or one directly after `-` or `_`, without a
     label;
   - a token whose own characters run into the text after it;

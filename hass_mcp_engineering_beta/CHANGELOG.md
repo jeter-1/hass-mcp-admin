@@ -52,9 +52,9 @@ this entry with its Evidence, release CI, catalog and rollback.
   starts and logs one warning that names the option.
 - The generated private path of ha-mcp is hidden in replies, errors, the log and
   the approval pages, also when no ha-mcp address is configured (HAMCP-859).
-- Shared sanitizer: every rule reads the original text; a configured secret or a
-  known token is found with whitespace inside; GitHub and known `sk-` tokens are
-  found without a label (HAMCP-779, HAMCP-761, HAMCP-859). A new plan that would
+- Shared sanitizer: every rule reads the original text; a configured secret of
+  at least 8 characters is found with whitespace inside; GitHub and known `sk-`
+  tokens are found without a label (HAMCP-779, HAMCP-761, HAMCP-859). A new plan that would
   store such text is refused with `plan_contains_prohibited_sensitive_data` or
   `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
   verdict and are hidden on the way out. `config_hash` of an automation, script or
