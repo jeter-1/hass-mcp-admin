@@ -44,22 +44,26 @@ purpose needs, after its file list has been checked (D171b).
 
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
-| D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | in review |
-| K1 | Core binding | A newer Core release, only if one is out | not needed so far |
+| D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | landed (#823) |
+| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | with N1; not landed |
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
-| H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | in review |
+| H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | landed (#835) |
 | H3 | HAMCP-652 (part), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | planned; not landed |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468 | Delete the ha-mcp policy, registry, options and CI lanes | planned; not landed |
-| F1 | HAMCP-879, HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | One damaged task record or plan | planned; not landed |
-| F2 | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | planned; not landed |
-| F3 | HAMCP-882, HAMCP-883 | Crash and missing-record outcomes | planned; not landed |
-| F4 | HAMCP-881, HAMCP-886, HAMCP-888, HAMCP-889 | Older reconciler and leftover steps | planned; not landed |
-| S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | planned; not landed |
-| T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | planned; not landed |
-| T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | planned; not landed |
-| N1 | HAMCP-901 | Release documentation | planned; not landed |
+| F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
+| F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | Other changes go on beside a damaged one | planned; not landed |
+| F2a | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | landed (#833) |
+| F2b | Record page | Page for damaged and set-aside records | planned; not landed |
+| F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | in review (#836) |
+| F4 | HAMCP-881, HAMCP-886, HAMCP-888 (case 1), HAMCP-889 | Older reconciler and leftover steps | landed (#827) |
+| S1a | HAMCP-859 (part) | Generated ha-mcp path hidden without a setting | landed (#825) |
+| S1 | HAMCP-779, HAMCP-761, HAMCP-859 | Shared sanitizer | landed (#834) |
+| T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | landed (#826) |
+| T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | landed (#828) |
+| - | HAMCP-910 | Automations that reach an entity by label, area or template | landed (#831) |
+| N1 | HAMCP-901 | Release documentation | in preparation; not landed |
 
 ## 1. Source and offline acceptance
 
@@ -86,45 +90,181 @@ head-bound workflow. **Pending.**
 This stage runs only after Josh separately authorizes deploying this
 release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
-one at a time. **Pending.** Unit N1 names each read and each live step.
+one at a time. Nothing in this document gives that approval. **Pending:** no
+part of this stage has run.
 
-For the native add-on restart (unit A2) they include:
+### 4.1 Before the update
 
-- **Read.** `get_server_health` with `detail="compact"`:
-  `governance.f3.downgrade_inventory` has `native_addon_holds`, and it is 0.
-- **Live step, own approval.** Restart one add-on that nothing depends on. The
-  plan names `direct_supervisor_addon_lifecycle`; the add-on's own log shows one
-  restart; the task ends as verified.
-- **Live step, own approval.** Restart Engineering itself. The task is verified
-  after the start, with a new process identity.
-- **After each step** the inventory is `drained` and `native_addon_holds` is 0.
+- No governed change is unfinished: `get_server_health` with `detail="compact"`
+  shows `governance.f3.downgrade_inventory` with `status: drained`.
+- A backup of the whole Engineering add-on exists. No change is applied from the
+  start of that backup until 4.2 has passed.
+- ha-mcp stays installed at 9.2.0.
+- Restore an add-on backup only when more than 24 hours have passed since that
+  backup finished. If not, stop the add-on and wait before you restore. The
+  add-on starts by itself after a restore.
 
-For the end of ha-mcp calls (unit H1) they include:
+### 4.2 Reads, with ha-mcp still installed
 
-- **Read.** The client's tool list has no `ha_get_blueprint` and no
+Health and identity:
+
+- `server_info` shows 2.4.2-beta.26 and the published build.
+- `get_server_health` with `detail="compact"`: governance is enabled and healthy,
+  `governance.storage_corruption_count` is 0, `downgrade_inventory` has
+  `native_addon_holds`, and it is 0 (units A2 and F1a).
+
+Native add-on list and statistics (unit A1):
+
+- `ha_get_app` answers and names no ha-mcp provider. With more than 50 add-ons,
+  `next_offset` gives the next page.
+- With `include_stats` it shows CPU and memory use for started add-ons.
+
+The end of ha-mcp calls (unit H1):
+
+- The client's tool list has no `ha_get_blueprint` and no
   `ha_get_system_health`; `get_blueprint` and `get_system_health` answer.
-- **Read.** `get_server_health`: `upstream_dashboard`, `upstream_read_gateway`
+- `get_server_health`: `upstream_dashboard`, `upstream_read_gateway`
   and `delegated_tools` are each `{"status": "retired"}`.
-- **Read.** `ha_search` for an automation, a script and a scene answers, and
+- `ha_search` for an automation, a script and a scene answers, and
   its reply names no ha-mcp provider.
 
-For the deleted read path (unit H2) they include:
+The deleted read path (unit H2):
 
-- **Read.** The add-on log since the start has no `retired_option_ignored` line,
+- The add-on log since the start has no `retired_option_ignored` line,
   or exactly one if `ha_mcp_release_registry_enabled` is still on.
-- **Read.** `entity_dependency_analysis` for an entity used in a script and in a
+- `entity_dependency_analysis` for an entity used in a script and in a
   YAML package answers, and no source names `upstream_read_gateway`.
+
+Small read fixes (unit T1):
+
+- A full `get_server_health` that was shortened names a call in
+  `response_completeness.retrieval`. That call answers with the missing part.
+- `ha_search`: `count` equals the number of records on the page.
+
+Counters (unit T2):
+
+- `get_server_health` with `detail="operational_administration"` shows
+  `counter_sources.dispatch` as `legacy_plans_and_f3_tasks`. Write down
+  `dispatch_attempts` and `dispatch_successes` of the reload for step 1 of 4.3.
+
+Secrets (units S1a and S1):
+
+- The add-on log since the start, and the replies of this section, show no private
+  path and no token. Do not copy a secret into any record while you check this.
+
+**Open:** the reads for F1b, F2b, F3, H3 and H4 follow when those units land.
+
+### 4.3 Live steps, with ha-mcp still installed
+
+These steps also close the open part of HAMCP-436 (one reload, one add-on restart and
+one governed Core restart with the E043 check). HAMCP-436 stays open until they have
+run.
+
+**Before the first step Josh names** the non-critical add-on for step 2 and the test
+automation that step 4 creates (its id and alias).
+
+**Rules for every step:**
+
+- Josh approves each plan at its exact hash. A yes covers one step.
+- Every applied plan has exactly one dispatch (`get_execution_task`).
+- Never apply a plan again and never make a second plan to try again. On a stop
+  condition, record the plan, the task and the reply, and stop this stage.
+- After each step `downgrade_inventory` is `drained` and `native_addon_holds` is 0.
+
+**Step 1. Reload the automations.** `create_reload_plan` with
+`reload_target: "automation"`, approval, `apply_change_plan`, `get_execution_task`.
+
+- Expected: `succeeded_verified`, one dispatch, the configuration check `valid` and the
+  reload service available. `dispatch_attempts` and `dispatch_successes` of the reload
+  are each one higher than in 4.2 (unit T2).
+- Stop if apply is refused, if `mismatch_fields` names `configuration_validation` or
+  `reload_service`, or if the number of dispatches is not one.
+
+**Step 2. Restart the named add-on (unit A2).** `create_addon_restart_plan` with its
+exact slug, approval, `apply_change_plan`, `get_execution_task` until it has ended.
+
+- Expected: the plan names `direct_supervisor_addon_lifecycle`; the target class is
+  `other_addon`; the task is `succeeded_verified` with one dispatch and
+  `operational.verification.evidence.restart_proof` `provider_acknowledgement`; the
+  add-on's own log shows one restart.
+- Stop if the target class is another one, if the task ends
+  `operational_verification_failed`, or if the number of dispatches is not one.
+
+**Step 3. Restart Engineering itself (unit A2).** The same call with Engineering's own
+slug. The client loses its connection until the add-on is back.
+
+- Expected: after the start the task is `succeeded_verified`, the target class is
+  `engineering_addon`, `restart_proof` is `process_identity`, and the process identity
+  is new.
+- Stop on the conditions of step 2.
+
+**Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
+restart of its own. Do not combine it with a change of Core, an integration, a component
+or an add-on, and not with the restart of 4.4: any of these changes the authority, and
+the waiting plan is then correctly made invalid.
+
+1. Make a plan that creates the test automation (`create_configuration_plan`,
+   `action: "create"`): a trigger that does not fire by itself and no action on a
+   device. Josh approves it. Do not apply it.
+2. `create_home_assistant_restart_plan`, approval, `apply_change_plan`. The reply says
+   `observing`. While Home Assistant is away an apply is refused with
+   `core_authority_recovering`; that is expected. Read `get_execution_task` until it
+   has ended.
+3. Wait until `get_server_health` shows the Core readmission with
+   `recovery_state: restored` and a `last_restored_at` later than the dispatch.
+4. Apply the plan from 1. Read `get_execution_task` and `get_change_plan`.
+
+- Expected for the restart: `succeeded_verified`, one dispatch, and in the evidence
+  `restart_dispatch_confirmed`, `outage_observed` and `home_assistant_reconnected` true
+  and `redispatch_performed` false.
+- Expected for E043: the plan from 1 is still valid and ends `succeeded_verified` with one
+  dispatch. The add-on log has one `core_authority_restored` record with
+  `reason: core_authority_identical` and `plans_preserved: true`.
+- Expected for the identity: `created_identity_capture` is captured, `created_identity`
+  has `resource_type`, `resource_target`, `storage_object_id`, `entity_id`,
+  `registry_entry_id` and `registry_unique_id`, and `get_change_plan` lists it under
+  `execution_task.created_identities`.
+- Stop if the restart plan is refused while the other plan waits; if the task reports
+  `restart_evidence_window_expired` or `operational_verification_failed`; if the plan
+  from 1 is refused as stale; if the log shows `core_authority_changed` or
+  `core_plan_window_capacity`; if the identity is not captured; or if a number of
+  dispatches is not one. Do not restart Home Assistant again to try once more.
+
+**Step 5. Remove the test automation.** `rollback_change` with the plan from step 4,
+approval, `apply_change_plan`, `get_execution_task`.
+
+- Expected: `status: rollback_plan_created`, then `succeeded_verified` with one dispatch,
+  and `get_automation_config` no longer finds the automation.
+- Stop if `rollback_change` is refused. Removing the automation is then Josh's decision,
+  with `create_configuration_delete_plan`.
+
+### 4.4 Stopping and uninstalling ha-mcp
+
+**Open: waits for H3 and H4. Nothing here may run before both have landed.** Each step
+needs Josh's own approval.
+
+1. Stop the ha-mcp add-on. Repeat the reads of 4.2. Expected: every answer is as before,
+   and the remote connection works. The connection is the proof that the separate add-on
+   "Webhook Proxy for HA MCP" does not need ha-mcp.
+2. Uninstall the ha-mcp add-on, then the integration `ha_mcp_tools`. The integration needs
+   a Home Assistant restart; this is not the restart of step 4 in 4.3.
+3. Remove the ha-mcp connector from the AI client. Repeat the reads.
+
+Do not remove the "Webhook Proxy for HA MCP" add-on, and do not copy its option
+`mcp_server_url` anywhere. Stop if a read changes after step 1: start ha-mcp again and
+record it. The way back is in the release notes, "Uninstalling ha-mcp".
 
 ## Rollback
 
-**Pending.** The final release pull request states the exact identity of the
-rollback target and whether rolling back is safe.
+The rollback target is 2.4.2-beta.25; its tag, commit and image digest are in the
+release notes. **Pending.** The final release pull request states whether rolling
+back is safe.
 
 The supported way back is 2.4.2-beta.25 only (owner decision D190b). Before it,
 `governance.f3.downgrade_inventory` must show `status: drained` and
 `native_addon_holds` 0, and no damaged or set-aside record may exist. The order
 of work: approve and apply nothing new, release what can be released, then stop
 the add-on. Otherwise the way back is the whole add-on backup made before the
-update. Whoever needs 2.4.2-beta.24 goes to 2.4.2-beta.25 first. The steps are in
+update, by the rule in 4.1. Whoever needs 2.4.2-beta.24 goes to 2.4.2-beta.25 first. The steps are in
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
 downgrade". They are checked before this release is offered to the owner.

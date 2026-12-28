@@ -765,7 +765,7 @@ one add-on runtime lane. `core.candidate: null` creates and requires no candidat
 Core lane, Alarmo job or lane provenance; `ha_mcp.candidate: null` creates and
 requires no candidate exact-image gateway or add-on runtime job.
 
-Current window (HAMCP-173, Josh 2026-10-13): Core current 2026.10.1, rollback
+Window as of HAMCP-173 (Josh 2026-10-13; the newest window is below): Core current 2026.10.1, rollback
 2026.10.0, no Core candidate (2026.9.4 left the window); ha-mcp current 8.5.0,
 rollback 8.4.3, no ha-mcp candidate. 8.6.0 is on production HOLD (upstream defect
 #2695) and will not be adopted, so it no longer runs CI candidate lanes; it is
@@ -776,7 +776,8 @@ a follow-up for the next signing session.
 
 Rotation among Cores already in the window (candidate to current, current to
 rollback, rollback dropped) edits only `ci/support-window.yaml`, copying digests
-from reviewed evidence (contract amendment, Josh 2026-10-11). Adding a
+from reviewed evidence (contract amendment, Josh 2026-10-11), and the tests that
+state the slot versions. Adding a
 brand-new Core, normally as candidate, first adds its exact reviewed binding to
 the one consolidated list in `scripts/core_lane_bindings.py` as a single
 deliberate review step; the window never supplies or derives a binding. Window
@@ -799,14 +800,13 @@ CI blocks only on signed revocations, and runtime still enforces `surface_denied
 The handoff job only pushes `registry-candidates/<version>` as a record and
 dispatches no signing. The `LANE_CORES` and `PREDECESSORS` tables in the
 `scripts/core_*_local.py` lanes do not name a Core until it is signed, so local mode
-does not cover a rotated-but-unsigned current such as 2026.12.2.
+does not cover a rotated-but-unsigned current such as 2026.12.3.
 
-Window as of HAMCP-867 (release 2.20.0): Core current 2026.12.2, rollback 2026.12.1,
-candidate 2026.12.3. HAMCP-867 added it with the reviewed binding and lane fixture only
-(no per-Core signing), so the Core evidence groups run from `main` once the release
-reaches it; until then main's scheduled run refuses 2026.12.3 with
-`core-release-refused` or, after that refusal, selects nothing. Once HAMCP-867 is
-on `main`, a schedule that skips a refused, still unbound release warns about it.
+Window as of HAMCP-901 (release 2.21.0): Core current 2026.12.3, rollback 2026.12.2, no
+candidate; 2026.12.1 left the window. HAMCP-867 (release 2.20.0) had added 2026.12.3 as
+candidate with the reviewed binding and lane fixture only (no per-Core signing). A
+scheduled run on `main` refuses a Core release without a reviewed binding with
+`core-release-refused`; a later schedule that skips it warns about it.
 
 Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
 real-HA lane whose Core slot is non-empty (HAMCP-159). Pull requests cover

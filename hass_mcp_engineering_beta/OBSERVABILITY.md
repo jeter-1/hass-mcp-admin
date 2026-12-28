@@ -1289,7 +1289,10 @@ Key-aware rules cover verified authentication, webhook, Matter commissioning, au
 flow, cookie, and password fields without treating every field named `code` as secret.
 Every string leaf is then scanned for credential-bearing URLs, query/fragment
 parameters, login-flow and webhook paths, bearer/JWT-like credentials, Matter `MT:`
-payloads, and quoted Python/JSON assignments. Stable category markers are emitted.
+payloads, and quoted Python/JSON assignments. It is also scanned for GitHub and known
+`sk-` tokens without a label, for the generated private path of ha-mcp, and for
+configured secrets and known tokens with whitespace inside. Every rule reads the
+original text. Stable category markers are emitted.
 Redaction always precedes string and payload bounding.
 
 Never log or audit:
@@ -1303,7 +1306,7 @@ Never log or audit:
 
 If sanitation of one field raises, that field becomes
 `[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Existing
-markers are not reprocessed. System Log redaction telemetry contains only the applied
+markers are kept, but text is never trusted because it looks like one. System Log redaction telemetry contains only the applied
 flag, field count, bounded unique categories, and fail-closed state.
 
 `redaction_enabled` must remain true; startup validation rejects false.
@@ -1968,7 +1971,9 @@ quarantine copy. The full list is in `docs/GOVERNED_EXECUTION_RECOVERY.md`,
 **Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
 2.4.2-beta.26 supports going back to, and only when all three conditions of step
 4 are met. In every other case the way back is the whole add-on backup made
-before the update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
+before the update. Restore an add-on backup only when more than 24 hours have
+passed since that backup finished. If not, stop the add-on and wait before you
+restore. The add-on starts by itself after a restore. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
 follow the rollback section of its release notes. 2.4.2-beta.25 cannot check or
 release a native add-on operation, so wait until recovery has finished:
 

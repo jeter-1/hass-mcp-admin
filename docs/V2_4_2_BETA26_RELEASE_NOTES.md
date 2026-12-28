@@ -8,8 +8,8 @@ branch, and the final release pull request completes these notes.
 The owner approved the 2.21.0 plan (D171b). It covers the removal of every
 use of the ha-mcp add-on, native add-on list, stats and restart, recovery
 when a stored record is damaged or a lock outlives its plan, shared secret
-screening, small read fixes and checks, and a newer Core binding only if one
-is needed.
+screening, and small read fixes and checks. No newer Core was bound; the CI
+support window moved to Core 2026.12.3.
 
 Acceptance: [`V2_4_2_BETA26_ACCEPTANCE.md`](V2_4_2_BETA26_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
@@ -19,11 +19,59 @@ Per-release records: [release index](RELEASES.md).
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
 Nothing is published or deployed. The code for ha-mcp is still in the source
-until units H2 to H4 land; what still uses it is stated below.
+until units H3 and H4 land; what still uses it is stated below.
+
+**Open** marks a part whose unit has not landed. An open part makes no claim
+about this release.
+
+## Before you upgrade
+
+1. **Finish your changes first.** Let every governed change end, or let its plan
+   expire, before you make the backup.
+2. **Make a backup of the whole Engineering add-on.** Apply no change from the
+   start of that backup until the health check after the first start of this
+   version. A backup made before a change was sent does not know about it. If
+   you restore such a backup while the approval is still valid, the change is
+   sent a second time.
+3. **The rule for restoring.** Restore an add-on backup only when more than 24
+   hours have passed since that backup finished. If not, stop the add-on and
+   wait before you restore. The add-on starts by itself after a restore.
+4. **Leave ha-mcp installed for now.** See
+   [Uninstalling ha-mcp](#uninstalling-ha-mcp).
+5. **Read [Rollback](#rollback).** Only 2.4.2-beta.25 is a supported way back.
+
+After the update:
+
+- **Start a new session in your AI client.** Two tools are gone, and an AI client
+  that was connected during the update may have to connect again. With the
+  option `ha_mcp_release_registry_enabled` on, the server used to keep sessions;
+  it no longer does.
+- **Open the Engineering panel again.** A panel page that was open during the
+  update does not work any more.
+- **More text is hidden.** Replies, logs and approval pages now hide secrets that
+  earlier versions missed. A plan stored before the update can show a marker on
+  its approval page.
+- **Some old plans must be made again.** A stored plan can be refused as out of
+  date, because its evidence held text that is now hidden, or because Engineering
+  now finds more automations that a change can affect. Make a new plan.
+- **Some undos are refused.** An undo of a change made before the update is
+  refused when it would store text that looks like a secret. Make that change in
+  Home Assistant itself.
+- **`config_hash` can be `redacted`.** This is so for an automation, script or
+  scene whenever the reply hides text in it. You cannot compare by that value
+  then.
+- **An automation baseline from before the update** can report a field as changed
+  only because it is hidden now.
+- **Some "reviewed" marks go stale once.** A "reviewed" mark goes stale once for a record that holds the name of an approval event which is hidden, because a configured secret is that name, with or without whitespace inside. The same holds for any other fixed word of a record that is a configured secret with whitespace inside. A record keeps its fingerprint, so its mark stays valid, when its complete fingerprinted inspection projection remains unchanged. That every event name is visible is not enough. Example: a configured value with whitespace inside that matches `configuration_change` hides `plan_family` and changes the fingerprint. Nothing is executed. Look at the record and set the mark again.
+- **Some helper text is refused.** Text that looks like a redaction marker is no
+  longer accepted.
+- **Counters can jump.** The counts of sent changes were too low. They can go from 0
+  to a real number.
 
 ## Items
 
-Each item is listed by its own pull request; the others are pending.
+Each item is listed under its unit. The acceptance contract has the pull request
+of each one.
 
 ### Native add-on list and statistics (unit A1: HAMCP-860 part, HAMCP-858, HAMCP-460)
 
@@ -87,14 +135,273 @@ Each item is listed by its own pull request; the others are pending.
   the first call's record and could pass an outdated Core check. That mode is
   gone.
 
+### The rest of ha-mcp is deleted (units H3 and H4: HAMCP-652, HAMCP-826, HAMCP-559, HAMCP-470, HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-897 in part)
+
+**Open: waits for H3 and H4.** H3 deletes the connection to ha-mcp and what used
+it, also for old plans, and corrects the label that `list_capabilities` shows
+for `create_dashboard_update_plan`. H4 deletes the ha-mcp settings, checks and
+CI lanes.
+
+### Secrets are found in more shapes (units S1a and S1: HAMCP-859, HAMCP-779, HAMCP-761)
+
+- **The generated ha-mcp path is hidden without a setting.** ha-mcp makes its own
+  private path when you set none. Whoever knows it can use ha-mcp's access to
+  Home Assistant. Engineering now recognizes it by its shape in replies, errors,
+  its log and its approval pages.
+- **A secret split by whitespace is found.** A line break or a space inside a
+  configured secret or a known token no longer lets it through.
+- **Tokens without a label are found.** This covers GitHub tokens and the known
+  `sk-` forms.
+- **Each rule reads the original text.** Before, one rule could change the text so
+  that the next one missed a secret.
+- **A new plan that would store such text is refused.** The reason is
+  `plan_contains_prohibited_sensitive_data` or
+  `plan_contains_text_like_a_redaction_marker`. It names the resource, never the
+  text. An older plan for the same thing stays as it was.
+- **Stored plans keep working.** An existing record is read, approved, applied and
+  undone as before, apart from the cases under
+  [Before you upgrade](#before-you-upgrade). Nothing on disk is rewritten.
+- **Speed.** The limit for hiding text without a configured ha-mcp path is 1.75
+  times the old time plus 5 ms. Measured on the development machine, before and
+  after: a whole reply of 51 KB 3.0 and 4.4 ms, of 3 MB 197 and 281 ms.
+
+### Reads that no longer say "all" or "none" too early (unit T1: HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894)
+
+- **"Not sure" is said.** Where a configuration holds a reference to another file
+  or a hidden value that cannot be read, the reply says that it is incomplete.
+- **Fuller pages.** `search_entities`, `list_automations`, `list_devices`,
+  `list_entity_registry` and `search_services` hide secrets before they fill a
+  page, so a page no longer loses rows because hiding made it longer.
+- **Handoffs name unfinished checks.** A change that is still
+  `verification_required` is listed as outstanding.
+- **`ha_search` counts all records on the page** in `count`.
+- **A shortened health answer says how to get the rest.**
+  `response_completeness.retrieval` in `get_server_health` names the call.
+- **A busy answer says when to try again.** `capacity_busy` now has `limit`,
+  `retry_after_seconds` and `retry_guidance`.
+
+### Counters and an old question (unit T2: HAMCP-873, HAMCP-884, HAMCP-870 in part, HAMCP-891)
+
+- **Sent backups, reloads and restarts are counted.** `dispatch_attempts`,
+  `dispatch_successes`, the failure counts and `backup_applies_attempted` left
+  out the changes that newer versions carry out as tasks, so they read 0. `counter_sources.dispatch` says what a count covers. A change
+  that was sent and got no answer counts as an attempt without a success.
+- **The add-on update of 2026-10-31 was sent once.** Its first check failed, and an
+  older recovery step then closed the task before the right one could look. That
+  step was corrected before this release. This answer comes from the source and
+  the recorded times. The old record stays as it is.
+
+### Steps that were left open (unit F4: HAMCP-881, HAMCP-886, HAMCP-888 in part, HAMCP-889)
+
+- **A change no longer ends as done while one of its steps is open**, even if its
+  plan says applied. Nothing more is sent. The change waits until 10 minutes after
+  the approval ends and then asks for a manual check. During that wait
+  `execution_ready` is false and other new changes are refused. Afterwards its
+  locks are free and the server is ready again.
+- **After 24 hours an open step also ends in a manual check.** The plan can still
+  say applied; health counts the task in `manual_review_count`.
+- **An ended change no longer keeps locks for a step that never started.**
+- **A plan that is put back after a restart** loses the marks "not run after restart"
+  that the start itself had written.
+
+### Damaged stored records (unit F1a: HAMCP-879)
+
+- **The server starts anyway.** Before, one damaged plan or task record could stop
+  the add-on from starting. Now it starts with governed changes and new direct
+  control writes off. Reads work.
+- **Health names the damage** (up to ten records) and the next step.
+- **What to do.** Restart the add-on once. If the state stays, restore the whole
+  add-on backup from before the damage, not one file. The rule for restoring is
+  under [Before you upgrade](#before-you-upgrade).
+- **Never delete a stored record or its quarantine copy.** The server can then
+  open as if nothing were missing.
+- **While this state lasts,** old records are not cleaned up, and notifications of a
+  watched automation trace are not sent. A storage error that has already passed
+  also leaves changes off until the next restart.
+- **After a restore,** a change that was sent more than 24 hours ago and never
+  confirmed ends in a manual check. Its locks are released and nothing is sent
+  again.
+
+### Other changes go on beside a damaged one (unit F1b: HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833)
+
+**Open: waits for F1b.** Until then one damaged record turns governed changes off
+for everything.
+
+### Locks that outlive their plan (unit F2a: HAMCP-878, HAMCP-880, HAMCP-892)
+
+- **A record stays while something needs it.** A plan and its task used to be removed
+  after 90 days even if a lock, an unfinished step or an owed audit entry still
+  needed them. Now they stay, and an administrator can still check and release.
+- **A backup, reload or restart that stopped before it was sent** gives its lock
+  back at the next recovery.
+- **An owed audit entry is counted at once** in health.
+- **A start can take longer** when a record older than 90 days exists, and so does
+  every later start while one is kept. Measured on the development machine with the
+  largest allowed store and the files in memory: 41, 42 and 43 ms before, 1,210,
+  1,286 and 1,238 ms now. Two made-up stores were slower: 2.8 to 3.5 seconds and
+  1.8 to 2.4 seconds, measured on an earlier version of this change, for this check
+  alone. A slower disk was not measured.
+- **If the server cannot tell what is still needed, it removes nothing** and logs
+  `governance_retention_skipped`, at every start until that is repaired. Nothing
+  is lost by that. Never delete the file.
+
+### A page for damaged records (unit F2b)
+
+**Open: waits for F2b.**
+
+### Changes with several steps after a restart (unit F3: HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912)
+
+**Open: waits for F3 (#836).** The rule that the owner approved (D201b), word
+for word: "After a restart, the change continues, and each step is sent at most once. It only continues while your approval is valid. If the approval runs out, or a step fails or is refused, the remaining steps are not sent. The plan then shows which steps were done and which weren't, and asks for a manual check."
+
+### Automations that a change can affect (HAMCP-910)
+
+- **Changes to a label or an area now show the automations that use it.** Before, an
+  automation that reaches an entity through a label, an area, a floor or a template
+  was missed.
+- **Some of these changes are now rated HIGH instead of LOW.** This happens only when
+  the automation does something physical or safety-related.
+- **"Possible" is said when it is not certain.** The plan lists these as possible
+  consumers and gives the reason. `possible_consumer_count` counts them.
+
+### CI support window (HAMCP-901)
+
+CI now tests on Core 2026.12.3 as current and 2026.12.2 as rollback. There is no
+candidate, and 2026.12.1 left the window. ha-mcp 9.2.0 stays in the window until
+unit H4 has landed. This decides only what CI tests, not which Core versions
+Engineering accepts.
+
 ## Known limitations
 
-**Pending.** The release documentation (unit N1) states them.
+### Recovery and stored records
+
+- **A plan can wait for ever after a long stop (HAMCP-932).** If the add-on was off
+  for more than a day after a change was sent, the task asks for a manual check, but
+  the plan can keep saying `verification_required`. Nothing more is sent, and no
+  lock stays.
+- **A plan file that is gone without a trace blocks all changes (HAMCP-915).** This
+  needs a stop between the result and the release of the lock, and then the loss of
+  that one file. The way back is the whole add-on backup.
+- **Locks stay when the file of a step is missing or damaged** (HAMCP-888, second
+  case). The server cannot prove that the step never ran. Health says
+  `storage_read`.
+- **A hold whose plan an older version already removed stays.** The way back is the
+  whole add-on backup from before the loss.
+- **Going back to 2.4.2-beta.25 with a damaged record is not supported.** That
+  version does not start then, or it starts and can write into another plan's
+  record. Restore the whole add-on backup, even if this version later shows no
+  fault.
+- **When a damaged plan cannot be moved to quarantine, its file is deleted**, as
+  before. Then no copy is left, and its old task record may go too.
+- **The list of finished changes has an end (HAMCP-919).** Finished lists of steps
+  are never removed. At 1,024 the server refuses new governed changes.
+- **A stored plan with a configured secret inside** can still keep governance from
+  opening, as before. Health may not name that plan, because its file can be read.
+- **`plan.rollback.status`** can say `unavailable_no_verified_dispatched_change` for a
+  change that ended part way with one step done.
+
+### Add-on restart
+
+- **Some add-ons cannot be restarted here:** a name of 200 characters or more, or a
+  version that is missing or longer than 64 characters.
+- **A restart that was sent and never confirmed** asks for a manual check. Its lock is
+  released 24 hours after the send, also when the plan is gone.
+- **The hold of a confirmed restart whose plan was gone first stays.** Then that one
+  add-on cannot be restarted here, and `native_addon_holds` is not 0.
+
+### Secrets
+
+- **Still visible:**
+  - a configured secret of fewer than 8 characters, when it arrives with whitespace
+    inside;
+  - an `sk-` value of an unknown form, or one directly after `-` or `_`, without a
+    label;
+  - a token whose own characters run into the text after it;
+  - a secret in an encoding that the rules do not decode;
+  - a value after a label such as `password=` in a live option of a select entity,
+    on its approval page;
+  - a piece of a secret that 2.4.2-beta.25 had already cut before storing it.
+- **Hidden without need:** a harmless word that starts with `sk-` and goes on with 32
+  or more letters and digits, and a mixed-case name of the same shape as the
+  generated ha-mcp path.
+- **Not recognized as the generated ha-mcp path:** a piece without its beginning, a
+  short cut piece, the path in lower case, and a path directly followed by `-` or
+  `_`. A path that you chose yourself is recognized only while Engineering is
+  configured with it.
+- **`redaction_applied` can be false beside a marker** for that path. Two such paths
+  used as names in one reply become one name.
+- **Open: waits for H4.** A configured value that overlaps the start of a generated
+  path can leave a part of the path visible. H4 removes the setting that causes it.
+- **Files on disk keep their text.** The audit file can also hold a lower-case copy of
+  a secret in a target name; the audit tool hides it in its reply.
+- **A text shortened twice in one pass can keep a token (HAMCP-931).** Nothing in this
+  release does that.
+- **The stored text of a failed configuration check is withheld whole** when it names a
+  secret. The error that you see at once keeps the words around it.
+- **A dashboard's `config_hash` covers the whole dashboard,** also when a part is hidden.
+- **A very large plan blocks the server for some seconds,** as before.
+
+### Reads and counters
+
+- **Two lists can hold too few rows (HAMCP-907).** `list_change_plans` and
+  `list_execution_tasks` lose rows when a configured secret is shorter than its
+  marker and stands in the text many times.
+- **Some reads can still say "complete" too early (HAMCP-908).** A name or
+  `unique_id` that is given as a reference is reported as not found or unmatched. An
+  `!include` that is itself a name under `homeassistant` hides packages.
+- **`ha_search` searches the raw text of dashboards and helpers.** So it can find a
+  record by text that the reply then hides.
+- **`last_failure_category` and `last_operational_failure_category` stay empty** for
+  most governed changes. `verification_failures` counts plans that ask for a
+  manual check.
+
+### Automations that a change can affect
+
+- **An exclusion is not always seen (HAMCP-917).** When a call names the entity
+  itself, or all entities, and excludes others by label or area, the plan does not
+  show that exclusion.
+- **Scripts, templates and dashboards are not searched** for such a target.
+- **A new or cleared gap makes an approval go stale.** Make a new plan.
+- **An entity without a registry entry** can show an automation that is not affected.
+
+### Unchanged since 2.4.2-beta.25
+
+The [2.4.2-beta.25 notes](V2_4_2_BETA25_RELEASE_NOTES.md) describe these. They still
+apply: HAMCP-793, HAMCP-887, HAMCP-890 and HAMCP-895. The recount of HAMCP-863 is due
+after 2026-12-29. Also unchanged: an audit entry can appear twice; a change can
+show as expired after two hours; and a release or a full health check that falls
+into a recovery run is refused, so repeat it.
+
+**Open: waits for F3.** Until it lands, HAMCP-882 and HAMCP-883 apply as in
+2.4.2-beta.25.
 
 ## Uninstalling ha-mcp
 
-**Pending.** Unit N1 writes the steps. Do not uninstall ha-mcp on the
-strength of this document while this section is pending.
+**Open: waits for H3 and H4. Do not uninstall ha-mcp on the strength of this
+section until this line is gone.** This is the planned order. The acceptance
+contract has the checks.
+
+1. **Update first.** Follow [Before you upgrade](#before-you-upgrade). ha-mcp stays
+   installed at 9.2.0.
+2. **Test with ha-mcp still installed.** Do the reads, then the reload, the add-on
+   restart and the Home Assistant restart of the acceptance contract.
+3. **Stop ha-mcp and repeat the reads.** Nothing may change.
+4. **Uninstall.** First the ha-mcp add-on, then its integration `ha_mcp_tools`, which
+   needs a Home Assistant restart. Then remove the ha-mcp connector from your AI
+   client, and any dashboard card that shows ha-mcp's own entities.
+
+- **Do not remove the separate add-on "Webhook Proxy for HA MCP"** when it carries
+  Engineering's remote connection. It does so when its option `mcp_server_url` is
+  set and points at Engineering. If that option is empty, the proxy looks for a
+  running ha-mcp add-on and stops working without one. The option holds a secret
+  path: never paste it anywhere.
+- **The way back.** Before step 4, restore the Engineering backup. After step 4 you
+  must also install ha-mcp again.
+- **If a restart through Engineering fails,** you can still restart add-ons in Home
+  Assistant itself.
+- **Open: waits for H4.** What happens to saved ha-mcp options at the update. After H4,
+  a private ha-mcp path that you chose yourself is no longer hidden, because
+  Engineering does not know it any more. A generated one still is.
 
 ## Evidence
 
@@ -110,8 +417,11 @@ strength of this document while this section is pending.
 
 ## Rollback
 
-**Pending.** The final release pull request states the exact identity of the
-rollback target and whether rolling back is safe.
+The rollback target is 2.4.2-beta.25 (tag `v2.4.2-beta.25` on 5cbc80f9, image
+digest
+`sha256:db4a2b9ed1e64fe44ba81e477fd189c8ec083e306d01f8b9aae228958b10ae3f`).
+
+**Pending.** The final release pull request states whether rolling back is safe.
 
 **The supported way back is 2.4.2-beta.25 only** (owner decision D190b), and only
 when all three are true:
@@ -121,8 +431,14 @@ when all three are true:
 - its `native_addon_holds` is 0;
 - no damaged or set-aside record exists.
 
-Otherwise restore the whole add-on backup made before the update. Make that
-backup before you update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
+Otherwise restore the whole add-on backup made before the update. Restore an
+add-on backup only when more than 24 hours have passed since that backup finished.
+If not, stop the add-on and wait before you restore. The add-on starts by itself
+after a restore.
+
+2.4.2-beta.25 restarts add-ons through ha-mcp again, so it needs ha-mcp for that. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first.
 [`OBSERVABILITY.md`](../hass_mcp_engineering_beta/OBSERVABILITY.md), "Before a
 downgrade", has the steps and what an older version does with a restart that was
 planned here.
+
+**Open: waits for F1b.** What a set-aside record is and how to see one.

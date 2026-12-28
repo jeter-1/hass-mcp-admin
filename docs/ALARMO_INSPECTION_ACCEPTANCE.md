@@ -55,11 +55,10 @@ Required pairing (HAMCP-159): every non-empty Core slot in
 `core.rollback`. Each slot is its own parallel Real HA matrix job, flagged by
 `alarmo: true` from `scripts/support_window.py`. An explicitly empty candidate
 (`candidate: null`) creates and requires no candidate job. The current window
-(HAMCP-173, Josh 2026-10-13) runs Alarmo on Core 2026.10.1 (current) in pull
-requests and adds 2026.10.0 (rollback) in the full tier; there is no Core
-candidate, and 2026.9.4 has left the window. The ha-mcp candidate is also empty
-because 8.6.0 is on production HOLD (upstream defect #2695); Alarmo is
-unaffected, since it always pairs with the ha-mcp `current` slot (8.5.0). Each
+(HAMCP-901, release 2.21.0) runs Alarmo on Core 2026.12.3 (current) in pull
+requests and adds 2026.12.2 (rollback) in the full tier; there is no Core
+candidate, and 2026.12.1 has left the window. The ha-mcp window has only its
+`current` slot (9.2.0), and Alarmo always pairs with that one. Each
 slot binds, by exact string with no prefix, family or wildcard:
 
 - the Core version and image index digest from the window, which must equal
@@ -82,8 +81,8 @@ deviation recorded in the HAMCP-159 pull request). Lanes keep the 50-minute job
 bound and unchanged permissions/action pins. No ARM execution, production
 endpoint or key is implied.
 
-Rotation among Cores already in the window edits only `ci/support-window.yaml`;
-a brand-new Core first adds its exact binding to `scripts/core_lane_bindings.py`
+Rotation among Cores already in the window edits only `ci/support-window.yaml` and
+the tests that state the slot versions; a brand-new Core first adds its exact binding to `scripts/core_lane_bindings.py`
 as one deliberate review step (contract amendment, Josh 2026-10-11). The
 real-HA runner routes every Core that a window slot advertises for Alarmo to the
 child-device contract that runs Alarmo and the baseline proof; there is no other

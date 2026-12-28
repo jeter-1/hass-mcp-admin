@@ -50,6 +50,40 @@ this entry with its Evidence, release CI, catalog and rollback.
   its own record and its own Core check (HAMCP-877). An option
   `ha_mcp_release_registry_enabled` that is still on has no effect: the add-on
   starts and logs one warning that names the option.
+- The generated private path of ha-mcp is hidden in replies, errors, the log and
+  the approval pages, also when no ha-mcp address is configured (HAMCP-859).
+- Shared sanitizer: every rule reads the original text; a configured secret or a
+  known token is found with whitespace inside; GitHub and known `sk-` tokens are
+  found without a label (HAMCP-779, HAMCP-761, HAMCP-859). A new plan that would
+  store such text is refused with `plan_contains_prohibited_sensitive_data` or
+  `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
+  verdict and are hidden on the way out. `config_hash` of an automation, script or
+  scene is `redacted` whenever its reply hides text.
+- A stored plan or task record that cannot be read no longer stops the start. The
+  server opens with governed changes and new direct control writes off, and health
+  names the record and the next step (HAMCP-879).
+- A plan and its task are no longer removed after 90 days while a lock, a hold, an
+  unfinished step or an owed audit entry needs them (HAMCP-878, HAMCP-892). A
+  backup, reload or restart that stopped before it was sent gives its lock back
+  (HAMCP-880).
+- A task no longer ends as succeeded while one of its steps is open, and an ended
+  task no longer keeps locks for a step that never started (HAMCP-881, HAMCP-886,
+  HAMCP-888 in part, HAMCP-889).
+- Reads say "incomplete" where a reference or a hidden value cannot be read
+  (HAMCP-872); five lists hide secrets before they fill a page (HAMCP-876);
+  handoffs list `verification_required` changes (HAMCP-885); `ha_search` counts all
+  records on the page (HAMCP-558); shortened health names the call for the rest
+  (HAMCP-893); `capacity_busy` says when to try again (HAMCP-894).
+- The operation counters include changes carried out as tasks, with
+  `counter_sources.dispatch` (HAMCP-873).
+- Label and area changes show automations that reach an entity through a label, an
+  area, a floor or a template. Some of these changes are rated HIGH now
+  (HAMCP-910).
+- CI support window: Core 2026.12.3 current, 2026.12.2 rollback, no candidate;
+  2026.12.1 left the window (HAMCP-901).
+- Open until their units land: HAMCP-882, HAMCP-883, HAMCP-911 and HAMCP-912 (F3);
+  HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b); the
+  deletion of the remaining ha-mcp code, options and lanes (H3, H4).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

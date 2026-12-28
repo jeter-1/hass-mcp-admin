@@ -492,8 +492,14 @@ Complete authenticated paths must be redacted before diagnostics are shared.
 All System Log-derived mappings, lists, tuples, string leaves, exception text,
 tracebacks, Python representations, JSON-like text, URLs, multiline messages, and
 unknown future fields use the same recursive sanitizer used by beta logging and audit
-contexts. Key-aware rules run before free-text scanning. Redaction occurs before any
-truncation, ensuring a truncated response cannot reveal a prefix or suffix.
+contexts. Key-aware rules run before free-text scanning. Every free-text rule reads
+the original text, and the found parts are replaced together, so one rule cannot hide
+a secret from the next (HAMCP-779). Redaction occurs before any truncation, ensuring a
+truncated response cannot reveal a prefix or suffix.
+
+A configured secret and a known token are also found with whitespace between their
+characters (HAMCP-761). GitHub tokens and the known `sk-` forms are found without a
+label, and so is the generated ha-mcp path of the next section (HAMCP-859).
 
 Stable markers identify only the category:
 
@@ -509,7 +515,8 @@ Stable markers identify only the category:
 - `[REDACTED:sanitization_failure]` when a field cannot be processed safely.
 
 Markers disclose no original length, fragment, hash, prefix, suffix, character set, or
-reversible encoding. Existing markers are preserved unchanged. Sanitization is
+reversible encoding. Existing markers are preserved unchanged, but no rule trusts text
+because it is shaped like a marker (HAMCP-191). Sanitization is
 deterministic and idempotent. If one field raises during sanitation, that field is
 replaced and a safe warning is reported; raw content is never used as a fallback.
 
@@ -527,6 +534,27 @@ Output telemetry is limited to `redaction_applied`, a redacted-field count, uniq
 bounded category names, and fail-closed state. It contains no original value or
 one-to-one identifier.
 
+**New plans and stored records.** The complete record of a new plan is checked before
+it is stored and before it replaces an older plan. If it would hold a secret, it is
+refused with `plan_contains_prohibited_sensitive_data`; if it holds text shaped like a
+marker, with `plan_contains_text_like_a_redaction_marker`. The answer names the reason
+and the resource, never the text. A record that is already stored is judged by the
+earlier rules, so a finding of the newer rules does not make it unreadable. It can be
+read, approved, applied and undone, and its text is hidden on the way out. Nothing on
+disk is rewritten.
+
+Limits of the sanitizer:
+
+- Still visible: a configured secret of fewer than 8 characters that arrives with
+  whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
+  without a label; a token whose own characters run into the text after it; and
+  encodings that the rules do not decode.
+- Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.
+- A stored text that is shortened twice within one shared pass is treated as screened,
+  and a token could stay in it. No caller in the product does this (HAMCP-931).
+- Files on disk keep their text. The audit file can hold a lower-case copy of a secret
+  in a target ID; the audit tool hides it in its reply.
+
 ## Generated ha-mcp path in outgoing text (HAMCP-859)
 
 ha-mcp makes its own private path when none is set: `/private_` and 22 token
@@ -542,11 +570,9 @@ Where it applies, exact value and shape together:
   path is replaced by asterisks of the same length, so the framing stays valid.
 
 A Home Assistant notification carries fixed text and never plan content, so
-nothing is masked in one. The shared sanitizer, the plan store and the checks
-of stored records keep to the exact configured value, so a record that exists
-is read, approved, applied and rolled back as before. Only the replaced span
-is wider in the shared sanitizer: a match of the configured value that overlaps
-a generated path covers that path whole. Files on disk keep their text.
+nothing is masked in one. The shared sanitizer knows the shape too, so a new plan
+that holds a generated path is refused. A stored record with such a path stays
+readable and usable, as described above. Files on disk keep their text.
 
 The rule: the public prefix, then 22 characters of `A-Z a-z 0-9 _ -`, the last
 one of `A Q g w`, not followed by another such character, and an uppercase
@@ -568,11 +594,15 @@ Limits:
 - A mixed-case name of the same shape can be masked.
 - A reply can hold the marker while its `redaction_applied` is false. That
   field reports the shared sanitizer, not this screen.
+- A configured value that overlaps the start of a generated path can leave a part of
+  that path visible. **Open:** unit H4 of the 2.21.0 build removes the setting that
+  causes this, and then a custom path is no longer recognized at all.
 - Two generated paths used as keys of one mapping become one key.
-- `config_hash` is withheld (`redacted`) for a body whose reply masks a path.
+- `config_hash` of an automation, script or scene is withheld (`redacted`) whenever
+  the reply hides text in the body. The hash of a dashboard still covers the whole
+  dashboard.
 - A masked configuration sent back in a write is refused, because it holds the
-  marker. A new plan that holds a generated path itself is not refused: it is
-  stored, and the approver sees it masked.
+  marker.
 
 ## Beta 13 reliability correlation boundary
 
