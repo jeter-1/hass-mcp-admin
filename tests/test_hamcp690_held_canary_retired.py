@@ -5,9 +5,7 @@ surface that named it: registration, capability metadata, provider routing,
 Core independence, the provider capability enum and the gateway consumer
 classes. Its only dispatched read, ha_get_operation_status, joins the retired
 delegated reads, and its Core requirement row goes; HAMCP-652 deleted the read
-gateway itself. The signed upstream policy is unchanged and still
-classifies the read held_for_canary; Engineering refuses it all the same.
-All values are synthetic or come from the committed reviewed captures.
+gateway itself and the upstream policy. All values are synthetic.
 """
 
 from __future__ import annotations
@@ -39,9 +37,6 @@ from ha_mcp_engineering.tools import (  # noqa: E402
     compatibility,
     registered_tools,
 )
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
-)
 from test_hamcp164_core_gate_fail_closed import (  # noqa: E402
     RecordingCore,
     call as http_call,
@@ -54,15 +49,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READ
 
 CANARY = "run_held_read_canary"
 HELD_READ = "ha_get_operation_status"
-# Every reviewed release whose signed policy still holds the read.
-HELD_VERSIONS = tuple(
-    sorted(
-        version
-        for version, release in load_reviewed_upstream_release_registry().by_version.items()
-        if HELD_READ in release.policy.by_name
-        and release.policy.by_name[HELD_READ].classification == "held_for_canary"
-    )
-)
 
 
 class CanaryToolIsGone(unittest.TestCase):
@@ -116,19 +102,6 @@ class OperationStatusIsRetired(unittest.TestCase):
         self.assertIn(HELD_READ, RETIRED_DELEGATED_READS)
         self.assertEqual(RETIRED_DELEGATED_READ_TOOLS.count(HELD_READ), 1)
         self.assertNotIn(HELD_READ, DELEGATED_CORE_REQUIREMENTS)
-
-    def test_the_signed_policy_still_holds_the_read_unchanged(self):
-        # The signed policy files are untouched (J10): Engineering, not the
-        # policy, retires the read.
-        self.assertIn("9.2.0", HELD_VERSIONS)
-        for version in HELD_VERSIONS:
-            with self.subTest(version=version):
-                entry = (
-                    load_reviewed_upstream_release_registry()
-                    .by_version[version]
-                    .policy.by_name[HELD_READ]
-                )
-                self.assertEqual(entry.classification, "held_for_canary")
 
 
 class RetiredNamesAreRefusedAtTheHttpGateway(unittest.IsolatedAsyncioTestCase):

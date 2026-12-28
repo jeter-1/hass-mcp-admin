@@ -450,7 +450,6 @@ ha_mcp_engineering/
    |- models.py             # provider request, result, error, and coverage models
    |- routing.py            # deterministic capability and tool-exception policy
    |- dispatch.py           # schema-preserving canonical provider dispatch
-   |- standard_mcp.py       # honest unavailable delegation boundary
    `- direct_ha.py          # explicit direct-API exception boundary
 ```
 

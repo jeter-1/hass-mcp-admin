@@ -39,7 +39,6 @@ from test_hamcp541_parity_matrix import (  # noqa: E402
     rest_paths,
 )
 
-from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import AutomationNotFoundError, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
@@ -70,7 +69,8 @@ GOLDENS = {
                 "id": "synthetic_nested"},
                "f1be3056b399f4e8"),
 }
-SECRET = "Synthetic582PathValueQx7"
+# The shape of the path ha-mcp makes by default.
+SECRET = "private_Synthetic582PathValQxA"
 
 
 class CountingCore(FakeCore):
@@ -390,9 +390,6 @@ class EntityRowTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ConfigHashTests(unittest.IsolatedAsyncioTestCase):
-    def tearDown(self):
-        secret_paths.reset()
-
     def test_goldens_match_ha_mcp(self):
         for name, (body, expected) in GOLDENS.items():
             with self.subTest(body=name):
@@ -411,8 +408,6 @@ class ConfigHashTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["metadata"]["config_hash"], "da82af80ccf890c5")
 
     async def test_a_body_the_reply_redacts_has_no_hash(self):
-        secret_paths.configure(f"http://127.0.0.1:9583/{SECRET}/mcp")
-        self.assertTrue(secret_paths.configured())
         bodies = {
             "value": dict(BODY, description=f"calls /{SECRET}/mcp"),
             "nested_value": dict(BODY, actions=[{"action": "rest_command.synthetic",
@@ -427,26 +422,14 @@ class ConfigHashTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(reply["metadata"]["config_hash"])
                 self.assertEqual(reply["metadata"]["config_hash_unavailable_reason"], "redacted")
                 self.assertNotIn(SECRET, json.dumps(reply))
-        # A body without the secret is still hashed while redaction is on.
+        # A body without the secret is hashed.
         reply, _ = await by_entity_id()
         self.assertEqual(reply["metadata"]["config_hash"], "da82af80ccf890c5")
 
-    def test_each_redaction_check_alone_withholds_the_hash(self):
-        # A cut piece of the path is recognized only at an edge of the text
-        # searched, so each body below is caught by exactly one check.
-        secret_paths.configure(f"http://127.0.0.1:9583/{SECRET}/mcp")
-        piece = SECRET[:12]
-        bodies = {
-            # Edge of its own string only: the per-value check.
-            "value": {"a": f"see {piece}...", "b": "plain"},
-            # Last in insertion order: the indented rendering.
-            "rendered": {"b": "plain", "a": piece},
-            # Last in sorted order: the canonical text that is hashed.
-            "canonical": {"b": piece, "a": "plain"},
-        }
-        for name, body in bodies.items():
-            with self.subTest(body=name):
-                self.assertEqual(compatibility._automation_config_hash(body, "stored"), (None, "redacted"))
+    def test_a_cut_path_withholds_the_hash(self):
+        # A cut path is recognized only before its cut mark, in its own string.
+        body = {"a": f"see /{SECRET[:22]}...", "b": "plain"}
+        self.assertEqual(compatibility._automation_config_hash(body, "stored"), (None, "redacted"))
         self.assertIsNotNone(compatibility._automation_config_hash({"a": "plain", "b": "plain"}, "stored")[0])
 
 

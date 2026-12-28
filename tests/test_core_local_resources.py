@@ -38,7 +38,7 @@ class Guard(unittest.TestCase):
 
     def test_lane_counted_once(self):
         containers = [{'id': name, 'labels': {guard.LANE_LABELS[0]: 'one-lane'}}
-                      for name in ('core', 'upstream', 'fixture')]
+                      for name in ('core', 'stub', 'fixture')]
         jobs, unknown = guard.lane_jobs(containers)
         self.assertEqual(len(jobs), 1)
         self.assertEqual(unknown, [])
@@ -47,9 +47,9 @@ class Guard(unittest.TestCase):
 
     def test_sampler_combines_one_evidence_job_and_one_multicontainer_lane(self):
         containers = [{'id': name, 'labels': {guard.LANE_LABELS[0]: 'one-lane'}}
-                      for name in ('core', 'upstream')]
+                      for name in ('core', 'stub')]
         with patch.object(guard, 'read_command', side_effect=[
-                'core\nupstream\n', '\n'.join(json.dumps(row) for row in containers)]), \
+                'core\nstub\n', '\n'.join(json.dumps(row) for row in containers)]), \
              patch.object(guard, 'evidence_jobs', return_value=['other.service']), \
              patch.object(Path, 'read_text', return_value='MemAvailable: 4000000 kB\n'), \
              patch.object(guard.os, 'getloadavg', return_value=(1, 2, 3)):
@@ -153,39 +153,37 @@ class Memory(unittest.TestCase):
             lane.command('docker', 'run', '--memory', '2g', 'image')
             run.assert_called_once()
 
-    def test_upstream_local_command_without_limit_never_reaches_docker(self):
+    def test_harness_local_command_without_limit_never_reaches_docker(self):
         import real_ha_contract_tests as harness
         with patch.dict(harness.os.environ, {'CORE_EVIDENCE_HOST_MODE': 'local'}), \
              patch.object(harness.asyncio, 'create_subprocess_exec', new_callable=AsyncMock) as spawn:
             with self.assertRaises(host.Refusal): asyncio.run(harness._docker_command('run', 'image'))
             spawn.assert_not_called()
 
-    def test_runtime_unlimited_or_wrong_limit_refuses_before_acceptance(self):
+    def refuses_before_acceptance(self, digest, image, memory, refusal):
         import real_ha_contract_tests as harness
         import helper_value_contract_acceptance as acceptance
         from types import SimpleNamespace
-        for memory in (0, 1, None):
-            data = {'Image': 'config', 'Config': {'Image': 'core'}, 'HostConfig': {'Memory': memory}}
-            with patch.object(harness, 'bootstrap_disposable_admin', new=AsyncMock(return_value='synthetic')), \
+        data = {'Image': digest, 'Config': {'Image': image}, 'HostConfig': {'Memory': memory}}
+        with self.subTest(data=data), \
+                 patch.object(harness, 'bootstrap_disposable_admin', new=AsyncMock(return_value='synthetic')), \
                  patch.object(harness, 'settings'), patch.object(lane, 'replace', return_value=SimpleNamespace()), \
                  patch('ha_mcp_engineering.clients.HomeAssistantRestClient'), \
                  patch.object(harness, 'wait_for_runtime_ready', new=AsyncMock(return_value={'version': lane.VERSION})), \
-                 patch.object(harness, '_start_exact_upstream', new_callable=AsyncMock), \
                  patch.object(lane, 'inspect_owned', return_value=data), \
                  patch.object(lane, 'cached_image', return_value='config'), \
-                 patch.object(acceptance, 'run', new_callable=AsyncMock) as accept:
-                with self.assertRaisesRegex(lane.Refusal, 'running_container_memory_mismatch'):
-                    asyncio.run(lane.exercise(Path('/synthetic'), {}, 'core', 'upstream', 'id', '2g', '768m'))
-                accept.assert_not_called()
+                 patch.object(acceptance, 'run', new=AsyncMock(return_value={})) as accept:
+            with self.assertRaisesRegex(lane.Refusal, refusal):
+                asyncio.run(lane.exercise(Path('/synthetic'), {}, 'core', 'id', '2g'))
+            accept.assert_not_called()
 
-    def test_upstream_missing_limit_refuses_before_credentials_or_start(self):
-        import real_ha_contract_tests as harness
-        with patch.object(harness, 'UPSTREAM_IMAGE', 'synthetic'), \
-             patch.object(harness, '_docker_command', new_callable=AsyncMock) as run, \
-             patch.object(harness.tempfile, 'NamedTemporaryFile') as file:
-            with self.assertRaises(host.Refusal):
-                asyncio.run(harness._start_exact_upstream('synthetic', pull_policy='never'))
-            run.assert_not_called(); file.assert_not_called()
+    def test_runtime_unlimited_or_wrong_limit_refuses_before_acceptance(self):
+        for memory in (0, 1, None):
+            self.refuses_before_acceptance('config', 'core', memory, 'running_container_memory_mismatch')
+
+    def test_a_running_core_from_another_image_refuses_before_acceptance(self):
+        for digest, image in (('other', 'core'), ('config', 'other')):
+            self.refuses_before_acceptance(digest, image, host.memory_bytes('2g'), 'running_image_mismatch')
 
 
 if __name__ == '__main__': unittest.main()

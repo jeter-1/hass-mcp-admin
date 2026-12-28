@@ -32,12 +32,11 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
+from ha_mcp_engineering.search.public_schema import HA_SEARCH_SCHEMA, schema_fingerprint  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
-from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint  # noqa: E402
 
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
@@ -452,7 +451,7 @@ class RoutedTests(NativeBase):
         # HAMCP-408: native ha_search has a native capability and is served;
         # the delegated alias is never published and is refused unreached.
         self.assertTrue(capabilities.capability_for_tool("ha_search"))
-        self.assertIn("ha_mcp__ha_search", capabilities.reviewed_delegated_read_names())
+        self.assertIn("ha_mcp__ha_search", capabilities.FORMER_DELEGATED_READ_NAMES)
         result, core, _, _ = await self.post({"query": "kitchen"}, name="ha_mcp__ha_search")
         self.assertIs(result["success"], False)
         self.assertEqual(result["error_code"], ErrorCode.PROVIDER_UNAVAILABLE.value)
@@ -466,7 +465,7 @@ class ContractTests(unittest.TestCase):
     """C1, R1 and the native registration."""
 
     def test_the_native_schema_differs_only_in_the_search_types_sentence(self):
-        upstream = reads_9_2.PUBLIC_SCHEMAS["ha_search"]
+        upstream = HA_SEARCH_SCHEMA
         expected = deepcopy(upstream)
         description = expected["properties"]["search_types"]["description"]
         expected["properties"]["search_types"]["description"] = (
@@ -477,11 +476,6 @@ class ContractTests(unittest.TestCase):
                          search_module.NATIVE_SEARCH_SCHEMA_FINGERPRINT)
         self.assertEqual(search_module.NATIVE_SEARCH_SCHEMA_FINGERPRINT,
                          "47b15a3ef3bbf63bb3485362ea00dfe43c8093b07698a26fb6bf15606286ec4c")
-        # The 9.2.0 schema and its fingerprint are unchanged (the policy names
-        # them until HAMCP-652's last step).
-        self.assertEqual(schema_fingerprint(upstream), reads_9_2.SEARCH_PUBLIC_SCHEMA_FINGERPRINT)
-        self.assertEqual(reads_9_2.SEARCH_PUBLIC_SCHEMA_FINGERPRINT,
-                         "c6bd01c71eea48b7fbe75c8d86f762b2336ab685e99b3e16acd91bed73e3d5bf")
 
     def test_the_warning_codes_are_closed_and_one_per_text(self):
         codes = reply_module.WARNING_CODES

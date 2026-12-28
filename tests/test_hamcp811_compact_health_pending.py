@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
@@ -130,7 +130,6 @@ def setUpModule():
 def tearDownModule():
     # create_application installs the process-wide secret-path redaction
     # and the known-secret set (HAMCP-726).
-    secret_paths.reset()
     secret_set.reset()
     _APPLICATION.pop("temporary").cleanup()
 

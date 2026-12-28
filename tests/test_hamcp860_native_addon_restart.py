@@ -36,7 +36,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 import httpx  # noqa: E402
 from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
@@ -95,12 +95,6 @@ ADDON_CAPABILITIES = (
     "update_installed_home_assistant_addon",
     "set_installed_home_assistant_addon_options",
 )
-# The ha-mcp address, as the add-on option may hold it.
-ADDRESSES = {
-    "none": "",
-    "an add-on": "http://abcd1234-ha-mcp-synthetic:9583/private_synthetic",
-    "an address": "http://192.0.2.10:9583/private_synthetic",
-}
 ACK = {"installed_version": "1.0.0", "latest_version": "1.1.0",
        "version_relation": "newer"}
 # The tag commits of v2.4.2-beta.24 and v2.4.2-beta.25.
@@ -426,28 +420,26 @@ class ExactIdentityTests(_F3Harness):
 
 
 class WiringTests(unittest.TestCase):
-    """The configured ha-mcp address has no say in the route."""
+    """The application uses the native Supervisor client."""
 
     @classmethod
     def setUpClass(cls):
         restore_after_class(cls)
         preserve_create_application_state(cls)
 
-    def test_every_address_gives_the_native_client(self):
+    def test_the_application_has_the_native_client(self):
         class Source:
             async def capture_core_snapshot(self):
                 return core_snapshot(
                     "2026.8.1", evidence=core_capability_evidence())
 
-        for name, address in ADDRESSES.items():
-            with self.subTest(address=name), tempfile.TemporaryDirectory() as root:
-                create_application(
-                    replace(app_settings(str(Path(root) / "audit.jsonl")),
-                            upstream_dashboard_mcp_url=address),
-                    core_snapshot_source=Source(),
-                )
-                lifecycle = GOVERNANCE.require().lifecycle_gateway
-                self.assertIsInstance(lifecycle.addons, sa.SupervisorAddonClient)
+        with tempfile.TemporaryDirectory() as root:
+            create_application(
+                app_settings(str(Path(root) / "audit.jsonl")),
+                core_snapshot_source=Source(),
+            )
+            lifecycle = GOVERNANCE.require().lifecycle_gateway
+            self.assertIsInstance(lifecycle.addons, sa.SupervisorAddonClient)
 
 
 class PlanToolTests(_F3Harness):
@@ -1112,7 +1104,6 @@ class RollbackTests(_HeldHarness):
 def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both.
-    secret_paths.reset()
     secret_set.reset()
 
 

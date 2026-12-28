@@ -10,9 +10,8 @@ Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
   `delegated_tools` are each exactly `{"status": "retired"}`, and
   `provider_routing.standard_ha_mcp_delegation` is `retired`. `server_info` has
   the same value for its `upstream_read_gateway` and `delegated_tools`. This is
-  not a failure and raises no warning. It is the same whether or not an ha-mcp
-  address is set. The keys stay for readers of the old ones; a later release
-  removes them.
+  not a failure and raises no warning. The keys stay for readers of the old ones;
+  a later release removes them.
 - **`check_ha=true`** checks Home Assistant Core only. It no longer asks ha-mcp.
 - **Start.** The start makes no ha-mcp reconcile and does not wait for one, so
   `/ready` never reports `initial_reconciliation_pending` for ha-mcp. The events
@@ -57,8 +56,7 @@ Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
   in memory only; no stored record has a new field.
 - **Add-on restarts are native.** The runtime always wires the Supervisor add-on
   client (`governance/runtime.py`), so a new plan for `restart_addon` or
-  `restart_self_addon` names `direct_supervisor_addon_lifecycle`, whatever
-  `upstream_dashboard_mcp_url` holds. A plan that an older version made with
+  `restart_self_addon` names `direct_supervisor_addon_lifecycle`. A plan that an older version made with
   ha-mcp is refused (HAMCP-898, above). The full
   health rows of the add-on operations report the provider as available now.
   `start_addon`, `stop_addon`, `update_addon` and `set_addon_options` cannot be

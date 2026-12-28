@@ -49,6 +49,7 @@ from ha_mcp_engineering.f3.operational_models import (
     stable_hash,
     validate_prepared_operational_authority,
 )
+from ha_mcp_engineering.f3.operational_strategies import HELPER_STATE_PROVIDER_FIELDS
 from ha_mcp_engineering.f3.persistence import DurableExecutionRepository
 from ha_mcp_engineering.f3_configuration.locks import (
     helper_dependency_lock_key,
@@ -1495,6 +1496,21 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.eligible)
             self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
+    async def test_an_addon_restart_of_another_provider_is_refused(self):
+        # HAMCP-899: with the same evidence, so only the provider's name differs.
+        context = make_context(self.root / "other-provider", RESTART_ADDON)
+        prepared = await prepare_context(context)
+        strategy = context.adapter.strategies[RESTART_ADDON]
+        self.assertIs((await strategy.preflight_evidence(prepared))[0], True)
+        eligible, code, fields, _fresh = await strategy.preflight_evidence(
+            replace(prepared, provider_id="upstream_operational_lifecycle")
+        )
+        self.assertEqual(
+            (eligible, code, fields),
+            (False, "exact_contract_mismatch", ("provider_contract",)),
+        )
+        self.assertEqual(context.lifecycle.provider_dispatches, 0)
+
     async def test_provider_contract_and_operation_drift_fail_closed(self):
         for field, value in (
             ("provider_contract_model", "changed-v9"),
@@ -1509,6 +1525,42 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(result.eligible)
             self.assertIn("provider_contract", result.mismatch_fields)
+
+    async def test_a_native_plan_with_other_provider_evidence_is_refused_and_not_sent(self):
+        # The provider id is the native one each time: only the evidence differs.
+        self.assertEqual(
+            HELPER_STATE_PROVIDER_FIELDS,
+            ("provider", "provider_contract_model", "provider_operation", "transport",
+             "readback_transport", "argument_constraints", "fallback", "fallback_occurred"),
+        )
+        refused = (False, "exact_contract_mismatch", ("provider_contract",))
+        for operation in (CREATE_FULL_BACKUP, CONTROLLED_RELOAD, RESTART_HOME_ASSISTANT):
+            for field in (None, *HELPER_STATE_PROVIDER_FIELDS):
+                with self.subTest(operation=operation, field=field):
+                    root = self.root / f"{operation}-{field}"
+                    context = make_context(root, operation)
+                    gateway = context.backup if operation == CREATE_FULL_BACKUP else context.lifecycle
+                    prepared = await prepare_context(context)
+                    self.assertEqual(PROVIDER_IDENTITIES[operation], prepared.provider_id)
+                    strategy = context.adapter.strategies[operation]
+                    if field is None:
+                        # The control: unchanged evidence passes and is sent once.
+                        self.assertIs((await strategy.preflight_evidence(prepared))[0], True)
+                    else:
+                        self.assertIn(field, prepared.provider_evidence)
+                        planned = replace(prepared, provider_evidence_json=canonical_json(
+                            {**prepared.provider_evidence, field: "changed"}))
+                        self.assertEqual((await strategy.preflight_evidence(planned))[:3], refused)
+                        gateway.evidence[field] = "changed"
+                        self.assertEqual((await strategy.preflight_evidence(prepared))[:3], refused)
+                    result = await execute_operational(
+                        make_executor(root, prepared=prepared), adapter=context.adapter,
+                        prepared=prepared, identity=execution_identity(),
+                        approval_consumption=context.approval.consume,
+                    )
+                    sent = 1 if field is None else 0
+                    self.assertEqual(
+                        (result.dispatch_count, gateway.provider_dispatches), (sent, sent))
 
 
 class OperationalExecutorIntegrationTests(unittest.IsolatedAsyncioTestCase):

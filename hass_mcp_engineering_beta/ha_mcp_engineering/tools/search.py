@@ -26,7 +26,6 @@ from typing import Any, Callable, Mapping
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 
-from ..configuration import parse_upstream_dashboard_endpoint
 from ..errors import ErrorCode, GovernanceError
 from ..providers.routing import native_search_policy_allows_read
 from ..request_context import current_telemetry
@@ -100,15 +99,11 @@ class SearchRuntime:
 
     def configure(self, settings, *, session_factory: Callable[[tuple], Any]) -> None:
         self.session_factory = session_factory
-        # The gateway's redaction set (HAMCP-537, design section 4.2): the
-        # access secret, the Core token and the upstream endpoint's secret
-        # values. The configuration files read withholds any value equal to
-        # one of them.
-        endpoint = parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
+        # The redaction set (HAMCP-537, design section 4.2): the access secret
+        # and the Core token. The configuration files read withholds any value
+        # equal to one of them.
         self.known_secrets = tuple(dict.fromkeys(
-            value for value in (settings.access_secret, settings.ha_token,
-                                *(endpoint.secret_values if endpoint else ()))
-            if value
+            value for value in (settings.access_secret, settings.ha_token) if value
         ))
 
     def config_reader(self) -> Callable[[], Any]:

@@ -17,7 +17,7 @@ admit, implement or deploy anything.
 |---|---|
 | ready | Every read and write the row needs exists behind current admission; the work is Engineering code, tests and docs. |
 | needs signing | Needs one or more new or revised compiled Core profiles. Each is implemented, reviewed and merged first; its fingerprint comes from the merged code and is signed in a later registry sequence. |
-| needs admission | Needs a reviewed `ha-mcp` policy or registry change that admits an upstream tool. |
+| needs admission | Not used since 2.21.0. It meant a `ha-mcp` policy or registry change that admits an upstream tool. |
 | needs decision | Needs an owner decision (scope, privacy, design options) before design or implementation can start. |
 | blocked | Waits on another task, an external party or an owner deferral. |
 
@@ -29,7 +29,7 @@ acceptance.
 
 These apply to every row and are not repeated:
 
-- Deployed Core and `ha-mcp` versions cannot be determined from source. Each
+- The deployed Core version cannot be determined from source. Each
   "exists" below means "compiled and admitted for the reviewed versions".
 - The signed Core registry is disabled by default
   (`ha_core_release_registry_enabled: false`). Runtime-only profiles,
@@ -48,12 +48,12 @@ These apply to every row and are not repeated:
   limit: a dispatched child under an already-terminal parent can stay
   non-terminal and keep its locks (HAMCP-271). Its correction is in a
   separate pull request (#340), not in current `main`.
-- `ha-mcp` 8.6.0 is on HOLD (HAMCP-156). The YAML reader (`ha_config_get_yaml`)
-  is native since HAMCP-642 and needs no upstream admission: it reads
+- Engineering uses no `ha-mcp` since 2.21.0 (HAMCP-652, HAMCP-899). The YAML
+  reader (`ha_config_get_yaml`) is native since HAMCP-642: it reads
   `configuration.yaml` and follows `!include` targets and packages inside the
-  configuration mount. The lifecycle and backup providers are admitted on 7.14.1 to 8.1.1; on 9.2.0
-  lifecycle is admitted and backup stays held (HAMCP-401; RCG-085). The add-on
-  restart is native since 2.21.0 and needs no upstream admission (HAMCP-860).
+  configuration mount. Backup, reload and restart are native (HAMCP-644), and so
+  is the add-on restart (HAMCP-860). Rows below that name a `ha-mcp` version
+  record what was true when they were rated.
 
 ## Rows
 
@@ -184,8 +184,7 @@ These apply to every row and are not repeated:
     only when an in-mount include or a package merge reaches it from
     `configuration.yaml`; a file nothing there reaches is not read. Reading
     such a file needs an explicitly reviewed extension or a new bounded
-    file-reader contract, with its adapter and admission work. A purpose
-    alone cannot do it, and selecting ha-mcp 8.5.0 does not satisfy it. No
+    file-reader contract, with its tests. A purpose alone cannot do it. No
     Core profile is implied.
 - **Write commands:** none.
 - **Readback:** not applicable. Completeness must be truthful per source.
@@ -197,9 +196,8 @@ These apply to every row and are not repeated:
   part also needs the reader contract above.
 - **Effort:** M for `configuration.yaml` extraction; package and include
   traversal is unknown until the reader contract is designed.
-- **Verdict:** **ready** for `configuration.yaml` extraction on ha-mcp 8.4.3
-  or 8.5.0 (**needs admission** wherever 8.6.0 is observed, HAMCP-156).
-  Package and `!include` traversal **needs a reviewed reader contract**
+- **Verdict:** **ready** for `configuration.yaml` extraction (the YAML reader
+  is native since HAMCP-642). Package and `!include` traversal **needs a reviewed reader contract**
   first, so the full register scope is not ready.
 
 ### HAMCP-267: integrity, incident and handoff analyses use the reference store
@@ -328,8 +326,9 @@ These apply to every row and are not repeated:
 
 ### HAMCP-156: capability-based compatibility policy for routine updates
 
-- **Data it must read:** none new. It changes how upstream tools are
-  admitted. That affects every held path: RCG-052 and RCG-085.
+- **Data it must read:** none. It would have changed how `ha-mcp` tools are
+  admitted. Engineering uses no `ha-mcp` since 2.21.0 (HAMCP-899), so no such
+  path is left.
 - **Write commands:** none new.
 - **Readback:** not applicable.
 - **Blockers:** design discussion only. Josh has not authorized implementation
@@ -387,11 +386,9 @@ matrix's largest helper gap is here.
 - **Data it must read:** absence checks and exact readback of the helper
   definition. Storage helpers are listed internally through `{type}/list`,
   which is already used for input_boolean and input_number. For config-entry
-  helpers, native reads return entry metadata only; the delegated helper
-  list can return `ConfigEntry.options` where the reviewed ha-mcp version
-  and component path support it (evidenced for filter, unverified for the
-  other types, RCG-034, RCG-039); the options-flow baseline is a planning
-  read only (OD-1).
+  helpers, native `list_helpers` with `include_options` returns the stored
+  `ConfigEntry.options` (HAMCP-676, RCG-034); the options-flow baseline is a
+  planning read only (OD-1).
 - **Write commands:**
   - storage collections: `input_select/create|update`,
     `input_text/create|update`, `input_datetime/...`, `input_button/...`,
@@ -407,7 +404,7 @@ matrix's largest helper gap is here.
     decision.
 - **Readback:** exact stored-definition readback is possible for storage
   collections. For config-flow helpers, per-type evidence must first show
-  what the delegated list returns; OD-1 still restricts the options-flow
+  what the native list returns; OD-1 still restricts the options-flow
   baseline to planning.
 - **Blockers:** owner scope (which types). HAMCP-276 should land first, so
   that the existing options apply path is proven (RCG-035). The contracts
@@ -493,7 +490,7 @@ conditional on its gate.
 | 2 | Created-helper delete: **implemented and dormant** (HAMCP-298) for `input_boolean` and `input_number`, no longer a candidate for those two types. A separate profile, `core.created_helper_delete_operation` (`core_created_helper_delete_operation_v1`, version 1, fingerprint `sha256:3f2e681310a009a4fc853af6fa24f8eca1c671c7dd75bddbbc8b403fec9cdbf4`); `core.configuration_delete_operation` is unchanged and the scene profile is not shared | rollback of a governed `input_boolean` or `input_number` create | `input_boolean/delete` and `input_number/delete`; `input_boolean/list` and `input_number/list` absence readback; entity registry list; state get | only a helper Engineering created, matched to its creation-time identity; reachable only as the separately approved rollback of that create; every other type's delete never sent; absence readback of storage, registry and state | none remains before implementation for these two types. Not admitted until the fingerprint is signed for Core 2026.11.0 in registry sequence 18. Delete of any other helper type, or of a helper Engineering did not create, stays a future candidate: owner scope (types) |
 | 3 | Storage-helper create and update: a new version of `core.governed_configuration_operation` | helper-create candidate | `{type}/create` and `{type}/update` for each approved type (input_select, input_text, input_datetime, input_button, counter, timer, schedule) | exact definition readback through `{type}/list`; no state writes; input_select `set_options` stays never-sent | owner scope (types) |
 | 4 | Config-flow helper create | helper-create candidate (template, filter, statistics) | `config_entries/flow` start and single-step submit for the approved helper domains; config-entry removal for recovery | single exact domain per plan; no options reads beyond OD-1 | owner scope; OD-1 position; HAMCP-276 landed |
-| 5 | Read-only options-flow read | helper readability, only for fields the delegated helper list does not return (RCG-034, RCG-040, RCG-044) | `config_entries/options/flow` start and abort for one exact entry; no submit reachable | separate audit event; bounded redaction; negative tests proving submit is unreachable | per-type evidence that the delegated list is insufficient; reversal of HAMCP-232 OD-1 (owner decision). Not HAMCP-264 scope. |
+| 5 | Read-only options-flow read | helper readability, only for fields the native helper list does not return (RCG-034, RCG-040, RCG-044) | `config_entries/options/flow` start and abort for one exact entry; no submit reachable | separate audit event; bounded redaction; negative tests proving submit is unreachable | per-type evidence that the delegated list is insufficient; reversal of HAMCP-232 OD-1 (owner decision). Not HAMCP-264 scope. |
 | 6 | Options catalog extension: a new version of `core.config_entry_helper_options_operation` | template types other than sensor and binary_sensor (RCG-037); other config-entry helpers (RCG-040) | the existing options-flow commands, with new per-type step catalogs | per-type Core flow evidence | owner scope; HAMCP-276 landed |
 
 Not candidates yet, because scope is unclear or a feasibility step comes first:
@@ -505,8 +502,8 @@ Not candidates yet, because scope is unclear or a feasibility step comes first:
   the exact commands.
 
 Rows that need no Core signing: 253, 264, 267, 270, 278, 149, 104, 109
-(until scoped), 261 (external provider), 151 and 156 (ha-mcp admission),
-195 (owner deferral) and 054 (deferred).
+(until scoped), 261 (external provider), 151 and 156 (ha-mcp admission,
+without an object since 2.21.0), 195 (owner deferral) and 054 (deferred).
 
 ## Recommended feature-lane order
 
@@ -525,10 +522,9 @@ This is a recommendation for the architect and Josh, not a decision.
    make every later governed plan disclose more. 270 comes first because it
    improves pre-approval disclosure directly. Neither promises dashboard
    coverage until HAMCP-277 (fix lane) demonstrates it.
-5. **HAMCP-264, `configuration.yaml` part** (M, ready on 8.4.3 and 8.5.0). It
+5. **HAMCP-264, `configuration.yaml` part** (M, ready). It
    closes RCG-013. Package and `!include` traversal (RCG-001, RCG-009,
-   RCG-014, RCG-016) waits for a reviewed reader contract. Confirm first
-   that the observed ha-mcp version admits the YAML reader.
+   RCG-014, RCG-016) waits for a reviewed reader contract.
 6. **HAMCP-253** (M, ready). It is Engineering-local, with no upstream
    dependency, and it removes manual triage of refused records. Its
    persistence boundary needs a security section.

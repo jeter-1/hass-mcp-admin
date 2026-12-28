@@ -1,0 +1,32 @@
+{
+  "boundary": "Hash-bearing bytes are copied verbatim from the exact v2.4.2-beta.25 writers and must not be edited.",
+  "compatibility_model": "hamcp899-stored-ha-mcp-addon-plan-v1",
+  "files": {
+    "plans/operational-administration-v3/51bb3fc2d9a34490bf43c387dcbb4b2e.json": "e79250ac010f438552a95069fdcf8568c58b5b815c845b7cf7e9293aa0373ea2"
+  },
+  "generated_at": "2026-12-27T16:04:54Z",
+  "generator": "scripts/generate_hamcp899_ha_mcp_addon_plan_fixture.py",
+  "generator_command": "python scripts/generate_hamcp899_ha_mcp_addon_plan_fixture.py --source-root <exact-v2.4.2-beta.25-clone> --output-dir tests/fixtures --generated-at 2026-12-27T16:04:54Z",
+  "generator_sha256": "f541a86357fd4f2ac1da0d1b326b1ed4b241efe6d2e399b205f660110b190e24",
+  "record": {
+    "clock": "2026-07-27T12:00:00+00:00",
+    "plan_hash": "b21b04b418f0f4e882a27f55192f6a3de0e2911d6d3842a6809c797dddcd8fc8",
+    "plan_id": "51bb3fc2d9a34490bf43c387dcbb4b2e",
+    "provider": "upstream_operational_lifecycle",
+    "target_class": "upstream_ha_mcp_addon"
+  },
+  "schema_version": 1,
+  "source": {
+    "commit": "5cbc80f9f23b69f0ef5c030bad16e6878cf4088c",
+    "source_sha256": {
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/runtime.py": "236a412174ad3ed1ae19bd1f42f1f9c92f2dba92519e5598f34aebd057b3d67f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/operational_lifecycle.py": "b608b1a1164201690e91358874b198be438713624196399e653499a5bbbf409c",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py": "5699824a5d3b322cabe3f731d781333abeff2243553b78dff4335c4baa41393f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/storage.py": "a1b820daa9ebd49841ad22cd4ad4c591f18c43747a7563d891a477842edcb0b8",
+      "tests/test_hamcp809_addon_lifecycle.py": "7615e89409e53b2d559462695588938eb483a29f770879f947ba4a084db22e22",
+      "tests/test_hamcp809_addon_restart_service.py": "3a00ebce72810729b89a9da457ec1841116c2f1e2af5cb465c89d1be6f040c2a"
+    },
+    "tag": "v2.4.2-beta.25",
+    "writer": "the shipped add-on restart service fixtures on the exact source revision (plan creation and external approval, never applied)"
+  }
+}

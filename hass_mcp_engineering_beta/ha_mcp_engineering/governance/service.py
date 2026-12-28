@@ -16130,21 +16130,6 @@ class ChangeGovernanceService:
                         "delegated_tool_count",
                     )
                 )
-            if planned_class == "upstream_ha_mcp_addon":
-                planned_runtime = operational.baseline.get("runtime")
-                fresh_runtime = fresh_baseline.get("runtime")
-                return isinstance(planned_runtime, dict) and isinstance(
-                    fresh_runtime, dict
-                ) and all(
-                    planned_runtime.get(field)
-                    == fresh_runtime.get(field)
-                    for field in (
-                        "upstream_version",
-                        "upstream_protocol",
-                        "upstream_catalog_fingerprint",
-                        "upstream_admission_status",
-                    )
-                )
             return planned_class == "other_addon"
         if (
             plan.operation

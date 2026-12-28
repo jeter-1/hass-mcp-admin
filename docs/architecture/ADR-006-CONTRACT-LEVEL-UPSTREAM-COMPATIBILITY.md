@@ -1,5 +1,9 @@
 # ADR-006: Contract-level upstream compatibility admission
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). No ha-mcp release is admitted any more; the policy
+> and the exact release pins are deleted.
+> See [No tool is delegated to ha-mcp](../SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 Status: accepted for Dev15; amended for 2.0.1-rc1-dev2, 2.2.0-beta.21,
 and 2.2.0-beta.23
 

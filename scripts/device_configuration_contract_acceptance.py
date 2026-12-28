@@ -1,8 +1,7 @@
 """HAMCP-366 device-configuration disposable acceptance; never a production entry point.
 
 Called only by core_device_configuration_local after it owns and verifies the
-disposable Core, the exact ha-mcp child and the lane's Matter Server stub. The
-real Engineering service, adapter, gateway, Core probes and product clients run
+disposable Core and the lane's Matter Server stub. The real Engineering service, adapter, gateway, Core probes and product clients run
 against real Core 2026.11.0 ``matter`` entities (design section 9.2). The two
 signatures below use a fresh in-memory test key, never publication keys.
 
@@ -36,7 +35,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from alarmo_inspection_contract_acceptance import close_disposable_authority
 from prepare_core_release_registry import prepare_candidate, sign_candidate
 from ha_mcp_engineering.clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
-from ha_mcp_engineering.clients.ha_mcp_endpoint import EXPECTED_SELECTOR_SUFFIX, STRICT_FULL_SELECTOR_RELEASES
 from ha_mcp_engineering.clients.paths import Route, rest_path
 from ha_mcp_engineering.clients.rest import ExpectedHttpStatus
 from ha_mcp_engineering.device_configuration.contracts import (
@@ -69,11 +67,10 @@ PREDECESSOR_CAPABILITIES = 32
 
 # The only places this module dials. Exact strings: no other host, port,
 # scheme, path, userinfo or query, and no name that only resolves to loopback.
-CORE_PORT, UPSTREAM_PORT, STUB_PORT = 18297, 18298, 18299
+CORE_PORT, STUB_PORT = 18297, 18299
 CORE_URL = "http://127.0.0.1:18297"
 CORE_API_URL = "http://127.0.0.1:18297/api"
 CORE_WS_URL = "ws://127.0.0.1:18297/api/websocket"
-UPSTREAM_URL = "http://127.0.0.1:18298/beta23-real-ha-mcp"
 STUB_CONTROL_URL = "http://127.0.0.1:18299/_lane/control"
 # Where the disposable Core reaches the stub: a lane-private network alias.
 STUB_ALIAS = "hamcp366-matter-stub"
@@ -84,7 +81,6 @@ CORE_COMMAND_REFUSED = "core_command_not_listed"
 CORE_REST_REFUSED = "core_rest_request_not_listed"
 STUB_URL_REFUSED = "stub_url_not_pinned"
 STUB_REQUEST_REFUSED = "stub_request_not_listed"
-UPSTREAM_URL_REFUSED = "upstream_url_not_pinned"
 FRAME_BYTES = 8 * 1024 * 1024
 
 # The admitted lane entities Core 2026.11.0 creates from the three pinned dumps.
@@ -215,27 +211,6 @@ def pinned(configured):
             or (configured.api_url, configured.websocket_url) != (CORE_API_URL, CORE_WS_URL)):
         raise ValueError(CORE_URL_REFUSED)
     return replace(configured, ha_url=CORE_URL)
-
-
-def upstream_url(version):
-    """The one form of the lane's loopback child URL that Engineering admits for ha-mcp ``version``.
-
-    Engineering refuses the short form for its strict-full releases before tools/list
-    (``require_selector_agreement``). The release set and the suffix are Engineering's own, never a copy.
-    """
-    if type(version) is not str:
-        raise ValueError(UPSTREAM_URL_REFUSED)
-    if version in STRICT_FULL_SELECTOR_RELEASES:
-        return UPSTREAM_URL + EXPECTED_SELECTOR_SUFFIX
-    return UPSTREAM_URL
-
-
-def pinned_upstream(configured, version):
-    """The configured ha-mcp child must be the lane's loopback child, in exactly the form for ``version``."""
-    url = configured.upstream_dashboard_mcp_url
-    if type(url) is not str or url != upstream_url(version):
-        raise ValueError(UPSTREAM_URL_REFUSED)
-    return replace(configured, upstream_dashboard_mcp_url=upstream_url(version))
 
 
 def reference():
@@ -610,7 +585,7 @@ async def refusal_form(attempt, code):
 
 @signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
-async def run(configured, entry, directory, *, mode, stub_url, stub_hashes, upstream_version):
+async def run(configured, entry, directory, *, mode, stub_url, stub_hashes):
     """Run only device_configuration_entity; caller owns startup, identity and teardown proof."""
     # The caller names the mode; nothing here reads the environment to choose one.
     if mode not in ("local", "ci"):
@@ -620,7 +595,7 @@ async def run(configured, entry, directory, *, mode, stub_url, stub_hashes, upst
         # compiled profile.
         old, _ = transition(entry, "device_configuration_entity", [reference()])
     # Every client is pinned before any authority, service or socket exists.
-    safe = pinned_upstream(pinned(configured), upstream_version)
+    safe = pinned(configured)
     stub = StubControl(stub_url)
     journal = []
     ws, rest = LaneWebSocket(configured, journal), LaneRest(configured, journal)

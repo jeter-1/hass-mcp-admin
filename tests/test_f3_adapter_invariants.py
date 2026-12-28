@@ -28,9 +28,6 @@ from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import (  # noqa: E402
     get_registered_server,
 )
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    validate_reviewed_release_evidence,
-)
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
 
 PROMOTION_SPEC = importlib.util.spec_from_file_location(
@@ -192,26 +189,6 @@ class F3AdapterIsolationTests(unittest.TestCase):
         self.assertEqual(stable_config["version"], "1.1.2")
         self.assertIn("aiohttp==3.14.4", requirements)
         self.assertIn("cryptography==50.0.0", requirements)
-
-    def test_exact_upstream_release_accounting_is_unchanged(self):
-        registry = validate_reviewed_release_evidence(repository_root=ROOT)
-        # HAMCP-437 I2a-D: the shipped registry reviews only 9.2.0 (the
-        # 7.14.2 and 8.0.0 rows are retired); its accounting is pinned here.
-        self.assertEqual(tuple(registry.by_version), ("9.2.0",))
-        release = registry.by_version["9.2.0"]
-        self.assertEqual(len(release.tool_contracts), 77)
-        self.assertEqual(
-            release.policy.classification_counts["automatic_read"], 27
-        )
-        self.assertEqual(
-            release.policy.classification_counts["held_for_canary"], 1
-        )
-        held = {
-            item.upstream_name
-            for item in release.policy.tools
-            if item.classification == "held_for_canary"
-        }
-        self.assertEqual(held, {"ha_get_operation_status"})
 
 
 if __name__ == "__main__":

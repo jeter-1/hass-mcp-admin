@@ -6,18 +6,14 @@ from urllib.parse import quote
 import test_hamcp132_configuration_definitions as t
 from ha_mcp_engineering.configuration_definitions import credentials as c
 from ha_mcp_engineering.configuration_definitions.contracts import MAX_TITLE, MAX_TEXT
-from ha_mcp_engineering.providers import upstream_yaml_reader as reader
+from support import native_yaml
 
 NEEDLE = 'SYNTHprobeQ9X'
 INVISIBLES = (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xAD)
 
 def reader_envelope(text):
     parsed = [{'sensor': [{'name': 'Probe', 'state': "{{ '" + text + "' }}"}]}]
-    payload = {'success': True, 'yaml_path': 'template', 'matches': [
-        {'file': 'configuration.yaml', 'yaml_path': 'template', 'parsed': parsed}],
-        'count': 1, 'files_searched': 1, 'files_unreadable': 0}
-    result = reader.project_success({'content': [{'type': 'text', 'text': json.dumps(payload)}]},
-                                   'template', known_secrets=(t.HA_TOKEN, t.ACCESS_SECRET))
+    result = native_yaml.project(parsed, 'template', known_secrets=(t.HA_TOKEN, t.ACCESS_SECRET))
     values = t.yaml()
     values['template']['data'] = result.envelope
     return values

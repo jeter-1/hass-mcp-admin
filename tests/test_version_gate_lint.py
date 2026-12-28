@@ -3,7 +3,8 @@
 Every exact Core-like (``20YY.M.P``) or ha-mcp-like (``5..19.Y.Z``) version
 inside a string constant under ``hass_mcp_engineering_beta/ha_mcp_engineering/``
 must be a version of a non-empty slot in ``ci/support-window.yaml`` or be listed
-in ``ci/version-gate-allowlist.json``. A listed entry names the file and the
+in ``ci/version-gate-allowlist.json``. The window names no ha-mcp version since
+2.21.0 (HAMCP-899), so every ha-mcp-like literal must be listed. A listed entry names the file and the
 enclosing symbol, the exact count of each literal there, a classification, a
 reason and an expiry note. The lint fails on an unlisted literal, a changed
 count, a stale entry, an entry for a literal now inside the window, and an entry
@@ -67,10 +68,12 @@ IDENTITY_KEYS = ("capability", "tool")
 
 
 def window_versions(window, slots=("current", "candidate", "rollback")):
-    """Every version a non-empty window slot names, per component."""
+    """Every version a non-empty window slot names, per component; a component
+    the window does not name (ha-mcp since 2.21.0) has no version inside it."""
 
     return {component: frozenset(window[component][slot]["version"] for slot in slots
                                  if window[component][slot] is not None)
+            if component in window else frozenset()
             for component in PATTERNS}
 
 
@@ -232,12 +235,7 @@ SELECTORS = (
     ("fan/contracts.py", "CORE_VERSION"),
 )
 # The only rows classified history: text, records and labels that nothing compares.
-HISTORY_ROWS = frozenset({
-    ("clients/ha_mcp_endpoint.py", "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE"),
-    ("providers/upstream_history_9_1.py", "PROJECTION_ID"),
-    ("providers/upstream_reads_9_1_config.py", "GROUP_FIELDS_UNAVAILABLE_WARNING"),
-    ("providers/upstream_reads_9_1_config.py", "TEMPLATE_FIELDS_UNAVAILABLE_WARNING"),
-})
+HISTORY_ROWS = frozenset()
 
 
 class VersionGateLintTests(unittest.TestCase):
@@ -351,6 +349,12 @@ class ScannerTests(unittest.TestCase):
                              "rollback": None}}
         self.assertEqual(window_versions(window), {"core": frozenset({"2026.11.0", "2026.10.2"}),
                                                    "ha_mcp": frozenset({"9.2.0", "9.3.0"})})
+
+    def test_a_component_the_window_does_not_name_has_no_version_inside_it(self):
+        window = window_versions(support_window().load(ROOT))
+        self.assertTrue(window["core"])
+        self.assertEqual(window["ha_mcp"], frozenset())
+        self.assertEqual([hit[2] for hit in scan_source("m.py", 'A = "9.2.0"\n', window)], ["9.2.0"])
 
 
 class CheckTests(unittest.TestCase):

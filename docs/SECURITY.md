@@ -14,12 +14,12 @@ at start describe versions until 2.4.2-beta.25.
   more, so the table of them is empty.
 - **No fallback.** A retired name is not listed, and a call to it is refused
   before anything is sent. When a native read fails, nothing asks ha-mcp instead.
-- **The address opens nothing.** Setting a valid `upstream_dashboard_mcp_url`
-  adds no reconcile at the start and no tool, and the ha-mcp health blocks,
-  `lifecycle_provider` included, say `retired` with or without it. Until the
-  option is removed, two things still read it: a malformed value stops the
-  start, and the `server_starting` log line says whether one is configured. Its
-  value is still treated as a secret and is never shown.
+- **There is no address.** The option `upstream_dashboard_mcp_url` is removed,
+  with the four ha-mcp registry options (HAMCP-899). A value that is still saved
+  is not read, so it cannot stop the start, and nothing hides it any more: an
+  ha-mcp address with a custom path is not hidden after the update. The path
+  ha-mcp makes by default still is (HAMCP-859, below). The ha-mcp health blocks,
+  `lifecycle_provider` included, say `retired`.
 - **Plans stored with ha-mcp (HAMCP-898).** The add-on holds no ha-mcp client and
   no ha-mcp provider any more. A plan or task that an older version stored with
   ha-mcp as its provider still loads and can be read. It is never sent, never
@@ -476,7 +476,7 @@ an add-on it is available through the fixed Supervisor Core API proxy at
 The selected Assist API does not expose exact entity-ID lookup, complete area-registry
 enumeration, or service-catalog discovery. `GetLiveContext` is therefore not used as a
 substitute. Beta 12 retains the gateway abstraction but does not configure or call the
-upstream endpoint.
+upstream endpoint. That abstraction was deleted in 2.21.0 (HAMCP-899).
 
 Any future live delegation requires an exact or explicitly reviewed loss-tolerant
 contract, fixed destination validation, bounded timeouts, redacted authentication, and
@@ -534,9 +534,10 @@ one-to-one identifier.
 ha-mcp makes its own private path when none is set: `/private_` and 22 token
 characters. Whoever can reach the app's port with that path can use the app's
 Home Assistant authority. Engineering now recognizes the path by its shape and
-replaces it with `[REDACTED:token]`, also when no upstream URL is configured.
+replaces it with `[REDACTED:token]`. Since 2.21.0 the shape is the only thing it
+knows of an ha-mcp address: the option that held the exact value is removed.
 
-Where it applies, exact value and shape together:
+Where it applies:
 
 - every tool reply and error, in values and mapping keys, before the size bound;
 - the process log;
@@ -544,11 +545,10 @@ Where it applies, exact value and shape together:
   path is replaced by asterisks of the same length, so the framing stays valid.
 
 A Home Assistant notification carries fixed text and never plan content, so
-nothing is masked in one. The shared sanitizer, the plan store and the checks
-of stored records keep to the exact configured value, so a record that exists
-is read, approved, applied and rolled back as before. Only the replaced span
-is wider in the shared sanitizer: a match of the configured value that overlaps
-a generated path covers that path whole. Files on disk keep their text.
+nothing is masked in one. The shared sanitizer knows the shape too (HAMCP-779), so a new
+plan that holds a generated path is refused. The checks of stored records do not
+look for it: a record that exists is read, approved, applied and rolled back as
+before. Files on disk keep their text.
 
 The rule: the public prefix, then 22 characters of `A-Z a-z 0-9 _ -`, the last
 one of `A Q g w`, not followed by another such character, and an uppercase
@@ -562,7 +562,7 @@ least twice (`1a2b`).
 
 Limits:
 
-- A custom path is recognized only when Engineering is configured with it.
+- A custom path is not recognized: since 2.21.0 no option holds it.
 - Not recognized: a piece without the beginning of the path, a cut piece of
   fewer than 12 characters or without its slash, a token changed to lowercase,
   and a token directly followed by `-` or `_`. In an HTTP response's last
@@ -573,8 +573,8 @@ Limits:
 - Two generated paths used as keys of one mapping become one key.
 - `config_hash` is withheld (`redacted`) for a body whose reply masks a path.
 - A masked configuration sent back in a write is refused, because it holds the
-  marker. A new plan that holds a generated path itself is not refused: it is
-  stored, and the approver sees it masked.
+  marker. A new plan that holds a generated path itself is refused as well. One
+  that 2.4.2-beta.25 or earlier stored stays, and the approver sees it masked.
 
 ## Beta 13 reliability correlation boundary
 
@@ -698,11 +698,9 @@ with bounded Engineering-owned wording when the contract is unavailable.
 Exact SDK version resolution is cached once per process. There is no alternate
 registration path or fallback.
 
-The SDK compatibility boundary also initializes outbound upstream sessions
-with reviewed protocol `2025-03-26`. A newer SDK default cannot silently
-broaden admission beyond the compiled exact `ha-mcp` 7.14.1 and 7.14.2
-release entries; a different returned protocol remains an
-incompatible-upstream failure.
+Until 2.4.2-beta.25 the same boundary also initialized outbound sessions to
+ha-mcp with reviewed protocol `2025-03-26`. Since 2.21.0 the add-on opens no MCP
+client session at all, and that half is deleted (HAMCP-899).
 
 Each reviewed read-release entry is bound to a canonical committed capture by
 repository-relative resource name and SHA-256 digest. Repository validation
@@ -2548,8 +2546,9 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
   view name and `include_path` as a boolean. `view="full"` is the 2.11.0
   body byte for byte.
 - **History oversize redaction (HAMCP-539).** The oversize `get_history`
-  branch now redacts a configured secret path as the other branches do,
-  including in the cursor and the continuation. It removes a disclosure; it
+  branch now redacts a secret path as the other branches do,
+  including in the cursor and the continuation. Until 2.4.2-beta.25 that was
+  the configured path; since 2.21.0 it is the generated one. It removes a disclosure; it
   adds no read.
 - **Structured audit-log refusals (HAMCP-535).** `get_audit_log` refusals
   return a structured failure instead of raising; the audit record carries
@@ -2940,8 +2939,7 @@ behind that name is retired and there is no fallback to it.
 - **What an add-on restart reaches.** Planning only reads: `GET /addons/self/info`
   and `GET /addons/<slug>/info`. An approved plan that is applied sends one
   `POST /addons/<slug>/restart`, or `POST /addons/self/restart` for Engineering
-  itself, once and never again. The configured ha-mcp address has no say in the
-  route, and there is no fallback to ha-mcp.
+  itself, once and never again. There is no fallback to ha-mcp.
 - **What stays unreachable.** No new plan can start, stop or update an add-on or
   change its options: `ADDON_ACTIONS_BEYOND_RESTART_OFFERED` is `False`, and
   `create_addon_restart_plan` refuses `action` and every other argument it does
@@ -2950,7 +2948,10 @@ behind that name is retired and there is no fallback to it.
 - **Add-on options are not served.** `include_options` is not in the schema. It
   is refused as `invalid_request` before any request, like any other unknown
   argument. The options reader stays in source without a caller, and refuses
-  Engineering itself and the withheld add-ons on its own.
+  Engineering itself and the withheld add-ons on its own. An ha-mcp add-on whose
+  name does not contain ha_mcp is no longer recognized. Its log and its settings
+  can then be read, and a change of its settings can be planned, like for any
+  other add-on. A custom ha-mcp path in them is not hidden.
 - **Untrusted text.** Every field Supervisor returns is dropped unless it is on
   the allowlist, and what is left passes the sanitizer with Engineering's known
   secrets and the request's registry names. A redaction makes the read partial.

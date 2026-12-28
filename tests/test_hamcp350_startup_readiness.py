@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering import application  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
@@ -59,9 +59,6 @@ def _settings(directory: str) -> Settings:
         destructive_services=frozenset(),
         governance_path=str(Path(directory) / "governance"),
         prewarm_enabled=False,
-        upstream_dashboard_mcp_url=(
-            "http://upstream:9583/synthetic-upstream-secret/mcp"
-        ),
     )
 
 
@@ -223,7 +220,6 @@ class StartupReadinessTests(unittest.IsolatedAsyncioTestCase):
 def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both.
-    secret_paths.reset()
     secret_set.reset()
 
 

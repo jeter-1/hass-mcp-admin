@@ -35,7 +35,6 @@ from tests.test_hamcp481_native_search_engine import reasons_of  # noqa: E402
 from tests.test_hamcp476_automation_run_counts import (  # noqa: E402
     ACCESS_SECRET, HA_TOKEN, settings as gateway_settings)
 from tests.test_hamcp501_native_search_cutover import NativeBase, native_dashboards  # noqa: E402
-from ha_mcp_engineering.configuration import parse_upstream_dashboard_endpoint  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.search import config_files, reply as reply_module  # noqa: E402
@@ -48,7 +47,6 @@ AUDIT_KEYS = {"outcome", "basis", "files_read", "bytes_read", "skipped", "durati
               "items_not_read", "mapped", "cause"}
 CORE_SEARCH_REQUIREMENTS = ("core.basic_rest_read", "core.basic_websocket_read",
                             "core.non_device_registry_read", "core.direct_device_registry_read")
-ENDPOINT = "https://synthetic-upstream.invalid/synthetic-endpoint-path-537/mcp"
 
 
 class DeclarationTests(unittest.TestCase):
@@ -122,29 +120,24 @@ class RuntimeSecretsTests(unittest.TestCase):
         return runtime
 
     def test_the_known_secrets_are_the_gateway_redaction_set(self):
-        endpoint = parse_upstream_dashboard_endpoint(ENDPOINT)
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
-        self.assertEqual(runtime.known_secrets,
-                         tuple(dict.fromkeys((ACCESS_SECRET, HA_TOKEN, *endpoint.secret_values))))
-        self.assertIn("synthetic-endpoint-path-537", runtime.known_secrets)
         self.assertEqual(self.runtime().known_secrets, (ACCESS_SECRET, HA_TOKEN))
 
     def test_the_reader_binds_the_secrets_and_the_default_bases(self):
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
+        runtime = self.runtime()
         reader = runtime.config_reader()
         self.assertIsInstance(reader, functools.partial)
         self.assertIs(reader.func, config_files.read_bodies)
         self.assertEqual((reader.args, reader.keywords), ((), {"known_secrets": runtime.known_secrets}))
 
-    def test_a_value_equal_to_an_endpoint_secret_is_withheld(self):
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
+    def test_a_value_equal_to_a_known_secret_is_withheld(self):
+        # A plain word: only the known set tells it from ordinary text.
+        value = "synthetic-plain-value-537"
         tree = ConfigTree.of([{"id": "1700000000001", "alias": "Morning routine",
-                               "actions": [{"action": "notify.notify",
-                                            "data": {"message": "synthetic-endpoint-path-537"}}]}])
-        (body,) = tree.read(runtime.known_secrets).automations
-        self.assertNotIn("synthetic-endpoint-path-537", json.dumps(body.corpus))
+                               "actions": [{"action": "notify.notify", "data": {"message": value}}]}])
+        (body,) = tree.read(self.runtime(access_secret=value).known_secrets).automations
+        self.assertNotIn(value, json.dumps(body.corpus))
         (body,) = tree.read(self.runtime().known_secrets).automations
-        self.assertIn("synthetic-endpoint-path-537", json.dumps(body.corpus))
+        self.assertIn(value, json.dumps(body.corpus))
 
 
 class ToolBase(NativeBase):

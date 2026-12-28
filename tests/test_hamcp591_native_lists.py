@@ -744,7 +744,7 @@ class RegistrationTests(unittest.TestCase):
                                 if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
         weakened = {
             "other_capability": {"capability": other_capability},
-            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
             "direct_route": {"route": routing.CapabilityRoute.DIRECT_HA_REQUIRED},
             "other_provider": {"preferred_provider": "ha_mcp"},
             "no_provider": {"preferred_provider": None},

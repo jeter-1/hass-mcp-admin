@@ -102,15 +102,9 @@ def new_context(anchor, binding, predecessor, mode, proof=None, fixture=False):
 
 
 def matrix_row(ctx, name):
-    from support_window import load
-    current = load()["ha_mcp"]["current"]
-    if current["version"] != ctx["binding"]["child_consumer"]:
-        raise ValueError("paired ha-mcp binding requires a binding PR")
     b = slot(ctx)
     return {"case": name, "lane": b["lane"], "support_slot": "release", "ha_version": b["version"],
-            "ha_image": b["image"], "ha_mcp_version": current["version"],
-            "ha_mcp_image": f"ghcr.io/homeassistant-ai/ha-mcp:{current['version']}@{current['image_index_digest']}",
-            "ha_mcp_source_commit": current["source_commit"], "ha_mcp_source_sha256": current["source_archive_sha256"],
+            "ha_image": b["image"],
             "core_source_commit": b["source_commit"], "core_source_sha256": b["source_archive_sha256"],
             "alarmo": True, "context_sha256": digest(canonical(ctx))}
 

@@ -96,8 +96,7 @@ class ReadinessTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(readiness.main(["--repo", REPO, "--head", HEAD], read=github, stdout=out), 0)
         text = out.getvalue()
-        self.assertIn(f"| Support window | ready | current pair Core {CORE} with ha-mcp "
-                      f"{WINDOW['ha_mcp']['current']['version']} |", text)
+        self.assertIn(f"| Support window | ready | current Core {CORE} |", text)
         self.assertIn(f"| Contract matrix | ready | run {CI_RUN} attempt 1 (pull_request): validate and "
                       f"{', '.join(LANES)} succeeded |", text)
         self.assertIn(f"| Core evidence | ready | run {CORE_RUN} attempt 1 (pull_request): every lane-group and "
@@ -115,7 +114,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(report["schema_version"], 1)
         self.assertTrue(report["ready"])
         self.assertEqual([item["status"] for item in report["parts"]], ["ready"] * 3)
-        self.assertEqual(report["pair"], {"core": CORE, "ha_mcp": WINDOW["ha_mcp"]["current"]["version"]})
+        self.assertEqual(report["pair"], {"core": CORE})
         self.assertEqual([item["part"] for item in report["manual"]],
                          ["Upstream-read audit", "Output-expanding parameters (F5)", "Exact-version gates (F2)",
                           "Live re-checks"])

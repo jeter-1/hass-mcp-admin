@@ -1,5 +1,9 @@
 # ADR-021: Home Assistant upstream source authority
 
+> **Note, 2.21.0** (2026-12-27, HAMCP-652). Engineering no longer uses ha-mcp, so the
+> rows about delegated `ha-mcp` contracts apply only to records and fixtures of
+> older versions. The rest of this decision is unchanged.
+
 Status: accepted as repository development policy
 
 ## Context

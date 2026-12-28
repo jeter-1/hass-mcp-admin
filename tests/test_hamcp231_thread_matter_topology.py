@@ -65,7 +65,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE,
     THREAD_MATTER_TOPOLOGY_TOOL,
 )
-from ha_mcp_engineering.providers import upstream_platform_reads as platform_reads  # noqa: E402
 from ha_mcp_engineering.providers.models import ProviderCapability  # noqa: E402
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
     ANALYTICAL_PROVIDER_POLICIES,
@@ -1453,27 +1452,6 @@ class GatewayWiringTests(unittest.TestCase):
         })
         [row] = [item for item in current["beta_native"] if item["tool"] == TOOL]
         self.assertEqual(row["core_admission"], "not_evaluated")
-
-
-class DelegatedSurfaceRegressionTests(unittest.TestCase):
-
-    def test_ha_get_system_health_thread_network_section_is_unchanged(self):
-        # Section 8 item 12 (item 20): same fixture, same output; HAMCP-231
-        # adds no reason codes to the delegated section.
-        raw = {
-            "border_routers": [{"extended_address": "aabbccddeeff0011", "channel": 15,
-                                "extended_pan_id": "1122334455667788", "border_agent_id": "agent-1",
-                                "unexpected": "dropped"}],
-            "datasets": "dropped",
-        }
-        projection = platform_reads._Projection()
-        out = platform_reads._project_section(projection, "thread_network", raw)
-        self.assertEqual(out, {
-            "count": 1, "total_count": 1, "truncated": False,
-            "border_routers": [{"extended_address": "aabbccddeeff0011", "channel": 15,
-                                "extended_pan_id": "1122334455667788", "border_agent_id": "agent-1"}],
-        })
-        self.assertNotIn("thread_matter_topology", Path(platform_reads.__file__).read_text("utf-8"))
 
 
 if __name__ == "__main__":

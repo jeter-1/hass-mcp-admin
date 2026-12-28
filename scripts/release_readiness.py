@@ -5,8 +5,8 @@ starts nothing: no workflow dispatch, rerun, comment or label, and no Home
 Assistant or MCP access. Three parts are checked:
 
 - support window: ``ci/support-window.yaml`` loads through
-  ``scripts/support_window.py``; its current Core and ha-mcp pair is the pair the
-  sweep is about;
+  ``scripts/support_window.py``; its current Core is the one the sweep
+  is about;
 - contract matrix: the newest full-tier ``ci.yml`` run of this repository (not
   a fork) for the exact head commit (a scheduled or dispatched run; the newest
   pull-request run only when there is none, HAMCP-588), or the run
@@ -355,7 +355,7 @@ def sweep(repository, head, read=github_read, core_run=None, load_window=support
     try:
         window = load_window()
         lanes = full_tier_lanes(window)
-        core, ha_mcp = window["core"]["current"]["version"], window["ha_mcp"]["current"]["version"]
+        core = window["core"]["current"]["version"]
         groups = lane_groups()
     except (ValueError, OSError, support_window.yaml.YAMLError) as exc:
         category = str(exc) if isinstance(exc, support_window.Refusal) else type(exc).__name__
@@ -365,8 +365,8 @@ def sweep(repository, head, read=github_read, core_run=None, load_window=support
                  part("Core evidence", NOT_READY, "not checked: " + reason)]
         pair = None
     else:
-        pair = {"core": core, "ha_mcp": ha_mcp}
-        parts = [part("Support window", READY, f"current pair Core {core} with ha-mcp {ha_mcp}"),
+        pair = {"core": core}
+        parts = [part("Support window", READY, f"current Core {core}"),
                  guarded("Contract matrix", contract_matrix, read, repository, head, lanes, contract_run),
                  guarded("Core evidence", core_evidence, read, repository, head, core, groups, core_run,
                          lambda: fixture_target(window))]

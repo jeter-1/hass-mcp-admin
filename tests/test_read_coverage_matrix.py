@@ -22,21 +22,12 @@ import read_coverage_inventory as inventory  # noqa: E402
 
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import profiles  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
 
 
 GAP_ID = re.compile(r"^RCG-\d{3}$")
 GAP_TOKEN = re.compile(r"\bRCG-\d{3}\b")
-DELEGATED_ADAPTER_TOOLS = frozenset({
-    "ha_config_get_yaml",
-    "ha_config_get_dashboard",
-    "ha_get_app",
-    "ha_get_blueprint",
-    "ha_get_integration",
-    "ha_get_system_health",
-})
 
 
 def _matrix_tools(matrix):
@@ -46,19 +37,6 @@ def _matrix_tools(matrix):
             tools.update(item["tool"] for item in source[kind])
     tools.update(item["tool"] for item in matrix["non_source_tools"])
     return tools
-
-
-def _delegated_read_names():
-    names = set(DELEGATED_ADAPTER_TOOLS)
-    for path in inventory.RUNTIME.glob("upstream_tool_policy*.json"):
-        policy = json.loads(path.read_text(encoding="utf-8"))
-        names.update(
-            tool["exposed_name"]
-            for tool in policy["tools"]
-            if tool["classification"] in {"automatic_read", "held_for_canary"}
-        )
-    # HAMCP-652: a retired delegated read is never exposed, so it has no matrix row.
-    return names - RETIRED_DELEGATED_READS
 
 
 class ReadCoverageMatrixGuardTests(unittest.TestCase):
@@ -84,15 +62,8 @@ class ReadCoverageMatrixGuardTests(unittest.TestCase):
         catalog = {e["tool"] for e in capabilities.CAPABILITIES + capabilities.BETA_NATIVE_CAPABILITIES}
         self.assertEqual(sorted(catalog - mapped), [], "catalog tools missing from the matrix")
 
-    def test_every_delegated_read_is_mapped(self):
-        missing = sorted(_delegated_read_names() - _matrix_tools(self.matrix))
-        self.assertEqual(missing, [], "reviewed ha-mcp read tools missing from the matrix")
-
     def test_matrix_names_no_unknown_tool(self):
-        known = (
-            {e["tool"] for e in capabilities.CAPABILITIES + capabilities.BETA_NATIVE_CAPABILITIES}
-            | _delegated_read_names()
-        )
+        known = {e["tool"] for e in capabilities.CAPABILITIES + capabilities.BETA_NATIVE_CAPABILITIES}
         for tool in _matrix_tools(self.matrix):
             if tool.startswith("internal:"):
                 continue
