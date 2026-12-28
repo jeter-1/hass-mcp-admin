@@ -108,7 +108,9 @@ def is_terminal_plan(plan: ChangePlan) -> bool:
 
 
 class ChangePlanStorageError(RuntimeError):
-    pass
+    # HAMCP-937: True only when the file itself was found to be no usable
+    # record. A file that could not be read may be a good one.
+    file_refused = False
 
 
 class PlanHealthSnapshotSuperseded(ChangePlanStorageError):
@@ -611,7 +613,8 @@ class ChangePlanRepository:
         self._known_secrets: Callable[[], tuple[str, ...]] = tuple
         self._lock = threading.RLock()
         self._entries: dict[str, PlanNavigationEntry] = {}
-        # HAMCP-937: the files the last full scan refused, as it found them.
+        # HAMCP-937: the files the last full scan read and refused, as it
+        # found them. A file it could not read is not one of them.
         self._refused: dict[Path, tuple[int, int, int, int] | None] = {}
         self._ordered_keys: list[tuple[float, str]] = []
         self._status_keys: dict[str, list[tuple[float, str]]] = {}
@@ -888,7 +891,7 @@ class ChangePlanRepository:
             self._observed_directory_token = None
 
     def _refused_by_last_scan(self, path: Path) -> bool:
-        """HAMCP-937: the last full scan refused this file, and it is the same.
+        """HAMCP-937: the last full scan read and refused this same file.
 
         Such a file is not a record that an empty index has missed. Building
         the index again finds nothing more, and made each health start over.
@@ -936,8 +939,9 @@ class ChangePlanRepository:
                 stamp = file_stamp(path)
                 try:
                     plan = self._load(path)
-                except ChangePlanStorageError:
-                    self._refused[path] = stamp
+                except ChangePlanStorageError as exc:
+                    if exc.file_refused:
+                        self._refused[path] = stamp
                     continue
                 if plan is not None:
                     plans.append(plan)
@@ -1539,9 +1543,11 @@ class ChangePlanRepository:
             elif plan.plan_id != path.stem:
                 self._note_unusable(path.stem)
                 if own_identity:
-                    raise ChangePlanStorageError(
+                    refusal = ChangePlanStorageError(
                         "Governance record identity is not its file name"
                     )
+                    refusal.file_refused = True
+                    raise refusal
             else:
                 self._lost.discard(path.stem)
             terminal = is_terminal_plan(plan)
@@ -1559,7 +1565,9 @@ class ChangePlanRepository:
         except OSError as exc:
             if not inspect:
                 self._note_unusable(path.stem)
-            raise ChangePlanStorageError("Governance record read failed") from exc
+            refusal = ChangePlanStorageError("Governance record read failed")
+            refusal.file_refused = isinstance(exc, IsADirectoryError)
+            raise refusal from exc
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             if not inspect:
                 self._note_unusable(path.stem)
@@ -1567,7 +1575,9 @@ class ChangePlanRepository:
                 before_quarantine()
             if quarantine_corrupt:
                 self._quarantine(path)
-            raise ChangePlanStorageError("Governance record is corrupt") from exc
+            refusal = ChangePlanStorageError("Governance record is corrupt")
+            refusal.file_refused = True
+            raise refusal from exc
 
     def list(self) -> list[ChangePlan]:
         plans, _evidence = self._scan_and_rebuild(
@@ -1633,9 +1643,10 @@ class ChangePlanRepository:
                                 before_quarantine=damaged, evidence=evidence,
                                 reuse_terminal=reuse_terminal,
                             )
-                    except ChangePlanStorageError:
+                    except ChangePlanStorageError as exc:
                         check()
-                        refused[path] = stamp
+                        if exc.file_refused:
+                            refused[path] = stamp
                         continue
                     check()
                     if plan is None:
