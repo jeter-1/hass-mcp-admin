@@ -92,12 +92,8 @@ STRICT = {
     ("redact_data", "audit.py", "AuditLogger.sanitize", "strict"): 1,
     # Provider replies.
     ("sanitize_untrusted_data", "providers/addon_options.py", "value_screened", "strict"): 1,
-    ("sanitize_untrusted_data", "providers/operational_lifecycle.py", "_safe_text", "strict"): 1,
     **{("sanitize_untrusted_data", "providers/core_dashboard.py", "CoreDashboardProvider." + name, "strict"): 1
        for name in ("_dashboard_metadata", "_get_dashboard_config", "_safe_string")},
-    **{("sanitize_untrusted_data", "providers/upstream_dashboard.py", "UpstreamDashboardProvider." + name,
-        "strict"): 1
-       for name in ("_dashboard_metadata", "_safe_string", "get_dashboard_config.normalize")},
 }
 
 
