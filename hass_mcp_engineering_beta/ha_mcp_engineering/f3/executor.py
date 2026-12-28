@@ -809,7 +809,6 @@ class SharedOperationExecutor:
         except Exception:
             persisted = self.execution_repository.get(identity.task_id)
             if persisted is None:
-                self._release_safely(handle)
                 raise OperationExecutorError("execution record disappeared")
             if persisted.dispatch_intent is None:
                 if approval_consumption_succeeded:
