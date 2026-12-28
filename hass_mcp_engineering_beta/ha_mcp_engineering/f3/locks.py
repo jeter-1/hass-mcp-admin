@@ -382,6 +382,25 @@ class DurableLockStore:
                 self._write_state(state)
             return result
 
+    def confirm_written(
+        self, holds: Callable[[tuple[LockRecord, ...]], bool]
+    ) -> bool:
+        """Store the rows once more, unchanged, when ``holds`` accepts them.
+
+        A read can show the rows of a write that failed at the folder sync; a
+        power loss can still bring the older ones back. Rows are only proven
+        by a write that succeeded. A missing file is no answer, and none is
+        made here.
+        """
+
+        def mutate(state: dict[str, Any]) -> tuple[bool, bool]:
+            if not self.state_path.exists():
+                raise LockStorageError("durable lock state is missing")
+            accepted = holds(tuple(state["records"]))
+            return accepted, accepted
+
+        return self._transact(mutate)
+
     @staticmethod
     def _same_owner(record: LockRecord, owner: LockOwner) -> bool:
         return (
@@ -399,16 +418,15 @@ class DurableLockStore:
             > now
         )
 
-    @staticmethod
-    def _held_by_set_aside_step(holder: LockRecord) -> bool:
-        owner = (
-            holder.task_id, holder.plan_id, holder.operation_id, holder.attempt_id
-        )
-        return any(owner in item.proven_owners for item in tuple(_SET_ASIDE.values()))
+    def _held_by_set_aside_step(self, holder: LockRecord) -> bool:
+        """The proof of this store's own folder; another folder's says nothing."""
 
-    @classmethod
+        return (
+            holder.task_id, holder.plan_id, holder.operation_id, holder.attempt_id
+        ) in self.set_aside_locks().proven_owners
+
     def holder_blocks(
-        cls,
+        self,
         holder: LockRecord | LockReservation,
         request_mode: object,
         now: datetime,
@@ -425,14 +443,14 @@ class DurableLockStore:
         lease is never renewed, so an expired one says nothing.
         """
         if isinstance(holder, LockReservation) or (
-            not holder.conflict_hold and cls._held_by_set_aside_step(holder)
+            not holder.conflict_hold and self._held_by_set_aside_step(holder)
         ):
             return request_mode == "exclusive" or holder.mode == "exclusive"
         return (
             holder.conflict_hold
             or request_mode == "exclusive"
             or holder.mode == "exclusive"
-            or not cls._record_active(holder, now)
+            or not self._record_active(holder, now)
         )
 
     def set_aside_locks(self) -> SetAsideLocks:

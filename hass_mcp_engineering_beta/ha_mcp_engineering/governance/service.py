@@ -7238,13 +7238,13 @@ class ChangeGovernanceService:
         plan.policy_decision = evaluate_change_policy(plan)
         self._bind_new_plan_policy(plan)
         self._require_strict_new_plan(plan)
+        self._supersede_prior(plan)
         self._record(
             plan,
             "change_plan_created" if valid else "change_plan_validation_failed",
             "success" if valid else "failure",
             error_code=None if valid else failure_code.value,
         )
-        self._supersede_prior(plan)
         if not valid:
             raise GovernanceError(
                 failure_code,
@@ -7678,8 +7678,8 @@ class ChangeGovernanceService:
             artifact_payload_sha256,
         ):
             raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
-        self._record(plan, "dashboard_update_plan_created", "success")
         self._supersede_prior(plan)
+        self._record(plan, "dashboard_update_plan_created", "success")
         return self._public(plan)
 
     async def create_configuration_plan(
@@ -10330,8 +10330,8 @@ class ChangeGovernanceService:
         if _rollback_context is not None:
             plan = self.f3_runtime.persist_rollback_plan(plan, _rollback_context)
         else:
-            self._record(plan, "change_plan_created", "success")
             self._supersede_prior(plan)
+            self._record(plan, "change_plan_created", "success")
         return self._public(plan)
 
     def _supersede_prior(self, new_plan: ChangePlan) -> None:
@@ -15592,7 +15592,7 @@ class ChangeGovernanceService:
         bounded = False
         candidate_ids = self.repository.recovery_candidate_ids()
         candidates, _failures = self._resolved_plan_ids(
-            candidate_ids
+            candidate_ids, gaps=True
         )
         for candidate in candidates:
             restart_candidate = self._restart_reconciliation_candidate(

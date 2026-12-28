@@ -332,7 +332,7 @@ def _plan_output_registry() -> ReferenceMarkerRegistry | None:
 
 
 _PLAN_NAVIGATION_FIELDS = (
-    "_entries", "_ordered_keys", "_status_keys", "_active_ids",
+    "_entries", "_unread", "_ordered_keys", "_status_keys", "_active_ids",
     "_approval_candidate_ids", "_recovery_candidate_ids", "_active_keys",
     "_approval_candidate_keys", "_recovery_candidate_keys",
     "_expected_active_count", "_expected_approval_candidate_count",
@@ -456,24 +456,38 @@ def fence_follows(fence: Any, index: int) -> Callable[[Path], None]:
     return moved
 
 
+def name_is_free(path: Path) -> bool:
+    """Only "not found" says that nothing is there. Any other error is raised."""
+
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def move_to_quarantine(path: Path, directory: Path) -> str | None:
     """HAMCP-777: move one record away without losing it or another copy.
 
     The name is ``<record>.<seconds>.corrupt``; a name in use is never
     replaced, the seconds go up instead. ``moved``, or ``failed`` with the
-    record left where it is, or ``None`` when the record was already gone.
+    record left where it is, or ``None`` when the record was already gone. A
+    name that cannot be looked up is not known to be free: ``failed``.
     """
 
     seconds = int(datetime.now().timestamp())
     try:
         for later in range(MAX_QUARANTINE_NAME_ATTEMPTS):
             destination = directory / f"{path.stem}.{seconds + later}.corrupt"
-            if not os.path.lexists(destination):
+            if name_is_free(destination):
                 os.replace(path, destination)
                 return "moved"
     except OSError:
-        if not os.path.lexists(path):
-            return None
+        try:
+            if name_is_free(path):
+                return None
+        except OSError:
+            pass
     return "failed"
 
 
@@ -613,6 +627,9 @@ class ChangePlanRepository:
         self._known_secrets: Callable[[], tuple[str, ...]] = tuple
         self._lock = threading.RLock()
         self._entries: dict[str, PlanNavigationEntry] = {}
+        # HAMCP-777: by plan id, the files that a scan could not read and
+        # that had no entry before it. The next look tries them again.
+        self._unread: dict[str, Path] = {}
         # HAMCP-937: the files the last full scan read and refused, as it
         # found them. A file it could not read is not one of them.
         self._refused: dict[Path, tuple[int, int, int, int] | None] = {}
@@ -715,6 +732,7 @@ class ChangePlanRepository:
         )
 
     def _remove_entry(self, plan_id: str) -> None:
+        self._unread.pop(plan_id, None)
         entry = self._entries.pop(plan_id, None)
         if entry is None:
             return
@@ -746,29 +764,74 @@ class ChangePlanRepository:
 
     def _put_entry(self, plan: ChangePlan, *, count_update: bool = True) -> None:
         self._remove_entry(plan.plan_id)
-        entry = self._navigation_entry(plan)
-        self._entries[plan.plan_id] = entry
+        self._insert_entry(self._navigation_entry(plan))
+        if count_update:
+            self.generation += 1
+            self.index_update_count += 1
+
+    def _keep_unread(
+        self, path: Path, earlier: dict[str, PlanNavigationEntry]
+    ) -> None:
+        """A scan could not read this file: that says nothing about its plan.
+
+        The plan stays indexed as it was. One that had no entry is noted, so
+        that the next look tries this one file again.
+        """
+
+        if path.stem in self._entries or path.stem in self._unread:
+            raise ChangePlanStorageError(
+                "Ambiguous governance record identifier"
+            )
+        entry = earlier.get(path.stem)
+        if entry is None:
+            self._unread[path.stem] = path
+        else:
+            self._insert_entry(entry)
+
+    def _read_again(self) -> None:
+        """Try the files that no scan could read, up to the first that fails.
+
+        So a look costs one failed read while the disk keeps failing, not one
+        for each file. The failed file goes to the end of the line.
+        """
+
+        for plan_id, path in tuple(self._unread.items()):
+            stamp = file_stamp(path)
+            try:
+                plan = self._load(path)
+            except ChangePlanStorageError as exc:
+                self._unread.pop(plan_id, None)
+                if not exc.file_refused:
+                    self._unread[plan_id] = path
+                    return
+                self._refused[path] = stamp
+                continue
+            self._unread.pop(plan_id, None)
+            if plan is not None:
+                self._put_entry(plan)
+                # The list projection was made without this plan.
+                self.index_rebuild_count += 1
+
+    def _insert_entry(self, entry: PlanNavigationEntry) -> None:
+        self._entries[entry.plan_id] = entry
         insort(self._ordered_keys, entry.order_key)
         insort(
             self._status_keys.setdefault(entry.effective_status, []),
             entry.order_key,
         )
         if not entry.terminal:
-            self._active_ids.add(plan.plan_id)
+            self._active_ids.add(entry.plan_id)
             insort(self._active_keys, entry.order_key)
             self._expected_active_count += 1
         if entry.approval_candidate:
-            self._approval_candidate_ids.add(plan.plan_id)
+            self._approval_candidate_ids.add(entry.plan_id)
             insort(self._approval_candidate_keys, entry.order_key)
             self._expected_approval_candidate_count += 1
         if entry.recovery_candidate:
-            self._recovery_candidate_ids.add(plan.plan_id)
+            self._recovery_candidate_ids.add(entry.plan_id)
             insort(self._recovery_candidate_keys, entry.order_key)
             self._expected_recovery_candidate_count += 1
         self._refresh_expected_active_signatures()
-        if count_update:
-            self.generation += 1
-            self.index_update_count += 1
 
     @property
     def set_aside(self) -> SetAsideRecords:
@@ -904,13 +967,16 @@ class ChangePlanRepository:
         if self._entries:
             return False
         return any(
-            not self._left_out(path) and not self._refused_by_last_scan(path)
+            not self._left_out(path)
+            and path.stem not in self._unread
+            and not self._refused_by_last_scan(path)
             for root in (self.root, self.operational_root)
             for path in root.glob("*.json")
         )
 
     def _reset_navigation_index(self) -> None:
         self._entries.clear()
+        self._unread.clear()
         self._refused = {}
         self._ordered_keys.clear()
         self._status_keys.clear()
@@ -929,6 +995,7 @@ class ChangePlanRepository:
         self, *, count_full_history_scan: bool
     ) -> tuple[list[ChangePlan], dict[str, int]]:
         with self._lock:
+            earlier = dict(self._entries)
             self._reset_navigation_index()
             if count_full_history_scan:
                 self.full_history_scan_count += 1
@@ -942,6 +1009,8 @@ class ChangePlanRepository:
                 except ChangePlanStorageError as exc:
                     if exc.file_refused:
                         self._refused[path] = stamp
+                    else:
+                        self._keep_unread(path, earlier)
                     continue
                 if plan is not None:
                     plans.append(plan)
@@ -1010,6 +1079,8 @@ class ChangePlanRepository:
         if self._navigation_stale():
             self.index_invalidation_count += 1
             self.rebuild_navigation_index()
+        elif self._unread:
+            self._read_again()
 
     def projection_fence(self) -> tuple[Any, ...]:
         """HAMCP-738 D1a: what a background projection pass must still see
@@ -1211,9 +1282,18 @@ class ChangePlanRepository:
             return tuple(key[1] for key in keys)
 
     def active_plan_ids(self) -> tuple[str, ...]:
+        """The plans that are open, and those that nobody could read yet.
+
+        One of the latter may be open. Its reader meets the storage error, so
+        a new plan is refused rather than stored beside it.
+        """
+
         with self._lock:
             self._ensure_navigation_index()
-            return tuple(plan_id for _, plan_id in self._active_keys)
+            return (
+                *(plan_id for _, plan_id in self._active_keys),
+                *(item for item in self._unread if PLAN_ID.fullmatch(item)),
+            )
 
     def approval_candidate_ids(self) -> tuple[str, ...]:
         with self._lock:
@@ -1647,11 +1727,14 @@ class ChangePlanRepository:
                         check()
                         if exc.file_refused:
                             refused[path] = stamp
+                        else:
+                            staged._keep_unread(path, self._entries)
                         continue
                     check()
                     if plan is None:
                         raise ChangePlanStorageError("Governance record is missing")
                     if (plan.plan_id in staged._entries
+                            or plan.plan_id in staged._unread
                             or path != self._path_for_plan(plan)):
                         raise ChangePlanStorageError("Ambiguous governance record identifier")
                     staged._put_entry(plan, count_update=False)
@@ -2188,6 +2271,8 @@ class ChangePlanRepository:
     def recover_incomplete(self, timestamp: str) -> int:
         recovered = 0
         for plan_id in self.active_plan_ids():
+            if plan_id in self._unread:
+                continue
             plan = self.get(plan_id)
             if plan is None:
                 continue
