@@ -1495,6 +1495,21 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.eligible)
             self.assertEqual(context.lifecycle.provider_dispatches, 0)
 
+    async def test_an_addon_restart_of_another_provider_is_refused(self):
+        # HAMCP-899: with the same evidence, so only the provider's name differs.
+        context = make_context(self.root / "other-provider", RESTART_ADDON)
+        prepared = await prepare_context(context)
+        strategy = context.adapter.strategies[RESTART_ADDON]
+        self.assertIs((await strategy.preflight_evidence(prepared))[0], True)
+        eligible, code, fields, _fresh = await strategy.preflight_evidence(
+            replace(prepared, provider_id="upstream_operational_lifecycle")
+        )
+        self.assertEqual(
+            (eligible, code, fields),
+            (False, "exact_contract_mismatch", ("provider_contract",)),
+        )
+        self.assertEqual(context.lifecycle.provider_dispatches, 0)
+
     async def test_provider_contract_and_operation_drift_fail_closed(self):
         for field, value in (
             ("provider_contract_model", "changed-v9"),

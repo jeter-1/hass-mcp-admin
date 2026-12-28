@@ -118,6 +118,21 @@ class PreUpgradePlansAreRefusedByNameTests(unittest.TestCase):
                 self.assertEqual(fields, ("provider_contract",))
                 self.assertEqual(gateway.dispatched, [])
 
+    def test_native_evidence_under_the_old_provider_name_is_refused(self):
+        # HAMCP-899: the provider's name decides as well, not its evidence alone.
+        for operation, strategy_class in self.CASES:
+            with self.subTest(operation=operation):
+                plan = native_plan(operation)
+                plan.provider_id = "upstream_operational_lifecycle"
+                (eligible, reason, fields, _fresh), gateway = self.preflight(
+                    operation, strategy_class, plan
+                )
+                self.assertEqual(
+                    (eligible, reason, fields),
+                    (False, "exact_contract_mismatch", ("provider_contract",)),
+                )
+                self.assertEqual(gateway.dispatched, [])
+
     def test_the_same_plan_made_natively_passes_that_check(self):
         # Guards the test above against refusing every plan for another reason.
         for operation, strategy_class in self.CASES:
