@@ -254,6 +254,27 @@ for everything.
 **Open: waits for F3 (#836).** The rule that the owner approved (D201b), word
 for word: "After a restart, the change continues, and each step is sent at most once. It only continues while your approval is valid. If the approval runs out, or a step fails or is refused, the remaining steps are not sent. The plan then shows which steps were done and which weren't, and asks for a manual check."
 
+The rule has one known exception, the first of these limits. The owner has not yet
+decided on it. All three are also in 2.4.2-beta.25.
+
+- **A stop at one exact moment holds up all changes for a time (HAMCP-934).** The
+  moment is when an approval is already recorded as used on the plan, but not yet on
+  the task.
+  - That change does not go on, and nothing is sent.
+  - The server is not ready and refuses other approved changes, until just after the
+    approval of the stuck change ends (up to about 2 hours). Then the stuck change is
+    recorded as failed, and the server is ready again.
+  - **Way out:** cancel the stuck task with `cancel_execution_task`. Another restart
+    does not help.
+  - A change that was refused meanwhile stays approved, but it is not sent later by
+    itself. Apply it again while its own approval is valid.
+- **An old text can stay on a change that succeeded (HAMCP-935).** A change that
+  2.4.2-beta.25 had started can end as applied and still show the old text that
+  execution was not resumed.
+- **A plan can miss the ending of its task (HAMCP-935).** When a task ends in manual
+  review, its plan may not show that. Nothing more is sent, and the task shows the
+  true state.
+
 ### Automations that a change can affect (HAMCP-910)
 
 - **Changes to a label or an area now show the automations that use it.** Before, an
