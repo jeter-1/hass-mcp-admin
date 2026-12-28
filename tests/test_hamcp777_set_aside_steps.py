@@ -352,7 +352,6 @@ class _SetAside:
             configuration_gateway=integration._UnusedExactConfigurationGateway(),
             backup_gateway=gateways.get("operational_gateway"),
             lifecycle_gateway=gateways.get("lifecycle_gateway"),
-            provider_identity_reader=integration._provider_identity,
             retention_days=90,
         )
         if prove:
