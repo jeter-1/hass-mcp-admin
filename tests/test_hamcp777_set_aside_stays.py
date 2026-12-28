@@ -424,6 +424,8 @@ for _name in dir(steps._Reload):
         for _class in (RefusalTextTests, RecoveryViewTests, UnreadableOldTaskTests):
             if _name not in vars(_class):
                 setattr(_class, _name, None)
+# A leftover name would load the last class a second time.
+del _class
 
 
 if __name__ == "__main__":
