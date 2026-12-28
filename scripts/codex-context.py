@@ -25,135 +25,7 @@ BETA_VERSION_RE = re.compile(
     r"^(?P<core>\d+\.\d+\.\d+)-beta\.(?P<beta>[1-9]\d*)$"
 )
 STABLE_VERSION_RE = re.compile(r"^(?P<core>\d+\.\d+\.\d+)$")
-UPSTREAM_RELEASE_VERSION_RE = re.compile(
-    r"^(?P<major>0|[1-9]\d*)\."
-    r"(?P<minor>0|[1-9]\d*)\."
-    r"(?P<patch>0|[1-9]\d*)$"
-)
 
-
-def blueprint_read_projection_count(repo_root: Path, policy: dict[str, Any]) -> int:
-    """Report the compiled read projection without reclassifying its mixed provider.
-
-    This is an offline expectation, not admission or a provider authorization.
-    Read literal bindings from source so an absent adapter cannot count as a tool.
-    """
-    source = repo_root / "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py"
-    binding = {name: python_literal(source, name) for name in
-               ("VERSION", "SOURCE", "ADAPTER", "INPUT_FINGERPRINT")}
-    if not all(isinstance(value, str) and value for value in binding.values()):
-        return 0
-    bindings = [binding]
-    # Newer compiled adapters may add literal bindings beside the historical
-    # constants. Inspect only literal entries; never execute adapter source.
-    try:
-        tree = ast.parse(read_text(source) or "")
-    except SyntaxError:
-        return 0
-    for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if (not any(isinstance(target, ast.Name) and target.id == "ADAPTER_BINDINGS"
-                    for target in targets) or not isinstance(node.value, ast.Dict)):
-            continue
-        for key, value in zip(node.value.keys, node.value.values):
-            try:
-                adapter = ast.literal_eval(key)
-                version, commit, fingerprint = ast.literal_eval(value)
-            except (TypeError, ValueError):
-                continue
-            if all(isinstance(item, str) and item
-                   for item in (adapter, version, commit, fingerprint)):
-                bindings.append({"ADAPTER": adapter, "VERSION": version,
-                                 "SOURCE": commit, "INPUT_FINGERPRINT": fingerprint})
-    matching = [item for item in bindings
-                if policy.get("reviewed_upstream_version") == item["VERSION"]
-                and policy.get("reviewed_source_commit") == item["SOURCE"]]
-    if len(matching) != 1:
-        return 0
-    binding = matching[0]
-    tools = policy.get("tools")
-    if not isinstance(tools, list):
-        return 0
-    return sum(
-        1 for item in tools if isinstance(item, dict)
-        and item.get("classification") == "mixed_or_requires_wrapper"
-        and item.get("upstream_name") == "ha_manage_blueprints"
-        and item.get("exposed_name") == "ha_get_blueprint"
-        and item.get("input_schema_fingerprint") == binding["INPUT_FINGERPRINT"]
-        and item.get("argument_restrictions") == [binding["ADAPTER"]]
-        and isinstance(item.get("reviewed_annotations"), dict)
-        and item["reviewed_annotations"].get("readOnlyHint") is True
-        and item["reviewed_annotations"].get("destructiveHint") is False
-    )
-
-
-
-def platform_read_projection_count(
-    repo_root: Path, policy: dict[str, Any], only: set[str] | None = None
-) -> int:
-    """Count HAMCP-129 platform read projections bound to this exact policy.
-
-    Like the blueprint count, this reads literal bindings only and never
-    executes adapter source; an absent or unparseable adapter counts nothing.
-    With ``only``, projections of other tools are not counted (HAMCP-730).
-    """
-    source = repo_root / "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py"
-    try:
-        tree = ast.parse(read_text(source) or "")
-    except SyntaxError:
-        return 0
-    names = {name: python_literal(source, name) for name in ("HEALTH", "APP", "INTEGRATION")}
-    if not all(isinstance(value, str) and value for value in names.values()):
-        return 0
-
-    def resolve(node: ast.AST) -> Any:
-        if isinstance(node, ast.Name):
-            return names.get(node.id)
-        if isinstance(node, ast.Tuple):
-            return tuple(resolve(item) for item in node.elts)
-        try:
-            return ast.literal_eval(node)
-        except (TypeError, ValueError):
-            return None
-
-    literals: dict[str, dict[Any, Any]] = {}
-    for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(node.value, ast.Dict):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:
-            if isinstance(target, ast.Name) and target.id in {"_SOURCES", "_KINDS", "_FINGERPRINTS"}:
-                literals[target.id] = {
-                    resolve(key): resolve(value)
-                    for key, value in zip(node.value.keys, node.value.values)
-                }
-    sources, kinds, fingerprints = (literals.get(name) for name in ("_SOURCES", "_KINDS", "_FINGERPRINTS"))
-    version = policy.get("reviewed_upstream_version")
-    tools = policy.get("tools")
-    if (not sources or not kinds or not fingerprints or not isinstance(tools, list)
-            or sources.get(version) != policy.get("reviewed_source_commit")):
-        return 0
-    count = 0
-    for tool in names.values():
-        if only is not None and tool not in only:
-            continue
-        fingerprint, kind = fingerprints.get((tool, version)), kinds.get(tool)
-        if not isinstance(fingerprint, str) or not isinstance(kind, str):
-            continue
-        count += sum(
-            1 for item in tools if isinstance(item, dict)
-            and item.get("classification") == "mixed_or_requires_wrapper"
-            and item.get("upstream_name") == tool
-            and item.get("exposed_name") == tool
-            and item.get("input_schema_fingerprint") == fingerprint
-            and item.get("argument_restrictions") == [f"ha-mcp-{version}-{kind}-v1"]
-            and isinstance(item.get("reviewed_annotations"), dict)
-            and item["reviewed_annotations"].get("readOnlyHint") is True
-            and item["reviewed_annotations"].get("destructiveHint") is False
-        )
-    return count
 
 class ContextError(RuntimeError):
     """A required repository fact could not be determined."""
@@ -196,74 +68,6 @@ def simple_yaml_scalar(path: Path, key: str) -> str | None:
         text,
     )
     return match.group(1) if match else None
-
-
-def current_reviewed_upstream_policy(
-    repo_root: Path,
-    fallback: Path,
-) -> Path:
-    """Select the newest exact reviewed policy named by the local registry.
-
-    The registry default preserves legacy runtime compatibility and is not a
-    statement about the newest exact release reviewed by Engineering.  Context
-    reporting must not therefore pin counts to that legacy default forever.
-    Malformed, unreviewed, missing, or path-escaping entries are ignored; when
-    no usable registry exists, the historical single-policy layout remains the
-    bounded fallback.
-    """
-
-    registry_path = repo_root / (
-        "hass_mcp_engineering_beta/ha_mcp_engineering/"
-        "upstream_release_registry.json"
-    )
-    registry_text = read_text(registry_path)
-    if registry_text is None:
-        return fallback
-    try:
-        registry = json.loads(registry_text)
-    except json.JSONDecodeError:
-        return fallback
-    releases = registry.get("releases") if isinstance(registry, dict) else None
-    if not isinstance(releases, list):
-        return fallback
-
-    policy_root = repo_root / fallback.parent
-    candidates: list[tuple[tuple[int, int, int], Path]] = []
-    for release in releases:
-        if (
-            not isinstance(release, dict)
-            or release.get("approval_status") != "reviewed"
-        ):
-            continue
-        version = release.get("release_tag")
-        resource = release.get("policy_resource")
-        if isinstance(version, str):
-            version = version.removeprefix("v")
-        match = (
-            UPSTREAM_RELEASE_VERSION_RE.fullmatch(version)
-            if isinstance(version, str)
-            else None
-        )
-        if (
-            match is None
-            or not isinstance(resource, str)
-            or not resource
-            or Path(resource).name != resource
-        ):
-            continue
-        candidate = policy_root / resource
-        if not candidate.is_file():
-            continue
-        candidates.append(
-            (
-                tuple(
-                    int(match.group(name))
-                    for name in ("major", "minor", "patch")
-                ),
-                candidate.relative_to(repo_root),
-            )
-        )
-    return max(candidates, default=((0, 0, 0), fallback))[1]
 
 
 def python_literal(path: Path, name: str) -> Any | None:
@@ -624,15 +428,7 @@ def build_context(repo_root_hint: Path) -> dict[str, Any]:
     capabilities_path = Path(
         "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py"
     )
-    baseline_policy_path = Path(
-        "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.json"
-    )
-    policy_path = current_reviewed_upstream_policy(
-        repo_root,
-        baseline_policy_path,
-    )
     version_path = Path("hass_mcp_engineering_beta/ha_mcp_engineering/version.py")
-    routes_path = Path("hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py")
     validator_path = Path("scripts/validate_addon_metadata.py")
     staged_version_path = Path(".release/next-version")
 
@@ -657,118 +453,6 @@ def build_context(repo_root_hint: Path) -> dict[str, Any]:
     static_count = (
         canonical_count + native_count
         if canonical_count is not None and native_count is not None
-        else None
-    )
-
-    policy: dict[str, Any] | None = None
-    policy_text = read_text(repo_root / policy_path)
-    if policy_text is not None:
-        try:
-            parsed = json.loads(policy_text)
-            policy = parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            policy = None
-    if policy is None:
-        unknowns.append(
-            {
-                "field": "upstream_policy",
-                "source_required": policy_path.as_posix(),
-            }
-        )
-        reviewed_version = None
-        stock_count = None
-        delegated_count = None
-    else:
-        reviewed_version = policy.get("reviewed_upstream_version")
-        stock_count = policy.get("reviewed_stock_catalog_tool_count")
-        tools = policy.get("tools")
-        delegated_count = (
-            sum(
-                1
-                for item in tools
-                if isinstance(item, dict) and item.get("classification") == "automatic_read"
-            ) + blueprint_read_projection_count(repo_root, policy)
-            + platform_read_projection_count(repo_root, policy)
-            if isinstance(tools, list)
-            else None
-        )
-        if isinstance(tools, list) and isinstance(stock_count, int) and len(tools) != stock_count:
-            inconsistencies.append(
-                "The reviewed upstream policy entry count differs from its stock catalog count."
-            )
-
-    # HAMCP-290: Engineering retired these reviewed automatic reads (Josh,
-    # 2026-11-08); the gateway never exposes them, so they are subtracted
-    # from the public total.  The retired names are read from source.
-    retired = python_literal(repo_root / routes_path, "RETIRED_DELEGATED_READ_TOOLS")
-    retired_names = (
-        set(retired)
-        if isinstance(retired, (tuple, list)) and all(isinstance(name, str) for name in retired)
-        else None
-    )
-    if retired_names is None:
-        unknowns.append(
-            {
-                "field": "retired_delegated_reads",
-                "source_required": routes_path.as_posix(),
-            }
-        )
-    retired_count = (
-        sum(
-            1
-            for item in policy["tools"]
-            if isinstance(item, dict)
-            and item.get("classification") == "automatic_read"
-            and item.get("upstream_name") in retired_names
-        )
-        if retired_names is not None
-        and policy is not None
-        and isinstance(policy.get("tools"), list)
-        else None
-    )
-    # HAMCP-730: a retired read projection is never exposed either.  The
-    # gateway retires by upstream name, so the blueprint projection retires
-    # as ha_manage_blueprints.
-    if retired_count is not None:
-        retired_count += platform_read_projection_count(repo_root, policy, only=retired_names)
-        if "ha_manage_blueprints" in retired_names:
-            retired_count += blueprint_read_projection_count(repo_root, policy)
-    # HAMCP-501 W6 (G1): an internal-only reviewed read is admitted for
-    # native sub-calls but never listed, so it is subtracted as well.  The
-    # internal-only names are read from source.
-    internal = python_literal(repo_root / routes_path, "INTERNAL_ONLY_DELEGATED_READ_TOOLS")
-    internal_names = (
-        set(internal)
-        if isinstance(internal, (tuple, list)) and all(isinstance(name, str) for name in internal)
-        else None
-    )
-    if internal_names is None:
-        unknowns.append(
-            {
-                "field": "internal_only_delegated_reads",
-                "source_required": routes_path.as_posix(),
-            }
-        )
-    internal_count = (
-        sum(
-            1
-            for item in policy["tools"]
-            if isinstance(item, dict)
-            and item.get("classification") == "automatic_read"
-            and item.get("upstream_name") in internal_names
-            and item.get("upstream_name") not in (retired_names or set())
-        )
-        if internal_names is not None
-        and policy is not None
-        and isinstance(policy.get("tools"), list)
-        else None
-    )
-    total_count = (
-        static_count + delegated_count - retired_count - internal_count
-        if static_count is not None
-        and delegated_count is not None
-        and retired_count is not None
-        and internal_count is not None
         else None
     )
 
@@ -894,36 +578,14 @@ def build_context(repo_root_hint: Path) -> dict[str, Any]:
                 "static_registered_tool_count",
                 capabilities_path.as_posix(),
             ),
-            "reviewed_upstream_version": known(
-                reviewed_version,
-                "reviewed_upstream_version",
-                policy_path.as_posix(),
-            ),
-            "reviewed_stock_catalog": known(
-                stock_count,
-                "reviewed_stock_catalog_tool_count",
-                policy_path.as_posix(),
-            ),
-            "expected_delegated_reads": known(
-                delegated_count - retired_count - internal_count
-                if delegated_count is not None
-                and retired_count is not None
-                and internal_count is not None
-                else None,
-                "expected_delegated_read_count",
-                f"{policy_path.as_posix()} direct reads plus compiled read projections, "
-                f"less {routes_path.as_posix()} retired and internal-only reads",
-            ),
             "expected_connector_total": known(
-                total_count,
+                static_count,
                 "expected_connector_tool_count",
-                f"{capabilities_path.as_posix()} plus {policy_path.as_posix()} "
-                f"less {routes_path.as_posix()} retired reads",
+                capabilities_path.as_posix(),
             ),
             "expectation_note": (
-                "The connector total assumes every reviewed direct or compiled-adapter read contract matched "
-                "during the latest successful catalog evaluation; runtime admission is per-tool, "
-                "fail-closed, and may expose a smaller compatible subset."
+                "Every tool is native to this server, so the connector lists exactly the "
+                "static registered tools."
             ),
         },
         "documents": documents,
@@ -951,7 +613,6 @@ def build_context(repo_root_hint: Path) -> dict[str, Any]:
             "stable_version": stable_config.as_posix(),
             "engineering_version": engineering_config.as_posix(),
             "tool_counts": capabilities_path.as_posix(),
-            "upstream_policy": policy_path.as_posix(),
             "ci": ".github/workflows/ci.yml",
             "operator_policy": "AGENTS.md",
         },
@@ -1041,9 +702,6 @@ def render_markdown(context: dict[str, Any]) -> str:
             f"- Engineering native: `{counts['engineering_native']}`",
             f"- Static registered: `{counts['static_registered']}`",
             f"- Planned: `{counts['planned']}`",
-            f"- Reviewed upstream: `{counts['reviewed_upstream_version']}`",
-            f"- Reviewed upstream stock catalog: `{counts['reviewed_stock_catalog']}`",
-            f"- Expected delegated reads: `{counts['expected_delegated_reads']}`",
             f"- Expected connector total: `{counts['expected_connector_total']}`",
             f"- Note: {counts['expectation_note']}",
             "",

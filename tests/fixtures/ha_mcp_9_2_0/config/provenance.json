@@ -1,7 +1,7 @@
 {
   "provenance_model": "hamcp319-fixture-provenance-v1",
   "area": "config",
-  "consumer": "tests/test_hamcp319_parity_config.py",
+  "consumer": "tests/support/ha_mcp_920.py",
   "fixture_file": "responses.json",
   "upstream": {
     "name": "ha-mcp",

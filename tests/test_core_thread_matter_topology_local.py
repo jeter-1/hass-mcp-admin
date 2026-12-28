@@ -365,7 +365,6 @@ class RunningIdentity(unittest.IsolatedAsyncioTestCase):
     async def exercise(self, observed):
         import real_ha_contract_tests as harness
         with tempfile.TemporaryDirectory() as directory, lane.diagnostics.lane("thread_matter_topology"), \
-                patch.object(harness, "UPSTREAM_IMAGE", ""), \
                 patch.object(harness, "bootstrap_disposable_admin", new=AsyncMock(return_value="synthetic-token")), \
                 patch.object(harness, "wait_for_runtime_ready", new=AsyncMock(return_value=observed)), \
                 patch.object(acceptance, "run", new=AsyncMock()) as accept:

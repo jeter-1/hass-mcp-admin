@@ -1,13 +1,11 @@
-"""Exact-image acceptance: Engineering serves its own tools and never uses ha-mcp.
+"""Exact-image acceptance: Engineering serves its own tools, and only those.
 
-This script is intentionally transport-level.  CI starts the reviewed ha-mcp
-image, the current Engineering image, and the synthetic read-only HA fixture
-before invoking it.
+This script is intentionally transport-level.  CI starts the current
+Engineering image and the synthetic read-only HA fixture before invoking it.
 
-HAMCP-897 (release 2.21.0): ha-mcp is no longer a provider. The reviewed image
-stays in the lane, still configured, only to show that Engineering does not
-contact it: the peer's own request log is counted around the whole Engineering
-inspection, and every read ha-mcp once served is refused as an unknown tool.
+HAMCP-652 (release 2.21.0): ha-mcp is gone. Every read it once served is
+refused as an unknown tool without a request to Home Assistant, and the native
+reads, a governed backup and the approval notification work through the image.
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from pathlib import Path
 import sys
 import traceback
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
@@ -49,6 +47,9 @@ from ha_mcp_engineering.tools.search import (  # noqa: E402
     ANNOTATIONS as NATIVE_SEARCH_ANNOTATIONS,
     NATIVE_SEARCH_SCHEMA_FINGERPRINT,
 )
+from ha_mcp_engineering.capabilities import (  # noqa: E402
+    FORMER_DELEGATED_READ_NAMES,
+)
 from ha_mcp_engineering.clients.websocket import (  # noqa: E402
     HomeAssistantWebSocketClient,
 )
@@ -60,18 +61,7 @@ from ha_mcp_engineering.governance.operational import (  # noqa: E402
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalProvider,
 )
-from ha_mcp_engineering.providers import (  # noqa: E402
-    upstream_reads_9_1,
-    upstream_reads_9_2,
-    upstream_yaml_reader,
-)
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    catalog_fingerprint,
-    load_reviewed_upstream_release_registry,
-    read_annotation_fingerprint,
-    runtime_description_fingerprint,
-    schema_fingerprint,
-)
+from ha_mcp_engineering.search.public_schema import schema_fingerprint  # noqa: E402
 from ha_mcp_engineering.skill_library import (  # noqa: E402
     SKILL_ENTRY,
     SKILL_NAME,
@@ -115,24 +105,23 @@ def require_reviewed_engineering_version(health: dict[str, Any]) -> None:
     )
 
 
-def former_delegated_names(
-    policy: Any,
-    optional_on_wire: frozenset[str],
-    base_names: frozenset[str] | set[str],
-) -> tuple[str, ...]:
-    """The names ha-mcp's reads were, or would have been, listed under.
+# The optional file tools of ha-mcp 9.2.0. Engineering never listed them, so they
+# are not former reads; the lane still proves that each one is refused.
+FORMER_FILE_TOOLS = frozenset(
+    {"ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file"}
+)
 
-    Every reviewed read route, and every optional tool the peer has on the wire.
+
+def former_delegated_names(base_names: frozenset[str] | set[str]) -> tuple[str, ...]:
+    """The names ha-mcp's reads were listed under, and its file tools.
+
     A name an Engineering-native tool owns was listed under the ``ha_mcp__``
     alias; the plain name is the native tool and stays callable.
     """
 
-    names = {entry.exposed_name for entry in policy.tools if entry.is_read_route}
+    aliases = {f"{ALIAS_PREFIX}{name}" for name in base_names if name.startswith("ha_")}
     return tuple(
-        sorted(
-            f"{ALIAS_PREFIX}{name}" if name in base_names else name
-            for name in names | optional_on_wire
-        )
+        sorted(((FORMER_DELEGATED_READ_NAMES | FORMER_FILE_TOOLS) - base_names) | aliases)
     )
 
 
@@ -182,262 +171,11 @@ def native_skill_guide_problem(
     return None
 
 
-# Releases whose exact evidence carries the app-tool transition (no
-# ha_get_addon). Their operational dispositions come from each registry row:
-# backup is held on all of them; lifecycle is held except where the row admits
-# it. HAMCP-371: the reviewed capture ha-mcp-9.2.0.json lists ha_get_app and
-# ha_manage_app and no ha_get_addon. HAMCP-401 Phase 1: 9.2.0 admits lifecycle
-# over those tools; its backup stays held.
-APP_TOOL_TRANSITION_VERSIONS = frozenset(
-    {"8.4.1", "8.4.3", "8.5.0", "8.6.0", "9.1.0", "9.1.2", "9.2.0"}
-)
 # The name prefix a delegated ha-mcp read used to carry beside a native tool.
 ALIAS_PREFIX = "ha_mcp__"
 ACCEPTANCE_TIMEOUT_SECONDS = 120
 MAX_DIAGNOSTIC_ITEMS = 32
 MAX_FAILURE_MESSAGE_CHARS = 512
-EXPECTED_STOCK_COUNTS_BY_VERSION = {
-    "7.14.1": {
-        "automatic_read": 26,
-        "mixed_or_requires_wrapper": 14,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "7.14.2": {
-        "automatic_read": 26,
-        "mixed_or_requires_wrapper": 14,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.0.0": {
-        "automatic_read": 24,
-        "held_for_canary": 2,
-        "mixed_or_requires_wrapper": 14,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.1.0": {
-        "automatic_read": 24,
-        "held_for_canary": 2,
-        "mixed_or_requires_wrapper": 13,
-        "persistent_write": 33,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.1.1": {
-        "automatic_read": 25,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 13,
-        "persistent_write": 33,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.2.0": {
-        "automatic_read": 25,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 13,
-        "persistent_write": 33,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.4.1": {
-        "automatic_read": 25,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 13,
-        "persistent_write": 33,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.4.3": {
-        "automatic_read": 28,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10,
-        "persistent_write": 33,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    "8.6.0": {
-        "automatic_read": 28, "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10, "persistent_write": 32,
-        "physical_or_high_risk_action": 4, "prohibited": 1, "unsupported": 1,
-    },
-    "8.5.0": {
-        "automatic_read": 28,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 1,
-    },
-    # HAMCP-319: the reviewed 9.1.0 policy reclassifies ha_get_hacs_info from
-    # automatic_read to unsupported; every other count equals 8.5.0.
-    "9.1.0": {
-        "automatic_read": 27,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 2,
-    },
-    # HAMCP-351: the reviewed 9.1.2 policy keeps every 9.1.0 disposition.
-    "9.1.2": {
-        "automatic_read": 27,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 2,
-    },
-    # HAMCP-371: classification_counts of the reviewed 9.2.0 registry policy
-    # (upstream_tool_policy_9_2_0.json, loaded through the release registry).
-    "9.2.0": {
-        "automatic_read": 27,
-        "held_for_canary": 1,
-        "mixed_or_requires_wrapper": 10,
-        "persistent_write": 32,
-        "physical_or_high_risk_action": 4,
-        "prohibited": 1,
-        "unsupported": 2,
-    },
-}
-
-
-UPSTREAM_ADDON_INVENTORY_ARGUMENTS = {
-    "source": "installed",
-    "include_stats": False,
-}
-UPSTREAM_ERROR_CALLS = {
-    "missing_operation": {
-        "tool": "ha_get_operation_status",
-        "reviewed_versions": ("7.14.1", "7.14.2"),
-        "arguments": {
-            "operation_id": ["synthetic-missing-operation"],
-            "timeout_seconds": 0,
-        },
-        "upstream_code": "RESOURCE_NOT_FOUND",
-        "public_code": "resource_not_found",
-        "failure_category": "resource_not_found",
-        "retryable": False,
-        "fixture_counter": None,
-    },
-    "provider_failure": {
-        "tool": "ha_get_state",
-        "arguments": {
-            "entity_id": "sensor.issue_57_synthetic_provider_failure"
-        },
-        "upstream_code": "SERVICE_CALL_FAILED",
-        "public_code": "provider_error",
-        "failure_category": "upstream_error",
-        "retryable": True,
-        "fixture_counter": (
-            "rest_reads",
-            "/api/states/{entity_id}",
-        ),
-    },
-    "validation": {
-        "tool": "ha_search",
-        "shape_name": "invalid_search",
-        "arguments": {"search_types": []},
-        "upstream_code": "VALIDATION_FAILED",
-        "public_code": "invalid_request",
-        "failure_category": "invalid_request",
-        "retryable": False,
-        "fixture_counter": None,
-    },
-    "missing_entity": {
-        "tool": "ha_get_state",
-        "shape_name": "missing_state",
-        "arguments": {"entity_id": "sensor.issue_57_missing_entity"},
-        "upstream_code": "ENTITY_NOT_FOUND",
-        "public_code": "entity_not_found",
-        "failure_category": "entity_not_found",
-        "retryable": False,
-        "fixture_counter": (
-            "rest_reads",
-            "/api/states/{entity_id}",
-        ),
-    },
-    "missing_automation": {
-        "tool": "ha_config_get_automation",
-        "shape_name": "missing_automation",
-        "arguments": {"identifier": "issue_57_missing_automation"},
-        "upstream_code": "RESOURCE_NOT_FOUND",
-        "public_code": "automation_not_found",
-        "failure_category": "automation_not_found",
-        "retryable": False,
-        "fixture_counter": (
-            "rest_reads",
-            "/api/config/automation/config/{id}",
-        ),
-    },
-    "missing_registry_entity": {
-        "tool": "ha_get_entity",
-        "shape_name": "missing_registry_entity",
-        "arguments": {
-            "entity_id": (
-                "sensor.compatibility_review_missing_registry_entity"
-            )
-        },
-        "upstream_code": "SERVICE_CALL_FAILED",
-        "public_code": "entity_not_found",
-        "failure_category": "entity_not_found",
-        "retryable": False,
-        "fixture_counter": (
-            "websocket_reads",
-            "config/entity_registry/get",
-        ),
-    },
-}
-EXPECTED_ERROR_SHAPE_FINGERPRINTS = {
-    "invalid_search": {
-        # HAMCP-319: reviewed capture ha-mcp-9.1.0.json error_shapes.
-        "9.1.0": "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939",
-        # HAMCP-351: reviewed capture ha-mcp-9.1.2.json error_shapes.
-        "9.1.2": "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939",
-        # HAMCP-371: reviewed capture ha-mcp-9.2.0.json error_shapes.
-        "9.2.0": "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939",
-        "8.6.0": "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939",
-        "8.5.0": "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939",
-        "legacy": (
-            "63e37a2f037ff46e9908c41745aca0e368c0cb6811a28104c990113055abdfee"
-        ),
-        "8.4.1": (
-            "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939"
-        ),
-        "8.4.3": (
-            "fc0f1e8bf02be61d2056f1c6f11fb7b861a74ecd98978a5a38076617ac5bf939"
-        ),
-    },
-    "missing_state": {
-        "legacy": (
-            "8a705d923e27b7f0bd5675c49b972697874db226303b0ad8e159b83793f1950c"
-        ),
-    },
-    "missing_automation": {
-        "legacy": (
-            "965faf0ef1864aad32d79da308763a92f024cf2d70cde40344832e76dbe85ba5"
-        ),
-    },
-    "missing_registry_entity": {
-        "legacy": (
-            "3e1148ad27428880af39facca3605d530996850931d3e55c5d908f69ecc2d9c8"
-        ),
-    },
-}
 MAX_OBSERVED_CHARS = 600
 MAX_OBSERVED_ITEMS = 24
 MAX_OBSERVED_STRING_CHARS = 96
@@ -589,48 +327,6 @@ def failure_line(
         )
     line = redact_secrets(" | ".join(parts), secrets)
     return line[: MAX_FAILURE_MESSAGE_CHARS + 2 * MAX_OBSERVED_CHARS]
-
-
-def upstream_wire_arguments(
-    version: str, tool: str, arguments: dict[str, Any]
-) -> dict[str, Any]:
-    """Direct-upstream arguments for one exact release.
-
-    Engineering keeps the shipped 8.5 public schema for 9.1.0, 9.1.2 and 9.2.0
-    and rebuilds the exact wire arguments through the compiled adapter
-    (HAMCP-319 section 7; HAMCP-351; HAMCP-371). A direct upstream probe of
-    those releases sends those same wire arguments; every other release takes
-    the public arguments unchanged.
-    """
-
-    if version in upstream_reads_9_2.RELEASES:
-        adapter = upstream_reads_9_2
-    elif version in upstream_reads_9_1.RELEASES:
-        adapter = upstream_reads_9_1
-    else:
-        return dict(arguments)
-    release = load_reviewed_upstream_release_registry().by_version[version]
-    return adapter.read_arguments(release.policy.by_name[tool], arguments)
-
-
-def verify_850_gateway_fixture_capture(captured: dict, reviewed: dict) -> None:
-    """Require the exact capture, accounting only for the owned fixture's one ID.
-
-    Upstream 311d6dc tools_config_automations.py:_raise_automation_not_found
-    includes available_automation_ids. The reviewed real-Core registry had no
-    automations; this gateway fixture contains automation.gateway_fixture.
-    Keep both observations intact and reject every other contract difference.
-    """
-    require(reviewed.get("server_version") == "8.5.0", "fixture reference version changed")
-    expected = json.loads(json.dumps(reviewed))
-    error = expected["error_shapes"]["missing_automation"]
-    require(error == {
-        "is_error": True,
-        "structured_code": "RESOURCE_NOT_FOUND",
-        "shape_fingerprint": "8053f5169c2558019d1a5adab930c1ed65855ff20cf3e677863ddfbe224c3aa3",
-    }, "reviewed empty-registry error contract changed")
-    error["shape_fingerprint"] = EXPECTED_ERROR_SHAPE_FINGERPRINTS["missing_automation"]["legacy"]
-    require(captured == expected, "exact gateway fixture capture changed")
 
 
 def _exception_leaves(exc: BaseException) -> list[BaseException]:
@@ -824,63 +520,6 @@ def decode_tool_result(
             "content": content_diagnostics[:8],
         },
     )
-
-
-def _shape_projection(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(name): _shape_projection(item)
-            for name, item in sorted(value.items())
-        }
-    if isinstance(value, list):
-        return [_shape_projection(item) for item in value[:32]]
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    return "unsupported"
-
-
-def decode_upstream_error_evidence(result: Any) -> dict[str, str]:
-    require(
-        getattr(result, "isError", False) is True,
-        "pinned upstream error call did not set isError=true",
-    )
-    content = getattr(result, "content", [])
-    require(
-        isinstance(content, list) and len(content) == 1,
-        "pinned upstream error call returned an ambiguous content envelope",
-    )
-    text = getattr(content[0], "text", None)
-    require(
-        isinstance(text, str) and len(text.encode("utf-8")) <= 16_384,
-        "pinned upstream error text was missing or oversized",
-    )
-    try:
-        value = json.loads(text)
-    except (json.JSONDecodeError, RecursionError, UnicodeError) as exc:
-        raise AcceptanceFailure(
-            "pinned upstream error text was not JSON"
-        ) from exc
-    require(
-        isinstance(value, dict)
-        and value.get("success") is False
-        and isinstance(value.get("error"), dict)
-        and isinstance(value["error"].get("code"), str),
-        "pinned upstream error envelope shape changed",
-    )
-    return {
-        "structured_code": value["error"]["code"],
-        "shape_fingerprint": schema_fingerprint(
-            _shape_projection(value)
-        ),
-    }
 
 
 def find_values(value: Any, key: str) -> list[Any]:
@@ -1202,96 +841,6 @@ def fixture_stats(url: str) -> dict[str, Any]:
         return json.load(response)
 
 
-async def inspect_upstream(
-    endpoint: str,
-    *,
-    expected_upstream_version: str,
-) -> tuple[list[dict[str, Any]], str, dict[str, dict[str, Any]]]:
-    error_envelopes: dict[str, dict[str, Any]] = {}
-    async with streamablehttp_client(harness_url(endpoint)) as (read, write, _session_id):
-        async with ClientSession(read, write) as session:
-            initialized = await session.initialize()
-            require(initialized.serverInfo.name == "ha-mcp", "upstream name mismatch")
-            require(
-                initialized.serverInfo.version == expected_upstream_version,
-                "upstream version mismatch",
-            )
-            tools = await list_all_tools(session)
-            tool_names = {item.get("name") for item in tools}
-            if expected_upstream_version in APP_TOOL_TRANSITION_VERSIONS:
-                require(
-                    "ha_get_addon" not in tool_names
-                    and {"ha_get_app", "ha_manage_app"} <= tool_names,
-                    "reviewed app-tool transition did not match exact evidence",
-                )
-            else:
-                addon_inventory = decode_tool_result(
-                    await session.call_tool(
-                        "ha_get_addon",
-                        UPSTREAM_ADDON_INVENTORY_ARGUMENTS,
-                    )
-                )
-                require(
-                    addon_inventory.get("success") is True,
-                    "pinned upstream rejected exact add-on inventory arguments",
-                )
-                addons = addon_inventory.get("addons")
-                require(
-                    isinstance(addons, list)
-                    and any(
-                        isinstance(addon, dict)
-                        and addon.get("slug") == "abcdef12_ha_mcp"
-                        and addon.get("version")
-                        == expected_upstream_version
-                        for addon in addons
-                    ),
-                    "pinned upstream add-on inventory identity was incomplete",
-                )
-            for name, expected in UPSTREAM_ERROR_CALLS.items():
-                reviewed_versions = expected.get("reviewed_versions")
-                if (
-                    reviewed_versions is not None
-                    and expected_upstream_version not in reviewed_versions
-                ):
-                    continue
-                result = await session.call_tool(
-                    expected["tool"],
-                    upstream_wire_arguments(
-                        expected_upstream_version,
-                        expected["tool"],
-                        expected["arguments"],
-                    ),
-                )
-                evidence = decode_upstream_error_evidence(result)
-                code = evidence["structured_code"]
-                require(
-                    code == expected["upstream_code"],
-                    f"pinned upstream {name} error code changed",
-                )
-                shape_name = expected.get("shape_name")
-                if isinstance(shape_name, str):
-                    expected_shapes = EXPECTED_ERROR_SHAPE_FINGERPRINTS[
-                        shape_name
-                    ]
-                    expected_shape = expected_shapes.get(
-                        expected_upstream_version,
-                        expected_shapes.get("legacy"),
-                    )
-                    require(
-                        evidence["shape_fingerprint"] == expected_shape,
-                        f"pinned upstream {name} error shape changed",
-                    )
-                error_envelopes[name] = {
-                    "tool": expected["tool"],
-                    "is_error": True,
-                    "upstream_code": code,
-                    "shape_fingerprint": evidence[
-                        "shape_fingerprint"
-                    ],
-                }
-    return tools, catalog_fingerprint(tools), error_envelopes
-
-
 ANNOTATION_KEYS = (
     "readOnlyHint",
     "destructiveHint",
@@ -1334,23 +883,9 @@ async def inspect_native_skill_guide(
 async def inspect_engineering(
     endpoint: str,
     fixture_stats_url: str,
-    *,
-    policy: Any,
-    optional_on_wire: frozenset[str] = frozenset(),
-    peer_requests: Callable[[], int],
 ) -> dict[str, Any]:
-    """Engineering alone, with the peer up, configured and never contacted.
+    """Engineering's catalog, health, refusals and native reads over the wire."""
 
-    ``peer_requests`` counts the POST lines in the peer's own request log. The
-    harness contacted the peer before this function runs, so the first count
-    must be above zero: a log that cannot be read is not silence.
-    """
-
-    peer_request_control = peer_requests()
-    require(
-        type(peer_request_control) is int and peer_request_control > 0,
-        "the peer request log does not show the harness's own requests",
-    )
     readiness = engineering_readiness(endpoint)
     if readiness["http_status"] != 200 or readiness["ready"] is not True:
         raise AcceptanceFailure(
@@ -1426,8 +961,8 @@ async def inspect_engineering(
             )
 
             # HAMCP-897: every read ha-mcp once served is gone, and asking for
-            # one reaches neither Home Assistant nor the peer.
-            refused_names = former_delegated_names(policy, optional_on_wire, base_names)
+            # one does not reach Home Assistant.
+            refused_names = former_delegated_names(base_names)
             require(bool(refused_names), "no former delegated read to ask for")
             stats_before_refusals = fixture_stats(fixture_stats_url)
             still_served = [
@@ -1496,22 +1031,15 @@ async def inspect_engineering(
     stats = fixture_stats(fixture_stats_url)
     require(not stats["http_mutations"], "an HTTP mutation reached the HA fixture")
     require(not stats["websocket_mutations"], "a WebSocket mutation reached the HA fixture")
-    peer_requests_during_engineering = peer_requests() - peer_request_control
-    require_equal(
-        peer_requests_during_engineering, 0, "Engineering contacted the ha-mcp peer"
-    )
     return {
         "engineering_tool_count": len(names),
         "base_engineering_tool_count": len(base_names),
-        "optional_exposed_tools": sorted((names - base_names) & optional_on_wire),
         "dynamic_tool_count": len(names - base_names),
         "refused_former_delegated_names": list(refused_names),
         "native_served_reads": native_served,
         "native_search": native_search,
         "provider_routing_snapshots": {"before": routing_before, "after": routing_after},
         "fallback_snapshots": {"before": fallback_before, "after": fallback_after},
-        "peer_request_control": peer_request_control,
-        "peer_requests_during_engineering": peer_requests_during_engineering,
         "initial_catalog_readiness": readiness,
         "fixture_stats": stats,
     }
@@ -1519,19 +1047,14 @@ async def inspect_engineering(
 
 async def inspect_operational_backup(
     *,
-    upstream_endpoint: str,
     engineering_endpoint: str,
     fixture_stats_url: str,
     ha_url: str,
     ha_token: str,
-    expected_upstream_version: str,
-    release: Any,
 ) -> dict[str, Any]:
     """Exercise the public proposal and exact runtime provider against the image."""
 
-    backup_name = (
-        f"Exact image governed backup {expected_upstream_version}"
-    )
+    backup_name = "Exact image governed backup"
     before = fixture_stats(fixture_stats_url)
     creates_before = len(before.get("operational_backup_creates") or [])
     async with streamablehttp_client(harness_url(engineering_endpoint)) as (
@@ -1573,10 +1096,7 @@ async def inspect_operational_backup(
         rate_limit_per_minute=1,
         rate_limit_burst=1,
         destructive_services=frozenset(),
-        upstream_dashboard_mcp_url=upstream_endpoint,
     )
-    # HAMCP-644: backup create is native; it does not select an upstream
-    # release, so there is no ha-mcp version or entry to bind here.
     websocket = HomeAssistantWebSocketClient(settings)
     provider = NativeOperationalProvider(websocket)
     gateway = BackupAdministrationGateway(provider, websocket)
@@ -1904,142 +1424,15 @@ async def inspect_approval_notification(
 
 
 async def run(args: argparse.Namespace) -> dict[str, Any]:
-    registry = load_reviewed_upstream_release_registry()
-    release = registry.by_version.get(args.expected_upstream_version)
-    require(
-        release is not None,
-        "requested exact-image version has no compiled review entry",
-    )
-    assert release is not None
-    policy = release.policy
-    (
-        upstream_tools,
-        observed_fingerprint,
-        upstream_error_envelopes,
-    ) = await inspect_upstream(
-        args.upstream_endpoint,
-        expected_upstream_version=args.expected_upstream_version,
-    )
-    # Accounted optional names (the YAML reader and its prohibited file
-    # siblings) are not stock policy names. A peer either advertises all of a
-    # release's accounted optional names or none; the stock checks below run
-    # on the remaining catalog. 8.x lanes advertise none, so this is a no-op
-    # there (HAMCP-319 section 6.4).
-    accounted_optional = frozenset(
-        name
-        for name in upstream_yaml_reader.optional_names(
-            args.expected_upstream_version
-        )
-        if name not in policy.by_name
-    )
-    optional_on_wire = frozenset(
-        tool["name"] for tool in upstream_tools if tool["name"] in accounted_optional
-    )
-    require(
-        not optional_on_wire or optional_on_wire == accounted_optional,
-        "partial optional catalog: "
-        f"observed={sorted(optional_on_wire)} accounted={sorted(accounted_optional)}",
-    )
-    if optional_on_wire:
-        upstream_tools = [
-            tool for tool in upstream_tools if tool["name"] not in optional_on_wire
-        ]
-        observed_fingerprint = catalog_fingerprint(upstream_tools)
-    require(len(upstream_tools) == policy.reviewed_stock_catalog_tool_count, "stock catalog count mismatch")
-    observed_by_name = {tool["name"]: tool for tool in upstream_tools}
-    missing_names = sorted(set(policy.by_name) - set(observed_by_name))
-    extra_names = sorted(set(observed_by_name) - set(policy.by_name))
-    schema_mismatches = sorted(
-        name
-        for name in set(observed_by_name) & set(policy.by_name)
-        if schema_fingerprint(observed_by_name[name]["inputSchema"])
-        != policy.by_name[name].input_schema_fingerprint
-    )
-    require(
-        not missing_names and not extra_names and not schema_mismatches,
-        "stock policy mismatch: "
-        f"missing={missing_names[:20]} extra={extra_names[:20]} "
-        f"schema={schema_mismatches[:20]}",
-    )
-    require(
-        observed_fingerprint == policy.reviewed_stock_catalog_fingerprint,
-        "stock catalog fingerprint mismatch: "
-        f"observed={observed_fingerprint} "
-        f"expected={policy.reviewed_stock_catalog_fingerprint}",
-    )
-    reviewed_descriptions = (
-        policy.reviewed_runtime_description_fingerprints_by_name
-    )
-    description_mismatches = sorted(
-        name
-        for name, expected in reviewed_descriptions.items()
-        if runtime_description_fingerprint(
-            observed_by_name[name].get("description")
-        )
-        != expected
-    )
-    require(
-        not description_mismatches,
-        "reviewed runtime description mismatch: "
-        f"tools={description_mismatches[:MAX_DIAGNOSTIC_ITEMS]}",
-    )
-    reviewed_annotations = (
-        policy.reviewed_runtime_annotation_fingerprints_by_name
-    )
-    annotation_mismatches = sorted(
-        name
-        for name, expected in reviewed_annotations.items()
-        if read_annotation_fingerprint(
-            policy.by_name[name], observed_by_name[name].get("annotations"),
-        )
-        != expected
-    )
-    require(
-        not annotation_mismatches,
-        "reviewed runtime annotation mismatch: "
-        f"tools={annotation_mismatches[:MAX_DIAGNOSTIC_ITEMS]}",
-    )
-    reviewed_output_schemas = (
-        policy.reviewed_runtime_output_schema_fingerprints_by_name
-    )
-    output_schema_mismatches: list[str] = []
-    for name, expected in reviewed_output_schemas.items():
-        observed_schema = observed_by_name[name].get("outputSchema")
-        try:
-            actual = (
-                schema_fingerprint(observed_schema)
-                if isinstance(observed_schema, dict)
-                else None
-            )
-        except (TypeError, ValueError, OverflowError):
-            actual = None
-        if actual != expected:
-            output_schema_mismatches.append(name)
-    require(
-        not output_schema_mismatches,
-        "reviewed runtime output-schema mismatch: "
-        f"tools={output_schema_mismatches[:MAX_DIAGNOSTIC_ITEMS]}",
-    )
-    require(
-        policy.classification_counts
-        == EXPECTED_STOCK_COUNTS_BY_VERSION.get(args.expected_upstream_version),
-        "stock classification counts mismatch",
-    )
     engineering = await inspect_engineering(
         args.engineering_endpoint,
         args.fixture_stats_url,
-        policy=policy,
-        optional_on_wire=optional_on_wire,
-        peer_requests=lambda: runners.peer_request_count(runners.PEER_CONTAINER),
     )
     operational_backup = await inspect_operational_backup(
-        upstream_endpoint=args.upstream_endpoint,
         engineering_endpoint=args.engineering_endpoint,
         fixture_stats_url=args.fixture_stats_url,
         ha_url=args.ha_url,
         ha_token=args.ha_token,
-        expected_upstream_version=args.expected_upstream_version,
-        release=release,
     )
     approval_notification = await inspect_approval_notification(
         engineering_endpoint=args.engineering_endpoint,
@@ -2047,21 +1440,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     )
     return {
         "result": "PASS",
-        "upstream_version": args.expected_upstream_version,
-        "observed_catalog_count": len(upstream_tools),
-        "observed_catalog_fingerprint": observed_fingerprint,
-        "observed_optional_tools": sorted(optional_on_wire),
-        "reviewed_runtime_description_fingerprint_count": len(
-            reviewed_descriptions
-        ),
-        "reviewed_runtime_annotation_fingerprint_count": len(
-            reviewed_annotations
-        ),
-        "reviewed_runtime_output_schema_fingerprint_count": len(
-            reviewed_output_schemas
-        ),
-        "upstream_error_envelopes": upstream_error_envelopes,
-        "classification_counts": policy.classification_counts,
         "operational_backup": operational_backup,
         "approval_notification": approval_notification,
         **engineering,
@@ -2074,11 +1452,6 @@ def main() -> None:
         logger.disabled = True
         logger.propagate = False
     parser = argparse.ArgumentParser()
-    parser.add_argument("--upstream-endpoint", required=True)
-    parser.add_argument(
-        "--configured-upstream-endpoint", required=True
-    )
-    parser.add_argument("--expected-upstream-version", required=True)
     parser.add_argument("--engineering-endpoint", required=True)
     parser.add_argument("--fixture-stats-url", required=True)
     parser.add_argument("--ha-url", required=True)
@@ -2095,14 +1468,7 @@ def main() -> None:
         # log without uploading the result file. Endpoints carry the access
         # secret in their path; the token and those paths never print, in the
         # line or in the result file.
-        secrets = (
-            *endpoint_secrets(
-                args.upstream_endpoint,
-                args.configured_upstream_endpoint,
-                args.engineering_endpoint,
-            ),
-            args.ha_token,
-        )
+        secrets = (*endpoint_secrets(args.engineering_endpoint), args.ha_token)
         failure = _bounded_failure_result(exc, secrets=secrets)
         print(failure_line(exc, secrets=secrets), file=sys.stderr)
         args.output.write_text(
@@ -2116,9 +1482,8 @@ def main() -> None:
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(
         "exact-image read gateway acceptance: PASS "
-        f"({result['observed_catalog_count']} advertised by ha-mcp, "
-        f"{result['dynamic_tool_count']} delegated, "
-        f"{result['peer_requests_during_engineering']} requests from Engineering)"
+        f"({result['engineering_tool_count']} native tools, "
+        f"{len(result['refused_former_delegated_names'])} former ha-mcp names refused)"
     )
 
 

@@ -823,20 +823,9 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(tool=name):
                     self.assertTrue(passes(plan))
 
-            # The same plan as an older version stored it for the ha-mcp add-on.
-            admitted = {
-                "server_version": "9.2.0", "protocol_version": "2025-03-26",
-                "catalog_fingerprint": "f" * 64,
-            }
-            baseline = plan.operational.baseline
-            baseline["target_class"] = "upstream_ha_mcp_addon"
-            self.assertTrue(passes(plan))  # only the four values can tell
-            baseline["runtime"] = {
-                **runtime, "upstream_version": admitted["server_version"],
-                "upstream_protocol": admitted["protocol_version"],
-                "upstream_catalog_fingerprint": admitted["catalog_fingerprint"],
-                "upstream_admission_status": "admitted_exact",
-            }
+            # The same plan as an older version stored it for the ha-mcp add-on
+            # is refused, with the same runtime.
+            plan.operational.baseline["target_class"] = "upstream_ha_mcp_addon"
             self.assertFalse(passes(plan))
 
         await self.serve(body)

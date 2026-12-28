@@ -1,9 +1,8 @@
 """Fail-closed compatibility boundary for the pinned MCP SDK.
 
-The SDK does not yet expose every registry operation required for transactional
-dynamic read admission. Keep the reviewed private integration in this module so
-an SDK shape or protocol-default change cannot silently change the served tool
-catalog or broaden the reviewed upstream contract.
+The SDK does not yet expose every registry operation this server needs. Keep the
+reviewed private integration in this module so an SDK shape change cannot
+silently change the served tool catalog.
 """
 
 from __future__ import annotations
@@ -13,13 +12,10 @@ from importlib.metadata import PackageNotFoundError, version
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from mcp import ClientSession, types
 from mcp.server.fastmcp.tools.base import Tool
-from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 
 PINNED_MCP_SDK_VERSION = "1.30.0"
-REVIEWED_UPSTREAM_PROTOCOL_VERSION = "2025-03-26"
 _COMPATIBILITY_ERROR_MESSAGE = (
     "The pinned MCP SDK compatibility contract is unavailable; startup is blocked."
 )
@@ -42,61 +38,6 @@ def _require_pinned_sdk_version() -> None:
         raise McpSdkCompatibilityError() from None
     if sdk_version != PINNED_MCP_SDK_VERSION:
         raise McpSdkCompatibilityError()
-
-
-async def initialize_reviewed_upstream_session(
-    session: Any,
-    client_info: types.Implementation,
-) -> types.InitializeResult:
-    """Initialize one outbound session with the reviewed upstream protocol.
-
-    The pinned MCP SDK (1.30.0) defaults to a newer protocol than the exact
-    ha-mcp 7.14.1 contract reviewed by Engineering. Use the SDK's public
-    request surface to retain that reviewed protocol instead of broadening
-    admission.
-    """
-
-    _require_pinned_sdk_version()
-    result = await session.send_request(
-        types.ClientRequest(
-            types.InitializeRequest(
-                params=types.InitializeRequestParams(
-                    protocolVersion=REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-                    capabilities=types.ClientCapabilities(),
-                    clientInfo=client_info,
-                ),
-            )
-        ),
-        types.InitializeResult,
-    )
-    if result.protocolVersion not in SUPPORTED_PROTOCOL_VERSIONS:
-        raise RuntimeError(
-            "The upstream MCP server returned an unsupported protocol version."
-        )
-    # The pinned MCP SDK (1.30.0) backs its public get_server_capabilities()
-    # accessor with this state. The adapter owns this narrowly reviewed private
-    # SDK contact so the exact-protocol initialization preserves the normal
-    # ClientSession contract.
-    session._server_capabilities = result.capabilities
-    await session.send_notification(
-        types.ClientNotification(types.InitializedNotification())
-    )
-    return result
-
-
-class ReviewedProtocolClientSession(ClientSession):
-    """ClientSession that preserves the exact reviewed upstream protocol."""
-
-    def __init__(self, *args: Any, client_info: types.Implementation, **kwargs: Any):
-        _require_pinned_sdk_version()
-        self.__engineering_client_info = client_info
-        super().__init__(*args, client_info=client_info, **kwargs)
-
-    async def initialize(self) -> types.InitializeResult:
-        return await initialize_reviewed_upstream_session(
-            self,
-            self.__engineering_client_info,
-        )
 
 
 class McpSdkToolRegistry:

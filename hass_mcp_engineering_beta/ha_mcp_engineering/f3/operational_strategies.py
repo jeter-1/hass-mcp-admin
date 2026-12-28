@@ -90,25 +90,6 @@ class StrategyObservation:
     target_reachable: bool | None
 
 
-COMMON_PROVIDER_FIELDS = (
-    "provider",
-    "server_name",
-    "server_version",
-    "protocol_version",
-    "compatibility_entry_id",
-    "normalized_catalog_fingerprint",
-    "aggregate_fingerprint_model",
-    "runtime_contract_fingerprint_model",
-    "argument_constraints",
-)
-BACKUP_PROVIDER_FIELDS = COMMON_PROVIDER_FIELDS + (
-    "tool_contract_fingerprint",
-)
-LIFECYCLE_PROVIDER_FIELDS = COMMON_PROVIDER_FIELDS + (
-    "lifecycle_addon_response_contract_model",
-    "lifecycle_addon_response_envelope_variant",
-    "tool_contract_fingerprints",
-)
 # HAMCP-809: the code-owned Supervisor add-on provider contract.
 SUPERVISOR_ADDON_PROVIDER_FIELDS = (
     "provider",
@@ -146,23 +127,16 @@ def _provider_matches(
     return all(planned.get(field) == fresh.get(field) for field in fields)
 
 
-def _operational_provider_matches(
-    prepared: Any, fresh: dict[str, Any], legacy_fields: tuple[str, ...]
-) -> bool:
-    """Compare the planned provider with the fresh one under its own fields.
+def _native_provider_matches(prepared: Any, fresh: dict[str, Any]) -> bool:
+    """Compare the planned provider with the fresh one, native evidence only.
 
-    A plan bound to the code-owned native provider compares the complete
-    native evidence.  A plan persisted by an earlier build carries the ha-mcp
-    evidence; the fresh evidence is native, so it cannot match and that plan
+    A plan that an earlier build bound to another provider never matches and
     fails closed (re-plan) instead of dispatching under another identity.
     """
 
-    fields = (
-        HELPER_STATE_PROVIDER_FIELDS
-        if prepared.provider_id == NATIVE_PROVIDER
-        else legacy_fields
+    return prepared.provider_id == NATIVE_PROVIDER and _provider_matches(
+        prepared.provider_evidence, fresh, HELPER_STATE_PROVIDER_FIELDS
     )
-    return _provider_matches(prepared.provider_evidence, fresh, fields)
 
 
 def _bounded_result(result: Any) -> tuple[str, tuple[str, ...], str]:
@@ -286,8 +260,8 @@ class FullBackupOperationStrategy(OperationalStrategy):
             return False, exc.category, ("provider_admission",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _operational_provider_matches(
-            prepared, provider, BACKUP_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _native_provider_matches(
+            prepared, provider
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -331,13 +305,10 @@ class FullBackupOperationStrategy(OperationalStrategy):
             if not exc.dispatched:
                 raise
             # operation_rejected is the native provider's explicit Core
-            # rejection (response received); the legacy names stay for the
-            # ha-mcp-shaped gateway.
+            # rejection (response received).
             confirmed = exc.category in {
                 "permission_failure",
                 "operation_rejected",
-                "backup_rejected",
-                "backup_failed",
             }
             return StrategyDispatch(
                 response_received=confirmed,
@@ -451,8 +422,8 @@ class ControlledReloadOperationStrategy(OperationalStrategy):
             return False, exc.category, ("provider_or_home_assistant",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _operational_provider_matches(
-            prepared, provider, LIFECYCLE_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _native_provider_matches(
+            prepared, provider
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -570,13 +541,14 @@ class AddonRestartOperationStrategy(OperationalStrategy):
             return False, exc.category, ("addon_identity",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        native = prepared.provider_id == SUPERVISOR_ADDON_PROVIDER
-        if not isinstance(provider, dict) or not _provider_matches(
-            prepared.provider_evidence,
-            provider,
-            SUPERVISOR_ADDON_PROVIDER_FIELDS
-            if native
-            else LIFECYCLE_PROVIDER_FIELDS,
+        if (
+            prepared.provider_id != SUPERVISOR_ADDON_PROVIDER
+            or not isinstance(provider, dict)
+            or not _provider_matches(
+                prepared.provider_evidence,
+                provider,
+                SUPERVISOR_ADDON_PROVIDER_FIELDS,
+            )
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -609,16 +581,6 @@ class AddonRestartOperationStrategy(OperationalStrategy):
         if planned.get("upstream_addon_identity") != baseline.get("upstream_addon_identity"):
             return False, "stale_baseline", ("upstream_addon_identity",), fresh
         self.metrics.increment(self.operation, "identity_bindings")
-        if not native:
-            model = provider.get("lifecycle_addon_response_contract_model")
-            self.metrics.increment(
-                self.operation,
-                (
-                    "structured_response_models"
-                    if model == "ha-mcp-lifecycle-addon-structured-content-v1"
-                    else "legacy_response_models"
-                ),
-            )
         return True, "eligible", (), fresh
 
     def _dispatch_call(self):
@@ -1359,8 +1321,8 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
             return False, exc.category, ("home_assistant_identity",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _operational_provider_matches(
-            prepared, provider, LIFECYCLE_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _native_provider_matches(
+            prepared, provider
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -1384,11 +1346,9 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
                 "engineering_tool_count",
             )
         ):
-            # A native restart is a Core call.  No ha-mcp version, protocol,
-            # catalog or admission state is read or compared here, and the
-            # registered and delegated tool counts derive from the upstream
-            # catalog, so they are not compared either (R3); only
-            # ``restart_addon`` keeps that exact gate.
+            # A native restart is a Core call.  The registered and delegated
+            # tool counts of an earlier plan came from another catalog, so
+            # they are not compared (R3).
             return False, "stale_baseline", ("runtime_identity",), fresh
         if (
             runtime.get("governance_storage_status") != "healthy"

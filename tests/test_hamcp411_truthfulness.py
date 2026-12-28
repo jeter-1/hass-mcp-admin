@@ -36,8 +36,8 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
+    FORMER_DELEGATED_READ_NAMES,
     capability_for_tool,
-    reviewed_delegated_read_names,
 )
 from ha_mcp_engineering.device_configuration.contracts import (  # noqa: E402
     REFUSAL_CODES,
@@ -556,10 +556,7 @@ class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
     async def test_upstream_not_admitted_says_so(self):
         # HAMCP-877: every former delegated name that native code does not
         # serve is refused with one closed code, before any send.
-        names = sorted(
-            name for name in reviewed_delegated_read_names()
-            if not capability_for_tool(name)
-        )
+        names = sorted(FORMER_DELEGATED_READ_NAMES)
         self.assertIn("ha_get_state", names)
         self.assertIn("ha_mcp__ha_get_state", names)
         for name in names:
@@ -571,23 +568,15 @@ class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(payload["error_code"], "provider_unavailable")
                 self.assertEqual(payload["details"]["reason"], "upstream_not_admitted")
 
-    def test_only_native_tools_keep_a_former_delegated_name(self):
-        # A former name with a capability entry is a native tool, never a
-        # delegated one.
-        for name in reviewed_delegated_read_names():
-            capability = capability_for_tool(name)
-            if capability:
-                with self.subTest(tool=name):
-                    self.assertFalse(name.startswith("ha_mcp__"))
-                    self.assertNotEqual(
-                        capability.get("category"), "upstream_read_gateway"
-                    )
-                    self.assertNotEqual(capability.get("status"), "delegated")
+    def test_no_former_delegated_name_is_a_native_tool(self):
+        for name in sorted(FORMER_DELEGATED_READ_NAMES):
+            with self.subTest(tool=name):
+                self.assertFalse(capability_for_tool(name))
 
     async def test_unreviewed_name_stays_unmapped(self):
         for name in ("ha_call_service", "ha_mcp__ha_call_service", "synthetic_unknown_tool"):
             with self.subTest(tool=name):
-                self.assertNotIn(name, reviewed_delegated_read_names())
+                self.assertNotIn(name, FORMER_DELEGATED_READ_NAMES)
                 core = RecordingCore()
                 gateway, app = gateway_for(core)
                 payload = self.refusal(await call(gateway, name), app, core)
@@ -595,7 +584,7 @@ class DelegatedNotAdmittedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(payload["error_code"], "unsupported_operation")
 
     def test_reviewed_names_are_reads_only(self):
-        names = reviewed_delegated_read_names()
+        names = FORMER_DELEGATED_READ_NAMES
         self.assertIn("ha_get_state", names)
         self.assertIn("ha_mcp__ha_get_state", names)
         self.assertNotIn("ha_call_service", names)

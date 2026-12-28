@@ -1,30 +1,29 @@
 """HAMCP-652, HAMCP-877: the ha-mcp read gateway and its readmission are gone.
 
-The option that switched them on is named once at start and stops nothing, no
-capability entry carries the former category, and nothing imports a module or
-a name that was deleted.
+HAMCP-465, HAMCP-467, HAMCP-468: so are the policy, the registry and the options.
+
+A saved value of a former option stops nothing and is not read, no capability
+entry carries the former category, and nothing imports a module or a name that
+was deleted.
 """
 
 from __future__ import annotations
 
 import ast
-import base64
-import json
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 PACKAGE = "ha_mcp_engineering"
 sys.path[:0] = [str(BETA), str(ROOT)]
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
-    Ed25519PrivateKey,
-)
-
-from ha_mcp_engineering import application, upstream_tool_policy  # noqa: E402
+from ha_mcp_engineering import application, configuration  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     build_capability_catalog,
     capability_for_tool,
@@ -32,21 +31,15 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.health import HealthRegistry  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import registered_tools  # noqa: E402
-from ha_mcp_engineering.providers.upstream_reads_9_2 import PUBLIC_SCHEMAS  # noqa: E402
 from ha_mcp_engineering.search import public_schema  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
-OPTION = "ha_mcp_release_registry_enabled"
-SYNTHETIC_KEY = "synthetic-hamcp652-not-a-key"
-# Missing, malformed and valid: what the option's key could be before 2.21.0.
-KEYS = {
-    "missing": "",
-    "malformed": SYNTHETIC_KEY,
-    "valid": base64.b64encode(
-        Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
-        .public_key()
-        .public_bytes_raw()
-    ).decode("ascii"),
+# What an earlier version saved for the options that are gone.
+FORMER_OPTIONS = {
+    "upstream_trust_registry_enabled": True,
+    "upstream_trust_registry_public_key": "synthetic-hamcp652-trust-key",
+    "ha_mcp_release_registry_enabled": True,
+    "ha_mcp_release_registry_public_key": "synthetic-hamcp652-release-key",
 }
 FORMER_CATEGORY = "upstream_read_gateway"
 
@@ -62,6 +55,31 @@ DELETED_MODULES = frozenset({
     f"{PACKAGE}.providers.operational_lifecycle",
     f"{PACKAGE}.clients.mcp",
     f"{PACKAGE}.clients.upstream_read",
+    # HAMCP-652: the policy, the registry, the pin and the read contracts.
+    f"{PACKAGE}.upstream_tool_policy",
+    f"{PACKAGE}.compatibility_family",
+    f"{PACKAGE}.clients.ha_mcp_endpoint",
+    f"{PACKAGE}.ha_mcp_readmission",
+    f"{PACKAGE}.ha_mcp_readmission.models",
+    f"{PACKAGE}.providers.upstream_registry",
+    f"{PACKAGE}.providers.upstream_contracts",
+    f"{PACKAGE}.providers.upstream_blueprint",
+    f"{PACKAGE}.providers.upstream_history_9_1",
+    f"{PACKAGE}.providers.upstream_history_9_2",
+    f"{PACKAGE}.providers.upstream_platform_reads",
+    f"{PACKAGE}.providers.upstream_reads_8_6",
+    f"{PACKAGE}.providers.upstream_reads_9_1",
+    f"{PACKAGE}.providers.upstream_reads_9_1_config",
+    f"{PACKAGE}.providers.upstream_reads_9_1_entities",
+    f"{PACKAGE}.providers.upstream_reads_9_2",
+    f"{PACKAGE}.providers.upstream_reads_9_2_blueprint",
+    f"{PACKAGE}.providers.upstream_reads_9_2_dashboard",
+    f"{PACKAGE}.providers.upstream_reads_9_2_entities",
+    f"{PACKAGE}.providers.upstream_reads_9_2_keys",
+    f"{PACKAGE}.providers.upstream_reads_9_2_platform",
+    f"{PACKAGE}.providers.upstream_search_8_6",
+    f"{PACKAGE}.providers.upstream_yaml_reader",
+    f"{PACKAGE}.providers.standard_mcp",
 })
 DELETED_NAMES = {
     f"{PACKAGE}.clients": frozenset({
@@ -71,16 +89,14 @@ DELETED_NAMES = {
     f"{PACKAGE}.clients.dashboard_analysis": frozenset({
         "bounded_mcp_read",
     }),
-    f"{PACKAGE}.clients.ha_mcp_endpoint": frozenset({
-        "NoRedirectBinding", "UpstreamEndpointRefused",
-        "ha_mcp_no_redirect_client_factory", "require_selector_agreement",
-        "publish_endpoint_snapshot", "endpoint_snapshot",
+    f"{PACKAGE}.capabilities": frozenset({
+        "delegated_tools_admitted", "reviewed_delegated_read_names",
     }),
-    f"{PACKAGE}.capabilities": frozenset({"delegated_tools_admitted"}),
     f"{PACKAGE}.mcp_sdk_compatibility": frozenset({
         "install_bounded_stateful_session_manager",
         "current_listed_catalog_generation",
-        "install_catalog_generation_gate",
+        "install_catalog_generation_gate", "initialize_reviewed_upstream_session",
+        "ReviewedProtocolClientSession", "REVIEWED_UPSTREAM_PROTOCOL_VERSION",
     }),
     f"{PACKAGE}.search.subcalls": frozenset({
         "PAGE_SIZE_LADDER", "MAX_PAGE_CALLS", "PageResult", "SubcallOutcome",
@@ -99,7 +115,7 @@ def tearDownModule():
     secret_set.reset()
 
 
-def _settings(option_on: bool, key: str = "") -> Settings:
+def _settings() -> Settings:
     return Settings(
         ha_url="http://synthetic-ha.invalid",
         ha_token="synthetic-token",
@@ -109,8 +125,6 @@ def _settings(option_on: bool, key: str = "") -> Settings:
         rate_limit_per_minute=60,
         rate_limit_burst=10,
         destructive_services=frozenset(),
-        ha_mcp_release_registry_enabled=option_on,
-        ha_mcp_release_registry_public_key=key,
     )
 
 
@@ -138,39 +152,53 @@ class RetiredOptionTests(unittest.TestCase):
             application.main()
         return served, events
 
-    def test_the_option_left_on_is_named_once_and_does_not_stop_the_start(self):
-        # Nobody reads the key any more, so none of the three changes anything.
-        for case, key in KEYS.items():
-            with self.subTest(key=case):
-                settings = _settings(True, key)
-                served, events = self.start(settings)
-                self.assertEqual(served, [settings])
-                named = [
-                    event for event in events if event[1] == "retired_option_ignored"
-                ]
-                self.assertEqual(len(named), 1)
-                level, _event, _message, fields = named[0]
-                self.assertEqual(level, application.logging.WARNING)
-                self.assertEqual(fields, {"context": {"option": OPTION}})
-                if key:
-                    self.assertNotIn(key, json.dumps(events, default=str))
+    def saved(self, options):
+        """The settings a start reads from the saved ``options``."""
 
-    def test_health_says_retired_whether_the_option_is_on_or_off(self):
-        cases = [("off", _settings(False))]
-        cases += [(case, _settings(True, key)) for case, key in KEYS.items()]
-        for case, settings in cases:
-            with self.subTest(case=case):
-                health = HealthRegistry()
-                health.configure(settings, None, None)
-                snapshot = health.snapshot({"checked": False, "status": "not_checked"})
-                for block in ("upstream_read_gateway", "delegated_tools"):
-                    self.assertEqual(snapshot[block], {"status": "retired"}, block)
-                self.assertEqual(snapshot["dynamic_upstream_tool_count"], 0)
+        environment = {
+            "SUPERVISOR_TOKEN": "synthetic-token",
+            "UPSTREAM_TRUST_REGISTRY_PUBLIC_KEY": "synthetic-hamcp652-from-environment",
+            "HA_MCP_RELEASE_REGISTRY_PUBLIC_KEY": "synthetic-hamcp652-from-environment",
+        }
+        with patch.dict(os.environ, environment), \
+                patch.object(configuration, "_read_options", return_value=options):
+            return configuration.load_settings()
 
-    def test_the_option_left_off_is_not_mentioned(self):
-        served, events = self.start(_settings(False))
-        self.assertEqual(len(served), 1)
+    def test_a_saved_former_option_changes_no_setting(self):
+        plain = {"access_secret": "synthetic-hamcp652-secret"}
+        settings = self.saved({**plain, **FORMER_OPTIONS})
+        self.assertEqual(settings, self.saved(plain))
+        self.assertEqual("synthetic-hamcp652-secret", settings.access_secret)
+        for name in FORMER_OPTIONS:
+            with self.subTest(option=name):
+                self.assertFalse(hasattr(settings, name))
+        self.assertNotIn("from-environment", repr(vars(settings)))
+
+    def test_a_saved_former_option_does_not_stop_the_start(self):
+        settings = self.saved(
+            {"access_secret": "synthetic-hamcp652-secret", **FORMER_OPTIONS}
+        )
+        served, events = self.start(settings)
+        self.assertEqual(served, [settings])
         self.assertEqual([event[1] for event in events], ["server_starting"])
+        self.assertNotIn("upstream_dashboard", events[0][3]["context"])
+
+    def test_the_add_on_offers_none_of_the_former_options(self):
+        offered = yaml.safe_load((BETA / "config.yaml").read_text(encoding="utf-8"))
+        for part in ("options", "schema"):
+            with self.subTest(part=part):
+                self.assertEqual(set(), set(FORMER_OPTIONS) & set(offered[part]))
+                # The signed Core list keeps its own two.
+                self.assertIn("ha_core_release_registry_enabled", offered[part])
+                self.assertIn("ha_core_release_registry_public_key", offered[part])
+
+    def test_health_says_retired(self):
+        health = HealthRegistry()
+        health.configure(_settings(), None, None)
+        snapshot = health.snapshot({"checked": False, "status": "not_checked"})
+        for block in ("upstream_read_gateway", "delegated_tools"):
+            self.assertEqual(snapshot[block], {"status": "retired"}, block)
+        self.assertEqual(snapshot["dynamic_upstream_tool_count"], 0)
 
 
 class CapabilityCategoryTests(unittest.TestCase):
@@ -194,19 +222,14 @@ class CapabilityCategoryTests(unittest.TestCase):
 
 
 class MovedSearchSchemaTests(unittest.TestCase):
-    def test_the_moved_schema_and_its_fingerprint_are_unchanged(self):
-        # The reviewed policy keeps its own copy until it is deleted.
-        former = PUBLIC_SCHEMAS["ha_search"]
-        self.assertEqual(public_schema.HA_SEARCH_SCHEMA, former)
+    def test_the_schema_and_its_fingerprint_are_unchanged(self):
         self.assertEqual(
-            public_schema.schema_fingerprint(former),
-            upstream_tool_policy.schema_fingerprint(former),
+            public_schema.schema_fingerprint(public_schema.HA_SEARCH_SCHEMA),
+            "c6bd01c71eea48b7fbe75c8d86f762b2336ab685e99b3e16acd91bed73e3d5bf",
         )
         mixed = {"b": ["é", None, 1.5], "a": {"d": True, "c": "\u2028"}}
-        self.assertEqual(
-            public_schema.canonical_json(mixed),
-            upstream_tool_policy.canonical_json(mixed),
-        )
+        self.assertEqual(public_schema.canonical_json(mixed),
+                         '{"a":{"c":"\u2028","d":true},"b":["é",null,1.5]}'.encode())
         with self.assertRaises(ValueError):
             public_schema.canonical_json(float("nan"))
 
@@ -245,7 +268,9 @@ class DeletedImportTests(unittest.TestCase):
     def test_the_deleted_modules_have_no_file(self):
         for module in DELETED_MODULES:
             with self.subTest(module=module):
-                self.assertFalse((BETA / (module.replace(".", "/") + ".py")).exists())
+                path = BETA / module.replace(".", "/")
+                self.assertFalse(path.with_suffix(".py").exists())
+                self.assertFalse((path / "__init__.py").exists())
 
     def test_nothing_imports_a_deleted_module_or_name(self):
         paths = [
@@ -276,7 +301,9 @@ class DeletedImportTests(unittest.TestCase):
             ("from ..clients import McpDashboardTransport",
              f"{PACKAGE}.clients.McpDashboardTransport"),
             ("from ..clients.ha_mcp_endpoint import NoRedirectBinding",
-             f"{PACKAGE}.clients.ha_mcp_endpoint.NoRedirectBinding"),
+             f"{PACKAGE}.clients.ha_mcp_endpoint"),
+            ("from .. import upstream_tool_policy",
+             f"{PACKAGE}.upstream_tool_policy"),
             (f"import {PACKAGE}.ha_mcp_readmission.registry",
              f"{PACKAGE}.ha_mcp_readmission.registry"),
             (f"from {PACKAGE}.search.subcalls import scan as s",
@@ -291,6 +318,45 @@ class DeletedImportTests(unittest.TestCase):
         # The gateway of the same name under ``governance`` stays.
         self.assertEqual(deleted_imports(
             "from ..governance.operational_lifecycle import X", package), [])
+
+
+def _mcp_client_uses(source: str) -> list[int]:
+    """Lines that import or call an MCP client transport."""
+
+    names = {"streamablehttp_client", "streamable_http_client", "sse_client"}
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if (isinstance(node, ast.alias) and node.name.split(".")[-1] in names)
+        or (isinstance(node, ast.Name) and node.id in names)
+        or (isinstance(node, ast.Attribute) and node.attr in names)
+        or (isinstance(node, ast.ImportFrom)
+            and (node.module or "").startswith("mcp.client"))
+        or (isinstance(node, ast.alias) and node.name.startswith("mcp.client"))
+    ]
+
+
+class NoMcpClientTests(unittest.TestCase):
+    def test_no_module_of_the_add_on_opens_an_mcp_client_session(self):
+        paths = sorted((BETA / PACKAGE).rglob("*.py"))
+        self.assertGreater(len(paths), 100)
+        found = {
+            path.relative_to(BETA / PACKAGE).as_posix(): lines
+            for path in paths
+            if (lines := _mcp_client_uses(path.read_text(encoding="utf-8")))
+        }
+        self.assertEqual({}, found)
+
+    def test_the_scan_sees_each_form(self):
+        for source in (
+            "from mcp.client.streamable_http import streamablehttp_client\n",
+            "import mcp.client.sse\n",
+            "async def f(url):\n    async with streamablehttp_client(url):\n        pass\n",
+            "async def f(m, url):\n    async with m.sse_client(url):\n        pass\n",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(_mcp_client_uses(source))
+        self.assertEqual([], _mcp_client_uses("from mcp.server import fastmcp\n"))
 
 
 if __name__ == "__main__":

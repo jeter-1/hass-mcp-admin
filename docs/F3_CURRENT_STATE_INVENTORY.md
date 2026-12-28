@@ -148,7 +148,7 @@ publicly or dynamically registered. See the
 |---|---|---|---|
 | `tools/dashboard.py::list_dashboards`, `get_dashboard_config` | Two public read-only dashboard tools | No setter registration | Preserve unchanged; F3-B adds inert planning and verification only |
 | `providers/upstream_dashboard.py::UpstreamDashboardProvider` | Exact constrained `ha_config_get_dashboard` list/get | Canonical path, no screenshot/preferences, exact v2/v3 attestation | Public output may be sanitized/truncated while hashes cover raw config; not safe as write input. Deleted in 2.21.0 (HAMCP-898); dashboards are read from Home Assistant Core |
-| `providers/upstream_contracts.py` | 7.14.2 Dashboard v2 and 8.0.0 Dashboard v3 admission | Protocol 2025-03-26 and exact reviewed descriptors | Write admission needs its own exact constrained contract; F3-B |
+| `providers/upstream_contracts.py` | 7.14.2 Dashboard v2 and 8.0.0 Dashboard v3 admission | Protocol 2025-03-26 and exact reviewed descriptors | Write admission needs its own exact constrained contract; F3-B. Deleted in 2.21.0 (HAMCP-899) |
 | `clients/mcp.py::execute_dashboard_read` | Bounded MCP transport and exact read arguments | Full catalog/descriptor admission before read | No write route. Deleted in 2.21.0 (HAMCP-898) |
 
 The current read provider verifies the upstream 16-hex configuration hash and

@@ -1,7 +1,6 @@
 """Beta application composition, validation, and structured startup."""
 
 import asyncio
-import base64
 from contextlib import contextmanager
 import functools
 import logging
@@ -61,7 +60,6 @@ from .providers.core_dashboard import (
     CoreDashboardSaver,
     GovernedDashboardProvider,
 )
-from .providers.upstream_registry import RegistryValidationError, UpstreamTrustRegistry
 from .ha_core_readmission.runtime import CORE_READMISSION
 from .trace_snapshots.runtime import TRACE_SNAPSHOTS
 from .signed_registry import (
@@ -161,16 +159,6 @@ def validate_settings(settings: Settings) -> None:
         errors.append(
             "upstream_dashboard_mcp_url is malformed or lacks a secret-bearing credential"
         )
-    if settings.upstream_trust_registry_enabled:
-        try:
-            UpstreamTrustRegistry(
-                enabled=True,
-                public_key=settings.upstream_trust_registry_public_key,
-            )
-        except RegistryValidationError:
-            errors.append(
-                "upstream_trust_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
-            )
     if settings.ha_core_release_registry_enabled:
         from .ha_core_readmission.registry_models import CORE_REGISTRY_KEY_ID
 
@@ -178,18 +166,6 @@ def validate_settings(settings: Settings) -> None:
             TrustAnchorStore.from_base64(
                 {CORE_REGISTRY_KEY_ID: settings.ha_core_release_registry_public_key}
             )
-            core_key = base64.b64decode(settings.ha_core_release_registry_public_key)
-            for existing in (
-                settings.ha_mcp_release_registry_public_key,
-                settings.upstream_trust_registry_public_key,
-            ):
-                try:
-                    shared_key = bool(existing) and base64.b64decode(existing, validate=True) == core_key
-                except ValueError:
-                    shared_key = False
-                if shared_key:
-                    errors.append("Core release registry requires an independent signing identity")
-                    break
         except SignedRegistryValidationError:
             errors.append(
                 "ha_core_release_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
@@ -197,22 +173,6 @@ def validate_settings(settings: Settings) -> None:
     if errors:
         raise ConfigurationError(
             "Beta configuration validation failed.", details={"issues": errors}
-        )
-
-
-def _warn_of_retired_options(settings: Settings) -> None:
-    """HAMCP-652: name an option that is still on and has no effect any more.
-
-    It never stops a start, its key is not checked, and no value is logged.
-    """
-
-    if settings.ha_mcp_release_registry_enabled:
-        log_event(
-            get_logger("application"),
-            logging.WARNING,
-            "retired_option_ignored",
-            "This option has no effect; Engineering no longer uses ha-mcp.",
-            context={"option": "ha_mcp_release_registry_enabled"},
         )
 
 
@@ -989,7 +949,6 @@ def main() -> None:
             secret=settings.access_secret,
         )
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
-    _warn_of_retired_options(settings)
     log_event(
         logger,
         logging.INFO,
@@ -1006,15 +965,6 @@ def main() -> None:
             "approval_notifications": {
                 "configured": bool(settings.approval_notification_service),
                 "authority": "none",
-            },
-            "upstream_dashboard": {
-                "configured": bool(settings.upstream_dashboard_mcp_url),
-                "credential_present": bool(
-                    parse_upstream_dashboard_endpoint(
-                        settings.upstream_dashboard_mcp_url
-                    )
-                ),
-                "trust_registry_enabled": settings.upstream_trust_registry_enabled,
             },
         },
         secret=settings.access_secret,

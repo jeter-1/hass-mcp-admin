@@ -1,5 +1,9 @@
 # ADR-005: Reviewed read-only upstream gateway
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). The gateway and its read policy are deleted; every
+> tool is native.
+> See [No tool is delegated to ha-mcp](../SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 Status: accepted and implemented by the Phase 1 architecture pivot
 
 ## Context

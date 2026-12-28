@@ -476,7 +476,7 @@ an add-on it is available through the fixed Supervisor Core API proxy at
 The selected Assist API does not expose exact entity-ID lookup, complete area-registry
 enumeration, or service-catalog discovery. `GetLiveContext` is therefore not used as a
 substitute. Beta 12 retains the gateway abstraction but does not configure or call the
-upstream endpoint.
+upstream endpoint. That abstraction was deleted in 2.21.0 (HAMCP-899).
 
 Any future live delegation requires an exact or explicitly reviewed loss-tolerant
 contract, fixed destination validation, bounded timeouts, redacted authentication, and
@@ -698,11 +698,9 @@ with bounded Engineering-owned wording when the contract is unavailable.
 Exact SDK version resolution is cached once per process. There is no alternate
 registration path or fallback.
 
-The SDK compatibility boundary also initializes outbound upstream sessions
-with reviewed protocol `2025-03-26`. A newer SDK default cannot silently
-broaden admission beyond the compiled exact `ha-mcp` 7.14.1 and 7.14.2
-release entries; a different returned protocol remains an
-incompatible-upstream failure.
+Until 2.4.2-beta.25 the same boundary also initialized outbound sessions to
+ha-mcp with reviewed protocol `2025-03-26`. Since 2.21.0 the add-on opens no MCP
+client session at all, and that half is deleted (HAMCP-899).
 
 Each reviewed read-release entry is bound to a canonical committed capture by
 repository-relative resource name and SHA-256 digest. Repository validation

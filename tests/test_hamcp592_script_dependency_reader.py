@@ -461,7 +461,7 @@ class CurrentTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_policy_route_is_checked(self):
         decision = provider_routing.routing_for_tool("get_script_config")
-        moved = replace(decision, route=provider_routing.CapabilityRoute.STANDARD_MCP_PREFERRED)
+        moved = replace(decision, route=provider_routing.CapabilityRoute.UNAVAILABLE)
         with patch.object(script_config.provider_routing, "routing_for_tool", return_value=moved):
             self.assertIsNone(Harness().reader())
 

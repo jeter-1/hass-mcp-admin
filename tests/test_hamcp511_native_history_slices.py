@@ -45,7 +45,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.history_slices import contracts as c  # noqa: E402
-from ha_mcp_engineering.history_slices import native  # noqa: E402
+from ha_mcp_engineering.history_slices import native, service  # noqa: E402
 from ha_mcp_engineering.history_slices.service import HistorySliceService, ReadSlots  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.observability import GATEWAY_CONSUMERS, RuntimeMetrics  # noqa: E402
@@ -901,6 +901,13 @@ class CatalogParityTests(unittest.IsolatedAsyncioTestCase):
         row = next(item for item in CAPABILITY_PROVIDER_MATRIX if item["tool"] == "get_history_slices")
         self.assertEqual((row["direct_ha_coverage"], row["fallback_policy"]), ("reviewed_fixed_reads", "none"))
         self.assertEqual(c.UPSTREAM_TOOL, "core_history_period")
+
+    def test_history_slices_are_not_bound_to_an_upstream_release(self):
+        # HAMCP-511: get_history_slices reads Core natively; no ha-mcp
+        # release, parser row or gateway reader admits it.
+        self.assertEqual(c.REVIEWED_VERSIONS, frozenset({c.NATIVE_VERSION}))
+        self.assertNotIn("9.2.0", c.REVIEWED_VERSIONS)
+        self.assertFalse(hasattr(service, "_PARSERS"))
 
 
 if __name__ == "__main__":

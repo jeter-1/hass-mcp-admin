@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
 import json
 import os
@@ -28,14 +27,9 @@ from ha_mcp_engineering.signed_registry.journal import (  # noqa: E402
     SignedReleaseRegistry,
     TRUST_ANCHOR_KEY_ID,
 )
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
-from ha_mcp_engineering.application import validate_settings  # noqa: E402
 from ha_mcp_engineering.signed_registry import (  # noqa: E402
     RegistryEnvelope,
     canonical_json,
-)
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
 )
 from signed_registry_fixtures import (  # noqa: E402
     NOW,
@@ -2171,20 +2165,6 @@ class OperationalSignedRegistryTests(
             self.assertEqual(restarted.authority().sequence, 2)
             self.assertTrue(restarted.authority().surface_denied)
 
-    def test_the_retired_option_is_never_checked_at_start(self):
-        """HAMCP-652: the option may still be on; its key is not looked at."""
-
-        for key in ("", "invalid", RegistrySigner(key_id=TRUST_ANCHOR_KEY_ID).public_key_base64):
-            for enabled in (False, True):
-                with self.subTest(key=bool(key), enabled=enabled):
-                    validate_settings(
-                        replace(
-                            _settings(key),
-                            access_secret="s" * 32,
-                            ha_mcp_release_registry_enabled=enabled,
-                        )
-                    )
-
 
 class JournalGuardsWithoutASecondCheckTests(unittest.IsolatedAsyncioTestCase):
     """Each test names one guard of signed_registry/journal.py that stands alone.
@@ -2373,39 +2353,6 @@ class JournalGuardsWithoutASecondCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(authority.sequence, 3)
         self.assertFalse(authority.surface_denied)
         self.assertTrue(authority.revoked("ha-mcp", self.version))
-
-
-def _settings(public_key: str) -> Settings:
-    return Settings(
-        ha_url="http://supervisor/core",
-        ha_token="synthetic-ha-token",
-        access_secret="synthetic-engineering-secret",
-        port=8100,
-        audit_path="synthetic-audit.jsonl",
-        rate_limit_per_minute=120,
-        rate_limit_burst=25,
-        destructive_services=frozenset(),
-        upstream_dashboard_mcp_url=(
-            "http://upstream:9583/synthetic-upstream-secret/mcp"
-        ),
-        ha_mcp_release_registry_enabled=True,
-        ha_mcp_release_registry_public_key=public_key,
-    )
-
-
-class HaMcp920SignedReuseTests(unittest.TestCase):
-    """HAMCP-437: 9.2.0 binds mixed read routes, so a signed entry never reuses
-    its policy for another version."""
-
-    def test_release_binds_mixed_read_routes(self):
-        self.assertTrue(
-            any(
-                item.is_read_route
-                and item.classification != "automatic_read"
-                for item in load_reviewed_upstream_release_registry()
-                .by_version["9.2.0"].policy.tools
-            )
-        )
 
 
 if __name__ == "__main__":

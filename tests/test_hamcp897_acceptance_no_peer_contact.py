@@ -1,8 +1,8 @@
-"""HAMCP-897: the exact-image acceptance fails when Engineering reaches ha-mcp.
+"""HAMCP-897: the exact-image acceptance fails when a former ha-mcp read is still served.
 
 ``inspect_engineering`` runs here against a synthetic session, so that every
 guard is seen to refuse and not only to pass. The image itself runs in the
-strict-full lane.
+native exact-image lane.
 """
 
 from __future__ import annotations
@@ -20,16 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "scripts"), str(ROOT)]
 
 import exact_image_read_gateway_acceptance as acceptance  # noqa: E402
+from ha_mcp_engineering.capabilities import FORMER_DELEGATED_READ_NAMES  # noqa: E402
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
 
 runners = acceptance.runners
 FORMER_READ = "ha_get_state"
 WRITE = "ha_call_service"
-POLICY = SimpleNamespace(tools=(
-    SimpleNamespace(exposed_name=FORMER_READ, is_read_route=True),
-    SimpleNamespace(exposed_name="ha_search", is_read_route=True),
-    SimpleNamespace(exposed_name="ha_restart", is_read_route=False),
-))
 
 
 def _answer(value, *, error=False):
@@ -58,10 +54,9 @@ def _health():
 
 
 class World:
-    """One Engineering image, one peer log and one fake Home Assistant."""
+    """One Engineering image and one fake Home Assistant."""
 
     def __init__(self):
-        self.peer_counts = [4, 4]
         self.stats = {"http_mutations": [], "websocket_mutations": [], "requests": 0}
         self.catalog = [
             tool.name for tool in acceptance.registered_tools(acceptance.get_registered_server()).values()]
@@ -70,9 +65,6 @@ class World:
         self.audit = ["guide-request"]
         self.touches_home_assistant = None
         self.calls = []
-
-    def peer_requests(self):
-        return self.peer_counts.pop(0)
 
     async def initialize(self):
         return SimpleNamespace(serverInfo=SimpleNamespace(name="ha-engineering-beta"))
@@ -124,11 +116,10 @@ async def _inspect(world):
                      side_effect=lambda _url: copy.deepcopy(world.stats)),
     ):
         return await acceptance.inspect_engineering(
-            "http://127.0.0.1:18100/mcp", "http://127.0.0.1:1/stats",
-            policy=POLICY, peer_requests=world.peer_requests)
+            "http://127.0.0.1:18100/mcp", "http://127.0.0.1:1/stats")
 
 
-class NoPeerContactTests(unittest.IsolatedAsyncioTestCase):
+class FormerReadsRefusedTests(unittest.IsolatedAsyncioTestCase):
     async def refused(self, world, message):
         with self.assertRaises(acceptance.AcceptanceFailure) as caught:
             await _inspect(world)
@@ -137,29 +128,19 @@ class NoPeerContactTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_silent_engineering_passes_with_its_counts(self):
         world = World()
         result = await _inspect(world)
-        self.assertEqual(result["peer_request_control"], 4)
-        self.assertEqual(result["peer_requests_during_engineering"], 0)
         self.assertEqual(result["dynamic_tool_count"], 0)
-        self.assertEqual(result["optional_exposed_tools"], [])
+        native = set(world.catalog)
+        refused = result["refused_former_delegated_names"]
         # A native tool owns ha_search: only ha-mcp's alias for it is asked for.
-        self.assertEqual(
-            result["refused_former_delegated_names"], [FORMER_READ, "ha_mcp__ha_search"])
-        for name in (FORMER_READ, "ha_mcp__ha_search", WRITE):
-            self.assertIn(name, world.calls)
+        self.assertEqual(refused, sorted(
+            (FORMER_DELEGATED_READ_NAMES - native)
+            | {"ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file"}
+            | {f"ha_mcp__{name}" for name in native if name.startswith("ha_")}))
+        self.assertIn(FORMER_READ, refused)
+        self.assertIn("ha_mcp__ha_search", refused)
+        for name in (*refused, WRITE):
+            self.assertEqual(world.calls.count(name), 1, name)
         self.assertNotIn("ha_search", world.calls)
-
-    async def test_one_request_to_the_peer_fails(self):
-        world = World()
-        world.peer_counts = [4, 5]
-        await self.refused(world, "Engineering contacted the ha-mcp peer")
-
-    async def test_a_log_without_the_harness_requests_is_not_silence(self):
-        for control in (0, None, True, "4"):
-            with self.subTest(control=control):
-                world = World()
-                world.peer_counts = [control, control]
-                await self.refused(world, "does not show the harness's own requests")
-                self.assertEqual(world.calls, [])
 
     async def test_the_catalog_must_be_exactly_the_static_tools(self):
         for change in ("extra", "missing", "twice"):

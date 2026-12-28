@@ -32,10 +32,6 @@ options:
   access_secret: ""
   approval_notification_service: ""
   upstream_dashboard_mcp_url: ""
-  upstream_trust_registry_enabled: false
-  upstream_trust_registry_public_key: ""
-  ha_mcp_release_registry_enabled: false
-  ha_mcp_release_registry_public_key: ""
   ha_core_release_registry_enabled: false
   ha_core_release_registry_public_key: ""
   dependency_index_prewarm: false
@@ -70,10 +66,6 @@ schema:
   access_secret: str
   approval_notification_service: str
   upstream_dashboard_mcp_url: password
-  upstream_trust_registry_enabled: bool
-  upstream_trust_registry_public_key: str
-  ha_mcp_release_registry_enabled: bool
-  ha_mcp_release_registry_public_key: str
   ha_core_release_registry_enabled: bool
   ha_core_release_registry_public_key: str
   dependency_index_prewarm: bool

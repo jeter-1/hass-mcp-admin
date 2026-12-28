@@ -35,7 +35,6 @@ from ha_mcp_engineering.providers.routing import (  # noqa: E402
     DIRECT_HA_TOOL_EXCEPTIONS,
     routing_for_tool,
 )
-from ha_mcp_engineering.providers.standard_mcp import StandardHaMcpGateway  # noqa: E402
 from ha_mcp_engineering.providers.dashboard_results import (
     _engineering_config_hash,
     _upstream_config_hash,
@@ -156,7 +155,6 @@ class ConfigurationAndRedactionTests(unittest.TestCase):
 class CapabilityAndAllowlistTests(unittest.IsolatedAsyncioTestCase):
 
     def test_existing_provider_boundaries_are_unchanged(self):
-        self.assertFalse(StandardHaMcpGateway().available)
         self.assertNotIn("list_dashboards", DIRECT_HA_TOOL_EXCEPTIONS)
         self.assertNotIn("get_dashboard_config", DIRECT_HA_READ_POLICIES)
         for name in ("call_service", "reload_domain", "upsert_automation"):

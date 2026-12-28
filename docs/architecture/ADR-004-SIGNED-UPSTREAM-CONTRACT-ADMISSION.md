@@ -1,5 +1,9 @@
 # ADR-004: Signed upstream contract-family admission
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). The ha-mcp contract families, their signed registry
+> and its two add-on options are deleted.
+> See [No tool is delegated to ha-mcp](../SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 Status: accepted for RC2dev9
 
 RC2dev10 clarification: the exact selected attestation also supplies optional

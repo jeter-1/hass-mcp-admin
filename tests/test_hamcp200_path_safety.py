@@ -1360,7 +1360,6 @@ NON_HARNESS_SCRIPTS = frozenset({
     "scripts/github_retry.py",
     "scripts/publish_registry_tags_guarded.py",
     "scripts/verify_publication_source_image.py",
-    "scripts/verify_upstream_image_provenance.py",
 })
 HARNESS_MARKERS = (
     "ha_mcp_engineering", "harness_routes", "harness_send", "ws_connect",

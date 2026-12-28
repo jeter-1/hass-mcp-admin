@@ -19,10 +19,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ISOLATED_MODULES = (
-    "test_beta23_compatibility_family_admission",
     "test_beta39_obligation_resource_bounds",
     "test_beta39_template_semantic_registry",
-    "test_upstream_review_candidate",
 )
 
 

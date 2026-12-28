@@ -13,7 +13,6 @@ import hashlib
 import importlib.util
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,8 +23,6 @@ SCRIPT = ROOT / "docs/evidence/hamcp371/sr/core_registry_seed.py"
 SPEC = importlib.util.spec_from_file_location("hamcp371_core_registry_seed", SCRIPT)
 seed = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(seed)
-sys.path.insert(0, str(ROOT / "scripts"))
-import hamcp371_live_replay_local as sr  # noqa: E402
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 HAVE_REGISTRY = subprocess.run(
@@ -67,8 +64,6 @@ class CoreRegistrySeedTests(unittest.TestCase):
         record = json.loads((ROOT / seed.SEED_DIR / seed.RECORD).read_text(encoding="utf-8"))
         self.assertEqual(record["public_key"], {
             "file": seed.KEY_FILE, "sha256": hashlib.sha256(key_file.read_bytes()).hexdigest()})
-        self.assertEqual(sr.engineering_options()["ha_core_release_registry_public_key"],
-                         seed.public_key())
 
     def test_a_fresh_refresh_reproduces_the_committed_seed(self):
         result = seed.refresh_once(ROOT, self.work, now=lambda: NOW)
@@ -118,6 +113,39 @@ class CoreRegistrySeedTests(unittest.TestCase):
             with self.assertRaisesRegex(seed.SeedError, "did not accept"):
                 seed.refresh_once(ROOT, self.work, now=lambda: NOW)
         self.assertFalse((self.work / "data" / seed.CACHE_NAME).exists())
+
+    def deliver(self, names):
+        """The named seed files under their lane names, and a registry without a network."""
+        committed = seed.committed()
+        data = self.work / "data"
+        data.mkdir()
+        for name in names:
+            (data / name).write_bytes(committed["files"][name])
+
+        async def unavailable(url, maximum):
+            raise OSError("no network in this test")
+        return seed.CoreReleaseRegistry(
+            enabled=True, public_key=seed.public_key(), cache_path=data / seed.CACHE_NAME,
+            fetcher=unavailable, now=lambda: NOW)
+
+    def test_the_seed_authorizes_core_2026_11_0_also_after_a_failed_refresh(self):
+        registry = self.deliver(seed.SEED_FILES)
+        for refreshed in (False, True):
+            with self.subTest(refreshed=refreshed):
+                if refreshed:
+                    self.assertIs(asyncio.run(registry.refresh()), False)
+                    self.assertEqual(registry.snapshot()["last_failure_reason"], "registry_unavailable")
+                authority = registry.authority()
+                entry = authority.entry_for("home-assistant-core", "2026.11.0")
+                self.assertEqual((authority.sequence, authority.surface_denied,
+                                  authority.positive_authority_current), (18, False, True))
+                self.assertEqual(entry.entry_id, "ha-core-2026.11.0-reviewed-v1")
+                self.assertTrue(entry.image_index_digest.startswith("sha256:c6c1ca99"))
+                self.assertTrue(entry.source_commit.startswith("74cf5a49"))
+
+    def test_a_seed_without_its_witness_is_invalid_and_denied(self):
+        snapshot = self.deliver((seed.CACHE_NAME,)).snapshot()
+        self.assertEqual((snapshot["cache_status"], snapshot["surface_denied"]), ("invalid", True))
 
     def test_the_committed_files_load_as_a_valid_cache_at_the_lane_names(self):
         committed = seed.committed()

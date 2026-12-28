@@ -1,7 +1,7 @@
 """Disposable HA fixture for exact-image read and governed-backup acceptance.
 
-The fixture implements the bounded REST and WebSocket reads used by the
-representative reviewed ha-mcp releases. Every HTTP mutation and every
+The fixture implements the bounded REST and WebSocket reads of Engineering's
+native read tools. Every HTTP mutation and every
 WebSocket mutation other than one exact synthetic ``backup/generate`` contract
 and one exact allowlisted approval-notification service is rejected. The stats
 endpoint lets CI prove the reached operation surface without returning payloads.
@@ -26,9 +26,6 @@ TOKEN = "synthetic-read-gateway-token"
 NOW = "2026-07-21T12:00:00+00:00"
 APPROVAL_APP_PANEL_PATH = re.compile(
     r"/app/df26dea6_hass_mcp_engineering_beta"
-)
-STABLE_VERSION = re.compile(
-    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
 )
 APPROVAL_NOTIFICATION_TITLE = "Home Assistant approval requested"
 APPROVAL_NOTIFICATION_MESSAGE = (
@@ -360,8 +357,6 @@ def _self_addon_info_body() -> bytes:
 
 SELF_ADDON_INFO_BODY = _self_addon_info_body()
 assert len(SELF_ADDON_INFO_BODY) > 32 * 1024
-SOURCE_DERIVED_MINIMUM_ADDON_DETAIL_BYTES = 71_986
-ADDON_DETAIL_PROFILE = "compact"
 DASHBOARDS = [
     {
         "id": "compatibility-fixture",
@@ -453,8 +448,6 @@ class FixtureState:
             "operational_backup_creates": list(
                 self.operational_backup_creates
             ),
-            "addon_detail_profile": ADDON_DETAIL_PROFILE,
-            "addon_detail_payload_bytes": _addon_detail_payload_bytes(),
             "supervisor_self_info_payload_bytes": len(
                 SELF_ADDON_INFO_BODY
             ),
@@ -474,14 +467,6 @@ class FixtureState:
 
 
 STATE = FixtureState()
-
-
-def _stable_version(value: str) -> str:
-    if not STABLE_VERSION.fullmatch(value):
-        raise argparse.ArgumentTypeError(
-            "upstream version must be one exact stable semantic version"
-        )
-    return value
 
 
 @web.middleware
@@ -783,7 +768,7 @@ def _result_for(message_type: str, request_data: dict[str, Any]) -> Any:
                 ),
                 None,
             )
-            return _addon_detail(addon) if addon is not None else None
+            return deepcopy(addon) if addon is not None else None
         return None
     if message_type == "logger/log_info":
         return LOGGER_INFO
@@ -890,84 +875,6 @@ def _result_for(message_type: str, request_data: dict[str, Any]) -> Any:
             "last_action_event": STATE.last_backup_event,
         }
     return None
-
-
-def _addon_detail(addon: dict[str, Any]) -> dict[str, Any]:
-    detail = deepcopy(addon)
-    if ADDON_DETAIL_PROFILE not in {
-        "live-8.0.0",
-        "live-8.1.0",
-        "live-8.1.1",
-        "live-8.2.0",
-        "live-8.4.1",
-        "live-8.4.3",
-    }:
-        return detail
-    detail.update(
-        {
-            "advanced": False,
-            "arch": ["amd64", "aarch64", "armv7"],
-            "available": True,
-            "build": False,
-            "changelog": False,
-            "documentation": True,
-            "full_access": False,
-            "hassio_api": True,
-            "homeassistant_api": True,
-            "hostname": "abcdef12-ha-mcp",
-            "ingress": False,
-            "long_description": (
-                "Synthetic source-shaped Supervisor add-on detail."
-            ),
-            "options": {},
-            "protected": True,
-            "rating": 4,
-            "schema": {},
-            "stage": "stable",
-            "translations": {
-                locale: {
-                    "configuration": {
-                        "synthetic_contract_text": ""
-                    }
-                }
-                for locale in (
-                    "de",
-                    "en",
-                    "es",
-                    "fr",
-                    "it",
-                    "ru",
-                    "zh-Hans",
-                )
-            },
-            "url": "https://example.invalid/synthetic-addon",
-            "version_latest": addon["version"],
-        }
-    )
-    payload = {"success": True, "addon": detail}
-    encoded = json.dumps(
-        payload,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    padding = SOURCE_DERIVED_MINIMUM_ADDON_DETAIL_BYTES - len(encoded)
-    if padding <= 0:
-        raise RuntimeError("live-equivalent add-on detail baseline is too large")
-    detail["translations"]["en"]["configuration"][
-        "synthetic_contract_text"
-    ] = "x" * padding
-    return detail
-
-
-def _addon_detail_payload_bytes() -> int:
-    detail = _addon_detail(INSTALLED_ADDONS[0])
-    return len(
-        json.dumps(
-            {"success": True, "addon": detail},
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8")
-    )
 
 
 def _generate_backup(request_data: dict[str, Any]) -> dict[str, Any] | None:
@@ -1162,33 +1069,7 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=18123)
-    parser.add_argument(
-        "--upstream-version",
-        type=_stable_version,
-        required=True,
-    )
-    parser.add_argument(
-        "--addon-detail-profile",
-        choices=(
-            "compact",
-            "live-8.0.0",
-            "live-8.1.0",
-            "live-8.1.1",
-            "live-8.2.0",
-            "live-8.4.1",
-            "live-8.4.3",
-        ),
-        default="compact",
-    )
     args = parser.parse_args()
-    global ADDON_DETAIL_PROFILE
-    ADDON_DETAIL_PROFILE = args.addon_detail_profile
-    if ADDON_DETAIL_PROFILE.startswith("live-") and (
-        ADDON_DETAIL_PROFILE.removeprefix("live-")
-        != args.upstream_version
-    ):
-        parser.error("live add-on detail profile must match upstream version")
-    INSTALLED_ADDONS[0]["version"] = args.upstream_version
     application = web.Application(middlewares=[read_only_guard])
     application.router.add_get("/api/", api_root)
     application.router.add_get("/api/config", api_config)

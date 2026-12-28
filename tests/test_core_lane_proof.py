@@ -243,7 +243,7 @@ class AcceptanceCiMode(unittest.TestCase):
              (marketplace_read_contract_acceptance, 'marketplace_read', {}),
              (security_metadata_contract_acceptance, 'security_metadata', {}),
              (device_configuration_contract_acceptance, 'device_configuration_entity',
-              dict.fromkeys(('stub_url', 'stub_hashes', 'upstream_version'))),
+              dict.fromkeys(('stub_url', 'stub_hashes'))),
              (thread_matter_topology_contract_acceptance, 'thread_matter_topology', {}),
              (thread_matter_topology_a2_acceptance, 'thread_matter_topology', A2_CALLBACKS)]
     LANES = ('scene_create_delete', 'created_helper_delete')

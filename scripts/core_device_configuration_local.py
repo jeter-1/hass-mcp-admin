@@ -34,7 +34,6 @@ import core_evidence_host as host
 import core_lane_host
 import core_local_resources as resources
 import lane_failure_diagnostics as diagnostics
-from core_lane_bindings import REVIEWED_CORE_BINDINGS
 from core_release_evidence import read_json
 
 # signal, subprocess and resources stay reachable here: the lane's tests patch them through it.
@@ -66,18 +65,16 @@ PROFILE = {
 }
 LANE = "ha-2026-11-0-device-configuration"
 CORE = "beta25-real-ha-" + LANE
-UPSTREAM = "beta25-real-ha-upstream-" + LANE
 STUB = "beta25-real-ha-matter-stub-" + LANE
 NETWORK = "beta-rc2-contract-" + LANE
 NETWORK_POSTURE = {"driver": "bridge", "host_bind_address": "127.0.0.1", "egress_allowed": True}
 LABEL = "org.hamcp.helper-evidence-run"
-# Loopback host ports: Core, the exact ha-mcp child, the stub's control route.
-CORE_PORT, UPSTREAM_PORT, STUB_PORT = 18297, 18298, 18299
-PORTS = (CORE_PORT, UPSTREAM_PORT, STUB_PORT)
+# Loopback host ports: Core and the stub's control route.
+CORE_PORT, STUB_PORT = 18297, 18299
+PORTS = (CORE_PORT, STUB_PORT)
 STUB_CONTAINER_PORT = 5580
 STUB_ALIAS = "hamcp366-matter-stub"
 CORE_MEMORY = "2g"
-UPSTREAM_MEMORY = "768m"
 STUB_MEMORY = "256m"
 STUB_ASSET = core_lane_host.MATTER_STUB
 LANE_ASSET = core_lane_host.DEVICE_LANE
@@ -267,12 +264,12 @@ def ci_inputs(ctx, archive_path):
 
 
 def images():
-    return LANE_HOST.images(upstream=True)
+    return LANE_HOST.images()
 
 
 @diagnostics.checked("helper_setup", "helper_contract")
-async def exercise(run_dir, entry, core_image, upstream_image, run_id, memory, stub_hashes, *, version=VERSION,
-                   mode="local", anchor=VERSION):
+async def exercise(run_dir, entry, core_image, run_id, memory, stub_hashes, *, version=VERSION,
+                   mode="local"):
     # Import only after the closed disposable endpoints have been set.
     import real_ha_contract_tests as harness
     import device_configuration_contract_acceptance as acceptance
@@ -286,15 +283,9 @@ async def exercise(run_dir, entry, core_image, upstream_image, run_id, memory, s
     with diagnostics.check("image_verify", "running_identity"):
         if observed.get("version") != version:
             raise Refusal("running_core_version_mismatch")
-    with diagnostics.check("container_start", "upstream_start"):
-        await harness._start_exact_upstream(
-            token, pull_policy="never", labels=(LABEL + "=" + run_id,), environment_directory=run_dir,
-            memory=memory["upstream"],
-            verify_started=lambda: verify_port_mapping(UPSTREAM, UPSTREAM_PORT, UPSTREAM_PORT, run_id))
     identities = {}
     with diagnostics.check("image_verify", "running_identity"):
         for name, image, limit in ((CORE, core_image, memory["core"]),
-                                   (UPSTREAM, upstream_image, memory["upstream"]),
                                    (STUB, core_image, memory["stub"])):
             data = inspect_owned("container", name, run_id)
             if data is None or data["Image"] != cached_image(image) or data["Config"]["Image"] != image:
@@ -307,8 +298,7 @@ async def exercise(run_dir, entry, core_image, upstream_image, run_id, memory, s
     with diagnostics.check("container_start", "upstream_start"):
         await acceptance.stub_ready(control)
     result = await acceptance.run(configured, entry, run_dir, mode=mode, stub_url=control, stub_hashes={
-        key: stub_hashes[key] for key in ("stub_sha256", "entry_sha256", "dump_hashes")},
-        upstream_version=REVIEWED_CORE_BINDINGS[anchor].child_consumer)
+        key: stub_hashes[key] for key in ("stub_sha256", "entry_sha256", "dump_hashes")})
     return {**result, "images": identities}
 
 
@@ -323,22 +313,20 @@ def _main(argv=None):
     parser.add_argument("--source-archive", type=Path, required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--core-memory", default=CORE_MEMORY, help="Core Docker limit (default: 2g)")
-    parser.add_argument("--upstream-memory", default=UPSTREAM_MEMORY, help="upstream Docker limit (default: 768m)")
     parser.add_argument("--stub-memory", default=STUB_MEMORY, help="Matter stub Docker limit (default: 256m)")
     parser.add_argument("--fixture-memory", default=host.FIXTURE_MEMORY, help="cleanup Docker limit (default: 128m)")
     args = parser.parse_args(argv)
     core_lane_host.require_mode_arguments(parser, args)
-    limits = {"core": args.core_memory, "upstream": args.upstream_memory, "stub": args.stub_memory,
-              "fixture": args.fixture_memory}
+    limits = {"core": args.core_memory, "stub": args.stub_memory, "fixture": args.fixture_memory}
     for memory in limits.values():
         host.memory_bytes(memory)
     if args.mode == "ci":
         # The signed build only: checked before any input, image or container.
         ctx, revision, (profile, (entry, sources, stub_hashes)), pulled, run_dir = LANE_HOST.ci_admission(
             args.run_dir, lambda ctx: (loaded_profile(), ci_inputs(ctx, args.source_archive)),
-            upstream=True, containers=(CORE, UPSTREAM, STUB), network=NETWORK)
-        core_image, upstream_image, fixture_image = pulled
-        admission, version, anchor = None, ctx["provenance"]["version"], ctx["anchor"]
+            containers=(CORE, STUB), network=NETWORK)
+        core_image, fixture_image = pulled
+        admission, version = None, ctx["provenance"]["version"]
     else:
         if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CORE_EVIDENCE_CONTEXT"):
             raise Refusal("local_only_closed_lane")
@@ -347,15 +335,15 @@ def _main(argv=None):
         profile = loaded_profile()
         entry, sources = inputs(args.journal, args.source_archive)
         stub_hashes = stub_assets(args.source_archive)
-        core_image, upstream_image, fixture_image = images()
-        for image in (core_image, upstream_image, fixture_image):
+        core_image, fixture_image = images()
+        for image in (core_image, fixture_image):
             cached_image(image)
-        LANE_HOST.require_unclaimed((CORE, UPSTREAM, STUB), NETWORK)
+        LANE_HOST.require_unclaimed((CORE, STUB), NETWORK)
         run_dir = LANE_HOST.claim(args.run_dir)
-        admission = LANE_HOST.admit(run_dir, RECEIPT, revision, (CORE, UPSTREAM, STUB), NETWORK)
+        admission = LANE_HOST.admit(run_dir, RECEIPT, revision, (CORE, STUB), NETWORK)
         if admission is None:
             return 1
-        version = anchor = VERSION
+        version = VERSION
     run_id = uuid4().hex
     # Refusal fixture (test-only custom integration); committed, hashed above.
     owned = LANE_HOST.configuration(run_dir, CORE, CONFIG,
@@ -365,9 +353,7 @@ def _main(argv=None):
     os.environ.update(CORE_EVIDENCE_HOST_MODE="actions" if args.mode == "ci" else "local", RUNNER_TEMP=str(run_dir),
         HA_CONTRACT_LANE=LANE, HA_FIXTURE_WRITER_IMAGE=fixture_image,
         HA_CONTRACT_CONTAINER=CORE, HA_CONTRACT_NETWORK=NETWORK,
-        REAL_HA_URL=f"http://127.0.0.1:{CORE_PORT}", REAL_HA_EXPECTED_VERSION=version,
-        REAL_HA_UPSTREAM_IMAGE=upstream_image, REAL_HA_UPSTREAM_VERSION=REVIEWED_CORE_BINDINGS[anchor].child_consumer,
-        REAL_HA_UPSTREAM_CONTAINER=UPSTREAM, REAL_HA_UPSTREAM_PORT=str(UPSTREAM_PORT))
+        REAL_HA_URL=f"http://127.0.0.1:{CORE_PORT}", REAL_HA_EXPECTED_VERSION=version)
     result = {"model": "core-device-configuration-local-evidence-v1", "group": GROUP,
               "result": "WITHHELD", "started_utc": utc(), "source_commit": revision,
               "core_version": VERSION, "signing_profile": profile, "stub_assets": stub_hashes,
@@ -389,8 +375,8 @@ def _main(argv=None):
         verify_port_mapping(CORE, 8123, CORE_PORT, run_id)
         async def bounded():
             async with asyncio.timeout(1800):
-                return await exercise(run_dir, entry, core_image, upstream_image, run_id, limits,
-                                      stub_hashes, version=version, mode=args.mode, anchor=anchor)
+                return await exercise(run_dir, entry, core_image, run_id, limits,
+                                      stub_hashes, version=version, mode=args.mode)
         outcome = asyncio.run(bounded())
         # A receipt for any other profile, or for other stub bytes, is not this lane's receipt.
         if outcome.get("profile") != profile or outcome.get("stub") != {
@@ -398,7 +384,7 @@ def _main(argv=None):
             raise Refusal("receipt_profile_mismatch")
         result.update(outcome)
     return LANE_HOST.execute(result, RECEIPT, body, run_dir=run_dir, run_id=run_id, owned=owned, network=NETWORK,
-                             remove=(UPSTREAM, STUB, CORE), containers=(CORE, UPSTREAM, STUB),
+                             remove=(STUB, CORE), containers=(CORE, STUB),
                              fixture_memory=args.fixture_memory)
 
 

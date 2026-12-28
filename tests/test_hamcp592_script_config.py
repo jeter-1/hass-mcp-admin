@@ -600,7 +600,7 @@ class RoutingTests(unittest.TestCase):
     def test_the_policy_refuses_any_other_route(self):
         decision = provider_routing.routing_for_tool("get_script_config")
         for change in ({"capability": ProviderCapability.AUTOMATION_CONFIG},
-                       {"route": CapabilityRoute.STANDARD_MCP_PREFERRED}, {"preferred_provider": "ha_mcp"},
+                       {"route": CapabilityRoute.UNAVAILABLE}, {"preferred_provider": "ha_mcp"},
                        {"fallback_providers": ("ha_mcp",)}, {"explicit_direct_fallback_allowed": True}):
             with self.subTest(change=change):
                 drifted = replace(decision, **change)

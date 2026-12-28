@@ -52,7 +52,7 @@ ACCEPTANCE = {
     thread_matter_topology_a2_acceptance: ("anchor", "expectations", "read_stub_record", "read_devices",
                                            "stub_control", "stub_state", "reload_matter"),
     created_object_contract_acceptance: (),
-    device_configuration_contract_acceptance: ("stub_url", "stub_hashes", "upstream_version"),
+    device_configuration_contract_acceptance: ("stub_url", "stub_hashes"),
     # HAMCP-778, under the architect's R1 ruling: the radio stub lane, registered where A2 is.
     radio_stub_acceptance: ("expectations", "read_stub_records"),
 }
@@ -439,40 +439,26 @@ CORE_DIGESTS = {"2026.10.0": "1b64d38f38d922bf9d59336451fd6453e1d614f934456af4ee
                 "2026.12.2": "03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d",
                 "2026.12.3": "fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae"}
 FIXTURE_IMAGE = core_image("2026.7.2", "1476924357b46e80735c13e94232ba5c853cac052e9df4bb28d50fa56348097b")
-CHILD_IMAGE = ("ghcr.io/homeassistant-ai/ha-mcp:9.2.0"
-               "@sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba")
-# The two lanes that run the reviewed ha-mcp child; its window has no child for the 2026.10 anchors.
-UPSTREAM = (helper, device)
-CHILD_ANCHORS = ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2",
-                 "2026.12.3")
 
 
 class ImagesPinned(unittest.TestCase):
-    def expected(self, module, anchor="2026.11.0"):
-        core = core_image("2026.11.0", CORE_DIGESTS[anchor])
-        return (core, CHILD_IMAGE, FIXTURE_IMAGE) if module in UPSTREAM else (core, FIXTURE_IMAGE)
+    def expected(self, anchor="2026.11.0"):
+        return core_image("2026.11.0", CORE_DIGESTS[anchor]), FIXTURE_IMAGE
 
     def test_each_lane_runs_the_images_it_ran_before(self):
         self.assertEqual(sorted(CORE_DIGESTS), sorted(lane_host.REVIEWED_CORE_BINDINGS))
         for module in HOSTED.values():
             with self.subTest(module=module.__name__):
                 self.assertEqual(module.VERSION, "2026.11.0")
-                self.assertEqual(tuple(module.images()), self.expected(module))
+                self.assertEqual(tuple(module.images()), self.expected())
         # A2 runs A1's images and defines none of its own.
         self.assertNotIn("images", vars(a2))
 
     def test_ci_mode_takes_the_anchors_binding_as_before(self):
         for module in HOSTED.values():
-            upstream = module in UPSTREAM
             for anchor in CORE_DIGESTS:
                 with self.subTest(module=module.__name__, anchor=anchor):
-                    if upstream and anchor not in CHILD_ANCHORS:
-                        with self.assertRaises(module.Refusal) as raised:
-                            module.LANE_HOST.images(upstream=upstream, anchor=anchor)
-                        self.assertEqual(str(raised.exception), "reviewed_upstream_not_in_window")
-                        continue
-                    self.assertEqual(tuple(module.LANE_HOST.images(upstream=upstream, anchor=anchor)),
-                                     self.expected(module, anchor))
+                    self.assertEqual(tuple(module.LANE_HOST.images(anchor=anchor)), self.expected(anchor))
 
     def test_the_storage_lane_runs_each_cores_own_image(self):
         self.assertEqual(created_object.CORES, ("2026.11.0", "2026.11.3"))

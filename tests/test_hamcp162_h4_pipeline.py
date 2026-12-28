@@ -47,7 +47,6 @@ import test_hamcp162_yaml_reader as T  # noqa: E402
 from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering.models.responses import FailureResponse, SuccessResponse  # noqa: E402
 
-y = T.y
 ry = T.ry  # HAMCP-642: the screen, the registry and seal live here
 
 KNOWN = syn.needle("matrixconfigured")  # the configured ha_token
@@ -77,13 +76,13 @@ class Rule:
 
 
 def _canonical(text: str) -> str:
-    return y.canonical(text)[0]
+    return ry.canonical(text)[0]
 
 
 def _refused(text: str) -> bool:
     try:
-        y.canonical_forms(text)
-    except y._EncodingRefused:
+        ry.canonical_forms(text)
+    except ry._EncodingRefused:
         return True
     return False
 
@@ -107,7 +106,7 @@ def expected_rule_ids() -> set[str]:
     """Every redaction rule, enumerated at call time from the registry that
     executes them (M1); "sanitizer" expands into the sanitizer's own rules."""
 
-    registered = set(y.scanner_rule_ids())
+    registered = set(ry.scanner_rule_ids())
     if "sanitizer" in registered:
         registered = (registered - {"sanitizer"}) | SANITIZER_RULE_IDS
     return registered
@@ -159,31 +158,31 @@ def build_rules() -> tuple[Rule, ...]:
         rules.append(Rule(name, covers or name, text, needle or n(name), fires, context))
 
     add("credential_key_context", n("credential_key_context"),
-        lambda _t: any(y.is_credential_key(k) for k in ("password",)), context=("password",))
+        lambda _t: any(ry.is_credential_key(k) for k in ("password",)), context=("password",))
     add("key_scoped", n("key_scoped"),
         lambda _t: S.key_category("payload", ("matter",)) is not None
-        and not any(y.is_credential_key(k) for k in ("matter", "payload")),
+        and not any(ry.is_credential_key(k) for k in ("matter", "payload")),
         context=("matter", "payload"))
     add("connection_context", n("connection_context"),
-        lambda _t: y.is_connection_key("db_url") and not y.is_credential_key("db_url"),
+        lambda _t: ry.is_connection_key("db_url") and not ry.is_credential_key("db_url"),
         context=("db_url",))
     add("canonicalize", syn.enc(syn.url("mysql", "u", n("canonicalize"), "db.invalid/x"), 2),
-        lambda t: _canonical(t) != t.casefold() and y.credential_text(_canonical(t))
-        and not y.credential_text(t.casefold()) and y.scanner_category(t, ()) is None)
+        lambda t: _canonical(t) != t.casefold() and ry.credential_text(_canonical(t))
+        and not ry.credential_text(t.casefold()) and ry.scanner_category(t, ()) is None)
     add("canonicalize:refused", "%41" + n("canonicalize:refused") + "%zz", _refused,
         covers="canonicalize")
     # U+27E6 folds to "[" and U+0301 is a combining mark the fold drops.
     add("marker_lookalike", "\u27e6r\u0301edacted:" + n("marker_lookalike") + "\u27e7",
         S.marker_like_text)
     add("credential_text_userinfo", syn.url("mysql", "u", n("credential_text_userinfo"), "db.invalid/x"),
-        lambda t: y._userinfo(_canonical(t)) and y.scanner_category(t, ()) is None)
+        lambda t: ry._userinfo(_canonical(t)) and ry.scanner_category(t, ()) is None)
     add("credential_text_word", "auth " + n("credential_text_word"),
-        lambda t: any(word in _canonical(t) for word in y.CREDENTIAL_WORDS))
+        lambda t: any(word in _canonical(t) for word in ry.CREDENTIAL_WORDS))
     add("credential_text_delimited", "pass=" + n("credential_text_delimited"),
-        lambda t: y._DELIMITED_TOKEN.search(_canonical(t)) is not None
-        and not any(word in _canonical(t) for word in y.CREDENTIAL_WORDS))
+        lambda t: ry._DELIMITED_TOKEN.search(_canonical(t)) is not None
+        and not any(word in _canonical(t) for word in ry.CREDENTIAL_WORDS))
     add("key_text", "api key " + n("key_text"),
-        lambda t: y.key_text_unsafe(_canonical(t)) and not y.credential_text(_canonical(t)))
+        lambda t: ry.key_text_unsafe(_canonical(t)) and not ry.credential_text(_canonical(t)))
     for name in SEGMENT_RULE_NAMES:
         needle = MATTER_DIGITS if name == "_MATTER_CODE_LABEL" else n(name)
         pattern = getattr(S, name)
@@ -196,14 +195,14 @@ def build_rules() -> tuple[Rule, ...]:
         lambda t: KNOWN in t, needle=KNOWN)
     add("known_secret_casefold", KNOWN.swapcase(),
         lambda t: KNOWN not in t and KNOWN.casefold() in _canonical(t), needle=KNOWN)
-    add("pem", syn.pem("CERTIFICATE", n("pem")), lambda t: y._PEM.search(t) is not None)
+    add("pem", syn.pem("CERTIFICATE", n("pem")), lambda t: ry._PEM.search(t) is not None)
     add("pem:lower", syn.pem("CERTIFICATE", n("pem:lower"), lower=True),
-        lambda t: y._PEM.search(t) is not None and t == t.lower(), covers="pem")
+        lambda t: ry._PEM.search(t) is not None and t == t.lower(), covers="pem")
     add("pem:private", syn.private_key_pem(n("pem:private")),
-        lambda t: y._PEM.search(t) is not None, covers="pem")
+        lambda t: ry._PEM.search(t) is not None, covers="pem")
     blob_needle = n("opaque_blob")
     add("opaque_blob", blob_needle + syn.opaque(200 - len(blob_needle)),
-        lambda t: y._OPAQUE_BLOB.search(t) is not None and len(t) == 200, needle=blob_needle)
+        lambda t: ry._OPAQUE_BLOB.search(t) is not None and len(t) == 200, needle=blob_needle)
     # A1: the same 200 characters wrapped at 64, header-less. No single run
     # reaches 200; only the whitespace-stripped check fires.
     for wrap, separator in (("newline_wrapped", "\n"), ("space_wrapped", " ")):
@@ -211,8 +210,8 @@ def build_rules() -> tuple[Rule, ...]:
         wrapped_needle = n(name)
         add(name, syn.wrapped(wrapped_needle + syn.opaque(200 - len(wrapped_needle)),
                               separator=separator),
-            lambda t, s=separator: s in t and y._OPAQUE_BLOB.search(t) is None
-            and y._OPAQUE_BLOB.fullmatch(re.sub(r"\s", "", t)) is not None
+            lambda t, s=separator: s in t and ry._OPAQUE_BLOB.search(t) is None
+            and ry._OPAQUE_BLOB.fullmatch(re.sub(r"\s", "", t)) is not None
             and len(re.sub(r"\s", "", t)) == 200,
             covers="opaque_blob_wrapped", needle=wrapped_needle)
     return tuple(rules)
@@ -249,11 +248,11 @@ def blob(length: int = 220) -> str:
 class CodexReproductionTests(unittest.IsolatedAsyncioTestCase):
     def test_screen_boundary_in_every_position(self):
         for length in (199, 200, 201):
-            for position in sorted(y.OUTPUT_POSITIONS):
+            for position in sorted(ry.OUTPUT_POSITIONS):
                 with self.subTest(length=length, position=position):
                     # A path segment is bounded to 64 characters before the
                     # screen; the screen itself still withholds 200+.
-                    screened = y.screen(syn.opaque(length), (), position=position)
+                    screened = ry.screen(syn.opaque(length), (), position=position)
                     self.assertEqual(screened.kept, length < 200)
 
     def test_a_path_segment_is_screened_under_the_segments_above_it(self):
@@ -262,14 +261,14 @@ class CodexReproductionTests(unittest.IsolatedAsyncioTestCase):
         child = syn.needle("pathchild")
         for position in ("yaml_path", "include_path"):
             with self.subTest(position=position):
-                self.assertEqual(y.project_path(["sensor", "db_url", child], (), position),
+                self.assertEqual(ry.project_path(["sensor", "db_url", child], (), position),
                                  "sensor.db_url.*")
-                self.assertEqual(y.project_path(["matter", "payload", child], (), position),
+                self.assertEqual(ry.project_path(["matter", "payload", child], (), position),
                                  "matter.payload.*")
-                self.assertEqual(y.project_path(["sensor", "plain", child], (), position),
+                self.assertEqual(ry.project_path(["sensor", "plain", child], (), position),
                                  "sensor.plain." + child)
-                self.assertTrue(y.path_segment_safe(child, (), position))
-                self.assertFalse(y.path_segment_safe(child, (), position, ("db_url",)))
+                self.assertTrue(ry.path_segment_safe(child, (), position))
+                self.assertFalse(ry.path_segment_safe(child, (), position, ("db_url",)))
 
     def test_a_key_is_scanned_in_its_decoded_and_canonical_forms(self):
         # The scanners run on the raw, decoded and canonical forms of a key
@@ -286,15 +285,15 @@ class CodexReproductionTests(unittest.IsolatedAsyncioTestCase):
         }
         for name, (key, category) in cases.items():
             with self.subTest(case=name):
-                self.assertIsNone(y.scanner_category(key, ()), "the raw form must hide the run")
-                for position in sorted(y._KEY_POSITIONS):
-                    screened = y.screen(key, (), position=position)
+                self.assertIsNone(ry.scanner_category(key, ()), "the raw form must hide the run")
+                for position in sorted(ry._KEY_POSITIONS):
+                    screened = ry.screen(key, (), position=position)
                     self.assertFalse(screened.kept, (name, position))
                     self.assertEqual(screened.category, category)
                 result = T.project({key: 1, "name": "ha"})
                 text = serialized(result.envelope)
                 self.assertNotIn(key, text)
-                self.assertNotIn(y.canonical(key)[0], text.casefold())
+                self.assertNotIn(ry.canonical(key)[0], text.casefold())
                 self.assertGreater(result.redacted_field_count, 0)
 
 
@@ -315,8 +314,8 @@ class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
         for separator in ("\n", " "):
             text, _marker = wrapped_body("premise", 1200, separator)
             with self.subTest(separator=separator):
-                self.assertIsNone(y._OPAQUE_BLOB.search(text))
-                self.assertEqual(y.scanner_category(text, ()), "opaque_blob")
+                self.assertIsNone(ry._OPAQUE_BLOB.search(text))
+                self.assertEqual(ry.scanner_category(text, ()), "opaque_blob")
 
     def test_wrapped_boundary_and_whitespace_forms(self):
         forms = {
@@ -331,7 +330,7 @@ class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
                     for position in ("value", "list_item", "key", "reference_name"):
                         with self.subTest(form=name, length=length, position=position,
                                           padded=padded != text):
-                            screened = y.screen(padded, (), position=position)
+                            screened = ry.screen(padded, (), position=position)
                             self.assertEqual(screened.kept, length < 200)
                             if length >= 200:
                                 self.assertEqual(screened.category, "opaque_blob")
@@ -340,9 +339,9 @@ class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
     def test_a_wrapped_body_is_withheld_in_every_position(self):
         for separator in ("\n", " "):
             text, marker = wrapped_body("everyposition", 1200, separator)
-            for position in sorted(y.OUTPUT_POSITIONS):
+            for position in sorted(ry.OUTPUT_POSITIONS):
                 with self.subTest(separator=separator, position=position):
-                    screened = y.screen(text, (), position=position)
+                    screened = ry.screen(text, (), position=position)
                     self.assertFalse(screened.kept)
                     self.assertTrue(absent(marker, screened.text))
 
@@ -364,9 +363,9 @@ class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
                  "it on for ten minutes unless the door opens again ").split()
         text = "\n".join(" ".join(words) for _ in range(3))
         self.assertGreaterEqual(len(re.sub(r"\s", "", text)), 200)
-        self.assertEqual(y.screen(text, (), position="value").category, "opaque_blob")
+        self.assertEqual(ry.screen(text, (), position="value").category, "opaque_blob")
         punctuated = "\n".join(" ".join(words) + "." for _ in range(3))
-        self.assertTrue(y.screen(punctuated, (), position="value").kept)
+        self.assertTrue(ry.screen(punctuated, (), position="value").kept)
 
 
 # ---------------------------------------------------------------------------
@@ -380,17 +379,17 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(rule.fires(rule.text), rule.name)
                 self.assertTrue(rule.needle.casefold() in rule.text.casefold() or
                                 rule.covers == "known_secret_casefold")
-                for position in sorted(y.OUTPUT_POSITIONS):
+                for position in sorted(ry.OUTPUT_POSITIONS):
                     # Control: without the rule's trigger the needle is shown.
-                    self.assertTrue(y.screen(rule.needle, (), position=position).kept,
+                    self.assertTrue(ry.screen(rule.needle, (), position=position).kept,
                                     (rule.name, position))
 
     def test_unit_matrix(self):
         cases = 0
         for rule in RULES:
-            for position in sorted(y.OUTPUT_POSITIONS):
+            for position in sorted(ry.OUTPUT_POSITIONS):
                 with self.subTest(rule=rule.name, position=position):
-                    screened = y.screen(rule.text, (KNOWN,), position=position,
+                    screened = ry.screen(rule.text, (KNOWN,), position=position,
                                         path=unit_path(rule, position))
                     cases += 1
                     if (rule.name, position) in D12_RESIDUALS:
@@ -398,8 +397,8 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
                         continue
                     self.assertFalse(screened.kept)
                     self.assertTrue(absent(rule.needle, screened.text))
-                    self.assertIn(screened.category, y.REDACTION_CATEGORIES)
-        self.assertEqual(cases, len(RULES) * len(y.OUTPUT_POSITIONS))
+                    self.assertIn(screened.category, ry.REDACTION_CATEGORIES)
+        self.assertEqual(cases, len(RULES) * len(ry.OUTPUT_POSITIONS))
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +409,7 @@ def code_positions() -> set[str]:
     """Every position literal the reader passes to ``screen`` or a path
     projection, and every field position."""
 
-    tree = ast.parse(inspect.getsource(y))
+    tree = ast.parse(inspect.getsource(ry))
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.keyword) and node.arg == "position" and isinstance(
@@ -422,32 +421,32 @@ def code_positions() -> set[str]:
                 found.add(node.args[2].value)
         if isinstance(node, ast.arg) and node.arg == "position":
             pass
-    return found | set(y.FIELD_POSITIONS.values()) | set(y._PATH_POSITIONS) | set(
-        y._KEY_POSITIONS) | set(y._VALUE_POSITIONS)
+    return found | set(ry.FIELD_POSITIONS.values()) | set(ry._PATH_POSITIONS) | set(
+        ry._KEY_POSITIONS) | set(ry._VALUE_POSITIONS)
 
 
 # The positions every matrix case runs in.
-MATRIX_POSITIONS = tuple(sorted(y.OUTPUT_POSITIONS))
+MATRIX_POSITIONS = tuple(sorted(ry.OUTPUT_POSITIONS))
 
 
 class CoverageTests(unittest.TestCase):
     def test_positions_from_the_code_are_all_in_the_matrix(self):
-        self.assertLessEqual(code_positions(), set(y.OUTPUT_POSITIONS))
-        self.assertEqual(len(y.OUTPUT_POSITIONS), 21)
+        self.assertLessEqual(code_positions(), set(ry.OUTPUT_POSITIONS))
+        self.assertEqual(len(ry.OUTPUT_POSITIONS), 21)
 
     def test_every_response_field_has_a_position(self):
         for model in (SuccessResponse, FailureResponse):
             for field in dataclass_fields(model):
                 with self.subTest(model=model.__name__, field=field.name):
-                    self.assertIn(field.name, y.FIELD_POSITIONS)
+                    self.assertIn(field.name, ry.FIELD_POSITIONS)
         envelope = T.project({"a": 1}).envelope
-        self.assertLessEqual(set(envelope) - {"value"}, set(y.FIELD_POSITIONS))
+        self.assertLessEqual(set(envelope) - {"value"}, set(ry.FIELD_POSITIONS))
 
     def test_rules_from_the_code_are_all_in_the_matrix(self):
         # M1: rules come from the registry that executes them, positions
         # from OUTPUT_POSITIONS and FIELD_POSITIONS; every rule x position
         # is a matrix cell, and every matrix cell names a registered rule.
-        positions = set(y.OUTPUT_POSITIONS) | set(y.FIELD_POSITIONS.values())
+        positions = set(ry.OUTPUT_POSITIONS) | set(ry.FIELD_POSITIONS.values())
         required = {(rule_id, position) for rule_id in expected_rule_ids()
                     for position in positions}
         cells = {(rule.covers, position) for rule in RULES for position in MATRIX_POSITIONS}
@@ -460,15 +459,15 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(len({rule.name for rule in RULES}), len(RULES))
 
     def test_the_registry_is_the_execution_path(self):
-        ids = y.scanner_rule_ids()
+        ids = ry.scanner_rule_ids()
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(ids, tuple(rule.rule_id for rule in y.SCANNER_REGISTRY))
-        self.assertFalse(hasattr(y, "SCANNER_RULES"), "no list independent of the registry")
+        self.assertEqual(ids, tuple(rule.rule_id for rule in ry.SCANNER_REGISTRY))
+        self.assertFalse(hasattr(ry, "SCANNER_RULES"), "no list independent of the registry")
         self.assertIn("opaque_blob_wrapped", ids)
         self.assertLess(ids.index("canonicalize"), ids.index("marker_lookalike"))
         with self.assertRaises(ValueError):
-            y._rule(ids[0])(lambda scan: None)
-        self.assertEqual(y.scanner_rule_ids(), ids)
+            ry._rule(ids[0])(lambda scan: None)
+        self.assertEqual(ry.scanner_rule_ids(), ids)
 
     def _coverage_failures(self) -> int:
         result = unittest.TestResult()
@@ -479,37 +478,37 @@ class CoverageTests(unittest.TestCase):
     def test_proof_an_unmatrixed_registered_rule_fails_coverage(self):
         self.assertEqual(self._coverage_failures(), 0)
         trigger = syn.needle("unmatrixedrule")
-        dummy = y.ScannerRule(
+        dummy = ry.ScannerRule(
             "test_only_unmatrixed",
-            lambda scan: (y.CREDENTIAL_MARKER, "credential_key") if trigger in scan.text else None)
-        with patch.object(ry, "SCANNER_REGISTRY", y.SCANNER_REGISTRY + (dummy,)):
+            lambda scan: (ry.CREDENTIAL_MARKER, "credential_key") if trigger in scan.text else None)
+        with patch.object(ry, "SCANNER_REGISTRY", ry.SCANNER_REGISTRY + (dummy,)):
             # The dummy really executes: its trigger is withheld everywhere.
-            for position in sorted(y.OUTPUT_POSITIONS):
-                self.assertFalse(y.screen(trigger, (), position=position).kept, position)
-            self.assertEqual(y._finding(trigger, (), "value", ()).rule, dummy.rule_id)
+            for position in sorted(ry.OUTPUT_POSITIONS):
+                self.assertFalse(ry.screen(trigger, (), position=position).kept, position)
+            self.assertEqual(ry._finding(trigger, (), "value", ()).rule, dummy.rule_id)
             self.assertEqual(self._coverage_failures(), 1)
-        self.assertTrue(y.screen(trigger, (), position="value").kept)
+        self.assertTrue(ry.screen(trigger, (), position="value").kept)
         self.assertEqual(self._coverage_failures(), 0)
 
     def test_proof_a_matrixed_rule_removed_from_execution_fails_coverage(self):
         pem_text = next(rule.text for rule in RULES if rule.name == "pem")
-        self.assertEqual(y._finding(pem_text, (), "value", ()).rule, "pem")
-        without = tuple(rule for rule in y.SCANNER_REGISTRY if rule.rule_id != "pem")
+        self.assertEqual(ry._finding(pem_text, (), "value", ()).rule, "pem")
+        without = tuple(rule for rule in ry.SCANNER_REGISTRY if rule.rule_id != "pem")
         with patch.object(ry, "SCANNER_REGISTRY", without):
-            finding = y._finding(pem_text, (), "value", ())
+            finding = ry._finding(pem_text, (), "value", ())
             self.assertTrue(finding is None or finding.rule != "pem")
             self.assertEqual(self._coverage_failures(), 1)
         self.assertEqual(self._coverage_failures(), 0)
 
     def test_every_withheld_cell_is_decided_by_a_registered_rule(self):
-        registered = set(y.scanner_rule_ids())
+        registered = set(ry.scanner_rule_ids())
         deciders: dict[str, set[str]] = {}
         for rule in RULES:
-            for position in sorted(y.OUTPUT_POSITIONS):
+            for position in sorted(ry.OUTPUT_POSITIONS):
                 with self.subTest(rule=rule.name, position=position):
-                    finding = y._finding(rule.text, (KNOWN,), position,
+                    finding = ry._finding(rule.text, (KNOWN,), position,
                                          unit_path(rule, position))
-                    screened = y.screen(rule.text, (KNOWN,), position=position,
+                    screened = ry.screen(rule.text, (KNOWN,), position=position,
                                         path=unit_path(rule, position))
                     self.assertEqual(finding is None, screened.kept)
                     if finding is None:
@@ -536,14 +535,14 @@ class CoverageTests(unittest.TestCase):
                                        ast.With, ast.IfExp, ast.BoolOp, ast.Compare))]
             return names, Counter(kinds)
 
-        names, kinds = shape(y._finding)
+        names, kinds = shape(ry._finding)
         self.assertEqual(names, {
             "Finding", "SCANNER_REGISTRY", "_Scan", "attrgetter", "category", "context",
             "form", "found", "group", "groupby", "known_secrets", "path", "per_form",
             "position", "rule", "rules", "scan", "text", "tuple"})
         self.assertEqual(kinds, Counter({"If": 3, "Return": 3, "For": 4, "IfExp": 1,
                                          "Compare": 3}))
-        names, kinds = shape(y.screen)
+        names, kinds = shape(ry.screen)
         self.assertEqual(names, {
             "OUTPUT_POSITIONS", "PATH_MASK", "Screened", "TypeError", "ValueError",
             "_PATH_POSITIONS", "_finding", "_projectable", "category", "finding",
@@ -553,11 +552,11 @@ class CoverageTests(unittest.TestCase):
 
     def test_unknown_position_and_non_text_are_refused(self):
         with self.assertRaises(ValueError):
-            y.screen("x", (), position="unlisted")
+            ry.screen("x", (), position="unlisted")
         with self.assertRaises(TypeError):
-            y.screen(1, (), position="value")
-        with self.assertRaises(y.YamlReadRefusal):
-            y.seal({"unlisted_field": "x"}, ())
+            ry.screen(1, (), position="value")
+        with self.assertRaises(ry.SealFailed):
+            ry.seal({"unlisted_field": "x"}, ())
 
 
 # ---------------------------------------------------------------------------

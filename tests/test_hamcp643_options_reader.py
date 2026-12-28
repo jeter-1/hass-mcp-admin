@@ -30,8 +30,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 
 from config_files_fixtures import ConfigTree  # noqa: E402
 from ha_mcp_engineering.native_reads import options_reader as reader  # noqa: E402
-from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
-from ha_mcp_engineering.search import config_files  # noqa: E402
+from ha_mcp_engineering.search import config_files, yaml_redaction  # noqa: E402
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 SECRET_VALUE = "synthetic-option-secret-643-value"
@@ -868,7 +867,7 @@ class OtherReadersStillRefuseStorage(unittest.TestCase):
     """RCG-020 / HAMCP-162 L1 are reversed for this one file and purpose only."""
 
     def test_the_floor_and_the_segment_list_are_unchanged(self):
-        self.assertIn(".storage", yaml_reader._L2_SEGMENTS)
+        self.assertIn(".storage", yaml_redaction._L2_SEGMENTS)
         for role in ("config", "automation", "script", "package", "blueprint"):
             for path in (
                 [".storage", "core.config_entries"],
@@ -897,7 +896,8 @@ class OtherReadersStillRefuseStorage(unittest.TestCase):
     def test_the_yaml_reader_and_the_configuration_read_do_not_name_the_options_reader(self):
         for path in (
             PACKAGE / "search/config_files.py",
-            PACKAGE / "providers/upstream_yaml_reader.py",
+            PACKAGE / "search/yaml_redaction.py",
+            PACKAGE / "tools/yaml_config.py",
         ):
             with self.subTest(path=path.name):
                 self.assertNotIn("options_reader", path.read_text())

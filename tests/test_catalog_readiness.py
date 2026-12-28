@@ -126,12 +126,6 @@ class ExactImageDiagnosticTests(unittest.TestCase):
             output = Path(directory) / "result.json"
             argv = [
                 "exact_image_read_gateway_acceptance.py",
-                "--upstream-endpoint",
-                "http://127.0.0.1:18086/synthetic/mcp",
-                "--configured-upstream-endpoint",
-                "http://abcdef12-ha-mcp:18086/synthetic/mcp",
-                "--expected-upstream-version",
-                "7.14.1",
                 "--engineering-endpoint",
                 "http://127.0.0.1:18100/synthetic/mcp",
                 "--fixture-stats-url",
@@ -191,8 +185,8 @@ class ExactImageDiagnosticTests(unittest.TestCase):
         self.assertNotIn("must-not-be-exported", json.dumps(result))
 
     def test_ci_waits_for_ready_200_and_always_uploads_result(self):
-        # HAMCP-437 retired the exact-image read-gateway job; the strict-full
-        # admission job now starts Engineering and carries the read gateway case.
+        # HAMCP-437 retired the exact-image read-gateway job; the
+        # exact-image native job now starts Engineering and carries the read gateway case.
         import ast
         import yaml
 
@@ -204,7 +198,7 @@ class ExactImageDiagnosticTests(unittest.TestCase):
             for step in workflow["jobs"]["exact-image-admission-lanes"]["steps"]
             if "name" in step
         }
-        engineering_start = steps["Case strict-full exact admission"]["run"]
+        engineering_start = steps["Case native reads and plans through the built image"]["run"]
         self.assertIn("exact_image_admission_91_runners.py start-engineering", engineering_start)
         self.assertIn("--mcp-port 18100", engineering_start)
         # start-engineering accepts only /ready 200 before any case runs.

@@ -20,10 +20,10 @@ from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import ConfigurationError  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.providers import (  # noqa: E402
+    EngineeringEvidenceProvider,
     EvidenceRequest,
     EvidenceRouter,
     ProviderCapability,
-    StandardHaMcpGateway,
 )
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import (  # noqa: E402
@@ -352,12 +352,21 @@ class BoundedBucketStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.gateway.clients), MAX_BUCKET_STORE_SIZE)
 
 
+class UnavailableDirectProvider(EngineeringEvidenceProvider):
+    provider_id = "direct_ha_api"
+    capabilities = frozenset({ProviderCapability.BROAD_ENTITY_SEARCH})
+    available = False
+
+    async def fetch(self, request):
+        raise AssertionError("unavailable provider must not be invoked")
+
+
 class ProviderUnavailableAccountingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         METRICS.reset()
 
     async def test_registered_but_known_unavailable_provider_is_not_dispatched(self):
-        provider = StandardHaMcpGateway()
+        provider = UnavailableDirectProvider()
         provider.fetch = AsyncMock(side_effect=AssertionError("unavailable provider must not be invoked"))
         result = await EvidenceRouter([provider]).fetch(
             EvidenceRequest(ProviderCapability.BROAD_ENTITY_SEARCH)

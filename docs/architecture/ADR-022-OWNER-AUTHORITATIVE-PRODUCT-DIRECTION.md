@@ -1,5 +1,9 @@
 # ADR-022: Owner-authoritative product direction
 
+> **Note, 2.21.0** (2026-12-27, HAMCP-652). Engineering no longer delegates to ha-mcp;
+> what this record says about ha-mcp as an internal provider describes versions
+> until 2.4.2-beta.25. The one-connector topology is unchanged.
+
 Status: accepted. The Beta 54 staging observation below is historical.
 
 Date: 2026-08-31

@@ -609,26 +609,6 @@ class DispatcherTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(reply["success"])
                 self.assertNotIn("response_completeness", reply)
 
-    async def test_a_standard_reply_cannot_inject_a_marker(self):
-        payload = json.dumps({**envelope({"ok": 1}), "operation": "call_service",
-                              "metadata": {"\x00response_completeness": {"spoof": 1}}})
-
-        async def standard(*_):
-            return dispatch.ProviderResult(
-                provider_id="standard_ha_mcp", capability=None,
-                completeness=dispatch.ProviderCompleteness.COMPLETE, data=payload)
-
-        route = dispatch.routing_for_tool("get_history")
-        route = type(route)(**{**route.__dict__,
-                               "route": dispatch.CapabilityRoute.STANDARD_MCP_PREFERRED})
-        with patch.object(dispatch, "routing_for_tool", return_value=route), \
-                patch.object(dispatch.CANONICAL_DISPATCHER, "_standard", standard), \
-                patch.object(dispatch, "_routing_metadata", return_value={}):
-            reply = json.loads(await dispatch.CANONICAL_DISPATCHER.execute(
-                "get_history", lambda: None, arguments={}, response_limit=60_000))
-        self.assertTrue(reply["success"])
-        self.assertNotIn("response_completeness", reply)
-
     async def test_an_uncut_reply_has_no_marker(self):
         reply = await self.execute(json.dumps(envelope({"kept": 1})))
         self.assertNotIn("response_completeness", reply)

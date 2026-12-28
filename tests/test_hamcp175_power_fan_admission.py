@@ -14,19 +14,16 @@ the connector authority (not to an upstream catalog), a retired authority never
 reaches the one write, refusals stay bounded and truthful, a cancelled or
 failed request keeps an honest task pointer, and an uncertain send is read back
 and never replayed.  The ha-mcp catalog admission checks for these two controls
-are gone with the mechanism; the whole-catalog validator, the dependency
-validator and the read gateway, which still serve other surfaces, stay covered.
+are gone with the mechanism, and HAMCP-652 removed the ha-mcp catalog
+validators themselves.
 """
 import asyncio
-from copy import deepcopy
-from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -37,7 +34,6 @@ sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, NOW
 from native_control_fixtures import FakeHomeAssistant, SECRET
 from support.core_gate import reconcile_through_gate
-from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantUnavailableError, map_exception
 from ha_mcp_engineering.fan.authority import FanCoreAuthority
 from ha_mcp_engineering.fan.audit import request_summary as fan_audit_summary
@@ -54,60 +50,13 @@ from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.tools.fan import control_fan
 from ha_mcp_engineering.tools.governance import get_execution_task
 from ha_mcp_engineering.tools.power import control_power
-from ha_mcp_engineering.upstream_tool_policy import (
-    load_reviewed_upstream_release_registry, validate_reviewed_release_catalog,
-    validate_reviewed_release_dependencies,
-)
 
-EXTRAS = ('ha_config_get_yaml', 'ha_list_files', 'ha_read_file')
-# The three ha-mcp tools the retired typed-control path named.  They remain the
-# dependency validator's input for the dashboard surface, so the tuple lives here.
-RETIRED_CONTROL_TOOLS = ('ha_get_state', 'ha_list_services', 'ha_call_service')
 KINDS = {
     'power': (PowerProvider, PowerRefusal, PowerService, PowerCoreAuthority, POWER_OPERATIONS,
               control_power, 'switch.synthetic', 'ordinary_power_binding', 'power_outcome'),
     'fan': (FanProvider, FanRefusal, FanService, FanCoreAuthority, FAN_OPERATIONS,
             control_fan, 'fan.synthetic', 'ordinary_fan_binding', 'fan_outcome'),
 }
-# HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
-# release (Josh decision 2026-11-08), so exposure pins drop by one.
-RETIRED_COUNT = len(RETIRED_DELEGATED_READS)
-
-
-def catalog(extra_names=(), *, version='9.2.0', protocol='2025-03-26'):
-    """The committed 9.2.0 capture; still the input of the whole-catalog validator."""
-    folder = ROOT / 'docs/evidence/upstream-read-compatibility'
-    raw = json.loads((folder / 'ha-mcp-9.2.0.json').read_text())
-    review = json.loads((folder / 'ha-mcp-9.2.0-contract-review.json').read_text())
-    by_name = {tool['name']: tool for tool in raw['tools']}
-    tools = [by_name[name] for name in review['runtime_catalog']['runtime_tool_order']]
-    tools.extend({'name': name, 'description': 'Synthetic unreviewed tool; never called.',
-                  'inputSchema': {'type': 'object', 'properties': {}}}
-                 for name in extra_names)
-    return SimpleNamespace(protocol_version=protocol, server_name='ha-mcp',
-                           server_version=version, tools=tuple(deepcopy(tools)))
-
-
-def drifted(tools, name, component):
-    tools = deepcopy(list(tools))
-    tool = next(item for item in tools if item['name'] == name)
-    if component == 'inputSchema':
-        tool['inputSchema'] = {'type': 'object', 'properties': {}}
-    elif component == 'description':
-        tool['description'] = (tool.get('description') or '') + ' Synthetic drift.'
-    elif component == 'annotations':
-        tool['annotations'] = {**(tool.get('annotations') or {}), 'destructiveHint': True,
-                               'title': 'Synthetic drift'}
-    elif component == 'outputSchema':
-        tool['outputSchema'] = {'type': 'object', 'properties': {'synthetic': {'type': 'string'}}}
-    elif component == 'title':
-        tool['title'] = 'Synthetic drift'
-    else:
-        raise AssertionError(component)
-    return tools
-
-
-COMPONENTS = ('inputSchema', 'description', 'annotations', 'outputSchema', 'title')
 
 
 class Home(FakeHomeAssistant):
@@ -255,42 +204,13 @@ class DependencyScopedAdmission(Harness):
         self.assertEqual(home.sent[0]['service'], 'set_percentage')
         self.assertEqual(home.sent[0]['service_data'], {'percentage': 30})
 
-    async def test_whole_catalog_validator_is_unchanged_and_no_provider_validates_a_catalog(self):
-        release = load_reviewed_upstream_release_registry().by_version['9.2.0']
-        for extras in ((), EXTRAS, (EXTRAS[0],)):
-            c = catalog(extras)
-            result = validate_reviewed_release_catalog(release,
-                observed_server_name=c.server_name, observed_upstream_version=c.server_version,
-                observed_protocol_version=c.protocol_version, tools=c.tools)
-            self.assertEqual(result.valid, not extras)
-            self.assertEqual(result.additional_tool_count, len(extras))
+    def test_no_provider_validates_a_catalog(self):
         for provider_type in (PowerProvider, FanProvider):
             self.assertFalse(hasattr(provider_type, 'validate_catalog'), provider_type)
             self.assertFalse(hasattr(provider_type, 'releases'), provider_type)
 
 
 class AdmissionRefusals(Harness):
-    def test_dependency_helper_preserves_release_identity_and_contract_components(self):
-        # The compatibility registry still offers this check (HAMCP-899 removes it).
-        release = load_reviewed_upstream_release_registry().by_version['9.2.0']
-        c = catalog(EXTRAS)
-        def check(rel=release, *, name='ha-mcp', version='9.2.0', protocol='2025-03-26',
-                  tools=c.tools, required=RETIRED_CONTROL_TOOLS):
-            return validate_reviewed_release_dependencies(rel, observed_server_name=name,
-                observed_upstream_version=version, observed_protocol_version=protocol,
-                tools=tools, required_tools=required)
-        self.assertTrue(check())
-        self.assertFalse(check(replace(release, revoked=True)))
-        self.assertFalse(check(name='other'))
-        self.assertFalse(check(version='9.1.2'))
-        self.assertFalse(check(protocol='2024-11-05'))
-        self.assertFalse(check(required=()))
-        self.assertFalse(check(required=('ha_get_state', 'ha_get_state')))
-        self.assertFalse(check(required=('ha_read_file',)))  # no reviewed contract
-        self.assertFalse(check(replace(release, runtime_contract_fingerprint_model='synthetic-model')))
-        for component in COMPONENTS:
-            self.assertFalse(check(tools=tuple(drifted(c.tools, 'ha_call_service', component))), component)
-
     async def test_retirement_between_discovery_and_dispatch_never_writes(self):
         # The ha-mcp session-rotation and provider-authority-token cases are gone
         # with the mechanism; the connector binding and Core generation remain.

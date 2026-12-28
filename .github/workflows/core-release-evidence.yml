@@ -41,7 +41,6 @@ on:
       - 'scripts/core_device_configuration_local.py'
       - 'scripts/core_helper_value_local.py'
       - 'scripts/core_marketplace_read_local.py'
-      - 'scripts/core_read_replay_capture_local.py'
       - 'scripts/core_security_metadata_local.py'
       - 'scripts/core_thread_matter_topology_a2_local.py'
       - 'scripts/core_thread_matter_topology_local.py'
@@ -239,12 +238,6 @@ jobs:
       HA_CONTRACT_IMAGE: ${{ matrix.ha_image }}
       HA_FIXTURE_WRITER_IMAGE: ghcr.io/home-assistant/home-assistant:2026.7.2@sha256:1476924357b46e80735c13e94232ba5c853cac052e9df4bb28d50fa56348097b
       REAL_HA_EXPECTED_VERSION: ${{ matrix.ha_version }}
-      REAL_HA_UPSTREAM_IMAGE: ${{ matrix.ha_mcp_image }}
-      REAL_HA_UPSTREAM_VERSION: ${{ matrix.ha_mcp_version }}
-      REAL_HA_UPSTREAM_SOURCE_COMMIT: ${{ matrix.ha_mcp_source_commit }}
-      REAL_HA_UPSTREAM_SOURCE_SHA256: ${{ matrix.ha_mcp_source_sha256 }}
-      REAL_HA_UPSTREAM_CONTAINER: beta25-real-ha-upstream-${{ matrix.lane }}
-      REAL_HA_UPSTREAM_PORT: '18086'
       HA_WRITER_CONTAINER: beta25-real-ha-writer-${{ matrix.lane }}
       HA_CONTRACT_CONTAINER: beta25-real-ha-${{ matrix.lane }}
       HA_CONTRACT_NETWORK: beta-rc2-contract-${{ matrix.lane }}
@@ -285,24 +278,11 @@ jobs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/codeload-cache
-        key: hamcp586-codeload-v1-${{ matrix.ha_mcp_source_sha256 }}-${{ matrix.core_source_sha256 }}-ab980cb4710024d1a46a9b9e8a254627aeb63096f74cb3b0a612f16f8a231a9d
-    - name: Fetch exact ha-mcp source archive
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-        # Bounded retry on 429/5xx/network only; the pinned digest is checked before use.
-        python3 -I -S scripts/github_retry.py download \
-          --url "https://codeload.github.com/homeassistant-ai/ha-mcp/legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT" \
-          --output "$RUNNER_TEMP/ha-mcp-source-$HA_CONTRACT_LANE.tar.gz" \
-          --sha256 "$REAL_HA_UPSTREAM_SOURCE_SHA256" --cache-dir "$RUNNER_TEMP/codeload-cache"
-    - name: Prepare exact source and disposable migration configuration
+        key: hamcp586-codeload-v1-${{ matrix.core_source_sha256 }}-ab980cb4710024d1a46a9b9e8a254627aeb63096f74cb3b0a612f16f8a231a9d
+    - name: Prepare disposable migration configuration
       shell: bash
       run: |
         set -euo pipefail
-        source_archive="$RUNNER_TEMP/ha-mcp-source-$HA_CONTRACT_LANE.tar.gz"
-        source_parent="$RUNNER_TEMP/ha-mcp-source-$HA_CONTRACT_LANE"
         contract_dir="$RUNNER_TEMP/beta25-real-ha-$HA_CONTRACT_LANE"
         device_fixture="$contract_dir/beta23-device-fixture.json"
         token_file="$RUNNER_TEMP/beta25-real-ha-$HA_CONTRACT_LANE.token"
@@ -311,19 +291,9 @@ jobs:
           echo "REAL_HA_DEVICE_FIXTURE=$device_fixture"
           echo "REAL_HA_TOKEN_FILE=$token_file"
         } >> "$GITHUB_ENV"
-        mkdir -p "$source_parent" "$contract_dir/custom_components"
-        printf '%s  %s\n' \
-          "$REAL_HA_UPSTREAM_SOURCE_SHA256" \
-          "$source_archive" | sha256sum --check --strict
-        tar -xzf "$source_archive" -C "$source_parent"
-        source_root="$(find "$source_parent" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-        test -n "$source_root"
-        test "$(find "$source_parent" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 1
-        printf 'HA_MCP_SOURCE_ROOT=%s\n' "$source_root" >> "$GITHUB_ENV"
+        mkdir -p "$contract_dir/custom_components"
         cp -R \
           tests/fixtures/real_ha_device_migration/custom_components/beta23_device_fixture \
-          "$contract_dir/custom_components/"
-        cp -R "$source_root/custom_components/ha_mcp_tools" \
           "$contract_dir/custom_components/"
         printf '%s\n' \
           'default_config:' \
@@ -338,8 +308,8 @@ jobs:
         : > "$contract_dir/scripts.yaml"
         # A dedicated bridge isolates this disposable topology from every
         # unrelated container while the explicit loopback-only published
-        # ports let the bounded host-side contract client reach Core and
-        # ha-mcp. Docker's --internal networks intentionally suppress those
+        # ports let the bounded host-side contract client reach Core.
+        # Docker's --internal networks intentionally suppress those
         # published-port routes and therefore cannot serve this acceptance
         # topology.
         docker network create --driver bridge "$HA_CONTRACT_NETWORK"
@@ -436,24 +406,6 @@ jobs:
     - name: Bind the Core slot's disposable image and source
       if: matrix.alarmo
       run: python scripts/alarmo_inspection_contract_acceptance.py --verify-publication
-    - name: Verify exact ha-mcp component inside disposable Home Assistant
-      shell: bash
-      run: |
-        set -euo pipefail
-        source_root="$HA_MCP_SOURCE_ROOT"
-        python3 -I -S scripts/ci_image_pull.py "$REAL_HA_UPSTREAM_IMAGE"
-        docker cp "$source_root" \
-          "$HA_CONTRACT_CONTAINER:/tmp/ha-mcp-source"
-        docker cp scripts/disposable_ha_websockets_probe.py \
-          "$HA_CONTRACT_CONTAINER:/tmp/disposable_ha_websockets_probe.py"
-        docker exec "$HA_CONTRACT_CONTAINER" python \
-          /tmp/disposable_ha_websockets_probe.py \
-          --source-root /tmp/ha-mcp-source \
-          --upstream-version "$REAL_HA_UPSTREAM_VERSION" \
-          --output /tmp/ha-mcp-disposable-ha.json
-        docker cp \
-          "$HA_CONTRACT_CONTAINER:/tmp/ha-mcp-disposable-ha.json" \
-          "$RUNNER_TEMP/ha-mcp-$REAL_HA_UPSTREAM_VERSION-disposable-$HA_CONTRACT_LANE.json"
     - name: Stage seq-13 contract evidence paths
       if: matrix.alarmo && env.REAL_HA_SEQ13_LANES == 'enabled'
       shell: bash
@@ -483,7 +435,6 @@ jobs:
       if: always()
       shell: bash
       run: |
-        docker rm -f "$REAL_HA_UPSTREAM_CONTAINER" >/dev/null 2>&1 || true
         docker rm -f "$HA_CONTRACT_CONTAINER" >/dev/null 2>&1 || true
         docker rm -f "$HA_WRITER_CONTAINER" >/dev/null 2>&1 || true
         rm -f "$REAL_HA_TOKEN_FILE"

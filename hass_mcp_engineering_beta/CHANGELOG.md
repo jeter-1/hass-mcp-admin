@@ -54,9 +54,14 @@ this entry with its Evidence, release CI, catalog and rollback.
   up to 20 seconds for ha-mcp (HAMCP-897).
 - The read gateway and the automatic readmission of ha-mcp are deleted
   (HAMCP-652, in part). The MCP endpoint is always stateless, so each call has
-  its own record and its own Core check (HAMCP-877). An option
-  `ha_mcp_release_registry_enabled` that is still on has no effect: the add-on
-  starts and logs one warning that names the option.
+  its own record and its own Core check (HAMCP-877).
+- The rest of ha-mcp is deleted (HAMCP-652, HAMCP-465, HAMCP-467, HAMCP-468,
+  HAMCP-899): the read policy, the ha-mcp release registry, the pinned 9.2.0
+  contracts, the ha-mcp CI lanes and the two workflows that prepared ha-mcp
+  registry entries. Home Assistant Core keeps its own signed registry and its
+  own lanes.
+- A former delegated name still gets its own answer: it says that the read came
+  from ha-mcp and that `list_capabilities` names the native tools.
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

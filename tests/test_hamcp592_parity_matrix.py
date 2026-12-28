@@ -59,11 +59,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
 import test_hamcp319_device_projection as dp  # noqa: E402
-import test_hamcp319_parity_config as cfg  # noqa: E402
-import test_hamcp319_parity_entities as ent  # noqa: E402
-import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.support.delegated_replies import delegated_properties, delegated_reply  # noqa: E402
 from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
@@ -645,7 +643,7 @@ class MatrixShapeTests(unittest.TestCase):
         self.assertEqual(NATIVE["A4"], ("get_script_config",))
 
 
-# A synthetic get answer whose yaml parses to its own fields. bp._get_answer's
+# A synthetic get answer whose yaml parses to its own fields. ha_mcp_920's own
 # yaml does not (other modules share it), so the get parity rows use this one.
 # Its name is the file stem, as in ha-mcp 8.5.0's get receipt; there is no 9.2.0
 # get receipt. The yaml holds no tags: how ha-mcp writes !input in config is
@@ -666,9 +664,9 @@ triggers:
 
 
 def blueprint_get_answer():
-    answer = bp._get_answer(True)
+    answer = ha_mcp_920.blueprint_get_answer()
     data = answer["data"]
-    data.update(name=Path(bp.PATH).stem, yaml=BLUEPRINT_GET_YAML, config={
+    data.update(name=Path(ha_mcp_920.BLUEPRINT_PATH).stem, yaml=BLUEPRINT_GET_YAML, config={
         "blueprint": {
             "name": "Motion-activated Light", "description": "hamcp371 synthetic",
             "domain": "automation", "input": data["inputs"],
@@ -680,7 +678,7 @@ def blueprint_get_answer():
 
 class DelegatedBase(unittest.IsolatedAsyncioTestCase, Checks):
     async def delegated(self, name, arguments, payload):
-        result = delegated_reply(name, arguments, cfg.ok(payload))
+        result = delegated_reply(name, arguments, ha_mcp_920.ok(payload))
         self.assertTrue(result["success"], result)
         return result["data"]
 
@@ -744,8 +742,8 @@ class A3TemplateTests(DelegatedBase):
     """``ha_eval_template`` against ``render_template``."""
 
     async def delegated_template(self):
-        arguments, structured = cfg.success("row_10_template")
-        return arguments, await self.delegated(cfg.TEMPLATE, arguments, structured)
+        arguments, structured = ha_mcp_920.success("row_10_template")
+        return arguments, await self.delegated(ha_mcp_920.TEMPLATE, arguments, structured)
 
     async def read(self, arguments, rendered, listeners=None):
         # The WebSocket render serves Core's listeners; the fake passes through
@@ -769,7 +767,7 @@ class A3TemplateTests(DelegatedBase):
         self.assert_gaps_not_served(data, reply, TEMPLATE, TEMPLATE_NATIVE_ONLY)
 
     async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A3", delegated_properties(cfg.TEMPLATE))
+        self.assert_inputs("A3", delegated_properties(ha_mcp_920.TEMPLATE))
 
     async def test_the_result_is_the_rendered_text(self):
         # Core renders the text "2"; both serve the text, neither parses it.
@@ -793,8 +791,8 @@ class A4ScriptTests(DelegatedBase):
     """``ha_config_get_script`` against ``get_script_config`` (HAMCP-592 PR-5)."""
 
     async def delegated_script(self):
-        arguments, structured = cfg.success("row_6_script")
-        return arguments, await self.delegated(cfg.SCRIPT, arguments, structured)
+        arguments, structured = ha_mcp_920.success("row_6_script")
+        return arguments, await self.delegated(ha_mcp_920.SCRIPT, arguments, structured)
 
     async def read(self, arguments, data):
         # Core's stored body is ha-mcp's config without the category it injects;
@@ -823,7 +821,7 @@ class A4ScriptTests(DelegatedBase):
         self.assert_gaps_not_served(data, reply, SCRIPT, SCRIPT_NATIVE_ONLY)
 
     async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A4", delegated_properties(cfg.SCRIPT))
+        self.assert_inputs("A4", delegated_properties(ha_mcp_920.SCRIPT))
 
     async def test_the_native_twin_is_registered_read_only(self):
         tool = native_tools()["get_script_config"]
@@ -1124,16 +1122,17 @@ def blueprint_core(listed):
 class A6BlueprintTests(DelegatedBase):
     """``ha_get_blueprint`` against ``list_blueprints`` and ``get_blueprint``."""
 
-    LISTED = bp._receipts()["B"][1]
+    LISTED = ha_mcp_920.blueprint_list_answer()
 
     async def test_list_and_get_replies_have_a_row_per_field(self):
-        self.assert_rows(await self.delegated("ha_get_blueprint", bp.LIST_ARGS, self.LISTED),
+        self.assert_rows(await self.delegated("ha_get_blueprint", ha_mcp_920.BLUEPRINT_LIST_ARGS, self.LISTED),
                          BLUEPRINT_LIST)
-        self.assert_rows(await self.delegated("ha_get_blueprint", bp.GET_ARGS, bp._get_answer(True)),
+        self.assert_rows(await self.delegated("ha_get_blueprint", ha_mcp_920.BLUEPRINT_GET_ARGS,
+                                              ha_mcp_920.blueprint_get_answer()),
                          BLUEPRINT_GET, BLUEPRINT_GET_OPEN)
 
     async def test_list_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_get_blueprint", bp.LIST_ARGS, self.LISTED)
+        data = await self.delegated("ha_get_blueprint", ha_mcp_920.BLUEPRINT_LIST_ARGS, self.LISTED)
         core = blueprint_core(data["data"]["blueprints"])
         reply, _, ws = await native(lambda: compatibility.list_blueprints("automation"),
                                     ws_map={"blueprint/list": core})
@@ -1143,15 +1142,16 @@ class A6BlueprintTests(DelegatedBase):
         self.assert_gaps_not_served(data, reply, BLUEPRINT_LIST, BLUEPRINT_LIST_NATIVE_ONLY)
 
     async def test_get_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_get_blueprint", bp.GET_ARGS, blueprint_get_answer())
+        data = await self.delegated("ha_get_blueprint", ha_mcp_920.BLUEPRINT_GET_ARGS, blueprint_get_answer())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as base:
             # HAMCP-686: the confined reader's mount root.
             Path(base, "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
-            target = Path(base, "blueprints", "automation", bp.PATH)
+            target = Path(base, "blueprints", "automation", ha_mcp_920.BLUEPRINT_PATH)
             target.parent.mkdir(parents=True)
             target.write_text(data["data"]["yaml"], encoding="utf-8")
             with patch.object(compatibility, "BLUEPRINT_SOURCE_BASES", ((base, "mount_synthetic"),)):
-                reply, rest, ws = await native(lambda: compatibility.get_blueprint(bp.PATH, "automation"))
+                reply, rest, ws = await native(
+                    lambda: compatibility.get_blueprint(ha_mcp_920.BLUEPRINT_PATH, "automation"))
         rest.assert_not_awaited()
         ws.assert_not_awaited()
         self.assert_parity(data, reply, BLUEPRINT_GET, BLUEPRINT_GET_NATIVE_ONLY)
@@ -1163,7 +1163,7 @@ class A6BlueprintTests(DelegatedBase):
     async def test_file_stem_name_gap(self):
         # ha-mcp lists a blueprint under its file stem: Core's blueprint
         # metadata has the name, and ha-mcp reads a top-level name instead.
-        data = await self.delegated("ha_get_blueprint", bp.LIST_ARGS, self.LISTED)
+        data = await self.delegated("ha_get_blueprint", ha_mcp_920.BLUEPRINT_LIST_ARGS, self.LISTED)
         core = blueprint_core(data["data"]["blueprints"])
         for row in data["data"]["blueprints"]:
             self.assertEqual(row["name"], Path(row["path"]).stem)
@@ -1282,7 +1282,7 @@ SERVICES_CORE = [
 class A9ServiceTests(DelegatedBase):
     """``ha_list_services`` against ``list_services``."""
 
-    LIGHT = ent.V92["ha_list_services"]["light"]
+    LIGHT = ha_mcp_920.ENTITIES["ha_list_services"]["light"]
 
     async def read(self):
         return await native(

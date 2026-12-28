@@ -234,8 +234,6 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         for invalid in ("", "bad-public-key", "A" * 42):
             with self.assertRaises(ConfigurationError):
                 validate_settings(replace(valid, ha_core_release_registry_public_key=invalid))
-        with self.assertRaises(ConfigurationError):
-            validate_settings(replace(valid, ha_mcp_release_registry_public_key=self.signer.public_key_base64))
         default = CoreReleaseRegistry(enabled=False, public_key="not-used", cache_path=self.cache)
         self.assertFalse(default.refresh_due())
         self.assertEqual(default.selections("2026.9.2"), ())

@@ -668,8 +668,8 @@ SANITIZER_SITES = {
     # HAMCP-598 (D17): the native ha_search body source shows an automation or
     # script id, alias or key only when the global sanitizer leaves it unchanged.
     # Family "delegated": the text reaches the ha_search reply (search/reply.py,
-    # the same family), and the module's other screens are the delegated
-    # configuration read's (providers/upstream_yaml_reader.screen).
+    # the same family), beside the module's other screens
+    # (search/yaml_redaction.screen).
     ("search/config_files.py", "_RuleK._identity_kept", "sanitize_untrusted_data"): (1, "delegated"),
     # HAMCP-642: the raw blueprint source text is sanitized whole, with the
     # configured secrets, before any caller cut (family "delegated": it is the
@@ -1349,7 +1349,6 @@ HAMCP191_CHANGED_FILES = (
     "hass_mcp_engineering_beta/ha_mcp_engineering/models/responses.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/core_logs.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dispatch.py",
-    "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/search/yaml_redaction.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/request_context.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/routing.py",

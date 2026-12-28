@@ -332,11 +332,11 @@ class LaneContext(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lane_anchor_unreviewed"):
             lane_host.lane_provenance(main_ctx(anchor="2026.11.2"))
 
-    def test_ci_images_use_the_anchor_s_child(self):
+    def test_ci_images_are_the_release_core_and_the_fixture_image(self):
         with mock.patch.object(helper, "command"), mock.patch.object(helper, "cached_image"):
-            images = helper.LANE_HOST.ci_images(main_ctx(), upstream=True)
+            images = helper.LANE_HOST.ci_images(main_ctx())
         self.assertEqual(images[0], "ghcr.io/home-assistant/home-assistant:2026.11.3@" + fixture()["image_index_digest"])
-        self.assertEqual(images[1:], helper.LANE_HOST.images(upstream=True, anchor=ANCHOR)[1:])
+        self.assertEqual(images[1:], (lane_host.host.FIXTURE_IMAGE,))
 
 
 class Inputs(unittest.TestCase):
@@ -447,12 +447,10 @@ class Inputs(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "lane_provenance_mismatch"):
                 module.ci_inputs(*args, ctx, Path("core.tar.gz"))
 
-    def test_device_and_helper_children_come_from_the_anchor(self):
-        self.assertEqual(REVIEWED_CORE_BINDINGS[ANCHOR].child_consumer, REVIEWED_CORE_BINDINGS[PREDECESSOR].child_consumer)
+    def test_device_and_helper_lanes_list_the_reviewed_anchors(self):
         for module in (device, helper):
             with self.subTest(module=module.__name__):
                 self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT, LATEST, NEWEST, CANDIDATE}))
-                self.assertIn("REVIEWED_CORE_BINDINGS[anchor].child_consumer", Path(module.__file__).read_text())
 
     def test_a2_matter_identifier_is_reviewed_for_the_anchor(self):
         devices = [{"id": "dev-1", "identifiers": [["matter", "deviceid_" + "0" * 16 + "-" + "00000000000000A1"
