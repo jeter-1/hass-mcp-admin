@@ -208,16 +208,24 @@ class FirstContractPlanTests(_Killed):
         self.assertEqual([], self.writes())
 
     async def test_another_failure_is_not_put_back(self):
-        """Only the start's own mark; any other failure text stays as stored."""
+        """Only the start's own mark; any other failure text stays as stored.
+
+        HAMCP-911: while the result of the step is open, the plan says so.
+        """
 
         created = await self.first_contract()
         await self.killed(created, after="intent")
         plan = self.plan(created)
         plan.failure_information = {**plan.failure_information, "reason": "synthetic"}
         self.repository.save(plan)
-        await self.runtime.recover_once("startup")
-        self.assertEqual(PlanStatus.FAILED, self.plan(created).status)
-        self.assertEqual("synthetic", self.plan(created).failure_information["reason"])
+        text = self.plan(created).failure_information
+        for status in (PlanStatus.VERIFICATION_REQUIRED, PlanStatus.FAILED):
+            await self.runtime.recover_once("startup")
+            self.assertEqual(status, self.plan(created).status)
+            self.assertEqual(text, self.plan(created).failure_information)
+            self.clock[0] += timedelta(minutes=10)
+        self.assertEqual("failed_post_dispatch", self.task(created).state.value)
+        self.assertEqual([], self.writes())
 
 
 class SeveralStepsTests(_Killed):

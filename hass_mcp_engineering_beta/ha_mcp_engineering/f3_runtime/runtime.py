@@ -829,13 +829,124 @@ def _remove_restart_marks(plan: Any) -> None:
     if plan.configuration_check_status == "not_run_after_restart":
         plan.configuration_check_status = "not_run"
     for operation in plan.operations:
+        if operation.execution_receipt != _STEP_RESTART_MARK:
+            continue
+        # 2.20.0 left it also on a step that it sent afterwards.
+        operation.execution_receipt = None
         if (
             operation.execution_status
             is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
-            and operation.execution_receipt == _STEP_RESTART_MARK
         ):
             operation.execution_status = StepExecutionStatus.PENDING
-            operation.execution_receipt = None
+
+
+# HAMCP-883, HAMCP-911: the text ``ChangePlanRepository.recover_incomplete``
+# writes on an interrupted plan of which it saw no write.
+_START_FAILURES = (
+    (
+        "operational_provider_unavailable",
+        "An operational apply was interrupted before provider dispatch.",
+    ),
+    (
+        "backup_creation_failed",
+        "An operational apply was interrupted before provider dispatch.",
+    ),
+    (
+        "configuration_apply_failed",
+        "A non-mutating operation failure was recovered after server restart; "
+        "execution was not resumed.",
+    ),
+)
+
+
+# For a plan stored as failed for another reason, although a step of it was sent,
+# when it has no text of its own.
+_ALREADY_FAILED = {
+    "error_code": "configuration_apply_failed",
+    "reason": (
+        "The plan was already stored as failed. Its sent steps are still "
+        "checked, and no further step is sent."
+    ),
+}
+
+
+def _has_start_text(plan: Any) -> bool:
+    """Whether the plan's failure text is exactly what the start writes."""
+
+    info = plan.failure_information
+    if not info:
+        return False
+    if plan.contract_version == 1:
+        return info == _FIRST_CONTRACT_RESTART_MARK
+    return (
+        info.get("error_code"), info.get("reason")
+    ) in _START_FAILURES and not any(
+        value
+        for key, value in info.items()
+        if key not in {"error_code", "reason"}
+    )
+
+
+def _only_interrupted(plan: Any) -> bool:
+    """Whether only the start's own marks say that ``plan`` failed; read-only."""
+
+    failed = plan.status is PlanStatus.FAILED
+    # The start always writes its text: failed without it is not its own.
+    if (failed or plan.failure_information) and not _has_start_text(plan):
+        return False
+    if (
+        failed
+        and plan.contract_version != 1
+        and plan.execution_outcome != "not_applied"
+    ):
+        return False
+    # While a sent step is still checked, its plan stores that step as failed.
+    checking = plan.execution_outcome == "observing" and plan.status in {
+        PlanStatus.VERIFICATION_REQUIRED,
+        PlanStatus.EXPIRED,
+    }
+    for operation in plan.operations:
+        status = operation.execution_status
+        marked = operation.execution_receipt == _STEP_RESTART_MARK
+        if operation.failure_information or (
+            operation.execution_receipt and not marked
+        ):
+            return False
+        if status is StepExecutionStatus.PENDING:
+            if marked:
+                return False
+        elif status is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE:
+            if not marked:
+                return False
+        elif status is StepExecutionStatus.FAILED:
+            if not checking:
+                return False
+        elif status is not StepExecutionStatus.APPLIED_VERIFIED:
+            return False
+    return True
+
+
+def _undo_restart_failure(plan: Any) -> bool:
+    """Take back what the start wrote on ``plan``, in memory.
+
+    False when anything else says that the plan failed; ``plan`` is unchanged.
+    """
+
+    if not _only_interrupted(plan):
+        return False
+    plan.failure_information = None
+    _remove_restart_marks(plan)
+    return True
+
+
+def _ended_authority(plan: Any, now: datetime) -> ErrorCode | None:
+    """HAMCP-912: which authority of ``plan`` has ended at ``now``, if any."""
+
+    if now < _dispatch_authority_expiry(plan):
+        return None
+    if now >= datetime.fromisoformat(plan.expires_at):
+        return ErrorCode.CHANGE_PLAN_EXPIRED
+    return ErrorCode.EXTERNAL_APPROVAL_EXPIRED
 
 
 _STEP_RESTART_MARK = {
@@ -927,20 +1038,33 @@ class _DispatchDeadlineRepository:
         self._plan = plan
         self._now = now
         self._stored_plan = stored_plan
+        # HAMCP-912: set when a step was refused and its authority had ended.
+        self.ended: GovernanceError | None = None
 
     def __getattr__(self, name):
         return getattr(self._repository, name)
 
+    def note_ended(self) -> None:
+        code = _ended_authority(self._plan, self._now())
+        self.ended = None if code is None else GovernanceError(code)
+
     def commit_dispatch_intent(self, task_id, **kwargs):
         def authorize():
-            if self._now() >= _dispatch_authority_expiry(self._plan):
-                raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
-            # HAMCP-881, HAMCP-886: a plan that already says it is applied has
-            # no step left to send. Unreadable raises here too.
+            self.note_ended()
+            if self.ended is not None:
+                raise self.ended
+            # HAMCP-881, HAMCP-886, HAMCP-911: a plan that already says it is
+            # applied or failed, or why it failed, has no step to send.
+            # Unreadable raises too.
             stored = self._stored_plan(self._plan.plan_id)
             if stored is None:
                 raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
-            if stored.status is PlanStatus.APPLIED:
+            if (
+                stored.status in {PlanStatus.APPLIED, PlanStatus.FAILED}
+                # 2.20.0 left the text of the start on a plan that goes on.
+                or (stored.failure_information and not _has_start_text(stored))
+                or any(item.failure_information for item in stored.operations)
+            ):
                 raise GovernanceError(ErrorCode.DUPLICATE_APPLY_ATTEMPT)
 
         return self._repository.commit_dispatch_intent(
@@ -5671,6 +5795,8 @@ class F3RuntimeIntegration:
                     changes={"approval_consumption_reference": valid},
                 )
             self._ensure_public_approval_consumed(task, authoritative)
+            if authoritative.status is PlanStatus.FAILED:
+                self._reopen_interrupted_plan(plan.plan_id)
             return
         self.service._require_policy_snapshot(authoritative)
         self.service._require_dispatch_approval(authoritative)
@@ -5694,6 +5820,25 @@ class F3RuntimeIntegration:
             changes={"approval_consumption_reference": consumed},
         )
         self._ensure_public_approval_consumed(task, authoritative)
+
+    def _reopen_interrupted_plan(self, plan_id: str) -> None:
+        """HAMCP-911: say "applying" again, right before the step is sent.
+
+        Only the start of this server marked the plan failed. Anything else
+        stays as stored, and the intent then refuses the step.
+        """
+
+        with self.children.public_projection_transaction():
+            plan = self.service._load(plan_id)
+            if (
+                plan.status is not PlanStatus.FAILED
+                or _ended_authority(plan, self.service.now()) is not None
+                or not _undo_restart_failure(plan)
+            ):
+                return
+            plan.status = PlanStatus.APPLYING
+            plan.execution_outcome = "dispatching"
+            self.service._save(plan)
 
     async def _consume_approval_counted(
         self, plan: Any, task: Any, declaration: dict[str, Any]
@@ -5904,10 +6049,13 @@ class F3RuntimeIntegration:
         ):
             executor_options["final_read_at_deadline"] = True
         executor = self._executor(evidence_seconds, **executor_options)
+        deadline = None
         if not readback_only:
-            executor.execution_repository = _DispatchDeadlineRepository(
+            self._release_earlier_verified_steps(plan, task, declaration)
+            deadline = _DispatchDeadlineRepository(
                 self.children, plan, self.service.now,
                 self.service.repository.read_for_inspection)
+            executor.execution_repository = deadline
         if plan.contract_version in {1, 2}:
             from ..governance.configuration_eligibility import bound_proof, markers
 
@@ -5985,6 +6133,15 @@ class F3RuntimeIntegration:
             request_id=declaration["request_id"],
             owner_id=f"runtime-{uuid.uuid4().hex}",
         )
+
+        async def consume_approval() -> None:
+            try:
+                await self._consume_approval_counted(plan, task, declaration)
+            except GovernanceError:
+                if deadline is not None:
+                    deadline.note_ended()
+                raise
+
         token = _ACTIVE_F3_CHILD.set(declaration["child_id"])
         try:
             with self._audit_wait_refusal():
@@ -5992,9 +6149,7 @@ class F3RuntimeIntegration:
                     adapter=adapter,
                     prepared=prepared,
                     identity=identity,
-                    approval_consumption=lambda: self._consume_approval_counted(
-                        plan, task, declaration
-                    ),
+                    approval_consumption=consume_approval,
                     dispatch_authority=dispatch_guard,
                 )
             if "lock_storage_failure" in result.diagnostic_codes:
@@ -6002,6 +6157,10 @@ class F3RuntimeIntegration:
             if plan.contract_version == 2:
                 await self._capture_created_identity(plan, declaration, result)
             return result
+        except PreIntentRetryRequired as exc:
+            if deadline is None or deadline.ended is None:
+                raise
+            raise exc from deadline.ended
         finally:
             _ACTIVE_F3_CHILD.reset(token)
 
@@ -6313,7 +6472,8 @@ class F3RuntimeIntegration:
             return current
 
     def _project_locked(
-        self, plan: Any, task: Any, *, require_audit_complete: bool = False
+        self, plan: Any, task: Any, *, require_audit_complete: bool = False,
+        save: bool = True,
     ) -> None:
         terminal_recovery = task.state in TERMINAL_TASK_STATES
 
@@ -6672,7 +6832,8 @@ class F3RuntimeIntegration:
                     for declaration, record in zip(declarations, records, strict=True)
                 },
             )
-        self.service._save(plan)
+        if save:
+            self.service._save(plan)
 
     def _project_rollback_availability(
         self, plan: Any, task: Any, records: dict[str, Any]
@@ -7213,6 +7374,19 @@ class F3RuntimeIntegration:
                 self._project(plan, task)
         except PreIntentRetryRequired as exc:
             self._readiness_fault("recovery_child:" + declaration["child_id"])
+            ended = exc.__cause__
+            if isinstance(ended, GovernanceError):
+                # HAMCP-912: this step was not sent because its authority
+                # ended; an earlier step may have been.
+                raise GovernanceError(
+                    ended.code,
+                    details={
+                        "reason": exc.diagnostic_code,
+                        "provider_dispatch_occurred": self.dispatch_facts_for_task(
+                            self.service._load_task(task.task_id)
+                        ).provider_dispatch_occurred,
+                    },
+                ) from None
             raise GovernanceError(
                 ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
                 details={"reason": exc.diagnostic_code},
@@ -11733,6 +11907,36 @@ class F3RuntimeIntegration:
             attempt_id=expected[4],
         )
 
+    def _release_earlier_verified_steps(
+        self, plan: Any, task: Any, declaration: dict[str, Any]
+    ) -> None:
+        """HAMCP-911: a step must not collide with its own plan's last step.
+
+        A stop between the verified result of a step and the release of its
+        locks leaves them. Only exact rows of a verified step go; an undo hands
+        its rows on and is left alone, and any doubt leaves the rows.
+        """
+
+        if not declaration["operation_ordinal"] or any(
+            inverse_eligibility.markers(operation) for operation in plan.operations
+        ):
+            return
+        try:
+            holders = {item.task_id for item in self.locks.records()}
+            for earlier in self.children.declarations_for_task(task.task_id):
+                if earlier["child_id"] not in holders or (
+                    earlier["operation_ordinal"] >= declaration["operation_ordinal"]
+                ):
+                    continue
+                record = self.children.get(earlier["child_id"])
+                if (
+                    record is not None
+                    and record.normalized_outcome == "succeeded_verified"
+                ):
+                    self._release_terminal_parent_child_locks(earlier, record)
+        except (DurableLockError, GovernanceError):
+            return
+
     def _release_orphaned_child_locks(
         self, declaration: dict[str, Any], record: Any
     ) -> int:
@@ -13480,7 +13684,10 @@ class F3RuntimeIntegration:
                             and "active_execution_exists" in result.diagnostic_codes
                         )
                 if not joined_active_execution:
-                    self._project(plan, task)
+                    # HAMCP-911: the step may have changed the stored plan.
+                    self._project(
+                        self.service._load_for_projection(plan.plan_id), task
+                    )
                 processed += 1
                 latest = self.children.get(declaration["child_id"])
                 pending = latest is not None and not latest.terminal
@@ -13628,19 +13835,9 @@ class F3RuntimeIntegration:
             attempt.get("child_execution_id") for attempt in task.provider_attempts
         }
         plan = self.service.repository.read_for_inspection(task.plan_id)
-        if plan is not None and not (
-            plan.status is PlanStatus.APPLYING
-            or (
-                plan.status is PlanStatus.FAILED
-                and (
-                    plan.execution_outcome == "not_applied"
-                    or (
-                        plan.contract_version == 1
-                        and plan.failure_information == _FIRST_CONTRACT_RESTART_MARK
-                    )
-                )
-            )
-        ):
+        if plan is not None and plan.status not in {
+            PlanStatus.APPLYING, PlanStatus.FAILED
+        }:
             plan = None
         return [
             item for item in intents if item[0]["child_id"] not in published
@@ -13673,10 +13870,18 @@ class F3RuntimeIntegration:
                     self.service._load_task(public_task_id), record, declaration
                 )
             if plan is not None:
-                if plan.status is PlanStatus.FAILED:
-                    # The start's "failed" text is no longer true.
-                    plan.failure_information = None
-                    _remove_restart_marks(plan)
+                if (
+                    plan.status is PlanStatus.FAILED
+                    # Otherwise the start's "failed" text is no longer true.
+                    and not _undo_restart_failure(plan)
+                    and (
+                        not plan.failure_information or _has_start_text(plan)
+                    )
+                ):
+                    # It failed for another reason, but a step was sent and
+                    # its result is not settled. The text that stays on the
+                    # plan makes the intent refuse every later step.
+                    plan.failure_information = dict(_ALREADY_FAILED)
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
                 plan.execution_outcome = "observing"
                 self.service._save(plan)
@@ -13706,6 +13911,121 @@ class F3RuntimeIntegration:
                 self._publish_task_intents(task.task_id, skip_locked=False)
         except Exception:
             self._readiness_fault("recovery_pass")
+
+    async def _correct_verified_plans(self) -> None:
+        """HAMCP-883: finish plans whose own verified result was not saved.
+
+        A stop between the end of the task and the save of its plan leaves the
+        plan with the text of the next start. Once per start; no provider is
+        read and nothing is sent.
+        """
+
+        for task_id in self.service.task_repository.f3_task_ids():
+            await asyncio.sleep(0)
+            try:
+                self._correct_verified_plan(task_id)
+            except (
+                ChangePlanStorageError,
+                ExecutionStorageError,
+                ExecutionTaskStorageError,
+                GovernanceError,
+                ValueError,
+            ):
+                # Not proven: the plan stays as stored.
+                continue
+
+    def _verified_task_with_other_plan(self, task_id: str) -> tuple[Any, Any] | None:
+        """The verified task and its plan, when the plan says anything else."""
+
+        task = self.service.task_repository.get(task_id)
+        if task is None or task.state != ExecutionTaskState.SUCCEEDED_VERIFIED:
+            return None
+        plan = self.service.repository.read_for_inspection(task.plan_id)
+        if (
+            plan is None
+            or plan.applied_at is not None
+            or plan.status
+            not in {
+                PlanStatus.APPLYING,
+                PlanStatus.APPROVED,
+                PlanStatus.EXPIRED,
+                PlanStatus.FAILED,
+                PlanStatus.VERIFICATION_REQUIRED,
+            }
+        ):
+            return None
+        return task, plan
+
+    def _correct_verified_plan(self, task_id: str) -> None:
+        """Audit event first, then the plan; any doubt leaves it as stored."""
+
+        audit = self.service.audit
+        if (
+            audit is None
+            or not audit.enabled
+            or self._verified_task_with_other_plan(task_id) is None
+        ):
+            return
+        with self.children.public_projection_transaction():
+            found = self._verified_task_with_other_plan(task_id)
+            if found is None:
+                return
+            task, plan = found
+            lock = self.service._plan_locks.get(plan.plan_id)
+            if (
+                (lock is not None and lock.locked())
+                or task.plan_hash != self.service.plan_hash(plan)
+                or (
+                    plan.operational is not None
+                    and plan.operational.dispatch.get("attempt_count") != 0
+                )
+            ):
+                return
+            declarations, records = self._validate_sequence_state(task)
+            published = {
+                attempt.get("child_execution_id")
+                for attempt in task.provider_attempts
+            }
+            if any(
+                record is None
+                or record.normalized_outcome != "succeeded_verified"
+                or (
+                    record.dispatch_intent is not None
+                    and declaration["child_id"] not in published
+                )
+                for declaration, record in zip(declarations, records, strict=True)
+            ):
+                return
+            before = {
+                "plan_status_before": plan.status.value,
+                "plan_outcome_before": plan.execution_outcome,
+            }
+            if not _undo_restart_failure(plan):
+                return
+            approval = plan.approval
+            if approval.consumed_at is not None:
+                # A read after the expiry may have marked a used approval.
+                for item in (approval, approval.elevated_risk_acknowledgement):
+                    if item is not None:
+                        item.state = ApprovalState.CONSUMED
+                approval.bundle_state = "consumed"
+            self._project_locked(
+                plan, task, require_audit_complete=True, save=False
+            )
+            event = {
+                "event": "f3_plan_result_corrected",
+                "access": "write",
+                "operation_class": "f3_execution_lifecycle",
+                "task_id": task_id,
+                "plan_id": plan.plan_id,
+                **before,
+                "plan_status_after": plan.status.value,
+                "plan_outcome_after": plan.execution_outcome,
+                "reason_code": "stopped_before_plan_save",
+            }
+            event["audit_event_id"] = stable_hash(event)
+            if audit.write_batch([event]) == 1:
+                self.service._save(plan)
 
     async def recover_once(self, trigger: str) -> dict[str, int]:
         skipped = self._publish_recorded_intents()
@@ -13754,6 +14074,8 @@ class F3RuntimeIntegration:
             token = _RECOVERY_READINESS.set((self, revision))
             try:
                 result = await self._recover_once(trigger)
+                if trigger == "startup" and initial:
+                    await self._correct_verified_plans()
             finally:
                 _RECOVERY_READINESS.reset(token)
             for key, fault_revision in faults.items():
