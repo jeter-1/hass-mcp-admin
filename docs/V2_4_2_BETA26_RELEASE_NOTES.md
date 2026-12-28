@@ -321,7 +321,7 @@ Engineering accepts.
   the plan can keep saying `verification_required`. Nothing more is sent, and no
   lock stays.
 - **Open: waits for F1b, and for the owner's decision on this limit. A record that is
-  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record.
+  damaged while the server runs (HAMCP-937).** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. While the only stored plan cannot be read because of a disk error, health fails, as in 2.20.0; it answers again once the file can be read.
   - 2.20.0 is 2.4.2-beta.25.
   - **The same rule holds for a damaged task record** of an older change that has no
     stored list of steps: no further change is made until you restart the add-on
@@ -401,6 +401,12 @@ Engineering accepts.
 - **Two lists can hold too few rows (HAMCP-907).** `list_change_plans` and
   `list_execution_tasks` lose rows when a configured secret is shorter than its
   marker and stands in the text many times.
+- **A history reply can lose data to a short secret (HAMCP-938).** The history tools
+  size their rows before a known secret is masked. A reply that holds a short known
+  secret can then end up too long and get cut. Nothing leaks, and
+  `response_completeness` names the cut, but the data itself can be missing. Measured
+  in `get_history`; a second place in the code (`_fit_history`) was read, not run.
+  The gap is older than this version.
 - **Some reads can still say "complete" too early (HAMCP-908).** A name or
   `unique_id` that is given as a reference is reported as not found or unmatched. An
   `!include` that is itself a name under `homeassistant` hides packages.
