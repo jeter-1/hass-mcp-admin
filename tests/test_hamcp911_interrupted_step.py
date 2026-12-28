@@ -10,6 +10,7 @@ send names that reason to its caller.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 import shutil
@@ -378,6 +379,59 @@ class NotSentTests(_Interrupted):
 
     async def test_failed_after_the_send_of_the_second_step(self):
         await self.failed_after_the_send(1)
+
+    async def test_what_the_plan_says_once_the_send_is_public(self):
+        """Asked of the one step that makes a sent step public."""
+
+        created = await self.after_a_send(0)
+        task_id, stored = self.task(created).task_id, self.plan(created)
+        start = dict(stored.failure_information)
+
+        def applying(change):
+            def edit(plan):
+                plan.status, plan.failure_information = PlanStatus.APPLYING, None
+                change(plan)
+
+            return edit
+
+        cases = {"only the start": (lambda plan: None, None)}
+        for name, change in REALLY_FAILED.items():
+            plan = deepcopy(stored)
+            change(plan)
+            text = plan.failure_information
+            cases[name] = (change, ALREADY_FAILED if text in (None, start) else text)
+        # Such a plan was not stored as failed.
+        for name in ("no text", "a failed step"):
+            cases[f"applying, {name}"] = (applying(REALLY_FAILED[name]), None)
+        for name, (change, text) in cases.items():
+            with self.subTest(name=name):
+                plan = deepcopy(stored)
+                change(plan)
+                self.repository.save(plan)
+                self.assertTrue(
+                    self.runtime._publish_task_intents(task_id, skip_locked=False)
+                )
+                plan = self.plan(created)
+                self.assertEqual(PlanStatus.VERIFICATION_REQUIRED, plan.status)
+                self.assertEqual("observing", plan.execution_outcome)
+                self.assertEqual(text, plan.failure_information)
+
+    async def test_which_plans_are_changed_once_the_send_is_public(self):
+        """A plan that says anything else, "expired" for one, keeps it."""
+
+        created = await self.after_a_send(0)
+        task_id, stored = self.task(created).task_id, self.plan(created)
+        for status in PlanStatus:
+            with self.subTest(status=status):
+                plan = deepcopy(stored)
+                plan.status = status
+                self.repository.save(plan)
+                before = self.plan(created).to_dict()
+                self.runtime._publish_task_intents(task_id, skip_locked=False)
+                changed = self.plan(created).to_dict() != before
+                self.assertEqual(
+                    status in {PlanStatus.APPLYING, PlanStatus.FAILED}, changed
+                )
 
     async def test_another_start_in_the_middle(self):
         for name in ("another text", "no text", "a step with a text"):

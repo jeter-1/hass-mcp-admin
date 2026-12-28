@@ -342,6 +342,7 @@ class CorrectedPlanTests(_Finished):
             for status, outcome in (
                 (PlanStatus.APPLYING, "dispatching"),
                 (PlanStatus.VERIFICATION_REQUIRED, "observing"),
+                (PlanStatus.APPROVED, None),
             ):
                 with self.subTest(kind=kind, status=status):
                     await self.fresh()
@@ -429,6 +430,23 @@ class LeftAsStoredTests(_Finished):
         plan.status = PlanStatus.EXPIRED
         self.repository.save(plan)
         await self.assert_left_alone(created)
+
+    async def test_a_plan_with_another_text_that_does_not_say_failed(self):
+        """The text alone says that something else went wrong."""
+
+        for status in (
+            PlanStatus.APPLYING,
+            PlanStatus.APPROVED,
+            PlanStatus.EXPIRED,
+            PlanStatus.VERIFICATION_REQUIRED,
+        ):
+            with self.subTest(status=status):
+                await self.fresh()
+                created = await self.finished("create_hvac_plan")
+                plan = self.plan(created)
+                plan.status, plan.failure_information = status, dict(OTHER)
+                self.repository.save(plan)
+                await self.assert_left_alone(created)
 
     async def test_the_look_changes_nothing(self):
         """A refusal hands back the same plan, whatever the caller does next."""
