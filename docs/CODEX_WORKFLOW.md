@@ -561,9 +561,7 @@ requires the matching matrix entry.
 A rebalance can place any module first in its shard process, so a test module
 must not rely on another module having altered `sys.path` or other process
 state. `tests/test_module_isolation.py` runs the modules that once depended on
-suite order alone, loaded as a shard loads them, in a fresh interpreter. It also
-requires each module that initializes an upstream read gateway to restore the
-empty process-wide dynamic catalog the gateway publishes.
+suite order alone, loaded as a shard loads them, in a fresh interpreter.
 
 ### Local sharded unit tests
 
@@ -744,28 +742,27 @@ separate owner decision; the pull request states which mode ran.
 ### Compatibility support window
 
 Compatibility lanes cover only the support window in `ci/support-window.yaml`:
-the current, candidate and rollback slots for Core and ha-mcp, each pinned by
-digest. `scripts/support_window.py` derives the real-HA, exact-image gateway
-and add-on runtime matrices in `prepare_exact_image_matrix`:
+the current, candidate and rollback slots for Home Assistant Core, each pinned by
+digest. `scripts/support_window.py` derives the real-HA and exact-image matrices
+in `prepare_exact_image_matrix`. Since 2.21.0 there are no ha-mcp slots and no
+exact-image gateway or ha-mcp add-on lanes (HAMCP-652); a window that still
+declares `ha_mcp` refuses.
 
 | Event | Tier | Slots |
 | --- | --- | --- |
 | `pull_request` | `pr` | current + candidate |
 | `schedule` (nightly), `workflow_dispatch`, `workflow_call` (release and publication gate) | `full` | current + candidate + rollback |
 
-Real-HA lanes pair each Core slot with the current ha-mcp; gateway lanes take
-each ha-mcp slot's reviewed-registry row (a pin that differs from the registry
-refuses); add-on lanes run each ha-mcp slot's declared runtime lanes on the
-current Core, keeping amd64 and arm64 where declared. Lane pairing varies one
-component at a time from the deployment.
+Real-HA lanes run each Core slot of the tier. The exact-image strict-full lane
+runs the Engineering image on amd64 and arm64 over the current Core in every
+tier.
 
-Only a candidate slot may be explicitly `null`; current and rollback are always
-required for both components, and every non-empty ha-mcp slot declares at least
-one add-on runtime lane. `core.candidate: null` creates and requires no candidate
-Core lane, Alarmo job or lane provenance; `ha_mcp.candidate: null` creates and
-requires no candidate exact-image gateway or add-on runtime job.
+The candidate and rollback slots may be explicitly `null`; current is always
+required. `core.candidate: null` creates and requires no candidate Core lane,
+Alarmo job or lane provenance.
 
-Window as of HAMCP-173 (Josh 2026-10-13; the newest window is below): Core current 2026.10.1, rollback
+Window as of HAMCP-173 (Josh 2026-10-13; the newest window is below; the ha-mcp
+slots ended with 2.21.0): Core current 2026.10.1, rollback
 2026.10.0, no Core candidate (2026.9.4 left the window); ha-mcp current 8.5.0,
 rollback 8.4.3, no ha-mcp candidate. 8.6.0 is on production HOLD (upstream defect
 #2695) and will not be adopted, so it no longer runs CI candidate lanes; it is
@@ -812,9 +809,8 @@ Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
 real-HA lane whose Core slot is non-empty (HAMCP-159). Pull requests cover
 current and candidate; the full tier adds rollback. Each slot binds its exact
 version, digest and lane provenance, and a Core outside the window refuses. An
-explicitly `null` `core.candidate` creates and requires no candidate lane; an
-empty `ha_mcp.candidate` does not change Alarmo, which always pairs with the
-current ha-mcp. A candidate Alarmo failure caused by a production-path difference
+explicitly `null` `core.candidate` creates and requires no candidate lane.
+A candidate Alarmo failure caused by a production-path difference
 stays failing as a candidate-blocking compatibility finding; it is never fixed by
 adjusting fixtures.
 
@@ -1408,8 +1404,8 @@ The release readiness sweep (release plan F10, step 0) starts from one
 read-only command: `python scripts/release_readiness.py --head <sha>`
 (`--format json` for the report as data). It reads existing GitHub results only
 and starts nothing: no dispatch, rerun, comment or label, and no Home Assistant
-or MCP access. It reports three parts: the support window's current Core and
-ha-mcp pair; the head's newest full-tier `ci.yml` run, which is a scheduled or
+or MCP access. It reports three parts: the support window's current
+Core; the head's newest full-tier `ci.yml` run, which is a scheduled or
 dispatched run, or the newest pull-request run only when there is none
 (`validate` and every full-tier `Real HA` lane; HAMCP-588); and the head's
 newest `core-release-evidence.yml` pull-request run (each lane-group and lanes

@@ -1,5 +1,10 @@
 # ADR-023: Production ha-mcp capability-scoped automatic readmission
 
+> **Ended with 2.21.0** (2026-12-27, HAMCP-652). The ha-mcp readmission, its signed registry and the
+> signing workflow are deleted. The readmission of Home Assistant Core is
+> separate and stays.
+> See [No tool is delegated to ha-mcp](../SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897). The text below is the record of its time.
+
 Status: implemented in Beta 55; exact 8.4.3 authority and protected registry
 preparation are staged for Beta 58; production key creation, registry
 publication, and trust-anchor activation remain separately governed operations

@@ -1,12 +1,8 @@
-import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-import anyio
-from mcp import ClientSession
-from mcp import types
 from mcp.server.fastmcp import FastMCP
 
 
@@ -21,10 +17,7 @@ from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
     McpSdkCompatibilityError,
     McpSdkToolRegistry,
     PINNED_MCP_SDK_VERSION,
-    REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-    ReviewedProtocolClientSession,
     _require_pinned_sdk_version,
-    initialize_reviewed_upstream_session,
     registered_tools,
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
@@ -156,163 +149,6 @@ class McpSdkCompatibilityTests(unittest.TestCase):
             McpSdkToolRegistry(server_with_tools())
 
         distribution_version.assert_called_once_with("mcp")
-
-    def test_outbound_initialization_preserves_reviewed_protocol_and_state(self):
-        events = []
-        client_info = types.Implementation(
-            name="engineering-compatibility-test",
-            version="2.0.1",
-        )
-        expected = types.InitializeResult(
-            protocolVersion=REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-            capabilities=types.ServerCapabilities(),
-            serverInfo=types.Implementation(name="ha-mcp", version="7.14.1"),
-        )
-
-        class Session:
-            async def send_request(self, request, result_type):
-                self.assert_request = request
-                self.assert_result_type = result_type
-                events.append("initialize")
-                return expected
-
-            async def send_notification(self, notification):
-                self.assert_notification = notification
-                events.append("initialized")
-
-        session = Session()
-        session._server_capabilities = None
-        result = asyncio.run(
-            initialize_reviewed_upstream_session(session, client_info)
-        )
-
-        params = session.assert_request.root.params
-        self.assertEqual(
-            params.protocolVersion,
-            REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-        )
-        self.assertEqual(params.clientInfo, client_info)
-        self.assertEqual(params.capabilities, types.ClientCapabilities())
-        self.assertIs(
-            session.assert_result_type,
-            types.InitializeResult,
-        )
-        self.assertIsInstance(
-            session.assert_notification.root,
-            types.InitializedNotification,
-        )
-        self.assertIs(result, expected)
-        self.assertIs(session._server_capabilities, expected.capabilities)
-        self.assertEqual(events, ["initialize", "initialized"])
-
-    def test_unsupported_protocol_does_not_complete_initialization(self):
-        events = []
-        client_info = types.Implementation(
-            name="engineering-compatibility-test",
-            version="2.0.1",
-        )
-
-        class Session:
-            _server_capabilities = None
-
-            async def send_request(self, _request, _result_type):
-                return types.InitializeResult(
-                    protocolVersion="1900-01-01",
-                    capabilities=types.ServerCapabilities(),
-                    serverInfo=types.Implementation(
-                        name="ha-mcp",
-                        version="7.14.1",
-                    ),
-                )
-
-            async def send_notification(self, _notification):
-                events.append("initialized")
-
-        session = Session()
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "^The upstream MCP server returned an unsupported protocol version\\.$",
-        ):
-            asyncio.run(
-                initialize_reviewed_upstream_session(session, client_info)
-            )
-        self.assertIsNone(session._server_capabilities)
-        self.assertEqual(events, [])
-
-
-    def test_reviewed_session_preserves_normal_public_initialization_state(self):
-        async def exercise(session_type):
-            read_send, read_receive = anyio.create_memory_object_stream(1)
-            write_send, write_receive = anyio.create_memory_object_stream(1)
-            client_info = types.Implementation(
-                name="engineering-compatibility-test",
-                version="2.0.1",
-            )
-            expected = types.InitializeResult(
-                protocolVersion=REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-                capabilities=types.ServerCapabilities(
-                    tools=types.ToolsCapability(listChanged=True)
-                ),
-                serverInfo=types.Implementation(
-                    name="ha-mcp",
-                    version="7.14.1",
-                ),
-            )
-            session = session_type(
-                read_receive,
-                write_send,
-                client_info=client_info,
-            )
-            session.send_request = AsyncMock(return_value=expected)
-            session.send_notification = AsyncMock()
-            try:
-                result = await session.initialize()
-                return (
-                    result,
-                    session.get_server_capabilities(),
-                    session.send_request.call_args,
-                    session.send_notification.call_args,
-                )
-            finally:
-                await read_send.aclose()
-                await read_receive.aclose()
-                await write_send.aclose()
-                await write_receive.aclose()
-
-        async def compare():
-            return await asyncio.gather(
-                exercise(ClientSession),
-                exercise(ReviewedProtocolClientSession),
-            )
-
-        normal, reviewed = asyncio.run(compare())
-        normal_result, normal_capabilities, _, normal_notification = normal
-        reviewed_result, reviewed_capabilities, reviewed_request, reviewed_notification = (
-            reviewed
-        )
-
-        self.assertEqual(
-            reviewed_result.protocolVersion,
-            normal_result.protocolVersion,
-        )
-        self.assertEqual(reviewed_result.serverInfo, normal_result.serverInfo)
-        self.assertEqual(reviewed_capabilities, normal_capabilities)
-        self.assertEqual(
-            reviewed_capabilities,
-            reviewed_result.capabilities,
-        )
-        self.assertEqual(
-            reviewed_request.args[0].root.params.protocolVersion,
-            REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-        )
-        self.assertIsInstance(
-            normal_notification.args[0].root,
-            types.InitializedNotification,
-        )
-        self.assertIsInstance(
-            reviewed_notification.args[0].root,
-            types.InitializedNotification,
-        )
 
     def test_production_fastmcp_settings_do_not_assume_loopback_protection(self):
         server = create_mcp_server(

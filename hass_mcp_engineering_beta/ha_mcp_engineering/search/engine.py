@@ -101,7 +101,7 @@ from .reply import (
     build_reply,
 )
 
-# ``PUBLIC_SCHEMAS["ha_search"]``: the 15 names, in the order they are checked.
+# ``public_schema.HA_SEARCH_SCHEMA``: the 15 names, in the order they are checked.
 PARAMETERS = tuple(sorted(SearchError.PARAMETERS))
 DEFAULTS = {
     "area_filter": None, "config_time_budget": None, "domain_filter": None,

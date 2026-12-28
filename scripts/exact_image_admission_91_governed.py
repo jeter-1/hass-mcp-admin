@@ -8,16 +8,12 @@ endpoint, the same one a client uses:
 * the Engineering lane image (``engineering-admission-lane:test``, built from
   this commit) runs with host networking against
 * a digest-pinned disposable Home Assistant Core from the reviewed support
-  window (published on 127.0.0.1 only) and
-* the digest-pinned ha-mcp 9.2.0 peer from the lane's reviewed registry row on
-  the strict ``/synthetic-upstream-secret/mcp/catalog/full`` endpoint, behind a
-  loopback recording proxy that is this runner's peer request log.
+  window (published on 127.0.0.1 only).
 
-HAMCP-897 (release 2.21.0): Engineering no longer uses ha-mcp. The peer stays
-configured only to show that: over the whole stage neither the proxy nor the
-peer's own access log may show a request from Engineering. The runner then sends
-one ``initialize`` of its own through the proxy, and both logs must show exactly
-that one, so a dead proxy or an unreadable log cannot pass for silence.
+HAMCP-652 (release 2.21.0): no ha-mcp peer is started here any more; the case
+names stay as they were. What Core itself records (dashboard save events and
+commands, ``call_service`` events, the power fixture's call counter) proves that
+each operation reached Core exactly once.
 
 The Core typed authority is a signed registry cache written by the image's own
 ``CoreReleaseRegistry`` from an envelope signed with an Ed25519 key generated
@@ -46,8 +42,6 @@ import asyncio
 import contextlib
 from dataclasses import dataclass, field
 import hashlib
-import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
@@ -58,7 +52,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
@@ -68,18 +61,14 @@ for _path in (ROOT / "scripts", ROOT / "hass_mcp_engineering_beta"):
         sys.path.insert(0, str(_path))
 
 from exact_image_admission_lanes import (  # noqa: E402
-    EXPECTED_PROTOCOL, LaneFailure, bounded, case_result, post_initialize, require, write_json,
+    LaneFailure, bounded, case_result, require, write_json,
 )
 import exact_image_admission_91_runners as runners  # noqa: E402  (stdlib-only at import)
-from harness_send import HarnessRouteError, harness_url  # noqa: E402
+from harness_send import harness_url  # noqa: E402
 
 CASE_DASHBOARD = "91_governed_dashboard_verified_readback"
 CASE_TYPED = "91_typed_public_verified_readback"
-FORM = "strict_full"
 JOB = "exact-image-admission-lanes"
-UPSTREAM_VERSION = "9.2.0"
-SECRET_PATH = "/synthetic-upstream-secret/mcp"
-STRICT_PATH = SECRET_PATH + "/catalog/full"
 ACCESS_SECRET = "synthetic-engineering-access-secret"
 LANE_IMAGE = "engineering-admission-lane:test"
 # Only the lane image is selectable from the command line.
@@ -92,14 +81,8 @@ class Stage:
 
     key: str
     configuration: str
-    upstream_version: str
-    endpoint_form: str
     dashboard_case: str
     typed_case: str
-
-    @property
-    def endpoint_path(self) -> str:
-        return STRICT_PATH if self.endpoint_form == "strict_full" else SECRET_PATH
 
     @property
     def cases(self) -> tuple[str, str]:
@@ -107,7 +90,7 @@ class Stage:
 
 
 STAGES: tuple[Stage, ...] = (
-    Stage("91_only", "91_only", UPSTREAM_VERSION, "strict_full", CASE_DASHBOARD, CASE_TYPED),
+    Stage("91_only", "91_only", CASE_DASHBOARD, CASE_TYPED),
 )
 CONFIGURATIONS = ("91_only",)
 STAGES_BY_CONFIGURATION = {c: tuple(s for s in STAGES if s.configuration == c) for c in CONFIGURATIONS}
@@ -117,10 +100,7 @@ CASES = CASES_BY_CONFIGURATION["91_only"]
 ALL_CASES = tuple(case for s in STAGES for case in s.cases)
 CASE_STAGE = {case: s for s in STAGES for case in s.cases}
 DASHBOARD_CASES = frozenset(s.dashboard_case for s in STAGES)
-PEER_ROLE = {"91_only": "candidate"}
-PEER_VERSION = {"91_only": UPSTREAM_VERSION}
-ADDON_HOST = "abcdef12-ha-mcp"
-CORE_PORT, PEER_PORT, PROXY_PORT, MCP_PORT, INGRESS_PORT = 18450, 18451, 18452, 18453, 18454
+CORE_PORT, MCP_PORT, INGRESS_PORT = 18450, 18453, 18454
 RELAY_PORT = 18455  # HAMCP-641 R3: Engineering reaches Core only through the recording relay on this port
 PREFIX = "governed91"
 LABEL = "io.hass-mcp.governed91"
@@ -128,22 +108,9 @@ INGRESS_SUBNET, INGRESS_GATEWAY, INGRESS_PEER = "172.30.32.0/23", "172.30.32.1",
 INGRESS_PATH = "/api/hassio_ingress/hamcpGoverned91LaneToken"
 DASHBOARD_URL_PATH = "hamcp-governed"
 NEW_TITLE = "After governed apply"
-GUIDE_TOOL, SETTER_TOOL, SERVICE_TOOL = "ha_get_skill_guide", "ha_config_set_dashboard", "ha_call_service"
-# The exact internal guide read per upstream release: 9.2.0 (HAMCP-371) takes the
-# file-only form. HAMCP-641 retired the product's own guide rewrite: the governed
-# dashboard apply is the native Core save, so the peer log must show no setter or
-# guide call (dashboard_peer_unused_for_write).
-GUIDE_ARGUMENTS_BY_VERSION = {
-    UPSTREAM_VERSION: {"file": "references/dashboard-guide.md"},
-}
-GUIDE_ARGUMENTS = GUIDE_ARGUMENTS_BY_VERSION[UPSTREAM_VERSION]
-GUIDE_RECEIPT = re.compile(r"I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-[0-9a-f]{8}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX32 = re.compile(r"[0-9a-f]{32}")
 CONFIG_HASH = re.compile(r"[0-9a-f]{16}")
-MAX_LOG_ENTRIES = 4000
-CONTROL_LOG_POLLS = 20
-MAX_CAPTURE = 4 * 1024 * 1024
 
 SEED_CONFIG = {"title": "HAMCP governed lane", "views": [{"title": "Before", "path": "governed", "cards": []}]}
 PATCHED_CONFIG = {"title": "HAMCP governed lane", "views": [{"title": NEW_TITLE, "path": "governed", "cards": []}]}
@@ -158,7 +125,6 @@ DASHBOARD_OPERATIONS = (
     "dashboard_ingress_non_supervisor_refused",
     "dashboard_ingress_approval",
     "dashboard_apply",
-    "dashboard_peer_unused_for_write",
     "dashboard_verify",
     "dashboard_core_readback",
 )
@@ -189,21 +155,18 @@ TYPED_TABLE: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
 }
 # HAMCP-638 R670-02: a fan or helper has no Core-side call counter (power's synthetic_service_calls
 # is power-only), so its one Core service call is proven by Core's own ``call_service`` bus event,
-# read over an own admin websocket subscribed before the first operation.  A peer count of zero
-# proves only that nothing reached ha-mcp.
+# read over an own admin websocket subscribed before the first operation.
 CORE_EVENT_TOOLS = frozenset({"control_fan", "control_helper"})
 EVENT_SETTLE_SECONDS = 0.5
 # Native typed control contract per public tool (HAMCP-638; the *_NATIVE_CONTRACT
 # constants in power/fan/helper_value contracts.py, asserted equal to the source
-# by tests).  The controls reach Core directly, so no ha-mcp contract is valid.
-PROVIDER_CONTRACTS = {version: {"control_power": "core-native-single-power-v1",
-                                "control_fan": "core-native-single-fan-v1",
-                                "control_helper": "core-native-single-helper-value-v1"}
-                      for version in (UPSTREAM_VERSION,)}
+# by tests).
+PROVIDER_CONTRACTS = {"control_power": "core-native-single-power-v1",
+                      "control_fan": "core-native-single-fan-v1",
+                      "control_helper": "core-native-single-helper-value-v1"}
 TYPED_OPERATIONS = tuple(TYPED_TABLE)
 REQUIRED_OPERATIONS: dict[str, tuple[str, ...]] = {
     case: DASHBOARD_OPERATIONS if case in DASHBOARD_CASES else TYPED_OPERATIONS for case in ALL_CASES}
-PEER_LOG_KEYS = ("engineering_requests", "engineering_posts", "control_requests", "control_posts")
 COMPACT_KEYS = ("id", "request_sha256", "response_sha256", "readback_sha256", "verified")
 
 
@@ -263,9 +226,8 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
     if op == "dashboard_apply_before_approval_refused":
         if facts.get("success") is not False or not facts.get("error_code"):
             return "apply before approval was not refused"
-        if not isinstance(readback, dict) or readback.get("setter_calls") != 0 \
-                or _plan_status(readback) != "awaiting_approval":
-            return "readback: refused apply reached the setter or moved the plan"
+        if not isinstance(readback, dict) or _plan_status(readback) != "awaiting_approval":
+            return "readback: refused apply moved the plan"
         return _native_save_problem(readback, 0)
     if op == "dashboard_approval_request":
         if facts.get("success") is not True or facts.get("status") != "approval_pending" \
@@ -303,11 +265,9 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
                 or facts.get("redispatch_performed") is not False \
                 or not HEX32.fullmatch(str(facts.get("task_id"))):
             return "apply did not succeed verified with exactly one dispatch"
-        if not isinstance(readback, dict) or readback.get("setter_calls") != 0:
-            return "readback: peer request log shows a setter call; the native Core save sends none"
+        if not isinstance(readback, dict):
+            return "readback: the native dashboard saves were not recorded"
         return _native_save_problem(readback, 1)
-    if op == "dashboard_peer_unused_for_write":
-        return peer_unused_problem(readback)
     if op == "dashboard_verify":
         if facts.get("task_read_ok") is not True or facts.get("config_read_ok") is not True:
             return "get_execution_task or get_dashboard_config was not an error-free envelope"
@@ -347,16 +307,6 @@ def _native_save_problem(readback: dict[str, Any], expected: int) -> str | None:
     return None
 
 
-def peer_unused_problem(log: Any) -> str | None:
-    """The governed apply is the native Core save: the peer saw no setter or guide call."""
-
-    if not isinstance(log, list) or not all(isinstance(item, dict) for item in log):
-        return "readback: peer request log is unreadable"
-    if any(item.get("tool") in (SETTER_TOOL, GUIDE_TOOL) for item in log):
-        return "readback: peer request log shows a dashboard setter or guide call; the governed apply is native"
-    return None
-
-
 def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[str, Any]) -> str | None:
     tool, arguments, expected = TYPED_TABLE[op]
     if facts.get("tool") != tool or facts.get("arguments") != arguments:
@@ -367,17 +317,14 @@ def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[
         return "get_execution_task polls were not all error-free envelopes"
     if facts.get("outcome") != "succeeded_verified" or facts.get("terminal") is not True:
         return "typed task is not terminal succeeded_verified"
-    version = context.get("upstream_version")
     contract = (context.get("provider_contracts") or {}).get(tool)
     if facts.get("provider") != PROVIDERS[tool] or not isinstance(contract, str) \
             or facts.get("provider_contract") != contract:
-        return f"typed provider or contract is not the native Core control contract (peer {version})"
+        return "typed provider or contract is not the native Core control contract"
     if facts.get("provider_attempt_count") != 1 or facts.get("dispatch_intent_recorded") is not True:
         return "typed dispatch is not a single recorded attempt"
     if facts.get("core_binding_version") != context.get("core_version") or not context.get("core_version"):
         return "typed receipt is not bound to the disposable Core version"
-    if facts.get("upstream_dispatches") != 0:
-        return "typed control reached the ha-mcp peer"
     if tool in CORE_EVENT_TOOLS:
         # Core's own observation of the one service call (R670-02); a missing feed observes nothing.
         if facts.get("core_event_subscription") is not True:
@@ -387,8 +334,8 @@ def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[
             return "Core did not record exactly one call_service event for the public operation"
         if type(repeated) is not int or repeated != 0:
             return "duplicate request produced another Core call_service event"
-    if facts.get("duplicate_dispatches") != 0 or facts.get("duplicate_same") is not True:
-        return "duplicate request dispatched again or returned a different receipt"
+    if facts.get("duplicate_same") is not True:
+        return "duplicate request returned a different receipt"
     if facts.get("duplicate_read_ok") is not True:
         return "duplicate request was not an error-free envelope"
     want = dict(expected, **(facts.get("expected_extra") or {}))
@@ -419,20 +366,17 @@ def operation_problem(record: Any, context: dict[str, Any]) -> str | None:
 def case_context(case: str, observed: Any) -> dict[str, Any]:
     """Validation context: fixed expectations, never values the evidence chose for itself.
 
-    The upstream release, and with it the guide read and the typed contracts,
-    comes from the case's compiled stage, not from the evidence.
+    The typed contracts are the compiled ones, not from the evidence.
     """
 
     binding = observed.get("binding") if isinstance(observed, dict) and isinstance(observed.get("binding"), dict) \
         else {}
-    stage = CASE_STAGE.get(case)
-    version = stage.upstream_version if stage is not None else None
     if case in DASHBOARD_CASES:
         return {"plan_hash": binding.get("plan_hash"), "url_path": DASHBOARD_URL_PATH,
                 "seed_config": SEED_CONFIG, "patched_config": PATCHED_CONFIG}
     core_version = observed.get("core_version") if isinstance(observed, dict) else None
     return {"core_version": core_version if binding.get("core_version") == core_version else None,
-            "upstream_version": version, "provider_contracts": PROVIDER_CONTRACTS.get(version)}
+            "provider_contracts": PROVIDER_CONTRACTS}
 
 
 def stage_problem(case: str, observed: dict[str, Any]) -> str | None:
@@ -445,10 +389,6 @@ def stage_problem(case: str, observed: dict[str, Any]) -> str | None:
         return "stage identity was not recorded"
     if ident.get("key") != stage.key:
         return "evidence belongs to another stage"
-    if ident.get("upstream_version") != stage.upstream_version:
-        return f"stage peer is not ha-mcp {stage.upstream_version}"
-    if ident.get("endpoint_path") != stage.endpoint_path:
-        return f"stage endpoint is not the {stage.endpoint_form} value"
     architecture = observed.get("architecture")
     if architecture not in ("amd64", "arm64") or ident.get("architecture") != architecture:
         return "stage architecture is not the lane architecture"
@@ -490,23 +430,6 @@ def case_problem(case: str, observed: Any) -> str | None:
         problem = operation_problem(item, context)
         if problem is not None:
             return f"operation {item['id']}: {problem}"
-    problem = peer_log_problem(observed.get("peer_log"))
-    if problem is not None:
-        return problem
-    if observed.get("protocols") != [EXPECTED_PROTOCOL]:
-        return "negotiated protocol was not exactly 2025-03-26 on the control request"
-    return None
-
-
-def peer_log_problem(peer_log: Any) -> str | None:
-    """HAMCP-897: no request from Engineering in either log, and one control request in both."""
-
-    if not isinstance(peer_log, dict) or any(type(peer_log.get(key)) is not int for key in PEER_LOG_KEYS):
-        return "peer request log was not observed"
-    if peer_log["control_requests"] != 1 or peer_log["control_posts"] != 1:
-        return "peer request log control missing: the two logs do not both show the one control request"
-    if peer_log["engineering_requests"] != 0 or peer_log["engineering_posts"] != 0:
-        return "peer request log shows a request from Engineering"
     return None
 
 
@@ -568,7 +491,6 @@ def evaluate(case: str, observed: dict[str, Any]) -> tuple[str, str]:
 @dataclass
 class Plan:
     architecture: str
-    peer: dict[str, str]
     core: dict[str, str]
     engineering_image: str
     engineering_version: str
@@ -585,7 +507,7 @@ class Plan:
 def empty_evidence(configuration: str = "91_only") -> dict[str, Any]:
     stages = STAGES_BY_CONFIGURATION[configuration]
     return {case: {"operations": [], "binding": {}, "diagnostics": []} for s in stages for case in s.cases} | {
-        "stages": {s.key: {"protocols": [], "peer_log": {}, "identity": {}} for s in stages}}
+        "stages": {s.key: {"identity": {}} for s in stages}}
 
 
 def stage_section(evidence: dict[str, Any], stage: Stage) -> dict[str, Any]:
@@ -598,61 +520,22 @@ def build_observed(plan: Plan | None, evidence: dict[str, Any], case: str) -> di
     stage = CASE_STAGE[case]
     section = evidence.get(case) or {}
     staged = stage_section(evidence, stage)
-    protocols = staged.get("protocols") or []
     observed: dict[str, Any] = {
         "operations": section.get("operations", []), "binding": section.get("binding", {}),
-        "protocols": staged.get("protocols", []), "peer_log": staged.get("peer_log", {}),
         "stage": staged.get("identity", {}), "diagnostics": section.get("diagnostics", [])[:20],
     }
-    observed["negotiated_protocol"] = protocols[0] if protocols and len(set(protocols)) == 1 else None
     observed["required_operations"] = list(REQUIRED_OPERATIONS[case])
-    observed["upstream_version"] = stage.upstream_version
-    observed["endpoint_path"] = stage.endpoint_path
     if plan is not None:
         observed.update(architecture=plan.architecture,
                         engineering_image=plan.engineering_image,
                         engineering_version=plan.engineering_version,
-                        peer_image_index_digest=plan.peer["image_index_digest"],
-                        peer_platform_manifest_digest=plan.peer["platform_manifest_digest"],
                         core_version=plan.core["version"], core_image_index_digest=plan.core["image_index_digest"])
-    for key in ("engineering_image_id", "peer_image_id", "core_compatible_count", "failure"):
+    for key in ("engineering_image_id", "core_compatible_count", "failure"):
         if key in evidence:
             observed[key] = evidence[key]
     if isinstance(staged.get("failure"), str):
         observed["stage_failure"] = staged["failure"]
     return observed
-
-
-def select_peer(peers: Any, configuration: str, architecture: str,
-                release_for: Callable[[str], Any]) -> dict[str, str]:
-    """The configuration's peer from its reviewed registry row only (91_only: the 9.2.0 candidate)."""
-
-    import exact_image_admission_91_typed as typed
-    role, version = PEER_ROLE[configuration], PEER_VERSION[configuration]
-    require(architecture in ("amd64", "arm64"), "peer_architecture_invalid")
-    require(isinstance(peers, dict) and isinstance(peers.get(role), dict), "peer_row_absent")
-    row = peers[role]
-    image, index = row.get("upstream_image"), row.get("image_index_digest")
-    platforms = row.get("architecture_image_digests")
-    require(row.get("upstream_version") == version, "peer_version_unexpected")
-    require(isinstance(image, str) and typed.PEER_IMAGE.fullmatch(image) is not None, "peer_image_not_digest_pinned")
-    require(isinstance(index, str) and typed.DIGEST.fullmatch(index) is not None
-            and image == typed.PEER_REPOSITORY + "@" + index, "peer_image_index_mismatch")
-    require(isinstance(platforms, dict) and set(platforms) == {"linux/amd64", "linux/arm64"}
-            and all(isinstance(v, str) and typed.DIGEST.fullmatch(v) for v in platforms.values()),
-            "peer_platform_digests_malformed")
-    revision, source = row.get("image_revision"), row.get("source_commit")
-    require(isinstance(revision, str) and typed.COMMIT.fullmatch(revision) is not None
-            and isinstance(source, str) and typed.COMMIT.fullmatch(source) is not None, "peer_revision_malformed")
-    release = release_for(version)
-    require(release is not None and not getattr(release, "revoked", False), "peer_release_unreviewed")
-    require(release.image_index_digest == index
-            and dict(release.architecture_image_digests_by_platform) == platforms
-            and release.image_revision == revision and release.source_commit == source,
-            "peer_row_differs_from_reviewed_registry")
-    return {"image": image, "image_index_digest": index, "platform": "linux/" + architecture,
-            "platform_manifest_digest": platforms["linux/" + architecture],
-            "image_revision": revision, "source_commit": source, "version": version, "role": role}
 
 
 def job_gate(environ: dict[str, str]) -> None:
@@ -665,11 +548,9 @@ Runner = Callable[[Plan], Awaitable[None]]
 
 def main(argv: list[str] | None = None, runner: Runner | None = None,
          environ: dict[str, str] | None = None,
-         release_for: Callable[[str], Any] | None = None,
          window_loader: Callable[[], dict] | None = None) -> int:
     import exact_image_admission_91_typed as typed
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--peers", required=True)
     parser.add_argument("--architecture", required=True, choices=("amd64", "arm64"))
     parser.add_argument("--cases-dir", required=True, type=Path)
     parser.add_argument("--engineering-image", default=LANE_IMAGE, choices=ENGINEERING_IMAGES)
@@ -686,12 +567,10 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         job_gate(environ)
         require(re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", args.expected_engineering_version) is not None,
                 "engineering_version_malformed")
-        peers = json.loads(args.peers)
-        peer = select_peer(peers, args.configuration, args.architecture, release_for or typed.reviewed_release)
         core = typed.core_image(window_loader)
         work_root = args.work_dir or Path(environ.get("RUNNER_TEMP") or tempfile.gettempdir())
         identity = f"{PREFIX}-{os.getpid()}-{args.architecture}"
-        plan = Plan(args.architecture, peer, core, args.engineering_image, args.expected_engineering_version,
+        plan = Plan(args.architecture, core, args.engineering_image, args.expected_engineering_version,
                     Path(work_root), identity, evidence, args.configuration)
         previous = signal.getsignal(signal.SIGTERM)
 
@@ -705,8 +584,6 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             signal.signal(signal.SIGTERM, previous)
     except LaneFailure as exc:
         failure = "lane refused: " + bounded(str(exc), 120)
-    except json.JSONDecodeError:
-        failure = "lane refused: peers_not_json"
     except Exception as exc:  # bounded category only; never exception text
         failure = "lane error: " + type(exc).__name__[:64]
     exit_code = 0
@@ -716,7 +593,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             observed = build_observed(plan, evidence, case)
             status, reason = evaluate(case, observed)
         except Exception:
-            observed, status, reason = {"negotiated_protocol": None}, "failed", "evidence_unbuildable"
+            observed, status, reason = {}, "failed", "evidence_unbuildable"
         stage_failure = stage_section(evidence, CASE_STAGE[case]).get("failure")
         for problem in (failure, "stage refused: " + bounded(str(stage_failure), 120) if stage_failure else ""):
             if not problem:
@@ -727,8 +604,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             elif not reason.startswith(problem):
                 reason = bounded(problem + "; " + reason)
         write_json(args.cases_dir / (case + ".json"),
-                   case_result(case, status, form=CASE_STAGE[case].endpoint_form, reason=reason if status != "passed" else "",
-                               observed=observed))
+                   case_result(case, status, reason=reason if status != "passed" else "", observed=observed))
         summary.append({"case": case, "status": status, "reason": reason})
         exit_code |= 0 if status == "passed" else 1
     print(json.dumps(summary), flush=True)
@@ -736,180 +612,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
 
 
 # --------------------------------------------------------------------------
-# Recording proxy: the peer request log
-# --------------------------------------------------------------------------
-
-def parse_messages(content_type: str, body: bytes) -> list[dict[str, Any]]:
-    """JSON-RPC messages from a JSON or SSE body (bounded, best effort)."""
-
-    text = body.decode("utf-8", "replace")
-    chunks = []
-    if "text/event-stream" in content_type:
-        chunks = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
-    else:
-        chunks = [text]
-    messages = []
-    for chunk in chunks:
-        try:
-            value = json.loads(chunk)
-        except ValueError:
-            continue
-        for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, dict):
-                messages.append(item)
-    return messages
-
-
-def log_entry(request: dict[str, Any], status: int, content_type: str, body: bytes) -> dict[str, Any]:
-    """One bounded peer-log entry; receipts and keys are recorded only as SHA-256."""
-
-    params = request.get("params") if isinstance(request.get("params"), dict) else {}
-    method = request.get("method")
-    entry: dict[str, Any] = {"method": method if isinstance(method, str) else None, "status": status,
-                             "response_sha256": hashlib.sha256(body).hexdigest()}
-    if method == "tools/call":
-        tool = params.get("name")
-        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        entry.update(tool=tool if isinstance(tool, str) else None, arguments_sha256=sha256(arguments))
-        if tool == GUIDE_TOOL:
-            entry["arguments"] = {k: v for k, v in arguments.items() if isinstance(v, (str, int, bool))}
-            receipts = sorted(set(GUIDE_RECEIPT.findall(body.decode("utf-8", "replace"))))
-            entry["receipt_sha256"] = [hashlib.sha256(r.encode()).hexdigest() for r in receipts]
-        if tool == SETTER_TOOL:
-            key = arguments.get("BestPracticeKey")
-            entry["best_practice_key_sha256"] = (hashlib.sha256(key.encode()).hexdigest()
-                                                 if isinstance(key, str) else None)
-            entry["mandatory_bps"] = arguments.get("MandatoryBPS")
-            entry["url_path"] = arguments.get("url_path")
-    if method == "initialize":
-        for message in parse_messages(content_type, body):
-            result = message.get("result") if isinstance(message.get("result"), dict) else {}
-            if isinstance(result.get("protocolVersion"), str):
-                entry["protocol"] = result["protocolVersion"]
-    return entry
-
-
-HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "host",
-       "content-length"}
-
-
-class RecordingProxy:
-    """Loopback pass-through to the peer that logs every JSON-RPC request it forwards."""
-
-    def __init__(self, listen_port: int, peer_port: int):
-        self.peer_port = peer_port
-        self.entries: list[dict[str, Any]] = []
-        self.received = 0  # every request that arrived, whatever its method, path or outcome
-        self.forwarded = 0
-        self.lock = threading.Lock()
-        proxy = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.0"
-
-            def log_message(self, *args):  # never echo paths or headers
-                return
-
-            def _forward(self, method: str) -> None:
-                with proxy.lock:
-                    proxy.received += 1
-                length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length) if length else b""
-                headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
-                headers["Host"] = f"127.0.0.1:{proxy.peer_port}"
-                try:
-                    checked = urlsplit(harness_url(f"http://127.0.0.1:{proxy.peer_port}", self.path))
-                except HarnessRouteError:
-                    # A path off the harness routes is never forwarded (HAMCP-363).
-                    self.send_error(502)
-                    return
-                connection = http.client.HTTPConnection(checked.hostname, checked.port, timeout=120)
-                try:
-                    connection.request(method, checked.path, body=body or None, headers=headers)
-                    response = connection.getresponse()
-                    with proxy.lock:
-                        if method == "POST":
-                            proxy.forwarded += 1
-                    content_type = response.getheader("Content-Type") or ""
-                    self.send_response(response.status)
-                    for key, value in response.getheaders():
-                        if key.lower() not in HOP:
-                            self.send_header(key, value)
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    captured = bytearray()
-                    while True:
-                        chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-                        if len(captured) < MAX_CAPTURE:
-                            captured.extend(chunk[:MAX_CAPTURE - len(captured)])
-                    if method == "POST":
-                        try:
-                            request = json.loads(body or b"null")
-                        except ValueError:
-                            request = None
-                        for item in request if isinstance(request, list) else [request]:
-                            if isinstance(item, dict) and isinstance(item.get("method"), str):
-                                entry = log_entry(item, response.status, content_type, bytes(captured))
-                                with proxy.lock:
-                                    if len(proxy.entries) < MAX_LOG_ENTRIES:
-                                        proxy.entries.append(entry)
-                except (OSError, http.client.HTTPException):
-                    try:
-                        self.send_error(502)
-                    except OSError:
-                        pass
-                finally:
-                    connection.close()
-
-            def do_POST(self):
-                self._forward("POST")
-
-            def do_GET(self):
-                self._forward("GET")
-
-            def do_DELETE(self):
-                self._forward("DELETE")
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", listen_port), Handler)
-        self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-
-    def mark(self) -> int:
-        with self.lock:
-            return len(self.entries)
-
-    def since(self, mark: int) -> list[dict[str, Any]]:
-        with self.lock:
-            return [dict(item) for item in self.entries[mark:]]
-
-    def protocols(self) -> list[str]:
-        with self.lock:
-            return [item["protocol"] for item in self.entries if "protocol" in item]
-
-
-def calls(entries: list[dict[str, Any]], tool: str) -> int:
-    return sum(1 for item in entries if item.get("tool") == tool and item.get("method") == "tools/call")
-
-
-def bps_projection(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    keep = ("tool", "arguments", "receipt_sha256", "best_practice_key_sha256", "mandatory_bps", "status")
-    return [{k: item[k] for k in keep if k in item} for item in entries
-            if item.get("method") == "tools/call" and item.get("tool") in (GUIDE_TOOL, SETTER_TOOL)]
-
-
-# --------------------------------------------------------------------------
-# Real lane (Docker; disposable Core, exact peer, BUILT Engineering image)
+# Real lane (Docker; disposable Core, BUILT Engineering image)
 # --------------------------------------------------------------------------
 
 APPROVAL_CLIENT = r'''
@@ -1008,7 +711,7 @@ def signed_core_authority(core_version: str) -> tuple[bytes, str]:
 def engineering_options(public_key: str) -> dict[str, Any]:
     return {"access_secret": ACCESS_SECRET, "audit_enabled": True, "prewarm_enabled": False,
             "rate_limit_per_minute": 600, "rate_limit_burst": 100, "approval_notification_service": "",
-            "upstream_trust_registry_enabled": False, "ha_core_release_registry_enabled": True,
+            "ha_core_release_registry_enabled": True,
             "ha_core_release_registry_public_key": public_key}
 
 
@@ -1024,7 +727,6 @@ def engineering_command(plan: Plan, stage: Stage, data: Path, env_file: Path) ->
     image = stage_image(plan, stage)
     return ["run", "-d", "--name", f"{plan.identity}-engineering-{stage.key}", "--network", "host",
             "--label", f"{LABEL}={plan.identity}", "--security-opt", "no-new-privileges:true",
-            "--add-host", f"{ADDON_HOST}:127.0.0.1",
             # The real registry host resolves to loopback: refresh fails closed and keeps the seeded cache.
             "--add-host", "raw.githubusercontent.com:127.0.0.1",
             "--memory", "1g", "-v", f"{data}:/data", "--env-file", str(env_file), image]
@@ -1129,7 +831,7 @@ class CoreEvents:
 
     SUBSCRIPTION_ID = 1
     # HAMCP-641 R3: Core fires ``lovelace_updated`` once per ``lovelace/config/save``, so this second
-    # subscription is the lane's own count of native dashboard saves (the peer log cannot see them).
+    # subscription is the lane's own count of native dashboard saves (HAMCP-641 R3).
     SAVE_SUBSCRIPTION_ID = 2
 
     def __init__(self, url: str, token: str):
@@ -1539,7 +1241,7 @@ async def plan_status(session, plan_id: str) -> dict[str, Any]:
     return {"plan_status": find_key(data_of(response), "status"), "plan_read_ok": envelope_ok(response)}
 
 
-async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, socket: CoreSocket,
+async def dashboard_flow(plan: Plan, stage: Stage, session, socket: CoreSocket,
                          ingress: Callable[[str], Awaitable[dict[str, Any]]],
                          host_probe: Callable[[str], Awaitable[int]],
                          events: CoreEvents | None = None, relay: CoreRelay | None = None) -> None:
@@ -1598,12 +1300,10 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            {"success": envelope_ok(response), "status": data.get("status"), "plan_id": plan_id,
             "plan_hash": plan_hash, "next_required_operation": data.get("next_required_operation")})
 
-    mark = proxy.mark()
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     record("dashboard_apply_before_approval_refused", request, response,
-           dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL),
-                **await saves(flow_saves)),
+           dict(await plan_status(session, plan_id), **await saves(flow_saves)),
            {"success": response.get("success"), "error_code": response.get("error_code")})
 
     request, response = await mcp_call(session, "approve_change_plan",
@@ -1624,7 +1324,6 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            await plan_status(session, plan_id),
            {"peer": INGRESS_PEER, "rounds": outcome.get("rounds")})
 
-    mark = proxy.mark()
     apply_saves = save_marks()
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
@@ -1643,21 +1342,16 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
         state = find_key(data_of(polled), "state")
         if state in ("succeeded_verified", "failed", "verification_failed"):
             data = dict(data, status="applied" if state == "succeeded_verified" else state, task_state=state)
-    window = proxy.since(mark)
     # The dedicated apply window opens at the approved apply; ``since_plan`` runs from the case's first call
     # (planning and the approval steps included), so a save sent before the approved apply is never missed.
     record("dashboard_apply", request, response,
-           dict({"setter_calls": calls(window, SETTER_TOOL)}, **await saves(apply_saves),
+           dict(await saves(apply_saves),
                 native_saves_since_plan=(since_plan := await saves(flow_saves))["native_saves_any"],
                 native_save_commands_since_plan=since_plan["native_save_commands_any"]),
            {"success": envelope_ok(response), "status": data.get("status"), "task_state": data.get("task_state"),
             "provider_dispatch_occurred": data.get("provider_dispatch_occurred"),
             "redispatch_performed": data.get("redispatch_performed"), "task_id": task_id,
             "poll_reads_ok": poll_ok})
-
-    peer_writes = [item for item in window if item.get("tool") in (GUIDE_TOOL, SETTER_TOOL)]
-    record("dashboard_peer_unused_for_write", {"log_window": [item.get("arguments_sha256") for item in peer_writes]},
-           {"responses": [item.get("response_sha256") for item in peer_writes]}, bps_projection(window), {})
 
     request, task = await mcp_call(session, "get_execution_task", {"task_id": task_id})
     _, after = await mcp_call(session, "get_dashboard_config", {"url_path": DASHBOARD_URL_PATH, "force_reload": True})
@@ -1674,7 +1368,7 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            dict({"expected": PATCHED_CONFIG}, **await saves(flow_saves)))
 
 
-async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str,
+async def typed_flow(plan: Plan, stage: Stage, session, core_url: str, token: str,
                      events: CoreEvents | None = None) -> None:
     import aiohttp
     from exact_image_admission_91_typed import operation_id
@@ -1695,14 +1389,13 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
             arguments = dict(base, operation_id=operation_id())
             domain, entity = base["entity_id"].split(".")[0], base["entity_id"]
             event_mark = events.mark() if events is not None else 0
-            mark = proxy.mark()
             request, response = await mcp_call(session, tool, arguments)
             receipt = data_of(response)
             confirmation = None
             if receipt.get("status") == "confirmation_required":
                 confirmation = receipt.get("reason")
-                require(receipt.get("dispatch") == "no_dispatch" and receipt.get("task_created") is False
-                        and calls(proxy.since(mark), SERVICE_TOOL) == 0, "helper_confirmation_dispatched")
+                require(receipt.get("dispatch") == "no_dispatch" and receipt.get("task_created") is False,
+                        "helper_confirmation_dispatched")
                 arguments = dict(arguments, acknowledge_safety_critical=True)
                 request, response = await mcp_call(session, tool, arguments)
                 receipt = data_of(response)
@@ -1719,13 +1412,11 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                     break
                 if data_of(polled):
                     receipt = data_of(polled)
-            first = calls(proxy.since(mark), SERVICE_TOOL)
             first_events = None
             if events is not None:
                 await events.settle()
                 first_events = events.count(event_mark, domain, base["action"], entity)
             _, duplicate = await mcp_call(session, tool, arguments)
-            repeated = calls(proxy.since(mark), SERVICE_TOOL) - first
             repeated_events = None
             if events is not None:
                 await events.settle()
@@ -1743,7 +1434,6 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                      "provider_attempt_count": receipt.get("provider_attempt_count"),
                      "dispatch_intent_recorded": receipt.get("dispatch_intent_recorded"),
                      "core_binding_version": (receipt.get("core_binding") or {}).get("version"),
-                     "upstream_dispatches": first, "duplicate_dispatches": repeated,
                      "core_event_subscription": feed_live and events.active,
                      "core_call_events": first_events, "duplicate_core_call_events": repeated_events,
                      "duplicate_same": durable(data_of(duplicate)) == durable(receipt),
@@ -1769,19 +1459,6 @@ async def guarded(plan: Plan, case: str, step: Awaitable[None]) -> None:
         plan.evidence[case]["diagnostics"].append({"failure": type(exc).__name__[:64]})
 
 
-def peer_post_pattern(path: str) -> re.Pattern[str]:
-    """Access-log POST lines for exactly this endpoint (the legacy value does not count strict ones)."""
-
-    tail = r'[^ "]*' if path == STRICT_PATH else r'/?(?:\?[^ "]*)?'
-    return re.compile(r'"POST ' + re.escape(path) + tail + r' HTTP/1\.[01]" \d{3}')
-
-
-def peer_posts(container: str, path: str = STRICT_PATH) -> int:
-    logs = docker("logs", container, check=False, timeout=60)
-    text = (logs.stdout or "") + (logs.stderr or "")
-    return len(peer_post_pattern(path).findall(text))
-
-
 def cleanup(plan: Plan, work: Path | None, core_image_ref: str) -> None:
     listed = docker("ps", "-aq", "--filter", f"label={LABEL}={plan.identity}", check=False).stdout.split()
     if listed:
@@ -1800,7 +1477,7 @@ def cleanup(plan: Plan, work: Path | None, core_image_ref: str) -> None:
 
 @dataclass
 class LaneContext:
-    """What every stage of one lane shares: one Core, one peer, one persisted data directory."""
+    """What every stage of one lane shares: one Core, one persisted data directory."""
 
     work: Path
     data: Path
@@ -1808,9 +1485,6 @@ class LaneContext:
     token: str
     rest: Any
     socket: CoreSocket
-    proxy: RecordingProxy
-    peer_container: str
-    upstream_version: str
     ingress: Callable[[str], Awaitable[dict[str, Any]]]
     host_probe: Callable[[str], Awaitable[int]]
     events: CoreEvents | None = None
@@ -1846,44 +1520,13 @@ async def reset_core(lane: LaneContext) -> None:
             == SEED_CONFIG, "core_dashboard_reset_mismatch")
 
 
-def engineering_env(token: str, endpoint_path: str) -> str:
+def engineering_env(token: str) -> str:
     """Engineering's container environment.  ``HA_URL`` names the recording relay, not Core, so every command
     Engineering sends to Core crosses it (HAMCP-641 R3); the lane's own sockets still go to Core directly."""
 
     return "\n".join((
         f"HA_URL=http://127.0.0.1:{RELAY_PORT}", f"HA_TOKEN={token}", f"SUPERVISOR_TOKEN={token}",
-        f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}",
-        f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{endpoint_path}")) + "\n"
-
-
-async def peer_log_evidence(lane: LaneContext, stage: Stage, received: int,
-                            posts: int) -> tuple[dict[str, int], list[str]]:
-    """What both logs show of the stage, then of one ``initialize`` the runner sends through the proxy.
-
-    A failed control request does not raise, so it cannot hide why a stage ended:
-    it is recorded as missing and ``peer_log_problem`` refuses it.
-    """
-
-    def posted() -> int:
-        return peer_posts(lane.peer_container, stage.endpoint_path)
-
-    stage_received, stage_posts = lane.proxy.received, posted()
-    log = {"engineering_requests": stage_received - received, "engineering_posts": stage_posts - posts,
-           "control_requests": 0, "control_posts": 0}
-    mark = lane.proxy.mark()
-    protocols: list[str] = []
-    try:
-        await asyncio.to_thread(post_initialize, f"http://127.0.0.1:{PROXY_PORT}{stage.endpoint_path}")
-    except Exception:
-        return log, protocols
-    for _ in range(CONTROL_LOG_POLLS):  # the container log and the proxy entry may trail the response
-        log["control_requests"] = lane.proxy.received - stage_received
-        log["control_posts"] = posted() - stage_posts
-        protocols = [item["protocol"] for item in lane.proxy.since(mark) if "protocol" in item]
-        if log["control_posts"] and protocols:
-            break
-        await asyncio.sleep(0.5)
-    return log, protocols
+        f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}")) + "\n"
 
 
 async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
@@ -1898,17 +1541,14 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     require(docker("image", "inspect", "--format", "{{.Architecture}}", image).stdout.strip() == arch,
             "engineering_architecture_mismatch")
     image_id = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
-    identity: dict[str, Any] = {"key": stage.key, "upstream_version": lane.upstream_version,
-                                "endpoint_path": stage.endpoint_path, "architecture": arch,
+    identity: dict[str, Any] = {"key": stage.key, "architecture": arch,
                                 "engineering_image": image, "engineering_image_id": image_id}
     staged["identity"] = identity
-    received = lane.proxy.received
-    posts = peer_posts(lane.peer_container, stage.endpoint_path)
     container = f"{plan.identity}-engineering-{stage.key}"
     env_file = lane.work / f"engineering-{stage.key}.env"
     with env_file.open("x", encoding="utf-8") as stream:
         os.chmod(env_file, 0o600)
-        stream.write(engineering_env(lane.token, stage.endpoint_path))
+        stream.write(engineering_env(lane.token))
     try:
         docker(*engineering_command(plan, stage, lane.data, env_file), timeout=120)
     finally:
@@ -1922,24 +1562,21 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
             {"engineering_log_tail_sha256": hashlib.sha256((logs.stderr or "").encode()).hexdigest()})
         raise LaneFailure("engineering_not_ready")
     endpoint = f"http://127.0.0.1:{MCP_PORT}/{ACCESS_SECRET}/mcp"
-    try:
-        async with streamablehttp_client(harness_url(endpoint), timeout=60, sse_read_timeout=300) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                _, health = await mcp_call(session, "get_server_health", {"check_ha": False})
-                # The version counts only from an error-free health envelope; otherwise the stage refuses.
-                require(envelope_ok(health), "engineering_health_read_failed")
-                server = find_key(health, "server") or {}
-                observed = server.get("version") if isinstance(server, dict) else None
-                require(observed == expected_version, "engineering_version_mismatch")
-                identity["engineering_version"] = observed
-                await guarded(plan, stage.dashboard_case,
-                              dashboard_flow(plan, stage, session, lane.proxy, lane.socket,
-                                             lane.ingress, lane.host_probe, lane.events, lane.relay))
-                await guarded(plan, stage.typed_case,
-                              typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token, lane.events))
-    finally:
-        staged["peer_log"], staged["protocols"] = await peer_log_evidence(lane, stage, received, posts)
+    async with streamablehttp_client(harness_url(endpoint), timeout=60, sse_read_timeout=300) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            _, health = await mcp_call(session, "get_server_health", {"check_ha": False})
+            # The version counts only from an error-free health envelope; otherwise the stage refuses.
+            require(envelope_ok(health), "engineering_health_read_failed")
+            server = find_key(health, "server") or {}
+            observed = server.get("version") if isinstance(server, dict) else None
+            require(observed == expected_version, "engineering_version_mismatch")
+            identity["engineering_version"] = observed
+            await guarded(plan, stage.dashboard_case,
+                          dashboard_flow(plan, stage, session, lane.socket,
+                                         lane.ingress, lane.host_probe, lane.events, lane.relay))
+            await guarded(plan, stage.typed_case,
+                          typed_flow(plan, stage, session, lane.core_url, lane.token, lane.events))
 
 
 async def run_stages(plan: Plan, lane: LaneContext) -> None:
@@ -1972,7 +1609,6 @@ async def run_lane(plan: Plan) -> None:
     config, data, seed = work / "core", work / "data", work / "seed"
     common = ["--label", f"{LABEL}={plan.identity}", "--security-opt", "no-new-privileges:true",
               "--pids-limit", "512"]
-    proxy: RecordingProxy | None = None
     try:
         typed.docker_disk_preflight()
         arch = plan.architecture
@@ -2027,47 +1663,6 @@ async def run_lane(plan: Plan) -> None:
                     "core_registry_seed_failed")
             (data / "options.json").write_text(json.dumps(engineering_options(public_key)) + "\n", encoding="utf-8")
 
-            # Exact peer from the reviewed registry row (the 9.2.0 candidate).
-            image = plan.peer["image"]
-            role = plan.peer.get("role", PEER_ROLE[plan.configuration])
-            require(role == PEER_ROLE[plan.configuration]
-                    and plan.peer.get("version") == PEER_VERSION[plan.configuration], "peer_role_mismatch")
-            docker("pull", "--platform", plan.peer["platform"], image, timeout=600)
-            require(docker("image", "inspect", "--format", "{{.Architecture}}", image).stdout.strip() == arch,
-                    "peer_architecture_mismatch")
-            labels = json.loads(docker("image", "inspect", "--format", "{{json .Config.Labels}}", image).stdout
-                                or "null") or {}
-            require(labels.get("org.opencontainers.image.version") == plan.peer["version"]
-                    and labels.get("org.opencontainers.image.revision") == plan.peer["image_revision"],
-                    "peer_label_mismatch")
-            plan.evidence["peer_image_id"] = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
-            env_file = work / "peer.env"
-            with env_file.open("x", encoding="utf-8") as stream:
-                os.chmod(env_file, 0o600)
-                lines = [f"HOMEASSISTANT_URL={core_url}", f"HOMEASSISTANT_TOKEN={token}",
-                         "MCP_HOST=127.0.0.1", f"MCP_PORT={PEER_PORT}", f"MCP_SECRET_PATH={SECRET_PATH}",
-                         "HA_MCP_DISABLE_SETTINGS_UI=true"]
-                if role == "candidate":
-                    # The 9.1 app options of the lane contract (runners.peer_command).
-                    lines += ["ENABLE_TOOL_SEARCH=true", "ENABLE_BETA_FEATURES=true",
-                              "HAMCP_ENABLE_FILESYSTEM_TOOLS=true", "READ_ONLY_MODE=false"]
-                stream.write("\n".join(lines) + "\n")
-            peer_container = plan.identity + "-peer"
-            try:
-                docker("run", "-d", "--name", peer_container, "--network", "host", *common,
-                       "--memory", "1g", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/home/mcpuser/.ha-mcp",
-                       "--env-file", str(env_file), image, "ha-mcp-web", timeout=120)
-            finally:
-                env_file.unlink(missing_ok=True)
-            require(docker("inspect", "--format", "{{.Image}}", peer_container).stdout.strip()
-                    == plan.evidence["peer_image_id"], "peer_running_image_mismatch")
-            await typed.wait_http(f"http://127.0.0.1:{PEER_PORT}{plan.stages[0].endpoint_path}")
-            package = docker("exec", peer_container, "python", "-c",
-                             "from importlib.metadata import version; print(version('ha-mcp'))").stdout.strip()
-            require(package == plan.peer["version"], "peer_package_version_mismatch")
-            proxy = RecordingProxy(PROXY_PORT, PEER_PORT)
-            proxy.start()
-
             # The Supervisor Ingress peer network beside every Engineering stage.
             docker("network", "create", "--subnet", INGRESS_SUBNET, "--gateway", INGRESS_GATEWAY,
                    "--label", f"{LABEL}={plan.identity}", plan.identity + "-ingress")
@@ -2098,13 +1693,10 @@ async def run_lane(plan: Plan) -> None:
                 return await asyncio.to_thread(fetch)
 
             lane = LaneContext(work=work, data=data, core_url=core_url, token=token, rest=rest, socket=socket,
-                               proxy=proxy, peer_container=peer_container, upstream_version=package,
                                ingress=ingress, host_probe=host_probe, events=events,
                                relay=relay)
             await run_stages(plan, lane)
     finally:
-        if proxy is not None:
-            proxy.stop()
         cleanup(plan, work, plan.core["image"])
 
 

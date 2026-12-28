@@ -76,9 +76,9 @@ YAML_NUMERIC_SPELLING_LIMITATION = (
     "as strings), and a 0o-prefixed integer (e.g. 0o10) as a string"
 )
 YAML_PARSE_DISCLOSURE = (
-    "ha-mcp YAML 1.2; Home Assistant loads YAML 1.1. A returned string is taken as "
-    "quoted when the ruamel.yaml 0.19.1 YAML 1.2 resolver would read its plain spelling "
-    "as another type; the reader's installed ruamel.yaml version is not observed"
+    "Read from the file with YAML 1.1 rules, as Home Assistant does. A quoted on, off, "
+    "yes or no (filter list, number setting), a quoted 1:30 and a number with a decimal "
+    "point can still be marked parser_dependent; that alone is not a fault in your file."
 )
 
 # recorder/info reply keys (basic_websocket_api.py:21-54) and their JSON types.

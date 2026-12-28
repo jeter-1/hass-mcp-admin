@@ -192,8 +192,9 @@ class NoRuntimeInputCarriesTheLaneKeyTests(unittest.TestCase):
         options = shipped_options()
         self.assertIs(options["ha_core_release_registry_enabled"], False)
         self.assertEqual(options["ha_core_release_registry_public_key"], "")
-        self.assertIs(options["upstream_trust_registry_enabled"], False)
-        self.assertIs(options["ha_mcp_release_registry_enabled"], False)
+        # The Core registry is the only one: no other registry option ships.
+        self.assertEqual({key for key in options if "registry" in key},
+                         {"ha_core_release_registry_enabled", "ha_core_release_registry_public_key"})
 
     def test_dockerfile_has_no_registry_or_ingress_input(self):
         text = (ADDON / "Dockerfile").read_text(encoding="utf-8")
@@ -207,18 +208,15 @@ class NoRuntimeInputCarriesTheLaneKeyTests(unittest.TestCase):
         options = governed.engineering_options(lane_key)
         self.assertEqual(options["ha_core_release_registry_public_key"], lane_key)
         self.assertIs(options["ha_core_release_registry_enabled"], True)
-        self.assertIs(options["upstream_trust_registry_enabled"], False)
-        self.assertNotIn("upstream_trust_registry_public_key", options)
-        self.assertNotIn("ha_mcp_release_registry_public_key", options)
-        self.assertNotIn("ha_mcp_release_registry_enabled", options)
+        self.assertEqual({key for key in options if "registry" in key},
+                         {"ha_core_release_registry_enabled", "ha_core_release_registry_public_key"})
         # The Engineering container command never takes the key; only options.json carries it.
         self.assertNotIn("public_key", inspect.signature(governed.engineering_command).parameters)
         source = inspect.getsource(governed.engineering_env)
         env_block = source[source.index('f"HA_URL='):]
         env_block = env_block[:env_block.index(')) + "\\n"')]
         self.assertEqual(re.findall(r"([A-Z_]+)=", env_block),
-                         ["HA_URL", "HA_TOKEN", "SUPERVISOR_TOKEN", "MCP_PORT", "APPROVAL_INGRESS_PORT",
-                          "UPSTREAM_DASHBOARD_MCP_URL"])
+                         ["HA_URL", "HA_TOKEN", "SUPERVISOR_TOKEN", "MCP_PORT", "APPROVAL_INGRESS_PORT"])
         self.assertNotIn("public_key", env_block)
         self.assertNotIn("REGISTRY", env_block)
 

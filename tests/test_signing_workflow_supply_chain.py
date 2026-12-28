@@ -33,20 +33,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-RELEASE_REGISTRY = "prepare-ha-mcp-release-registry-update.yml"
+CORE_REGISTRY = "core-release-registry-publish.yml"
 PUBLISH = "publish-rc-image.yml"
-COMPATIBILITY = "prepare-upstream-compatibility-attestation.yml"
 SIGNING_WORKFLOWS = {
-    RELEASE_REGISTRY: ("ha-mcp-release-registry-signing", ("HA_MCP_RELEASE_REGISTRY_SIGNING_KEY",)),
-    COMPATIBILITY: (
-        "upstream-attestation-signing",
-        (
-            "UPSTREAM_TRUST_REGISTRY_SIGNING_KEY",
-            "UPSTREAM_TRUST_REGISTRY_PUBLIC_KEY",
-            "UPSTREAM_TRUST_REGISTRY_KEY_ID",
-        ),
-    ),
+    CORE_REGISTRY: ("core-release-registry-signing", ("HA_CORE_RELEASE_REGISTRY_SIGNING_KEY",)),
 }
+# The signer's publication job runs this reviewed script and nothing else.
+PUBLISH_SCRIPT = ROOT / "scripts" / "core_registry_publish.sh"
+PUBLISH_COMMAND = "bash scripts/core_registry_publish.sh publish"
 SIGNING_LOCK = "hass_mcp_engineering_beta/requirements.lock"
 EXACT_PYTHON = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 SECRET_REFERENCE = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)")
@@ -92,8 +86,6 @@ OBSERVATION_STACK = (
     "docker/",
     "imagetools",
     "fake_ha_",
-    "review_upstream_read_release",
-    "inspect_upstream_dashboard_runtime",
 )
 SIGNING_JOB_ACTIONS = {
     "actions/checkout",
@@ -724,15 +716,20 @@ class PrivilegedJobSupplyChainGuardTests(unittest.TestCase):
 
     def test_guard_covers_every_privileged_job(self) -> None:
         privileged = set()
+        signers = set()
         for path in sorted(WORKFLOWS.glob("*.y*ml")):
             workflow = _load(path.name)
             for job_name, job in workflow.get("jobs", {}).items():
                 if _is_signing_job(job) or _has_write(_permissions(workflow, job)):
                     privileged.add((path.name, job_name))
+                if _is_signing_job(job):
+                    signers.add((path.name, job_name))
+        # The tests below run on every signer there is, not on a chosen one.
+        self.assertEqual(signers, {(name, "sign") for name in SIGNING_WORKFLOWS})
         for name in SIGNING_WORKFLOWS:
-            self.assertIn((name, "sign"), privileged)
             self.assertIn((name, "publish"), privileged)
-            self.assertNotIn((name, "evidence"), privileged)
+            for job_name in ("verify", "reverify", "dry-run-sign", "dry-run-publish"):
+                self.assertNotIn((name, job_name), privileged)
         for job_name in ("claim", "build", "promote"):
             self.assertIn((PUBLISH, job_name), privileged)
         for job_name in ("verify-release", "verify-image", "summary"):
@@ -750,36 +747,48 @@ class PrivilegedJobSupplyChainGuardTests(unittest.TestCase):
         self.assertEqual(publishing, {PUBLISH})
         self.assertEqual(REVIEWED_EXCEPTIONS, {})
 
-    def test_signing_workflows_split_observation_signing_and_publication(self) -> None:
+    def test_signing_workflows_split_verification_signing_and_publication(self) -> None:
+        condition = (
+            "github.ref == 'refs/heads/main' && github.repository == 'jeter-1/hass-mcp-admin'"
+            " && github.event_name == 'workflow_dispatch'"
+        )
         for name, (environment, secrets) in SIGNING_WORKFLOWS.items():
             with self.subTest(workflow=name):
                 workflow = _load(name)
                 jobs = workflow["jobs"]
-                self.assertEqual(set(jobs), {"evidence", "sign", "publish"})
+                needs = {
+                    "verify": None,
+                    "sign": "verify",
+                    "reverify": ["verify", "sign"],
+                    "publish": ["verify", "sign", "reverify"],
+                    "dry-run-sign": "verify",
+                    "dry-run-publish": ["verify", "dry-run-sign"],
+                }
+                self.assertEqual({key: job.get("needs") for key, job in jobs.items()}, needs)
                 self.assertEqual(workflow["permissions"], {"contents": "read"})
-                self.assertEqual(jobs["evidence"]["permissions"], {"contents": "read"})
-                self.assertEqual(jobs["sign"]["permissions"], {"contents": "read"})
-                self.assertEqual(
-                    jobs["publish"]["permissions"],
-                    {"contents": "write", "pull-requests": "write"},
-                )
-                self.assertEqual(jobs["sign"]["environment"], environment)
-                self.assertNotIn("environment", jobs["evidence"])
-                self.assertNotIn("environment", jobs["publish"])
-                self.assertEqual(jobs["sign"]["needs"], "evidence")
-                self.assertEqual(jobs["publish"]["needs"], "sign")
-                for job_name in ("evidence", "sign", "publish"):
-                    job = jobs[job_name]
-                    self.assertEqual(job["if"], "github.ref == 'refs/heads/main'")
+                for job_name, job in jobs.items():
+                    self.assertEqual(
+                        job["permissions"],
+                        {"contents": "write" if job_name == "publish" else "read"},
+                    )
+                    self.assertEqual(
+                        job.get("environment"), environment if job_name == "sign" else None
+                    )
+                    dry_run = {"verify": ""}.get(
+                        job_name,
+                        " && inputs.dry_run == "
+                        + ("true" if job_name.startswith("dry-run-") else "false"),
+                    )
+                    self.assertEqual(job["if"], condition + dry_run)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     self.assertIsInstance(job["timeout-minutes"], int)
                 sign_text = json.dumps(jobs["sign"])
                 for secret in secrets:
                     self.assertIn(f"secrets.{secret}", sign_text)
-                    self.assertNotIn(secret, json.dumps(jobs["evidence"]))
-                    self.assertNotIn(secret, json.dumps(jobs["publish"]))
-                self.assertNotIn("github.token", sign_text)
-                self.assertNotIn("github.token", json.dumps(jobs["evidence"]))
+                    for job_name in set(jobs) - {"sign"}:
+                        self.assertNotIn(secret, json.dumps(jobs[job_name]))
+                for job_name in set(jobs) - {"publish"}:
+                    self.assertNotIn("github.token", json.dumps(jobs[job_name]))
                 self.assertEqual(
                     {
                         _action(step)
@@ -789,30 +798,32 @@ class PrivilegedJobSupplyChainGuardTests(unittest.TestCase):
                     {"actions/checkout", "actions/download-artifact"},
                 )
 
-    def test_evidence_job_installs_only_hash_locked_runtime_on_exact_python(self) -> None:
+    def test_verification_jobs_install_only_hash_locked_runtime_on_exact_python(self) -> None:
         for name in SIGNING_WORKFLOWS:
-            with self.subTest(workflow=name):
-                job = _load(name)["jobs"]["evidence"]
-                self.assertEqual(
-                    job_violations(
-                        {"permissions": {"contents": "write"}},
-                        job,
-                        signing_workflow=False,
+            for job_name in ("verify", "reverify"):
+                with self.subTest(workflow=name, job=job_name):
+                    job = _load(name)["jobs"][job_name]
+                    # Judged as if it held a write token: only the rules for
+                    # checkout, Python and installs apply to it then.
+                    self.assertEqual(
+                        job_violations(
+                            {"permissions": {"contents": "write"}},
+                            {**job, "permissions": {"contents": "write"}},
+                            signing_workflow=False,
+                        ),
+                        set(),
                     )
-                    - {"SIGNING_JOB_HAS_WRITE"},
-                    set(),
-                )
-                installs = [
-                    step for step in job["steps"] if PIP_INSTALL.search(_run_text(step))
-                ]
-                self.assertEqual(len(installs), 1)
-                self.assertIn(f"-r {SIGNING_LOCK}", installs[0]["run"])
+                    installs = [
+                        step for step in job["steps"] if PIP_INSTALL.search(_run_text(step))
+                    ]
+                    self.assertEqual(len(installs), 1)
+                    self.assertEqual(installs[0]["run"], LOCKED_INSTALL)
 
     def test_artifacts_are_bound_by_id_and_hash_between_jobs(self) -> None:
         for name in SIGNING_WORKFLOWS:
             with self.subTest(workflow=name):
                 jobs = _load(name)["jobs"]
-                for job_name, upstream in (("sign", "evidence"), ("publish", "sign")):
+                for job_name, upstream in (("sign", "verify"), ("publish", "sign")):
                     downloads = [
                         step
                         for step in jobs[job_name]["steps"]
@@ -825,7 +836,7 @@ class PrivilegedJobSupplyChainGuardTests(unittest.TestCase):
                     )
                     self.assertNotIn("name", downloads[0]["with"])
                     self.assertNotIn("pattern", downloads[0]["with"])
-                for job_name in ("evidence", "sign"):
+                for job_name in ("verify", "sign"):
                     uploads = [
                         step
                         for step in jobs[job_name]["steps"]
@@ -835,21 +846,32 @@ class PrivilegedJobSupplyChainGuardTests(unittest.TestCase):
                     self.assertEqual(uploads[0]["with"]["retention-days"], 1)
                     self.assertEqual(uploads[0]["with"]["if-no-files-found"], "error")
                     self.assertIn("${{ github.run_attempt }}", uploads[0]["with"]["name"])
-                publish = json.dumps(jobs["publish"])
-                self.assertIn("needs.sign.outputs.manifest_sha256", publish)
-                self.assertIn("sha256sum --strict --check", publish)
-                self.assertIn("credential.helper=!gh auth git-credential", publish)
+                # The digests of both manifests travel as job outputs, beside the
+                # artifacts; the publication script compares them and every file.
+                self.assertIn("needs.verify.outputs.inputs_manifest_sha256", json.dumps(jobs["sign"]))
+                self.assertIn("sha256sum --strict --check", json.dumps(jobs["sign"]))
+                publish = jobs["publish"]["steps"][-1]
+                self.assertEqual(
+                    publish["env"]["MANIFEST_SHA256"],
+                    "${{ needs.sign.outputs.manifest_sha256 }}",
+                )
+                self.assertEqual(publish["run"], PUBLISH_COMMAND)
+                script = PUBLISH_SCRIPT.read_text(encoding="utf-8")
+                self.assertIn("sha256sum --strict --check", script)
+                self.assertIn("credential.helper=!gh auth git-credential", script)
 
     def test_publication_push_uses_step_scoped_token_only(self) -> None:
         for name in SIGNING_WORKFLOWS:
             with self.subTest(workflow=name):
-                steps = _load(name)["jobs"]["publish"]["steps"]
-                pushing = [step for step in steps if "push origin" in step.get("run", "")]
-                self.assertEqual(len(pushing), 1)
-                self.assertEqual(pushing[0]["env"]["GH_TOKEN"], "${{ github.token }}")
-                self.assertIn("-c credential.helper= ", pushing[0]["run"])
-                self.assertNotIn("extraheader", json.dumps(steps))
-                self.assertNotIn("GH_TOKEN", json.dumps(_load(name)["jobs"]["publish"].get("env", {})))
+                job = _load(name)["jobs"]["publish"]
+                holders = [step for step in job["steps"] if "github.token" in json.dumps(step)]
+                self.assertEqual(len(holders), 1)
+                self.assertEqual(holders[0]["env"]["GH_TOKEN"], "${{ github.token }}")
+                self.assertEqual(holders[0]["run"], PUBLISH_COMMAND)
+                self.assertNotIn("GH_TOKEN", json.dumps(job.get("env", {})))
+                self.assertIn("-c credential.helper= ", PUBLISH_SCRIPT.read_text(encoding="utf-8"))
+                self.assertNotIn("extraheader", json.dumps(job))
+                self.assertNotIn("extraheader", PUBLISH_SCRIPT.read_text(encoding="utf-8"))
 
 
 class GuardMutationTests(unittest.TestCase):
@@ -973,21 +995,27 @@ class GuardMutationTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertIn("SIGNING_JOB_HAS_WRITE", self._mutated(name, mutate)["sign"])
 
-    def test_moving_secret_into_evidence_or_publish_job_fails(self) -> None:
+    def test_moving_secret_into_observation_or_publish_job_fails(self) -> None:
+        def observe(job):
+            job["steps"].append({"name": "observe", "run": "docker pull ghcr.io/example/image"})
+
+        cases = (
+            ("verify", observe, "SIGNING_JOB_RUNS_OBSERVATION_STACK"),
+            ("publish", lambda job: None, "SIGNING_JOB_HAS_WRITE"),
+        )
         for name, (_environment, secrets) in SIGNING_WORKFLOWS.items():
-            for job_name in ("evidence", "publish"):
-                def mutate(workflow, job_name=job_name, secret=secrets[0]):
+            for job_name, prepare, expected in cases:
+                def mutate(workflow, job_name=job_name, prepare=prepare, secret=secrets[0]):
+                    prepare(workflow["jobs"][job_name])
                     workflow["jobs"][job_name]["steps"][0].setdefault("env", {})[
                         "LEAK"
                     ] = f"${{{{ secrets.{secret} }}}}"
                 with self.subTest(workflow=name, job=job_name):
-                    found = self._mutated(name, mutate)[job_name]
                     # A secret makes the job a signer; it then fails on its
-                    # observation stack (evidence) or its write token (publish).
-                    self.assertTrue(
-                        found
-                        & {"SIGNING_JOB_HAS_WRITE", "SIGNING_JOB_RUNS_OBSERVATION_STACK"}
-                    )
+                    # observation stack or its write token. A secret alone in
+                    # `verify` is refused by the workflow's own test
+                    # (test_hamcp278_core_registry_publication).
+                    self.assertIn(expected, self._mutated(name, mutate)[job_name])
 
     def test_secret_in_job_env_or_second_step_fails(self) -> None:
         for name, (_environment, secrets) in SIGNING_WORKFLOWS.items():
@@ -1293,7 +1321,7 @@ class ChainedInstallGuardTests(unittest.TestCase):
         step["run"] = run
         return workflow_violations(name, workflow).get("sign", set())
 
-    def test_codex_chained_probe_fails_in_both_signing_jobs(self) -> None:
+    def test_codex_chained_probe_fails_in_the_signing_job(self) -> None:
         for name in SIGNING_WORKFLOWS:
             for label, run in self.CHAINS.items():
                 with self.subTest(workflow=name, chain=label):
@@ -1455,7 +1483,7 @@ class PythonInterpreterGuardTests(unittest.TestCase):
     def _sign_with(self, name: str, run: str) -> set[str]:
         return ChainedInstallGuardTests._sign_with(self, name, run)
 
-    def test_codex_attached_option_probes_fail_in_both_signing_jobs(self) -> None:
+    def test_codex_attached_option_probes_fail_in_the_signing_job(self) -> None:
         probes = {
             "-mpip chained": f"{LOCKED_INSTALL} && python -mpip install {UNHASHED_PACKAGE}",
             "-Impip chained": f"{LOCKED_INSTALL} && python3 -Impip install {UNHASHED_PACKAGE}",
@@ -2421,144 +2449,6 @@ class PublishingScriptIsolatedRuntimeTests(unittest.TestCase):
                         self.assertIn(label, canonical)
                         self.assertEqual(ast.dump(node), ast.dump(canonical[label]))
 
-
-# How each workflow binds the recorded revision to the verified attestation.
-ATTESTED_REVISION = {
-    RELEASE_REGISTRY: (
-        'print(provenance["workflow_sha"])',
-        'revision="$(cat "$RUNNER_TEMP/attested-revision.txt")"',
-    ),
-    COMPATIBILITY: (
-        '"revision": provenance["workflow_sha"]',
-        'revision="$(python -c \'import json, sys; print(json.load(open(sys.argv[1]))["revision"])\' '
-        '"$RUNNER_TEMP/attested.json")"',
-    ),
-}
-
-
-def provenance_violations(name: str, source: str) -> set[str]:
-    """Return why a workflow's image step would accept label-only evidence."""
-    violations: set[str] = set()
-    image = next(
-        step
-        for step in yaml.safe_load(source)["jobs"]["evidence"]["steps"]
-        if step.get("id") == "image"
-    )["run"]
-    for required in (
-        "python scripts/verify_upstream_image_provenance.py",
-        '--index-digest "$index_digest"',
-        '--source-commit "${{ steps.source.outputs.source_commit }}"',
-        '--version "$VERSION"',
-    ):
-        if required not in image:
-            violations.add("ATTESTATION_NOT_VERIFIED")
-    extracted, assigned = ATTESTED_REVISION[name]
-    assignments = [
-        line.strip()
-        for line in image.splitlines()
-        if re.match(r"\s*revision=", line)
-    ]
-    if extracted not in image or assignments != [assigned]:
-        violations.add("REVISION_NOT_ATTESTED")
-    if 'test "$label_revision" = "$revision"' not in image:
-        violations.add("LABEL_AGREEMENT_UNCHECKED")
-    # The revision is never taken from an image label.
-    if re.search(r'(?<![A-Za-z_])revision="\$\(docker image inspect', source):
-        violations.add("REVISION_FROM_LABEL")
-    # Annotation strings are only locators inside the verifier, never evidence.
-    for prohibited in (
-        '"slsa" in',
-        "spdx\" in",
-        "in-toto.io/predicate-type",
-        "vnd.docker.reference.type",
-    ):
-        if prohibited in source:
-            violations.add("ANNOTATION_AS_EVIDENCE")
-    if len(re.findall(r'imagetools inspect(?: --raw)? "\$tagged"', source)) != 1:
-        violations.add("TAG_RESOLVED_MORE_THAN_ONCE")
-    if (
-        'docker pull --platform linux/amd64 "$image"' in source
-        or 'docker image inspect "$image"' in source
-    ):
-        violations.add("MUTABLE_IMAGE_REFERENCE")
-    return violations
-
-
-class ProvenanceWorkflowTests(unittest.TestCase):
-    def _source(self, name: str) -> str:
-        return (WORKFLOWS / name).read_text(encoding="utf-8")
-
-    def _assert_mutation(self, name: str, old: str, new: str, expected: str) -> None:
-        source = self._source(name)
-        self.assertIn(old, source)
-        self.assertIn(expected, provenance_violations(name, source.replace(old, new)))
-
-    def test_both_workflows_verify_attestation_payloads(self) -> None:
-        for name in SIGNING_WORKFLOWS:
-            with self.subTest(workflow=name):
-                self.assertEqual(provenance_violations(name, self._source(name)), set())
-
-    def test_label_only_revision_fails(self) -> None:
-        for name in SIGNING_WORKFLOWS:
-            with self.subTest(workflow=name):
-                # Take the revision from the image label instead of the attestation.
-                self._assert_mutation(
-                    name,
-                    'label_revision="$(docker image inspect',
-                    'revision="$(docker image inspect',
-                    "REVISION_FROM_LABEL",
-                )
-                _, assigned = ATTESTED_REVISION[name]
-                self._assert_mutation(name, assigned, 'revision="unverified"', "REVISION_NOT_ATTESTED")
-                # A later reassignment cannot replace the attested revision.
-                self._assert_mutation(
-                    name,
-                    assigned,
-                    assigned + '\n          revision="$label_revision"',
-                    "REVISION_NOT_ATTESTED",
-                )
-                self._assert_mutation(
-                    name, 'provenance["workflow_sha"]', 'provenance["version"]', "REVISION_NOT_ATTESTED"
-                )
-
-    def test_dropping_verifier_or_label_agreement_fails(self) -> None:
-        for name in SIGNING_WORKFLOWS:
-            with self.subTest(workflow=name):
-                self._assert_mutation(
-                    name,
-                    "python scripts/verify_upstream_image_provenance.py",
-                    "true scripts/verify_upstream_image_provenance.py",
-                    "ATTESTATION_NOT_VERIFIED",
-                )
-                self._assert_mutation(
-                    name,
-                    '--source-commit "${{ steps.source.outputs.source_commit }}"',
-                    "",
-                    "ATTESTATION_NOT_VERIFIED",
-                )
-                self._assert_mutation(
-                    name,
-                    'test "$label_revision" = "$revision"',
-                    "true",
-                    "LABEL_AGREEMENT_UNCHECKED",
-                )
-
-    def test_annotation_strings_or_mutable_tags_as_evidence_fail(self) -> None:
-        for name in SIGNING_WORKFLOWS:
-            with self.subTest(workflow=name):
-                self._assert_mutation(
-                    name,
-                    'immutable="${UPSTREAM_IMAGE_REPOSITORY}@${index_digest}"',
-                    'immutable="${UPSTREAM_IMAGE_REPOSITORY}@${index_digest}"\n'
-                    '          grep -q "in-toto.io/predicate-type" "$inspect"',
-                    "ANNOTATION_AS_EVIDENCE",
-                )
-                self._assert_mutation(
-                    name,
-                    'docker pull --platform linux/amd64 "$immutable"',
-                    'docker pull --platform linux/amd64 "$image"',
-                    "MUTABLE_IMAGE_REFERENCE",
-                )
 
 if __name__ == "__main__":
     unittest.main()

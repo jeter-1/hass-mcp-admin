@@ -35,7 +35,10 @@ W1_GOLDEN_PATH = FIXTURES / "scoring-golden.json"
 W1_PROVENANCE_PATH = FIXTURES / "provenance.json"
 W1_GENERATOR_PATH = FIXTURES / "generate_scoring_fixtures.py"
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
-REGISTRY = PACKAGE / "upstream_release_registry.json"
+# The reviewed ha-mcp 9.2.0 source, as Engineering's release registry named it
+# until 2.21.0 removed ha-mcp and that registry (HAMCP-652).
+SOURCE_COMMIT = "51e3aac788482a081807591cd5d58d07dc4e540b"
+SOURCE_REPOSITORY = "https://github.com/homeassistant-ai/ha-mcp"
 GOLDEN = json.loads(GOLDEN_PATH.read_text(encoding="ascii"))
 COMPONENT = "custom_components/ha_mcp_tools"
 AMBIGUOUS_FLOORS = "ambiguously matches multiple floors"
@@ -161,12 +164,10 @@ class GoldenProvenanceTests(unittest.TestCase):
             f"{COMPONENT}/websocket_api/search.py":
                 ["_entity_match_type", "_is_alias_driven", "_get_match_type_tier"],
         })
-        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
-        release = next(r for r in registry["releases"] if r.get("version") == "9.2.0")
         for record in (provenance["source"], GOLDEN["source"]):
             self.assertEqual(record["version"], "9.2.0")
-            self.assertEqual(record["commit"], release["source_commit"])
-            self.assertEqual(record["repository"], release["source_repository"])
+            self.assertEqual(record["commit"], SOURCE_COMMIT)
+            self.assertEqual(record["repository"], SOURCE_REPOSITORY)
 
     def test_generator_pins_what_it_executes(self) -> None:
         tree = ast.parse(GENERATOR_PATH.read_text(encoding="utf-8"))
@@ -196,11 +197,9 @@ class GoldenProvenanceTests(unittest.TestCase):
         self.assertEqual(provenance["generator"]["sha256"],
                          "8df4a13282b0564e58311dc7cbc64166230342505c222f301a464565ab7f9ff1")
         self.assertEqual(provenance["source"]["files"], golden["source"]["sha256"])
-        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
-        release = next(r for r in registry["releases"] if r.get("version") == "9.2.0")
         for record in (provenance["source"], golden["source"]):
             self.assertEqual(record["version"], "9.2.0")
-            self.assertEqual(record["commit"], release["source_commit"])
+            self.assertEqual(record["commit"], SOURCE_COMMIT)
 
     def test_scoring_header_names_the_pinned_source_and_carries_the_license(self) -> None:
         doc = scoring.__doc__
@@ -476,7 +475,6 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/providers/core_dashboard.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.core_contracts")),
-            ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
             ("ha_mcp_engineering/recorder_settings/projection.py", (
                 "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's

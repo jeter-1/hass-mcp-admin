@@ -27,6 +27,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, CONTEXT_NEEDLE, ID_SECRET, SECRET, Base, SyntheticWebSocket, state,
 )
@@ -37,8 +38,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUI
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, projections, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_1_config as upstream_config  # noqa: E402
-from ha_mcp_engineering.providers.upstream_reads_9_2_keys import ROWS as TWIN_ROWS  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
 from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
@@ -716,7 +715,7 @@ class RegistrationTests(unittest.TestCase):
                                 if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
         weakened = {
             "other_capability": {"capability": other_capability},
-            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
             "other_provider": {"preferred_provider": "ha_mcp"},
             "fallback_provider": {"fallback_providers": ("ha_mcp",)},
             "direct_fallback": {"explicit_direct_fallback_allowed": True},
@@ -729,12 +728,6 @@ class RegistrationTests(unittest.TestCase):
                         patch.object(routing, "routing_for_tool", return_value=decision) as routed:
                     self.assertFalse(routing.native_list_policy_allows_read(name))
                     routed.assert_called_once_with(name)
-
-    def test_the_delegated_twins_stay_routed(self):
-        # Retirement is a later PR (sheet B8).
-        for twin in ("ha_config_get_label", "ha_config_get_category", "ha_config_list_groups"):
-            self.assertIn(twin, upstream_config.PROJECTIONS)
-            self.assertIn(twin, TWIN_ROWS)
 
     def test_projection_keys_are_closed(self):
         fields, invalid = projections.project_label(label("synthetic_a", **{ATTRIBUTE_NEEDLE: 1}))
@@ -750,7 +743,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual((invalid, truncated), ([], False))
 
 
-# Every key the delegated twin admits (``upstream_reads_9_2_keys.py``) maps
+# Every key the ha-mcp 9.2.0 twin served (tests/support/ha_mcp_920.py) maps
 # to a native row field, a native reply key, or a named exclusion.
 _ENVELOPE = ("excluded", "the Engineering envelope reports success and errors")
 _SINGLE = ("excluded", "the single-item mode is the id filter")
@@ -789,7 +782,7 @@ class ParityTests(RegistryBase):
         arguments = AuthorityTests.ARGUMENTS
         for twin, (contract, mapping) in PARITY.items():
             with self.subTest(twin):
-                self.assertEqual(set(mapping), set(TWIN_ROWS[twin].admitted))
+                self.assertEqual(set(mapping), ha_mcp_920.admitted(twin))
                 reply = await self.run_list(contract, **arguments[contract.name])
                 row = reply[contract.row_key][0]
                 for key, (kind, target) in mapping.items():

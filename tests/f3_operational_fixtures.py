@@ -911,7 +911,7 @@ class FakeBackupGateway:
         if self.provider_dispatches > 1:
             raise AssertionError("backup dispatched more than once")
         if self.behavior == "confirmed_rejection":
-            raise OperationalGatewayError("backup_rejected", dispatched=True)
+            raise OperationalGatewayError("operation_rejected", dispatched=True)
         if self.behavior == "response_lost_before_effect":
             raise OperationalGatewayError("indeterminate_dispatch", dispatched=True)
         self.new_backup = True

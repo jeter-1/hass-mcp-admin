@@ -41,8 +41,8 @@ plan.
 
 The checker itself has no live transport, MCP client, credential access,
 subprocess invocation, or file-writing path. Tests verify both that property and
-the default manifest's tools against the repository's native and exact upstream
-read classifications.
+the default manifest's tools against the repository's native read
+classifications.
 
 ## Manual workflow
 
@@ -229,6 +229,14 @@ duplicated, or contradictory blocker inventory. Deficiency #14 remains related
 to #2 rather than becoming a duplicate blocker. The snapshot's tracked
 nonblocking inventory is empty since HAMCP-690 superseded deficiency #19; the
 source digest still names the HAMCP-089 register that listed it.
+
+HAMCP-899 (2.21) removed ha-mcp from the server. The sentinels
+`upstream-ha-mcp-exact-admission`, `upstream-read-gateway-zero-fallback`,
+`upstream-dashboard-zero-fallback` and `read-delegated-upstream` and the
+`delegated_overview_read` observation are gone with it, because no later
+release can observe them. The map dashboard sentinel stays without its two
+ha-mcp provider checks. The tool counts describe the target build and change
+with the target.
 
 Exit codes:
 

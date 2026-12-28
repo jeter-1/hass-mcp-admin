@@ -7,8 +7,7 @@ derives, from current source only, the four inventories that define those
 paths:
 
 * ``tool_catalog``: the static client-visible catalog (``CAPABILITIES`` and
-  ``BETA_NATIVE_CAPABILITIES``) plus every reviewed ha-mcp tool policy and the
-  compiled special read adapters behind the one public endpoint;
+  ``BETA_NATIVE_CAPABILITIES``);
 * ``reader_purposes``: the purpose-bound native configuration file readers;
 * ``core_profiles``: every compiled Core capability profile
   (``CORE_RUNTIME_CAPABILITY_PROFILES``);
@@ -57,12 +56,10 @@ REQUIREMENT_TYPES = (
     "new_reader_purpose",
     "new_reader_contract",
     "new_signed_profile",
-    "upstream_admission",
     "impossible_via_ha_api",
     "owner_decision",
     "feature_work",
 )
-_POLICY_FILE = re.compile(r"^upstream_tool_policy(?:_([0-9]+)_([0-9]+)_([0-9]+))?\.json$")
 
 if str(BETA) not in sys.path:
     sys.path.insert(0, str(BETA))
@@ -92,38 +89,10 @@ def _plain(value: Any) -> Any:
 
 def _tool_catalog() -> dict[str, Any]:
     from ha_mcp_engineering import capabilities
-    from ha_mcp_engineering.providers import (
-        upstream_blueprint,
-        upstream_platform_reads,
-        upstream_reads_8_6,
-        upstream_search_8_6,
-        upstream_yaml_reader,
-    )
 
     items: dict[str, Any] = {}
     for entry in capabilities.CAPABILITIES + capabilities.BETA_NATIVE_CAPABILITIES:
         items["native:" + entry["tool"]] = _plain(entry)
-    for path in sorted(RUNTIME.glob("upstream_tool_policy*.json")):
-        if not _POLICY_FILE.match(path.name):
-            continue
-        policy = json.loads(path.read_text(encoding="utf-8"))
-        version = policy["reviewed_upstream_version"]
-        for tool in policy["tools"]:
-            items["ha_mcp_" + version + ":" + tool["upstream_name"]] = {
-                "classification": tool["classification"],
-                "exposed_name": tool.get("exposed_name"),
-                "argument_restrictions": tool.get("argument_restrictions"),
-                "input_schema_fingerprint": tool.get("input_schema_fingerprint"),
-            }
-    adapters = {
-        upstream_reads_8_6.ADAPTER: sorted(upstream_reads_8_6.INPUT_FINGERPRINTS),
-        upstream_search_8_6.ADAPTER: upstream_search_8_6.ENTRY_FINGERPRINT,
-        upstream_yaml_reader.TOOL_NAME: "optional_reviewed_yaml_reader",
-    }
-    adapters.update(upstream_blueprint.ADAPTER_BINDINGS)
-    adapters.update(upstream_platform_reads.ADAPTER_BINDINGS)
-    for name, binding in adapters.items():
-        items["adapter:" + name] = _plain(binding)
     return items
 
 

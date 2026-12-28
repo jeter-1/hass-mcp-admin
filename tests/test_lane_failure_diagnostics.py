@@ -210,7 +210,7 @@ class FailureReceipts(unittest.TestCase):
                     'journal_sha256': lane.JOURNAL_SHA256, 'manifest_sha256': 'c' * 64,
                     'host_admission': {'other_heavy_jobs': 0},
                     'network_posture': {'driver': 'bridge', 'host_bind_address': '127.0.0.1', 'egress_allowed': True},
-                    'container_memory': {'core': '2g', 'upstream': '768m', 'fixture': '128m'},
+                    'container_memory': {'core': '2g', 'fixture': '128m'},
                     'mode': 'local', 'pull': 'never', 'cleanup': {'clean': True,
                     'containers_absent': True, 'network_absent': True, 'configuration_absent': True}}
         self.assertEqual(lane.canonical(receipt), lane.canonical(expected))

@@ -18,14 +18,12 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from ha_mcp_engineering.capabilities import FORMER_DELEGATED_READ_NAMES  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     DELEGATED_CORE_REQUIREMENTS,
     INTERNAL_ONLY_DELEGATED_READS,
     RETIRED_DELEGATED_READ_TOOLS,
     RETIRED_DELEGATED_READS,
-)
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
 )
 from support.retired_2_17 import RETIRED_2_17  # noqa: E402
 from support.retired_2_21 import RETIRED_2_21, RETIRED_2_21_LAST  # noqa: E402
@@ -45,14 +43,10 @@ class RetiredSet(unittest.TestCase):
         self.assertEqual(INTERNAL_ONLY_DELEGATED_READS, frozenset())
         self.assertEqual(DELEGATED_CORE_REQUIREMENTS, {})
 
-    def test_every_read_any_reviewed_release_routes_is_retired(self):
-        releases = load_reviewed_upstream_release_registry().by_version
-        self.assertTrue(releases)
-        for version, release in releases.items():
-            with self.subTest(version=version):
-                reads = {entry.upstream_name for entry in release.policy.tools if entry.is_read_route}
-                self.assertTrue(reads)
-                self.assertEqual(reads - RETIRED_DELEGATED_READS, set())
+    def test_every_former_delegated_name_is_a_retired_read(self):
+        reads = {name.removeprefix("ha_mcp__") for name in FORMER_DELEGATED_READ_NAMES}
+        self.assertTrue(reads)
+        self.assertEqual(reads - RETIRED_DELEGATED_READS, set())
 
     def test_the_routes_comment_names_the_native_script_reader(self):
         source = Path(

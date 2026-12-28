@@ -554,6 +554,13 @@ class RC1PublicContractTests(unittest.TestCase):
                 "preferred_provider": "standard_ha_mcp",
             }
         )
+        for name in ("call_service", "reload_domain"):
+            baseline_routing[name].update(
+                {
+                    "route": "standard_mcp_preferred",
+                    "preferred_provider": "standard_ha_mcp",
+                }
+            )
         baseline_routing["upsert_automation"].update(
             {
                 "route": "transitional_direct",

@@ -1508,7 +1508,7 @@ class ManifestAndWorkflow(unittest.TestCase):
         wanted=[*(f'scripts/{n}_contract_acceptance.py' for n in ('helper_value','marketplace_read','security_metadata',
                                                                'device_configuration','created_object','thread_matter_topology')),
                 *(f'scripts/core_{n}_local.py' for n in ('created_object','device_configuration','helper_value','marketplace_read',
-                                                         'read_replay_capture','security_metadata','thread_matter_topology_a2',
+                                                         'security_metadata','thread_matter_topology_a2',
                                                          'thread_matter_topology')),
                 'scripts/core_lane_host.py','scripts/core_evidence_lane_group.py','scripts/harness_send.py',
                 'tests/fixtures/hamcp297_matter_server_stub/**','tests/fixtures/hamcp366_device_configuration_lane/**',

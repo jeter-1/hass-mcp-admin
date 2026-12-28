@@ -103,9 +103,7 @@ TEMPLATE_COUNT_WARNING = (
 )
 UNAVAILABLE_WARNINGS = {
     "yaml_reader_not_admitted": (
-        "The dependency_index YAML reader is not admitted (for example ha-mcp without "
-        "its filesystem tools, where ha_config_get_yaml is not offered); no YAML "
-        "configuration was read."
+        "The dependency_index YAML reader is not admitted; no YAML configuration was read."
     ),
     "yaml_reader_purpose_mismatch": (
         "The supplied YAML reader was not captured for the dependency_index purpose; "

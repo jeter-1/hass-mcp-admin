@@ -30,6 +30,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, STATE_NEEDLE, Base, SyntheticWebSocket, registry_row, state,
 )
@@ -40,8 +41,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUI
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, projections, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_1_entities as upstream_entities  # noqa: E402
-from ha_mcp_engineering.providers.upstream_reads_9_2_keys import ROWS as TWIN_ROWS  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
 from ha_mcp_engineering.search import configs, engine  # noqa: E402
@@ -1120,7 +1119,7 @@ class RegistrationTests(unittest.TestCase):
                                     if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
             weakened = {
                 "other_capability": {"capability": other_capability},
-                "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+                "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
                 "other_provider": {"preferred_provider": "ha_mcp"},
                 "fallback_provider": {"fallback_providers": ("ha_mcp",)},
                 "direct_fallback": {"explicit_direct_fallback_allowed": True},
@@ -1130,13 +1129,6 @@ class RegistrationTests(unittest.TestCase):
                 with self.subTest(name=name, change=label), patch.object(routing, "routing_for_tool",
                                                                           return_value=decision):
                     self.assertFalse(routing.native_list_policy_allows_read(name))
-
-    def test_the_delegated_twins_stay_routed(self):
-        # B1/B8: ha_get_zone and ha_get_todo stay until 2.15.
-        for twin in ("ha_get_zone", "ha_get_todo"):
-            with self.subTest(twin):
-                self.assertIn(twin, upstream_entities.PROJECTIONS)
-                self.assertIn(twin, TWIN_ROWS)
 
 
 class CoreRowTests(unittest.TestCase):
@@ -1332,8 +1324,8 @@ class ParityTests(unittest.TestCase):
     }
 
     def test_every_twin_key_is_mapped(self):
-        self.assertEqual(set(self.ZONE), set(TWIN_ROWS["ha_get_zone"].admitted))
-        self.assertEqual(set(self.TODO), set(TWIN_ROWS["ha_get_todo"].admitted))
+        self.assertEqual(set(self.ZONE), ha_mcp_920.admitted("ha_get_zone"))
+        self.assertEqual(set(self.TODO), ha_mcp_920.admitted("ha_get_todo"))
         for table, keys, row_key in ((self.ZONE, ZONE_KEYS, "zones"), (self.TODO, TODO_KEYS, "todo_lists")):
             for key, (kind, target) in table.items():
                 with self.subTest(key=key):

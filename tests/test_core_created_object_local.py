@@ -1915,7 +1915,6 @@ class Orchestration(unittest.TestCase):
                     self.assertEqual(exercise.await_args.args[:2], (group, out / "engineering-state"))
                     # The disposable configuration existed, closed, while the lane ran.
                     self.assertEqual(os.environ["REAL_HA_URL"], "http://127.0.0.1:18123")
-                    self.assertNotIn("REAL_HA_UPSTREAM_IMAGE", os.environ)
                     self.assertEqual(os.environ["HA_CONTRACT_CONTAINER"], core)
                 result = json.loads((out / (group + ".json")).read_text())
                 self.assertEqual(sorted(path.name for path in out.iterdir()),

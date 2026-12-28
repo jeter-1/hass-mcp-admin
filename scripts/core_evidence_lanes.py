@@ -71,8 +71,7 @@ def main():
         except subprocess.TimeoutExpired:
             record("general", False, {"failure_type": "TimeoutExpired"})
     elif sys.argv[1:] == ["cleanup"]:
-        b = slot(value); names = ["beta25-real-ha-" + b["lane"], "beta25-real-ha-writer-" + b["lane"],
-                                 "beta25-real-ha-upstream-" + b["lane"]]
+        b = slot(value); names = ["beta25-real-ha-" + b["lane"], "beta25-real-ha-writer-" + b["lane"]]
         containers = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
                                     capture_output=True, check=True, timeout=30).stdout.decode().splitlines()
         networks = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}"],

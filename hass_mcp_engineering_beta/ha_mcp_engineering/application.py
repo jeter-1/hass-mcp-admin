@@ -1,7 +1,6 @@
 """Beta application composition, validation, and structured startup."""
 
 import asyncio
-import base64
 from contextlib import contextmanager
 import functools
 import logging
@@ -9,7 +8,6 @@ import os
 import sys
 import ipaddress
 import time
-from urllib.parse import parse_qsl, unquote, urlsplit
 
 from starlette.responses import HTMLResponse
 import uvicorn
@@ -26,11 +24,8 @@ from .device_configuration.service import DEVICE_CONFIGURATION_OPERATIONS
 from .configuration import (
     MAX_TRUSTED_PROXY_CIDRS,
     MIN_ACCESS_SECRET_LENGTH,
-    RouteOnlySecretPathError,
-    SeparatorOnlySecretPathError,
     Settings,
     load_settings,
-    parse_upstream_dashboard_endpoint,
 )
 from .errors import ConfigurationError, GovernanceError
 from . import secret_paths
@@ -48,7 +43,6 @@ from .clients.websocket import HeldWebSocketSession
 from .governance import GOVERNANCE
 from .governance.approval_notifications import validate_notification_service
 from .governance.runtime import STORAGE_REFUSAL_NEXT_STEP, storage_refusal_code
-from .governance.validation import SENSITIVE_KEYS
 from .dependency import DEPENDENCY_ANALYSIS
 from .reliability import RELIABILITY_ANALYSIS
 from .impact import CHANGE_IMPACT_ANALYSIS
@@ -61,7 +55,6 @@ from .providers.core_dashboard import (
     CoreDashboardSaver,
     GovernedDashboardProvider,
 )
-from .providers.upstream_registry import RegistryValidationError, UpstreamTrustRegistry
 from .ha_core_readmission.runtime import CORE_READMISSION
 from .trace_snapshots.runtime import TRACE_SNAPSHOTS
 from .signed_registry import (
@@ -151,26 +144,6 @@ def validate_settings(settings: Settings) -> None:
             ipaddress.ip_network(value, strict=False)
         except ValueError:
             errors.append("trusted_proxy_cidrs contains an invalid IP address or CIDR")
-    try:
-        parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
-    except (SeparatorOnlySecretPathError, RouteOnlySecretPathError) as exc:
-        # HAMCP-288 round 4: the specific reason; it names the option and
-        # carries no part of the value.
-        errors.append(str(exc))
-    except ValueError:
-        errors.append(
-            "upstream_dashboard_mcp_url is malformed or lacks a secret-bearing credential"
-        )
-    if settings.upstream_trust_registry_enabled:
-        try:
-            UpstreamTrustRegistry(
-                enabled=True,
-                public_key=settings.upstream_trust_registry_public_key,
-            )
-        except RegistryValidationError:
-            errors.append(
-                "upstream_trust_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
-            )
     if settings.ha_core_release_registry_enabled:
         from .ha_core_readmission.registry_models import CORE_REGISTRY_KEY_ID
 
@@ -178,18 +151,6 @@ def validate_settings(settings: Settings) -> None:
             TrustAnchorStore.from_base64(
                 {CORE_REGISTRY_KEY_ID: settings.ha_core_release_registry_public_key}
             )
-            core_key = base64.b64decode(settings.ha_core_release_registry_public_key)
-            for existing in (
-                settings.ha_mcp_release_registry_public_key,
-                settings.upstream_trust_registry_public_key,
-            ):
-                try:
-                    shared_key = bool(existing) and base64.b64decode(existing, validate=True) == core_key
-                except ValueError:
-                    shared_key = False
-                if shared_key:
-                    errors.append("Core release registry requires an independent signing identity")
-                    break
         except SignedRegistryValidationError:
             errors.append(
                 "ha_core_release_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
@@ -200,53 +161,11 @@ def validate_settings(settings: Settings) -> None:
         )
 
 
-def _warn_of_retired_options(settings: Settings) -> None:
-    """HAMCP-652: name an option that is still on and has no effect any more.
-
-    It never stops a start, its key is not checked, and no value is logged.
-    """
-
-    if settings.ha_mcp_release_registry_enabled:
-        log_event(
-            get_logger("application"),
-            logging.WARNING,
-            "retired_option_ignored",
-            "This option has no effect; Engineering no longer uses ha-mcp.",
-            context={"option": "ha_mcp_release_registry_enabled"},
-        )
-
-
 def configure_secret_set(settings: Settings) -> None:
-    """HAMCP-726: install the known-secret set every screen reads.
+    """HAMCP-726: install the known-secret set every screen reads: the access
+    secret and the Core token."""
 
-    The access secret, the Core token and the endpoint's credential parts:
-    the fragments ``secret_paths`` matches (configured first), never an entry
-    equal to a query key name or a credential key word (``password``,
-    ``token``): as a known secret a word would be replaced before the rule
-    that reads ``password=`` sees it. The endpoint entries that hold no
-    credential part of any length (the host) are the set's public entries.
-    """
-
-    url = (settings.upstream_dashboard_mcp_url or "").strip()
-    keys: set[str] = set()
-    parts: set[str] = set()
-    public: tuple[str, ...] = ()
-    if url:
-        try:
-            parsed = urlsplit(url)
-            query = parse_qsl(parsed.query, keep_blank_values=True)
-            keys = {key for key, _item in query}
-            raw = [parsed.username, parsed.password, *(item for _key, item in query)]
-            parts = {form for item in raw if item for form in (item, unquote(item))}
-            endpoint = parse_upstream_dashboard_endpoint(url)
-        except ValueError:
-            endpoint = None
-        if endpoint is not None:
-            public = tuple(entry for entry in endpoint.secret_values
-                           if not any(part in entry for part in (*parts, *secret_paths.fragments())))
-    words = {word.casefold() for word in (*keys, *SENSITIVE_KEYS)}
-    credentials = tuple(item for item in secret_paths.fragments() if item.casefold() not in words)
-    secret_set.configure((settings.access_secret, settings.ha_token, *credentials), public=public)
+    secret_set.configure((settings.access_secret, settings.ha_token))
 
 
 def create_application(
@@ -255,9 +174,6 @@ def create_application(
     core_snapshot_source=None,
 ):
     settings = settings or load_settings()
-    # HAMCP-288: the configured ha-mcp secret path is redacted from every
-    # output before any provider, sink or listener exists.
-    secret_paths.configure(settings.upstream_dashboard_mcp_url)
     configure_secret_set(settings)
     from .audit_baseline.capture_runtime import AUTOMATION_BASELINE_CAPTURE
     from .integration_inspection.runtime import INTEGRATION_INSPECTION
@@ -973,7 +889,6 @@ def main() -> None:
         log_event(get_logger("application"), logging.ERROR, "startup_validation_failed",
                   exc.safe_message, context=exc.details)
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
-    secret_paths.configure(settings.upstream_dashboard_mcp_url)
     configure_secret_set(settings)
     configure_logging(settings.log_level)
     logger = get_logger("application")
@@ -989,7 +904,6 @@ def main() -> None:
             secret=settings.access_secret,
         )
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
-    _warn_of_retired_options(settings)
     log_event(
         logger,
         logging.INFO,
@@ -1006,15 +920,6 @@ def main() -> None:
             "approval_notifications": {
                 "configured": bool(settings.approval_notification_service),
                 "authority": "none",
-            },
-            "upstream_dashboard": {
-                "configured": bool(settings.upstream_dashboard_mcp_url),
-                "credential_present": bool(
-                    parse_upstream_dashboard_endpoint(
-                        settings.upstream_dashboard_mcp_url
-                    )
-                ),
-                "trust_registry_enabled": settings.upstream_trust_registry_enabled,
             },
         },
         secret=settings.access_secret,

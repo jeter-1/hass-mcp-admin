@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path[:0] = [str(BETA), str(ROOT)]
 
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -20,14 +19,6 @@ from ha_mcp_engineering.tools import (  # noqa: E402
     ENGINEERING_STATIC_TOOL_COUNT,
     get_registered_server,
     registered_tools,
-)
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    POLICY_PATH,
-    UpstreamToolPolicyError,
-    load_upstream_tool_policy,
-    runtime_annotation_fingerprint,
-    runtime_description_fingerprint,
-    schema_fingerprint,
 )
 
 
@@ -45,9 +36,6 @@ def settings(response_size_limit=60_000):
         rate_limit_burst=25,
         destructive_services=frozenset(),
         response_size_limit=response_size_limit,
-        upstream_dashboard_mcp_url=(
-            "http://upstream:9583/synthetic-upstream-secret/mcp"
-        ),
     )
 
 
@@ -177,284 +165,7 @@ class GenericReadAuditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(SECRET, serialized)
 
 
-class PolicyInventoryTests(unittest.TestCase):
-    def test_reviewed_920_stock_inventory_is_classified_and_fail_closed(self):
-        # HAMCP-437 I2a-D: the default policy is the reviewed 9.2.0 file. Its
-        # 27 read routes are the 23 automatic reads plus the four compiled
-        # wrapper reads (blueprint and platform adapters).
-        value = load_upstream_tool_policy()
-        self.assertEqual(len(value.tools), 77)
-        self.assertEqual(
-            value.classification_counts,
-            {
-                "automatic_read": 27,
-                "held_for_canary": 1,
-                "mixed_or_requires_wrapper": 10,
-                "persistent_write": 32,
-                "physical_or_high_risk_action": 4,
-                "prohibited": 1,
-                "unsupported": 2,
-            },
-        )
-        automatic = {
-            entry.upstream_name for entry in value.tools if entry.is_read_route
-        }
-        self.assertIn("ha_search", automatic)
-        self.assertIn("ha_get_state", automatic)
-        self.assertIn("ha_get_history", automatic)
-        self.assertNotIn("ha_get_logs", automatic)
-        self.assertIn("ha_get_device", automatic)
-        self.assertNotIn("ha_call_service", automatic)
-        self.assertNotIn("ha_config_get_dashboard", automatic)
-        logs = value.by_name["ha_get_logs"]
-        self.assertEqual(logs.classification, "mixed_or_requires_wrapper")
-        self.assertIn("Generic delegation stays unavailable", logs.reason)
-
-    def test_exact_runtime_description_authority_covers_only_automatic_reads(self):
-        value = load_upstream_tool_policy()
-        automatic = {
-            entry.upstream_name for entry in value.tools if entry.is_read_route
-        }
-        fingerprints = (
-            value.reviewed_runtime_description_fingerprints_by_name
-        )
-        self.assertEqual(set(fingerprints), automatic)
-        self.assertEqual(len(fingerprints), 27)
-        self.assertTrue(
-            all(
-                len(fingerprint) == 64
-                and set(fingerprint) <= set("0123456789abcdef")
-                for fingerprint in fingerprints.values()
-            )
-        )
-
-    def test_exact_runtime_annotation_authority_covers_only_automatic_reads(self):
-        value = load_upstream_tool_policy()
-        automatic = {
-            entry.upstream_name for entry in value.tools if entry.is_read_route
-        }
-        fingerprints = (
-            value.reviewed_runtime_annotation_fingerprints_by_name
-        )
-        self.assertEqual(set(fingerprints), automatic)
-        self.assertEqual(len(fingerprints), 27)
-        self.assertTrue(
-            all(
-                len(fingerprint) == 64
-                and set(fingerprint) <= set("0123456789abcdef")
-                for fingerprint in fingerprints.values()
-            )
-        )
-        # 9.2.0 holds ha_get_operation_status for canary: not a read route.
-        self.assertNotIn("ha_get_operation_status", fingerprints)
-        self.assertEqual(
-            fingerprints["ha_get_skill_guide"],
-            fingerprints["ha_get_state"],
-        )
-        self.assertNotEqual(
-            fingerprints["ha_config_list_dashboard_resources"],
-            fingerprints["ha_get_state"],
-        )
-
-    def test_exact_runtime_output_schema_authority_covers_only_automatic_reads(self):
-        value = load_upstream_tool_policy()
-        automatic = {
-            entry.upstream_name for entry in value.tools if entry.is_read_route
-        }
-        fingerprints = (
-            value.reviewed_runtime_output_schema_fingerprints_by_name
-        )
-        expected = schema_fingerprint(
-            {"additionalProperties": True, "type": "object"}
-        )
-        self.assertEqual(set(fingerprints), automatic)
-        self.assertEqual(len(fingerprints), 27)
-        self.assertEqual(set(fingerprints.values()), {expected})
-
-    def test_runtime_annotation_fingerprint_preserves_presence_and_safety(self):
-        reviewed = {
-            "readOnlyHint": True,
-            "idempotentHint": True,
-            "openWorldHint": False,
-            "title": "Get State",
-        }
-        fingerprint = runtime_annotation_fingerprint(reviewed)
-        self.assertIsNotNone(fingerprint)
-        renamed = dict(reviewed, title="Read State")
-        self.assertEqual(
-            runtime_annotation_fingerprint(renamed),
-            fingerprint,
-        )
-        explicit_false = dict(reviewed, destructiveHint=False)
-        self.assertNotEqual(
-            runtime_annotation_fingerprint(explicit_false),
-            fingerprint,
-        )
-        missing_idempotent = dict(reviewed)
-        missing_idempotent.pop("idempotentHint")
-        self.assertNotEqual(
-            runtime_annotation_fingerprint(missing_idempotent),
-            fingerprint,
-        )
-        invalid = (
-            None,
-            {},
-            {"readOnlyHint": False},
-            {"readOnlyHint": True, "destructiveHint": True},
-            {"readOnlyHint": True, "openWorldHint": "false"},
-            {"readOnlyHint": True, "unknownHint": False},
-            {"readOnlyHint": True, "title": ""},
-            {"readOnlyHint": True, "title": "\ud800"},
-            {"readOnlyHint": True, "title": "x" * 513},
-        )
-        for value in invalid:
-            with self.subTest(value=value):
-                self.assertIsNone(runtime_annotation_fingerprint(value))
-
-    def test_runtime_description_authority_policy_fails_closed(self):
-        policy_path = POLICY_PATH
-        original = json.loads(policy_path.read_text(encoding="utf-8"))
-        automatic_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] == "automatic_read"
-        )
-        blocked_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] != "automatic_read"
-        )
-        cases = {}
-        missing_field = dict(original)
-        missing_field.pop("reviewed_runtime_description_fingerprints")
-        cases["missing_field"] = missing_field
-        missing_tool = json.loads(json.dumps(original))
-        missing_tool["reviewed_runtime_description_fingerprints"].pop(
-            automatic_name
-        )
-        cases["missing_tool"] = missing_tool
-        blocked_tool = json.loads(json.dumps(original))
-        blocked_tool["reviewed_runtime_description_fingerprints"][
-            blocked_name
-        ] = "0" * 64
-        cases["blocked_tool"] = blocked_tool
-        invalid_digest = json.loads(json.dumps(original))
-        invalid_digest["reviewed_runtime_description_fingerprints"][
-            automatic_name
-        ] = "not-a-fingerprint"
-        cases["invalid_digest"] = invalid_digest
-
-        for label, malformed in cases.items():
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as raw:
-                candidate = Path(raw) / "policy.json"
-                candidate.write_text(
-                    json.dumps(malformed),
-                    encoding="utf-8",
-                )
-                with self.assertRaises(UpstreamToolPolicyError):
-                    load_upstream_tool_policy(candidate)
-
-    def test_runtime_annotation_authority_policy_fails_closed(self):
-        policy_path = POLICY_PATH
-        original = json.loads(policy_path.read_text(encoding="utf-8"))
-        automatic_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] == "automatic_read"
-        )
-        blocked_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] != "automatic_read"
-        )
-        cases = {}
-        missing_field = dict(original)
-        missing_field.pop("reviewed_runtime_annotation_fingerprints")
-        cases["missing_field"] = missing_field
-        missing_tool = json.loads(json.dumps(original))
-        missing_tool["reviewed_runtime_annotation_fingerprints"].pop(
-            automatic_name
-        )
-        cases["missing_tool"] = missing_tool
-        blocked_tool = json.loads(json.dumps(original))
-        blocked_tool["reviewed_runtime_annotation_fingerprints"][
-            blocked_name
-        ] = "0" * 64
-        cases["blocked_tool"] = blocked_tool
-        invalid_digest = json.loads(json.dumps(original))
-        invalid_digest["reviewed_runtime_annotation_fingerprints"][
-            automatic_name
-        ] = "not-a-fingerprint"
-        cases["invalid_digest"] = invalid_digest
-
-        for label, malformed in cases.items():
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as raw:
-                candidate = Path(raw) / "policy.json"
-                candidate.write_text(
-                    json.dumps(malformed),
-                    encoding="utf-8",
-                )
-                with self.assertRaises(UpstreamToolPolicyError):
-                    load_upstream_tool_policy(candidate)
-
-    def test_runtime_output_schema_authority_policy_fails_closed(self):
-        policy_path = POLICY_PATH
-        original = json.loads(policy_path.read_text(encoding="utf-8"))
-        automatic_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] == "automatic_read"
-        )
-        blocked_name = next(
-            entry["upstream_name"]
-            for entry in original["tools"]
-            if entry["classification"] != "automatic_read"
-        )
-        cases = {}
-        missing_field = dict(original)
-        missing_field.pop("reviewed_runtime_output_schema_fingerprints")
-        cases["missing_field"] = missing_field
-        missing_tool = json.loads(json.dumps(original))
-        missing_tool["reviewed_runtime_output_schema_fingerprints"].pop(
-            automatic_name
-        )
-        cases["missing_tool"] = missing_tool
-        blocked_tool = json.loads(json.dumps(original))
-        blocked_tool["reviewed_runtime_output_schema_fingerprints"][
-            blocked_name
-        ] = "0" * 64
-        cases["blocked_tool"] = blocked_tool
-        invalid_digest = json.loads(json.dumps(original))
-        invalid_digest["reviewed_runtime_output_schema_fingerprints"][
-            automatic_name
-        ] = "not-a-fingerprint"
-        cases["invalid_digest"] = invalid_digest
-
-        for label, malformed in cases.items():
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as raw:
-                candidate = Path(raw) / "policy.json"
-                candidate.write_text(
-                    json.dumps(malformed),
-                    encoding="utf-8",
-                )
-                with self.assertRaises(UpstreamToolPolicyError):
-                    load_upstream_tool_policy(candidate)
-
-    def test_reviewed_annotations_are_per_tool_and_security_owned(self):
-        value = load_upstream_tool_policy()
-        self.assertTrue(value.by_name["ha_get_hacs_info"].reviewed_annotations.open_world)
-        self.assertTrue(value.by_name["ha_get_hacs_info"].reviewed_annotations.read_only)
-        self.assertFalse(value.by_name["ha_get_state"].reviewed_annotations.open_world)
-        self.assertFalse(value.by_name["ha_get_entity"].reviewed_annotations.open_world)
-        automatic_annotations = {
-            entry.upstream_name: entry.reviewed_annotations
-            for entry in value.tools
-            if entry.classification == "automatic_read"
-        }
-        self.assertEqual(len(automatic_annotations), 23)
-        self.assertTrue(all(item.read_only for item in automatic_annotations.values()))
-        self.assertTrue(all(not item.destructive for item in automatic_annotations.values()))
-
+class CatalogAndAcceptanceTests(unittest.TestCase):
     def test_engineering_catalog_is_52_without_upstream_discovery(self):
         self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         self.assertEqual(
@@ -488,74 +199,21 @@ class PolicyInventoryTests(unittest.TestCase):
         job = workflow.split("\n  exact-image-admission-lanes:\n", 1)[1].split(
             "\n  exact-image-admission-manifest-gate:\n", 1
         )[0]
-        lanes = (ROOT / "scripts" / "exact_image_admission_lanes.py").read_text(
-            encoding="utf-8"
-        )
-        runners = (
-            ROOT / "scripts" / "exact_image_admission_91_runners.py"
-        ).read_text(encoding="utf-8")
         self.assertIn(
-            "review_upstream_read_release.py ci-matrix",
+            'python scripts/support_window.py --github-output "$GITHUB_OUTPUT"',
             workflow,
         )
         self.assertIn(
             "fromJSON(needs.prepare_exact_image_matrix.outputs.admission)",
             job,
         )
-        self.assertIn("exact_image_admission_lanes.py identity", job)
-        self.assertIn('"identity_index_digest_mismatch"', lanes)
-        self.assertIn(
-            'labels.get("org.opencontainers.image.revision") == row.get("image_revision")',
-            lanes,
-        )
-        self.assertIn(
-            '"upstream-read-compatibility" / f"ha-mcp-{CANDIDATE_VERSION}.json"',
-            runners,
-        )
-        self.assertNotIn(
-            "68f386d9becfcc58476f1881a0025f4c6a3ae5874c15cdd61097b14156886292",
-            workflow,
-        )
-        self.assertNotIn(
-            "7917b2d385e16e43f45f92fc72a757e5c0aec8d88b3cd69fe64f3b5106cbfe36",
-            workflow,
-        )
         self.assertIn("fake_ha_read_gateway_contract_server.py", job)
         self.assertIn("exact_image_read_gateway_acceptance.py", job)
         self.assertIn("--engineering-endpoint", job)
-        self.assertIn(
-            '--upstream-version "$CANDIDATE_VERSION"', job
-        )
-        self.assertIn('"--add-host", "abcdef12-ha-mcp:127.0.0.1"', runners)
-        self.assertIn(
-            '--configured-upstream-endpoint "$STRICT_FULL_UPSTREAM_URL"', job
-        )
-        self.assertIn(
-            "STRICT_FULL_UPSTREAM_URL: http://abcdef12-ha-mcp:18086/",
-            job,
-        )
-        self.assertIn("runtime_description_fingerprint", acceptance)
-        self.assertIn("runtime_annotation_fingerprint", acceptance)
-        self.assertIn(
-            "reviewed_runtime_description_fingerprint_count",
-            acceptance,
-        )
-        self.assertIn(
-            "reviewed_runtime_annotation_fingerprint_count",
-            acceptance,
-        )
-        self.assertIn(
-            "reviewed_runtime_output_schema_fingerprint_count",
-            acceptance,
-        )
-        self.assertIn(
-            "reviewed_runtime_output_schema_fingerprints_by_name",
-            acceptance,
-        )
-        # HAMCP-897: the lane proves that Engineering never contacts ha-mcp.
-        # The harness's own counted contact shows the counter works at all.
-        self.assertIn('"peer_requests_during_engineering"', acceptance)
-        self.assertIn('"peer_request_control"', acceptance)
+        # HAMCP-899: the lane starts no second MCP server and names none.
+        for gone in ("--upstream", "--configured-upstream", "ha-mcp:", "18086"):
+            self.assertNotIn(gone, job)
+        self.assertNotIn("inspect_upstream", acceptance)
         self.assertIn("runners.refused_undispatched(", acceptance)
         self.assertIn('"ha_get_logs" not in names', acceptance)
         self.assertIn('"ha_call_service" not in names', acceptance)
@@ -583,40 +241,11 @@ class PolicyInventoryTests(unittest.TestCase):
         self.assertIn('record.get("tool_name") == "ha_search"', acceptance)
         self.assertIn('record.get("result_status") == expected_status', acceptance)
         self.assertIn('("partial", "partial", None)', acceptance)
-        for error_name in (
-            "provider_failure",
-            "validation",
-            "missing_entity",
-            "missing_automation",
-        ):
-            self.assertIn(f'"{error_name}"', acceptance)
-        for upstream_code in (
-            "SERVICE_CALL_FAILED",
-            "VALIDATION_FAILED",
-            "ENTITY_NOT_FOUND",
-            "RESOURCE_NOT_FOUND",
-        ):
-            self.assertIn(f'"{upstream_code}"', acceptance)
         fixture = (
             ROOT / "scripts" / "fake_ha_read_gateway_contract_server.py"
         ).read_text(encoding="utf-8")
         self.assertIn("automation.gateway_fixture_unreadable", fixture)
-        self.assertIn("issue_57_synthetic_provider_failure", fixture)
-        self.assertIn("STABLE_VERSION.fullmatch(value)", fixture)
-        self.assertIn("type=_stable_version", fixture)
-        for version in (
-            "8.0.0",
-            "8.1.0",
-            "8.1.1",
-            "8.2.0",
-            "8.4.1",
-            "8.4.3",
-        ):
-            self.assertIn(f'"live-{version}"', fixture)
-        self.assertIn(
-            'INSTALLED_ADDONS[0]["version"] = args.upstream_version',
-            fixture,
-        )
+        self.assertNotIn("--upstream-version", fixture)
         # HAMCP-437: the disconnect and readmission lane retired with the job.
         self.assertNotIn("exact_image_readmission_acceptance.py", workflow)
 
@@ -637,7 +266,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

@@ -1,22 +1,16 @@
 """HAMCP-319 section 5.1 case ``91_typed_controls_verified_readback`` (91_only).
 
-Proves, against the exact digest-pinned ha-mcp 9.2.0 image (HAMCP-371; 9.1.2 and 9.1.0
-before it) named by the lane's
-reviewed registry row and an exact digest-pinned disposable Home Assistant Core
-from the reviewed support window, that Engineering's typed power, fan and helper
-controls each go plan/dispatch -> apply -> verified independent readback.  Since
-HAMCP-638 the controls reach Core directly (one REST state read, one WebSocket
-service-table check and one ``call_service``); the ha-mcp 9.2.0 peer is still
-started, this script opens one session on its strict full-catalog endpoint
-``/synthetic-upstream-secret/mcp/catalog/full``, and the negotiated protocol is
-still the evidence the lane reports, but no control writes through it.  Since
-HAMCP-652 Engineering has no read gateway, so nothing is admitted there.
+Proves, against an exact digest-pinned disposable Home Assistant Core from the
+reviewed support window, that Engineering's typed power, fan and helper
+controls each go plan/dispatch -> apply -> verified independent readback. The
+controls reach Core directly (one REST state read, one WebSocket service-table
+check and one ``call_service``; HAMCP-638). Since HAMCP-652 (release 2.21.0) no
+ha-mcp peer is started here; the case name stays as it was.
 
 Everything is disposable and loopback-only: the Core container is published on
-127.0.0.1 only, the peer listens on 127.0.0.1 only, every credential is a
-synthetic onboarding token minted for this run, and the Core typed authority is
-an ephemeral Ed25519 test registry. No caller-supplied image, endpoint or
-credential is accepted.
+127.0.0.1 only, every credential is a synthetic onboarding token minted for
+this run, and the Core typed authority is an ephemeral Ed25519 test registry.
+No caller-supplied image, endpoint or credential is accepted.
 
 The script writes exactly one file, ``<cases-dir>/91_typed_controls_verified_readback.json``,
 and exits nonzero unless every control executed and verified. It never writes
@@ -33,7 +27,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -48,25 +41,14 @@ for _path in (ROOT / "scripts", ROOT / "hass_mcp_engineering_beta"):
         sys.path.insert(0, str(_path))
 
 from exact_image_admission_lanes import (  # noqa: E402
-    DIGEST, EXPECTED_PROTOCOL, LaneFailure, bounded, case_result, classify_form, require, write_json,
+    DIGEST, LaneFailure, bounded, case_result, require, write_json,
 )
-from harness_send import harness_url  # noqa: E402
 
 CASE = "91_typed_controls_verified_readback"
-FORM = "strict_full"
 JOB = "exact-image-admission-lanes"
-UPSTREAM_VERSION = "9.2.0"
-SECRET_PATH = "/synthetic-upstream-secret/mcp"
-STRICT_PATH = SECRET_PATH + "/catalog/full"
-# 9.1 answers 404 on this short form; it is never a usable endpoint here.
-SHORT_PATH = "/synthetic-upstream-secret/catalog/full"
-PEER_REPOSITORY = "ghcr.io/homeassistant-ai/ha-mcp"
-PEER_IMAGE = re.compile(r"ghcr\.io/homeassistant-ai/ha-mcp@sha256:[0-9a-f]{64}")
-COMMIT = re.compile(r"[0-9a-f]{40}")
 CORE_REPOSITORY = "ghcr.io/home-assistant/home-assistant"
 PORT_RANGE = range(18400, 18500)
 DEFAULT_CORE_PORT = 18423
-DEFAULT_PEER_PORT = 18486
 PREFIX = "typed91"
 # The Core image alone needs about 3.5 GB unpacked (more on a containerd store);
 # refuse to start rather than exhaust a shared host's disk.
@@ -117,48 +99,6 @@ FIXTURES = (
 # Pure, offline-testable selection and evaluation
 # --------------------------------------------------------------------------
 
-def reviewed_release(version: str):
-    """The compiled reviewed registry release for ``version`` (no network)."""
-
-    from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
-    return load_reviewed_upstream_release_registry().by_version.get(version)
-
-
-def select_peer_image(peers: Any, architecture: str,
-                      release_for: Callable[[str], Any] = reviewed_release) -> dict[str, str]:
-    """Derive the peer image only from the lane's ``candidate`` registry row.
-
-    The row must name ha-mcp 9.2.0 by immutable index digest and agree exactly
-    with the compiled reviewed registry entry (index, per-platform manifests,
-    image revision and source commit). Nothing else can supply an image.
-    """
-
-    require(architecture in ("amd64", "arm64"), "peer_architecture_invalid")
-    require(isinstance(peers, dict) and isinstance(peers.get("candidate"), dict), "peer_row_absent")
-    row = peers["candidate"]
-    image, index = row.get("upstream_image"), row.get("image_index_digest")
-    platforms = row.get("architecture_image_digests")
-    require(row.get("upstream_version") == UPSTREAM_VERSION, "peer_version_not_9_2_0")
-    require(isinstance(image, str) and PEER_IMAGE.fullmatch(image) is not None, "peer_image_not_digest_pinned")
-    require(isinstance(index, str) and DIGEST.fullmatch(index) is not None
-            and image == PEER_REPOSITORY + "@" + index, "peer_image_index_mismatch")
-    require(isinstance(platforms, dict) and set(platforms) == {"linux/amd64", "linux/arm64"}
-            and all(isinstance(v, str) and DIGEST.fullmatch(v) for v in platforms.values()),
-            "peer_platform_digests_malformed")
-    revision, source = row.get("image_revision"), row.get("source_commit")
-    require(isinstance(revision, str) and COMMIT.fullmatch(revision) is not None
-            and isinstance(source, str) and COMMIT.fullmatch(source) is not None, "peer_revision_malformed")
-    release = release_for(UPSTREAM_VERSION)
-    require(release is not None and not getattr(release, "revoked", False), "peer_release_unreviewed")
-    require(release.image_index_digest == index
-            and dict(release.architecture_image_digests_by_platform) == platforms
-            and release.image_revision == revision and release.source_commit == source,
-            "peer_row_differs_from_reviewed_registry")
-    return {"image": image, "image_index_digest": index, "platform": "linux/" + architecture,
-            "platform_manifest_digest": platforms["linux/" + architecture],
-            "image_revision": revision, "source_commit": source, "version": UPSTREAM_VERSION}
-
-
 def core_image(window_loader: Callable[[], dict] | None = None) -> dict[str, str]:
     """The current Core slot of the reviewed support window, digest-pinned.
 
@@ -177,31 +117,11 @@ def core_image(window_loader: Callable[[], dict] | None = None) -> dict[str, str
     binding = core_lane_bindings.reviewed_lane_binding(version)
     require(binding is not None and binding.image_index_digest == digest, "core_binding_unreviewed")
     require(binding.typed_operations is True, "core_typed_operations_unbound")
-    # HAMCP-437 lane ruling A: the strict-full lane runs on ha_mcp.current.
-    current_ha_mcp = (window.get("ha_mcp") or {}).get("current") or {}
-    require(current_ha_mcp.get("version") == UPSTREAM_VERSION, "ha_mcp_current_not_9_2_0")
     return {"image": f"{CORE_REPOSITORY}:{version}@{digest}", "version": version, "image_index_digest": digest}
 
 
-def strict_endpoint(port: int) -> str:
-    return validate_endpoint(f"http://127.0.0.1:{port}{STRICT_PATH}")
-
-
-def validate_endpoint(url: str) -> str:
-    """Accept only the loopback ``/synthetic-upstream-secret/mcp/catalog/full`` form."""
-
-    match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{5})(/[A-Za-z0-9/_-]+)", url or "")
-    require(match is not None, "endpoint_not_loopback_strict_form")
-    require(match.group(2) != SHORT_PATH, "endpoint_short_form_refused")
-    require(match.group(2) == STRICT_PATH, "endpoint_not_strict_secret_path")
-    require(int(match.group(1)) in PORT_RANGE, "endpoint_port_out_of_range")
-    require(classify_form(url) == FORM, "endpoint_not_strict_full")
-    return url
-
-
-def check_ports(core_port: int, peer_port: int) -> None:
-    require(core_port in PORT_RANGE and peer_port in PORT_RANGE and core_port != peer_port,
-            "ports_outside_18400_18499_or_equal")
+def check_port(core_port: int) -> None:
+    require(core_port in PORT_RANGE, "port_outside_18400_18499")
 
 
 def job_gate(environ: dict[str, str]) -> None:
@@ -209,16 +129,8 @@ def job_gate(environ: dict[str, str]) -> None:
         require(environ.get("GITHUB_JOB") == JOB, "not_exact_image_admission_lanes_job")
 
 
-def negotiated(protocols: list[Any]) -> str | None:
-    """The protocol actually observed, only when every exchange agreed."""
-
-    if not protocols or not all(isinstance(p, str) for p in protocols) or len(set(protocols)) != 1:
-        return None
-    return protocols[0]
-
-
-def evaluate(controls: dict[str, Any], protocols: list[Any]) -> tuple[str, str]:
-    """``passed`` only when every control executed and verified on 2025-03-26."""
+def evaluate(controls: dict[str, Any]) -> tuple[str, str]:
+    """``passed`` only when every control executed and verified."""
 
     for name in CONTROLS:
         control = controls.get(name)
@@ -226,10 +138,6 @@ def evaluate(controls: dict[str, Any], protocols: list[Any]) -> tuple[str, str]:
             return "failed", f"typed {name} control was not executed"
         if control.get("verified") is not True:
             return "failed", f"typed {name} control was not verified by independent readback"
-    if not protocols:
-        return "failed", "no negotiated protocol was observed from the 9.2.0 peer"
-    if negotiated(protocols) != EXPECTED_PROTOCOL:
-        return "failed", "negotiated protocol was not exactly 2025-03-26 on every exchange"
     return "passed", ""
 
 
@@ -240,30 +148,21 @@ def evaluate(controls: dict[str, Any], protocols: list[Any]) -> tuple[str, str]:
 @dataclass
 class Plan:
     architecture: str
-    peer: dict[str, str]
     core: dict[str, str]
-    endpoint: str
     core_port: int
-    peer_port: int
     work_root: Path
     identity: str
     # Filled progressively by the runner so a failure still reports evidence.
-    evidence: dict[str, Any] = field(default_factory=lambda: {"controls": {}, "protocols": []})
+    evidence: dict[str, Any] = field(default_factory=lambda: {"controls": {}})
 
 
 def build_observed(plan: Plan | None, evidence: dict[str, Any]) -> dict[str, Any]:
-    protocols = evidence.get("protocols") or []
-    observed: dict[str, Any] = {"negotiated_protocol": negotiated(protocols)}
-    observed["exchange_count"] = len(protocols)
+    observed: dict[str, Any] = {}
     if plan is not None:
-        observed.update(endpoint_path=STRICT_PATH, architecture=plan.architecture,
-                        peer_image_index_digest=plan.peer["image_index_digest"],
-                        peer_platform_manifest_digest=plan.peer["platform_manifest_digest"],
-                        core_version=plan.core["version"],
+        observed.update(architecture=plan.architecture, core_version=plan.core["version"],
                         core_image_index_digest=plan.core["image_index_digest"])
-    for key in ("upstream_server", "core_compatible_count", "peer_image_id"):
-        if key in evidence:
-            observed[key] = evidence[key]
+    if "core_compatible_count" in evidence:
+        observed["core_compatible_count"] = evidence["core_compatible_count"]
     observed["controls"] = {name: evidence["controls"].get(name, {"executed": False, "verified": False})
                             for name in CONTROLS}
     return observed
@@ -274,32 +173,25 @@ Runner = Callable[[Plan], Awaitable[None]]
 
 def main(argv: list[str] | None = None, runner: Runner | None = None,
          environ: dict[str, str] | None = None,
-         release_for: Callable[[str], Any] = reviewed_release,
          window_loader: Callable[[], dict] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--peers", required=True)
     parser.add_argument("--architecture", required=True, choices=("amd64", "arm64"))
     parser.add_argument("--cases-dir", required=True, type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--core-port", type=int, default=DEFAULT_CORE_PORT)
-    parser.add_argument("--peer-port", type=int, default=DEFAULT_PEER_PORT)
     args = parser.parse_args(argv)
     environ = dict(os.environ) if environ is None else environ
     runner = run_lane if runner is None else runner
     plan: Plan | None = None
-    evidence: dict[str, Any] = {"controls": {}, "protocols": []}
+    evidence: dict[str, Any] = {"controls": {}}
     status, reason = "failed", "lane did not complete"
     try:
         job_gate(environ)
-        check_ports(args.core_port, args.peer_port)
-        peers = json.loads(args.peers)
-        peer = select_peer_image(peers, args.architecture, release_for)
+        check_port(args.core_port)
         core = core_image(window_loader)
-        endpoint = strict_endpoint(args.peer_port)
         work_root = args.work_dir or Path(environ.get("RUNNER_TEMP") or tempfile.gettempdir())
         identity = f"{PREFIX}-{os.getpid()}-{args.architecture}"
-        plan = Plan(args.architecture, peer, core, endpoint, args.core_port, args.peer_port,
-                    Path(work_root), identity, evidence)
+        plan = Plan(args.architecture, core, args.core_port, Path(work_root), identity, evidence)
         previous = signal.getsignal(signal.SIGTERM)
 
         def terminated(signum, frame):
@@ -311,28 +203,25 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             asyncio.run(runner(plan))
         finally:
             signal.signal(signal.SIGTERM, previous)
-        status, reason = evaluate(evidence["controls"], evidence["protocols"])
+        status, reason = evaluate(evidence["controls"])
     except LaneFailure as exc:
         status, reason = "failed", "lane refused: " + bounded(str(exc), 120)
-    except json.JSONDecodeError:
-        status, reason = "failed", "lane refused: peers_not_json"
     except Exception as exc:  # bounded category only; never exception text
         status, reason = "failed", "lane error: " + type(exc).__name__[:64]
     finally:
         try:
             observed = build_observed(plan, evidence)
         except Exception:
-            observed = {"negotiated_protocol": None}
+            observed = {}
             status, reason = "failed", "lane error: evidence_unbuildable"
         write_json(args.cases_dir / (CASE + ".json"),
-                   case_result(CASE, status, form=FORM, reason=reason if status != "passed" else "",
-                               observed=observed))
+                   case_result(CASE, status, reason=reason if status != "passed" else "", observed=observed))
     print(json.dumps({"case": CASE, "status": status, "reason": reason}), flush=True)
     return 0 if status == "passed" else 1
 
 
 # --------------------------------------------------------------------------
-# Real lane (Docker, disposable Core, exact peer, in-process Engineering)
+# Real lane (Docker, disposable Core, in-process Engineering)
 # --------------------------------------------------------------------------
 
 def docker(*args: str, timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
@@ -559,19 +448,6 @@ def write_core_config(config: Path) -> None:
     (config / "configuration.yaml").write_text(CORE_CONFIGURATION, encoding="utf-8")
 
 
-async def wait_http(url: str, attempts: int = 90) -> int:
-    import aiohttp
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as client:
-        for _ in range(attempts):
-            try:
-                async with client.get(harness_url(url), allow_redirects=False) as response:
-                    return response.status
-            except (aiohttp.ClientError, TimeoutError, OSError):
-                pass
-            await asyncio.sleep(1)
-    raise LaneFailure("peer_start_timeout")
-
-
 async def wait_states(rest, wanted: dict[str, str], attempts: int = 60) -> None:
     for _ in range(attempts):
         ready = True
@@ -610,26 +486,6 @@ def cleanup(plan: Plan, config: Path | None) -> None:
         docker("run", "--rm", "--network", "none", "--label", f"{LABEL}={plan.identity}",
                "-v", f"{config}:/config", "--entrypoint", "find", plan.core["image"],
                "/config", "-mindepth", "1", "-delete", check=False, timeout=180)
-
-
-async def peer_handshake(endpoint: str) -> tuple[str, dict[str, str]]:
-    """Open one session with the peer; return its protocol and its identity."""
-
-    from mcp import types
-    from mcp.client.streamable_http import streamablehttp_client
-    from ha_mcp_engineering.mcp_sdk_compatibility import ReviewedProtocolClientSession
-
-    try:
-        async with asyncio.timeout(30), streamablehttp_client(
-                harness_url(endpoint)) as (read, write, _):
-            async with ReviewedProtocolClientSession(
-                    read, write, client_info=types.Implementation(name="typed91-lane", version="1")) as session:
-                initialized = await session.initialize()
-    except Exception as exc:
-        raise LaneFailure("peer_handshake_failed") from exc
-    protocol = initialized.protocolVersion
-    require(isinstance(protocol, str) and bool(protocol), "peer_protocol_not_observed")
-    return protocol, {"name": initialized.serverInfo.name, "version": initialized.serverInfo.version}
 
 
 async def run_lane(plan: Plan) -> None:
@@ -674,8 +530,7 @@ async def run_lane(plan: Plan) -> None:
         core_url = f"http://127.0.0.1:{plan.core_port}"
         existing.HA_URL, existing.CLIENT_ID = core_url, core_url + "/"
         token = await existing.bootstrap_disposable_admin()
-        configured = replace(existing.settings(token), upstream_dashboard_mcp_url=plan.endpoint,
-                             audit_path=str(work / "audit.jsonl"))
+        configured = replace(existing.settings(token), audit_path=str(work / "audit.jsonl"))
         rest = HomeAssistantRestClient(configured)
         core = CoreRuntime()
         observed_core = await existing.wait_for_runtime_ready(rest)
@@ -696,46 +551,6 @@ async def run_lane(plan: Plan) -> None:
                 == authority["signed_references"] + authority["capability_checks"],
                 "core_typed_authority_incomplete")
 
-        # Exact ha-mcp 9.2.0 peer, image only from the reviewed registry row.
-        image = plan.peer["image"]
-        docker("pull", "--platform", plan.peer["platform"], image, timeout=600)
-        require(docker("image", "inspect", "--format", "{{.Architecture}}", image).stdout.strip() == arch,
-                "peer_architecture_mismatch")
-        labels = json.loads(docker("image", "inspect", "--format", "{{json .Config.Labels}}", image).stdout
-                            or "null") or {}
-        require(labels.get("org.opencontainers.image.version") == UPSTREAM_VERSION, "peer_version_label_mismatch")
-        require(labels.get("org.opencontainers.image.revision") == plan.peer["image_revision"],
-                "peer_revision_label_mismatch")
-        image_id = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
-        env_file = work / "peer.env"
-        with env_file.open("x", encoding="utf-8") as stream:
-            os.chmod(env_file, 0o600)
-            stream.write("\n".join((
-                f"HOMEASSISTANT_URL={core_url}", f"HOMEASSISTANT_TOKEN={token}",
-                "MCP_HOST=127.0.0.1", f"MCP_PORT={plan.peer_port}", f"MCP_SECRET_PATH={SECRET_PATH}",
-                "HA_MCP_DISABLE_SETTINGS_UI=true",
-                # 9.1 app options from the lane contract (section B).
-                "ENABLE_TOOL_SEARCH=true", "ENABLE_BETA_FEATURES=true",
-                "HAMCP_ENABLE_FILESYSTEM_TOOLS=true", "READ_ONLY_MODE=false")) + "\n")
-        try:
-            docker("run", "-d", "--name", plan.identity + "-peer", "--network", "host", *common,
-                   "--memory", "1g", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/home/mcpuser/.ha-mcp",
-                   "--env-file", str(env_file), image, "ha-mcp-web", timeout=120)
-        finally:
-            env_file.unlink(missing_ok=True)
-        require(docker("inspect", "--format", "{{.Image}}", plan.identity + "-peer").stdout.strip() == image_id,
-                "peer_running_image_mismatch")
-        plan.evidence["peer_image_id"] = image_id
-        await wait_http(plan.endpoint)
-        package = docker("exec", plan.identity + "-peer", "python", "-c",
-                         "from importlib.metadata import version; print(version('ha-mcp'))").stdout.strip()
-        require(package == UPSTREAM_VERSION, "peer_package_version_mismatch")
-
-        # One session with the peer; the controls below do not go through it (HAMCP-638).
-        protocol, server = await peer_handshake(plan.endpoint)
-        plan.evidence["protocols"].append(protocol)
-        plan.evidence["upstream_server"] = server
-        require(server == {"name": "ha-mcp", "version": UPSTREAM_VERSION}, "peer_identity_mismatch")
         observer = Observer(plan.evidence)
         audit = AuditLogger(configured.audit_path, "synthetic-typed91-access")
         # One WebSocket client per family so each family's commands are counted alone.

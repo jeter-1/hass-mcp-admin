@@ -42,7 +42,6 @@ import real_ha_contract_tests as harness  # noqa: E402
 import test_hamcp297_device_configuration as offline  # noqa: E402
 import core_release_evidence  # noqa: E402
 from core_release_evidence import groups, manifest, passing_subset  # noqa: E402
-from ha_mcp_engineering.clients import ha_mcp_endpoint  # noqa: E402
 from ha_mcp_engineering.clients.paths import rest_path  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.device_configuration.contracts import (  # noqa: E402
@@ -126,24 +125,10 @@ LANE_SUBNET = {"Subnet": "172.30.5.0/24", "Gateway": "172.30.5.1"}
 STUB_ADDRESS = "172.30.5.3"
 
 
-# HAMCP-443 D7: the reviewed ha-mcp child for the lane's Core, and the child URL the
-# harness's own settings() builds for it from the environment the lane sets.
-CHILD_CONSUMER = lane.REVIEWED_CORE_BINDINGS[lane.VERSION].child_consumer
-
-
-def harness_upstream(version=CHILD_CONSUMER):
-    with patch.multiple(harness, HA_URL=acceptance.CORE_URL, UPSTREAM_IMAGE="synthetic-image",
-                        UPSTREAM_VERSION=version, UPSTREAM_PORT=lane.UPSTREAM_PORT):
-        return harness.settings(TOKEN).upstream_dashboard_mcp_url
-
-
-UPSTREAM = harness_upstream()
-
-
-def settings(ha_url=acceptance.CORE_URL, upstream=UPSTREAM, token=TOKEN):
+def settings(ha_url=acceptance.CORE_URL, token=TOKEN):
     return Settings(ha_url=ha_url, ha_token=token, access_secret="synthetic-secret", port=8100,
                     audit_path="unused", rate_limit_per_minute=120, rate_limit_burst=25,
-                    destructive_services=frozenset(), upstream_dashboard_mcp_url=upstream)
+                    destructive_services=frozenset())
 
 
 def url_cases(pinned):
@@ -365,14 +350,11 @@ class Contracts(unittest.TestCase):
         self.assertEqual(lane.GROUP, acceptance.GROUP)
         self.assertEqual(lane.PROFILE["capability_id"], acceptance.CAPABILITY)
         self.assertEqual(lane.PREDECESSOR_CAPABILITIES, acceptance.PREDECESSOR_CAPABILITIES)
-        self.assertEqual((lane.CORE_PORT, lane.UPSTREAM_PORT, lane.STUB_PORT),
-                         (acceptance.CORE_PORT, acceptance.UPSTREAM_PORT, acceptance.STUB_PORT))
-        self.assertEqual(len(set(lane.PORTS)), 3)
+        self.assertEqual((lane.CORE_PORT, lane.STUB_PORT), (acceptance.CORE_PORT, acceptance.STUB_PORT))
+        self.assertEqual(len(set(lane.PORTS)), 2)
         self.assertEqual(f"http://127.0.0.1:{lane.CORE_PORT}", acceptance.CORE_URL)
         self.assertEqual(acceptance.CORE_API_URL, acceptance.CORE_URL + "/api")
         self.assertEqual(settings().websocket_url, acceptance.CORE_WS_URL)
-        self.assertEqual(f"http://127.0.0.1:{lane.UPSTREAM_PORT}/beta23-real-ha-mcp", acceptance.UPSTREAM_URL)
-        self.assertEqual(f"http://127.0.0.1:{lane.UPSTREAM_PORT}/beta23-real-ha-mcp/catalog/full", UPSTREAM)
         self.assertEqual(f"http://127.0.0.1:{lane.STUB_PORT}/_lane/control", acceptance.STUB_CONTROL_URL)
         self.assertEqual(lane.STUB_ALIAS, acceptance.STUB_ALIAS)
         self.assertEqual(f"ws://{lane.STUB_ALIAS}:{lane.STUB_CONTAINER_PORT}/ws", acceptance.MATTER_URL)
@@ -924,7 +906,7 @@ class Orchestration(unittest.TestCase):
                                  return_value=({}, SOURCES)) as inputs, \
                     patch.object(lane, "stub_assets", side_effect=assets_error,
                                  return_value=json.loads(json.dumps(STUB_HASHES))) as assets, \
-                    patch.object(lane, "images", return_value=("core@sha256:a", "up@sha256:b", lane.host.FIXTURE_IMAGE)), \
+                    patch.object(lane, "images", return_value=("core@sha256:a", lane.host.FIXTURE_IMAGE)), \
                     patch.object(lane, "cached_image", return_value="config"), \
                     patch.object(lane.resources, "wait_for_admission", side_effect=admit), \
                     patch.object(lane, "sha256", return_value="c" * 64), \
@@ -995,7 +977,7 @@ class Orchestration(unittest.TestCase):
         self.assertEqual({key: result[key] for key in SOURCES}, SOURCES)
         self.assertEqual(result["network_posture"],
                          {"driver": "bridge", "host_bind_address": "127.0.0.1", "egress_allowed": True})
-        self.assertEqual(result["container_memory"], {"core": "2g", "upstream": "768m", "stub": "256m", "fixture": "128m"})
+        self.assertEqual(result["container_memory"], {"core": "2g", "stub": "256m", "fixture": "128m"})
         started = [call[call.index("--name") + 1] for call in calls if call[:2] == ("docker", "run")]
         self.assertEqual(started, [lane.STUB, lane.CORE])  # the stub's address is known before Core starts
         removed = [call[-1] for call in calls if call[:2] == ("docker", "rm")]
@@ -1116,10 +1098,10 @@ class Orchestration(unittest.TestCase):
         self.run_lane(admission_error=lane.resources.Refusal("host_admission_timeout"))
 
     def test_explicit_memory_override(self):
-        code, result, calls = self.run_lane(memory_args=("--core-memory", "3g", "--upstream-memory", "1g",
+        code, result, calls = self.run_lane(memory_args=("--core-memory", "3g",
                                                          "--stub-memory", "128m", "--fixture-memory", "256m"))
         self.assertEqual(code, 0)
-        self.assertEqual(result["container_memory"], {"core": "3g", "upstream": "1g", "stub": "128m", "fixture": "256m"})
+        self.assertEqual(result["container_memory"], {"core": "3g", "stub": "128m", "fixture": "256m"})
         limits = {call[call.index("--name") + 1]: call[call.index("--memory") + 1]
                   for call in calls if call[:2] == ("docker", "run")}
         self.assertEqual(limits, {lane.CORE: "3g", lane.STUB: "128m"})
@@ -1233,10 +1215,10 @@ class Orchestration(unittest.TestCase):
 
 
 class PortMappings(unittest.TestCase):
-    CASES = ((lane.CORE, 8123, lane.CORE_PORT), (lane.UPSTREAM, lane.UPSTREAM_PORT, lane.UPSTREAM_PORT),
+    CASES = ((lane.CORE, 8123, lane.CORE_PORT),
              (lane.STUB, lane.STUB_CONTAINER_PORT, lane.STUB_PORT))
 
-    def test_actual_mapping_for_all_three_containers(self):
+    def test_actual_mapping_for_both_containers(self):
         for name, inner, outer in self.CASES:
             data = {"NetworkSettings": {"Networks": {lane.NETWORK: {}},
                     "Ports": {f"{inner}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(outer)}]}}}
@@ -1301,7 +1283,7 @@ class HostPreflight(unittest.TestCase):
     """Host checks that every orchestration test replaces: the ports and the cached images."""
 
     def test_an_occupied_lane_port_is_refused(self):
-        self.assertEqual(lane.PORTS, (18297, 18298, 18299))
+        self.assertEqual(lane.PORTS, (18297, 18299))
         # Real loopback sockets on ports the system chose; never one of the lane's own ports.
         with socket.socket() as held, socket.socket() as spare:
             held.bind(("127.0.0.1", 0))
@@ -1348,17 +1330,15 @@ class HostPreflight(unittest.TestCase):
 
 
 class Exercise(unittest.IsolatedAsyncioTestCase):
-    MEMORY = {"core": "2g", "upstream": "768m", "stub": "256m", "fixture": "128m"}
+    MEMORY = {"core": "2g", "stub": "256m", "fixture": "128m"}
 
     def identity(self, **changes):
-        images = {lane.CORE: "core@sha256:a", lane.UPSTREAM: "up@sha256:b", lane.STUB: "core@sha256:a"}
-        limits = {lane.CORE: "2g", lane.UPSTREAM: "768m", lane.STUB: "256m"}
-        ports = {lane.UPSTREAM: {f"{lane.UPSTREAM_PORT}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(lane.UPSTREAM_PORT)}]}}
+        images = {lane.CORE: "core@sha256:a", lane.STUB: "core@sha256:a"}
+        limits = {lane.CORE: "2g", lane.STUB: "256m"}
 
         def inspect(kind, name, run_id):
             data = {"Image": "config", "Config": {"Image": images[name]},
-                    "HostConfig": {"Memory": lane.host.memory_bytes(limits[name])},
-                    "NetworkSettings": {"Networks": {lane.NETWORK: {}}, "Ports": ports.get(name, {})}}
+                    "HostConfig": {"Memory": lane.host.memory_bytes(limits[name])}}
             for path, value in changes.get(name, {}).items():
                 target = data
                 for part in path[:-1]:
@@ -1370,13 +1350,6 @@ class Exercise(unittest.IsolatedAsyncioTestCase):
     async def run_exercise(self, *, configured=None, inspect=None, ready_error=None, observed=None):
         import real_ha_contract_tests as harness
         self.order = []
-
-        async def started(token, **kwargs):
-            self.assertEqual(token, TOKEN)
-            self.assertEqual(kwargs["pull_policy"], "never")
-            self.assertEqual(kwargs["memory"], "768m")
-            kwargs["verify_started"]()
-            self.order.append("upstream")
 
         async def ready(url):
             self.order.append(("stub_ready", url))
@@ -1393,23 +1366,19 @@ class Exercise(unittest.IsolatedAsyncioTestCase):
                 patch.object(harness, "wait_for_runtime_ready",
                              new=AsyncMock(return_value={"version": lane.VERSION} if observed is None
                                            else observed)) as self.runtime_ready, \
-                patch.object(harness, "_start_exact_upstream", side_effect=started), \
                 patch.object(lane, "inspect_owned", side_effect=inspect or self.identity()), \
                 patch.object(lane, "cached_image", return_value="config"), \
                 patch.object(acceptance, "stub_ready", side_effect=ready), \
                 patch.object(acceptance, "run", side_effect=accept):
-            return await lane.exercise(Path(directory), {}, "core@sha256:a", "up@sha256:b", "run",
-                                       self.MEMORY, json.loads(json.dumps(STUB_HASHES)))
+            return await lane.exercise(Path(directory), {}, "core@sha256:a", "run", self.MEMORY,
+                                       json.loads(json.dumps(STUB_HASHES)))
 
     async def test_pass_checks_identity_then_stub_then_acceptance(self):
         result = await self.run_exercise()
-        self.assertEqual(self.order[0], "upstream")
-        self.assertEqual(self.order[1], ("stub_ready", acceptance.STUB_CONTROL_URL))
-        self.assertEqual(self.order[2][0], "run")
-        self.assertEqual(self.order[2][1], {"mode": "local", "stub_url": acceptance.STUB_CONTROL_URL,
-                                            "stub_hashes": RECEIPT_STUB,
-                                            "upstream_version": "9.2.0"})
-        self.assertEqual(set(result["images"]), {lane.CORE, lane.UPSTREAM, lane.STUB})
+        self.assertEqual(self.order, [
+            ("stub_ready", acceptance.STUB_CONTROL_URL),
+            ("run", {"mode": "local", "stub_url": acceptance.STUB_CONTROL_URL, "stub_hashes": RECEIPT_STUB})])
+        self.assertEqual(set(result["images"]), {lane.CORE, lane.STUB})
         self.assertEqual(result["images"][lane.STUB]["image"], "core@sha256:a")
 
     async def test_unpinned_core_settings_refuse_before_readiness(self):
@@ -1421,7 +1390,7 @@ class Exercise(unittest.IsolatedAsyncioTestCase):
                 self.runtime_ready.assert_not_called()
                 self.assertEqual(self.order, [])
 
-    async def test_another_running_core_version_refuses_before_the_upstream_starts(self):
+    async def test_another_running_core_version_refuses_before_the_stub_is_used(self):
         for observed in ({"version": "2026.10.4"}, {"version": "2026.11.1"}, {"version": "2026.11"},
                          {"version": "2026.11.0 "}, {"version": "2026.11.0.dev0"}, {"version": None},
                          {"version": 2026}, {"core_version": lane.VERSION}, {}):
@@ -1431,16 +1400,10 @@ class Exercise(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caught.exception.args, ("running_core_version_mismatch",))
                 self.assertEqual(caught.exception._local_lane_check, ("image_verify", "running_identity"))
                 self.runtime_ready.assert_awaited_once()
-                self.assertEqual(self.order, [])  # no upstream, no stub use, no acceptance run
-
-    async def test_upstream_mapping_guard_runs_before_acceptance(self):
-        with self.assertRaises(lane.Refusal) as caught:
-            await self.run_exercise(inspect=lambda kind, name, run_id: None)
-        self.assertEqual(caught.exception._local_lane_check, ("container_start", "port_mapping"))
-        self.assertEqual(self.order, [])
+                self.assertEqual(self.order, [])  # no stub use, no acceptance run
 
     async def test_wrong_image_or_memory_on_any_container_refuses_before_the_stub_is_used(self):
-        for name in (lane.CORE, lane.UPSTREAM, lane.STUB):
+        for name in (lane.CORE, lane.STUB):
             for path, value, code in ((("Config", "Image"), "other@sha256:c", "running_image_mismatch"),
                                       (("Image",), "other-config", "running_image_mismatch"),
                                       (("HostConfig", "Memory"), 1, "running_container_memory_mismatch"),
@@ -1449,12 +1412,12 @@ class Exercise(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(lane.Refusal) as caught:
                         await self.run_exercise(inspect=self.identity(**{name: {path: value}}))
                     self.assertEqual(caught.exception.args, (code,))
-                    self.assertEqual(self.order, ["upstream"])
+                    self.assertEqual(self.order, [])
 
     async def test_stub_that_never_answers_stops_before_acceptance(self):
         with self.assertRaises(AssertionError):
             await self.run_exercise(ready_error=AssertionError("synthetic-private-text"))
-        self.assertEqual([item[0] for item in self.order[1:]], ["stub_ready"])
+        self.assertEqual([item[0] for item in self.order], ["stub_ready"])
 
 
 class UrlGuards(unittest.IsolatedAsyncioTestCase):
@@ -1519,14 +1482,6 @@ class UrlGuards(unittest.IsolatedAsyncioTestCase):
                 self.assert_code(caught, "core_url_not_pinned")
                 self.assertTrue(transport.untouched())
 
-    def test_a_str_subclass_equal_to_the_upstream_constant_is_refused(self):
-        configured = settings(upstream=Text(UPSTREAM))
-        self.assertIs(type(configured.upstream_dashboard_mcp_url), Text)
-        self.assertEqual(configured.upstream_dashboard_mcp_url, UPSTREAM)
-        with self.assertRaises(ValueError) as caught:
-            acceptance.pinned_upstream(configured, CHILD_CONSUMER)
-        self.assert_code(caught, "upstream_url_not_pinned")
-
     async def test_a_str_subclass_equal_to_the_stub_constant_is_refused_before_a_session(self):
         url = Text(acceptance.STUB_CONTROL_URL)
         self.assertEqual(url, acceptance.STUB_CONTROL_URL)
@@ -1538,14 +1493,6 @@ class UrlGuards(unittest.IsolatedAsyncioTestCase):
                 await acceptance.stub_ready(url)
             self.assert_code(caught, "stub_url_not_pinned")
             self.assertTrue(transport.untouched())
-
-    def test_any_upstream_url_but_the_constant_is_refused(self):
-        for version, pinned in ((CHILD_CONSUMER, UPSTREAM), ("8.5.0", acceptance.UPSTREAM_URL)):
-            for url in url_cases(pinned):
-                with self.subTest(version=version, url=url):
-                    with self.assertRaises(ValueError) as caught:
-                        acceptance.pinned_upstream(settings(upstream=url), version)
-                    self.assert_code(caught, "upstream_url_not_pinned")
 
     async def test_any_stub_url_but_the_constant_is_refused_before_a_session(self):
         for url in url_cases(acceptance.STUB_CONTROL_URL) + ["http://127.0.0.1:18299/control",
@@ -1563,7 +1510,6 @@ class UrlGuards(unittest.IsolatedAsyncioTestCase):
     def test_refusal_text_carries_neither_url_nor_token(self):
         url = "http://user:synthetic-password@127.0.0.1:18297@evil.example/api?k=synthetic-query"
         attempts = ((acceptance.RawCore, (settings(ha_url=url),)), (acceptance.LaneWebSocket, (settings(ha_url=url),)),
-                    (acceptance.pinned_upstream, (settings(upstream=url), CHILD_CONSUMER)),
                     (acceptance.StubControl, (url,)))
         for build, args in attempts:
             with self.subTest(build=build.__name__), NoTransport():
@@ -1579,7 +1525,6 @@ class UrlGuards(unittest.IsolatedAsyncioTestCase):
         safe = acceptance.pinned(configured)
         self.assertEqual((safe.ha_url, safe.api_url, safe.websocket_url),
                          (acceptance.CORE_URL, acceptance.CORE_API_URL, acceptance.CORE_WS_URL))
-        self.assertEqual(acceptance.pinned_upstream(safe, CHILD_CONSUMER).upstream_dashboard_mcp_url, UPSTREAM)
         with NoTransport() as transport:
             acceptance.LaneWebSocket(configured)
             acceptance.LaneRest(configured)
@@ -3236,85 +3181,26 @@ class StubEntry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({text: readme.count(text) for text in stated}, stated)
 
 
-class StrictFullUpstreamForm(unittest.TestCase):
-    """HAMCP-443 D7: the lane admits its loopback child only in the form Engineering admits for that ha-mcp release."""
-
-    STRICT = UPSTREAM
-    BARE = "http://127.0.0.1:18298/beta23-real-ha-mcp"
-
-    def refuse(self, url, version):
-        with self.assertRaises(ValueError) as caught:
-            acceptance.pinned_upstream(settings(upstream=url), version)
-        self.assertEqual(caught.exception.args, ("upstream_url_not_pinned",))
-
-    def test_the_reviewed_child_is_a_strict_release_and_the_harness_builds_the_strict_form(self):
-        self.assertEqual(CHILD_CONSUMER, "9.2.0")
-        self.assertIn(CHILD_CONSUMER, ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES)
-        self.assertEqual(self.STRICT, "http://127.0.0.1:18298/beta23-real-ha-mcp/catalog/full")
-        self.assertEqual(self.STRICT, self.BARE + ha_mcp_endpoint.EXPECTED_SELECTOR_SUFFIX)
-        self.assertEqual(settings().upstream_dashboard_mcp_url, self.STRICT)
-
-    def test_the_strict_form_is_accepted_for_a_strict_release(self):
-        self.assertEqual(acceptance.upstream_url("9.2.0"), self.STRICT)
-        for version in sorted(ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES):
-            with self.subTest(version=version):
-                safe = acceptance.pinned_upstream(settings(upstream=self.STRICT), version)
-                self.assertEqual(safe.upstream_dashboard_mcp_url, self.STRICT)
-                self.assertIs(type(safe.upstream_dashboard_mcp_url), str)
-
-    def test_the_bare_form_is_refused_for_a_strict_release(self):
-        for version in sorted(ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES):
-            with self.subTest(version=version):
-                self.refuse(self.BARE, version)
-
-    def test_the_strict_form_is_refused_for_a_release_that_is_not_strict(self):
-        for version in ("8.5.0", "8.2.0", "9.0.0", "9.2.1", "9.2", " 9.2.0", "9.2.0 ", "9.2.0\n", ""):
-            with self.subTest(version=version):
-                self.assertNotIn(version, ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES)
-                self.refuse(self.STRICT, version)
-                self.assertEqual(acceptance.pinned_upstream(settings(upstream=self.BARE), version)
-                                 .upstream_dashboard_mcp_url, self.BARE)
-
-    def test_a_version_that_is_not_exactly_a_str_is_refused_for_either_form(self):
-        for version in (None, Text("9.2.0"), b"9.2.0", ("9.2.0",), ["9.2.0"], 920, 9.2, True,
-                        frozenset({"9.2.0"})):
-            for url in (self.STRICT, self.BARE):
-                with self.subTest(version=version, url=url):
-                    self.refuse(url, version)
-
+class HarnessSettings(unittest.TestCase):
     def test_the_harness_settings_from_the_lanes_own_environment_are_accepted(self):
-        """The D7 defect end to end: a fresh harness import under exactly the variables the lane sets."""
+        """A fresh harness import under exactly the variables the lane sets."""
         probe = (
             "import json, sys\n"
             f"sys.path[:0] = {[str(ROOT / 'scripts'), str(ROOT / 'hass_mcp_engineering_beta')]!r}\n"
             "import real_ha_contract_tests as harness\n"
             "import device_configuration_contract_acceptance as acceptance\n"
             "configured = harness.settings('synthetic-token-7f3a')\n"
-            "safe = acceptance.pinned_upstream(acceptance.pinned(configured), sys.argv[1])\n"
-            "print(json.dumps([configured.upstream_dashboard_mcp_url, safe.upstream_dashboard_mcp_url]))\n"
+            "print(json.dumps([configured.ha_url, acceptance.pinned(configured).ha_url]))\n"
         )
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("REAL_HA_", "HA_CONTRACT_", "CORE_EVIDENCE_"))}
-        # The lane's own values for the four variables settings() reads (core_device_configuration_local.main).
-        environment.update(REAL_HA_URL=f"http://127.0.0.1:{lane.CORE_PORT}", REAL_HA_UPSTREAM_IMAGE="up@sha256:b",
-                           REAL_HA_UPSTREAM_VERSION=lane.REVIEWED_CORE_BINDINGS[lane.VERSION].child_consumer,
-                           REAL_HA_UPSTREAM_PORT=str(lane.UPSTREAM_PORT))
+        # The lane's own value for the one variable settings() reads (core_device_configuration_local.main).
+        environment.update(REAL_HA_URL=f"http://127.0.0.1:{lane.CORE_PORT}")
         with tempfile.TemporaryDirectory() as directory:
-            done = subprocess.run([sys.executable, "-I", "-c", probe, CHILD_CONSUMER], cwd=directory,
+            done = subprocess.run([sys.executable, "-I", "-c", probe], cwd=directory,
                                   env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        self.assertEqual(json.loads(done.stdout), [self.STRICT, self.STRICT])
-
-    def test_the_lane_passes_the_reviewed_child_and_sets_the_same_child_for_the_harness(self):
-        source = Path(lane.__file__).read_text(encoding="utf-8")
-        # Keyed by the anchor (HAMCP-489): VERSION in local mode, the context's reviewed anchor in CI.
-        self.assertEqual(source.count("upstream_version=REVIEWED_CORE_BINDINGS[anchor].child_consumer)"), 1)
-        self.assertEqual(source.count("REAL_HA_UPSTREAM_VERSION=REVIEWED_CORE_BINDINGS[anchor].child_consumer"), 1)
-        self.assertNotIn("REVIEWED_CORE_BINDINGS[VERSION]", source)
-
-    def test_the_release_set_and_the_suffix_are_engineerings_own_objects(self):
-        self.assertIs(acceptance.STRICT_FULL_SELECTOR_RELEASES, ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES)
-        self.assertIs(acceptance.EXPECTED_SELECTOR_SUFFIX, ha_mcp_endpoint.EXPECTED_SELECTOR_SUFFIX)
+        self.assertEqual(json.loads(done.stdout), [acceptance.CORE_URL, acceptance.CORE_URL])
 
 
 class AcceptanceFailurePreservation(unittest.IsolatedAsyncioTestCase):
@@ -3322,28 +3208,23 @@ class AcceptanceFailurePreservation(unittest.IsolatedAsyncioTestCase):
 
     ENTRY = {"version": "2026.11.0", "capabilities": [{"capability_id": f"core.synthetic_{n}"} for n in range(32)]}
 
-    async def refused(self, configured, stub_url, error, entry=None, version=CHILD_CONSUMER):
+    async def refused(self, configured, stub_url, error, entry=None):
         with tempfile.TemporaryDirectory() as directory, diagnostics.lane(lane.GROUP), NoTransport() as transport, \
                 patch.object(acceptance.Ed25519PrivateKey, "generate") as key, \
                 patch.object(acceptance, "CoreRuntime") as runtime, \
                 patch.object(acceptance, "DeviceConfigurationService") as service:
             with self.assertRaises(error) as caught:
                 await acceptance.run(configured, entry or self.ENTRY, Path(directory), mode="local", stub_url=stub_url,
-                                     stub_hashes=RECEIPT_STUB, upstream_version=version)
+                                     stub_hashes=RECEIPT_STUB)
             runtime.assert_not_called()
             service.assert_not_called()
             transport.session.assert_not_called()
             self.assertEqual(list(Path(directory).iterdir()), [])
         return caught.exception, key, transport
 
-    async def test_unpinned_core_upstream_or_stub_refuses_before_anything_exists(self):
+    async def test_unpinned_core_or_stub_refuses_before_anything_exists(self):
         cases = ((settings(ha_url="http://127.0.0.1:8123"), acceptance.STUB_CONTROL_URL, "core_url_not_pinned"),
                  (settings(ha_url="http://evil.example:18297"), acceptance.STUB_CONTROL_URL, "core_url_not_pinned"),
-                 (settings(upstream="http://127.0.0.1:18086/beta23-real-ha-mcp"), acceptance.STUB_CONTROL_URL,
-                  "upstream_url_not_pinned"),
-                 (settings(upstream=""), acceptance.STUB_CONTROL_URL, "upstream_url_not_pinned"),
-                 (settings(upstream=acceptance.UPSTREAM_URL), acceptance.STUB_CONTROL_URL,
-                  "upstream_url_not_pinned"),
                  (settings(), "http://127.0.0.1:18299/control", "stub_url_not_pinned"),
                  (settings(), "http://hamcp366-matter-stub:5580/_lane/control", "stub_url_not_pinned"))
         for configured, stub_url, code in cases:
@@ -3377,7 +3258,7 @@ class AcceptanceFailurePreservation(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(AssertionError):
                     await acceptance.run(settings(), self.ENTRY, Path(directory), mode="local",
                                          stub_url=acceptance.STUB_CONTROL_URL,
-                                         stub_hashes=RECEIPT_STUB, upstream_version=CHILD_CONSUMER)
+                                         stub_hashes=RECEIPT_STUB)
                 runtime.assert_not_called()
                 requests = [event for event in events if event[0] == "request"]
                 self.assertEqual([(event[1], event[2]) for event in requests], [("GET", acceptance.STUB_CONTROL_URL)])
@@ -3400,7 +3281,6 @@ class LaneSourceShape(unittest.TestCase):
         "from alarmo_inspection_contract_acceptance import close_disposable_authority",
         "from prepare_core_release_registry import prepare_candidate, sign_candidate",
         "from ha_mcp_engineering.clients import HomeAssistantRestClient, HomeAssistantWebSocketClient",
-        "from ha_mcp_engineering.clients.ha_mcp_endpoint import EXPECTED_SELECTOR_SUFFIX, STRICT_FULL_SELECTOR_RELEASES",
         "from ha_mcp_engineering.clients.paths import Route, rest_path",
         "from ha_mcp_engineering.clients.rest import ExpectedHttpStatus",
         "from ha_mcp_engineering.device_configuration.contracts import ALLOWLIST, DeviceConfigurationRefusal,"
@@ -3426,7 +3306,7 @@ class LaneSourceShape(unittest.TestCase):
         "import inspect", "import os", "from pathlib import Path", "import stat", "import subprocess",
         "import tempfile", "import traceback",
     )
-    URLS = ("CORE_API_URL", "CORE_URL", "CORE_WS_URL", "MATTER_URL", "STUB_CONTROL_URL", "UPSTREAM_URL")
+    URLS = ("CORE_API_URL", "CORE_URL", "CORE_WS_URL", "MATTER_URL", "STUB_CONTROL_URL")
     VERBS = {"get", "request", "post", "put", "delete", "patch", "head", "options", "ws_connect"}
     # The fourth argument of every ``await zero_dispatch_refusal(...)``, in source order.
     HELPER_LABELS = (
@@ -3733,8 +3613,6 @@ class LaneSourceShape(unittest.TestCase):
             ("STUB_CONTROL_URL", "StubControl.__init__", "url != STUB_CONTROL_URL"),
             ("STUB_CONTROL_URL", "StubControl._request",
              "session.request(method, STUB_CONTROL_URL, allow_redirects=False, **options)"),
-            ("UPSTREAM_URL", "upstream_url", "UPSTREAM_URL + EXPECTED_SELECTOR_SUFFIX"),
-            ("UPSTREAM_URL", "upstream_url", "return UPSTREAM_URL"),
         ]))
         # The two statements that assign from an expression holding a constant bind the
         # closed route table and a reply, not an address.
@@ -3743,25 +3621,6 @@ class LaneSourceShape(unittest.TestCase):
                  and getattr(node, "value", None) is not None and names_in(node.value) & set(self.URLS)]
         self.assertEqual([(node.where, [ast.unparse(target) for target in getattr(node, "targets", [None])])
                           for node in bound], [("", ["RAW_REST"]), ("run", ["(status, flow)"])])
-
-    def test_the_strict_release_set_and_suffix_are_imported_never_copied(self):
-        """HAMCP-443 D7: no name, literal or read of the release set or the suffix but the one import and ``upstream_url``."""
-        watched = {"STRICT_FULL_SELECTOR_RELEASES", "EXPECTED_SELECTOR_SUFFIX"}
-        self.assertEqual([(node.where, node.id) for node in self.nodes
-                          if isinstance(node, ast.Name) and node.id in watched and not isinstance(node.ctx, ast.Load)],
-                         [])
-        self.assertEqual([node.arg for node in self.nodes if isinstance(node, ast.arg) and node.arg in watched], [])
-        self.assertEqual(sorted((node.where, node.id) for node in self.nodes
-                                if isinstance(node, ast.Name) and node.id in watched),
-                         [("upstream_url", "EXPECTED_SELECTOR_SUFFIX"), ("upstream_url", "STRICT_FULL_SELECTOR_RELEASES")])
-        bound = [ast.unparse(node) for node in self.nodes if isinstance(node, (ast.Import, ast.ImportFrom))
-                 and {alias.asname or alias.name for alias in node.names} & watched]
-        self.assertEqual(bound, ["from ha_mcp_engineering.clients.ha_mcp_endpoint import EXPECTED_SELECTOR_SUFFIX,"
-                                 " STRICT_FULL_SELECTOR_RELEASES"])
-        literals = [node.value for node in self.nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                    and (node.value in ha_mcp_endpoint.STRICT_FULL_SELECTOR_RELEASES or "catalog" in node.value
-                         or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", node.value))]
-        self.assertEqual(literals, [])
 
     def test_the_import_statements_are_exactly_the_reviewed_list(self):
         """Every import is a top-level statement on the reviewed list; the module does not import itself."""

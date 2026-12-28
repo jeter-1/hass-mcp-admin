@@ -1071,7 +1071,6 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/providers/core_dashboard.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.core_contracts")),
-            ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
             ("ha_mcp_engineering/recorder_settings/projection.py", (
                 "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's

@@ -277,7 +277,6 @@ class _Served(writers._Parents):
                 "port": free_port(),
                 "ingress_port": free_port(),
                 "ha_url": f"http://127.0.0.1:{self.ha_port}",
-                "upstream_dashboard_mcp_url": "",
                 **changes,
             },
         )
@@ -1654,9 +1653,8 @@ def tearDownModule():
         control.service = None
         control.__dict__.pop("require", None)
     # create_application installs process-wide redaction and secret sets.
-    from ha_mcp_engineering import secret_paths, secret_set
+    from ha_mcp_engineering import secret_set
 
-    secret_paths.reset()
     secret_set.reset()
 
 

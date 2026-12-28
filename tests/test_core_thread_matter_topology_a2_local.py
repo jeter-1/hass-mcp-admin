@@ -649,7 +649,7 @@ class MatterStep(unittest.IsolatedAsyncioTestCase):
         self.upstream = stub_reply(self.values, self.kept)
         self.core, self.runtime = MatterCore(deepcopy(self.upstream)), radio_lane.LeaseRuntime()
         self.configured = radio_lane.SimpleNamespace(
-            ha_token=radio_lane.RADIO_TOKEN, access_secret=radio_lane.RADIO_SECRET, upstream_dashboard_mcp_url="",
+            ha_token=radio_lane.RADIO_TOKEN, access_secret=radio_lane.RADIO_SECRET,
             websocket_url="ws://127.0.0.1:9/ws")
         self.canaries = (*[value for key, value in self.values.items() if key != "bssid"],
                          radio_lane.RADIO_TOKEN, radio_lane.RADIO_SECRET)
