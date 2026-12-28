@@ -554,9 +554,10 @@ Limits of the sanitizer:
   without a label; a token whose own characters run into the text after it; and
   encodings that the rules do not decode.
 - Still visible, all or in part: a token that is not configured here, when it arrives
-  with whitespace inside (HAMCP-933). 2.4.2-beta.25 has the same limit. When a text is
-  shortened, the end of such a token can now be shown where 2.4.2-beta.25 cut it off,
-  while its front is now hidden.
+  with whitespace inside. This gap is also in 2.4.2-beta.25. New since then: in a
+  shortened text the end of such a token can show where 2.4.2-beta.25 cut it off, while
+  its front is now hidden. The owner accepted this limit for 2.21.0 (D214b); a fix is
+  considered for 2.22.0 (HAMCP-933).
 - Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.
 - A stored text that is shortened twice within one shared pass is treated as screened,
   and a token could stay in it. No caller in the product does this (HAMCP-931).
