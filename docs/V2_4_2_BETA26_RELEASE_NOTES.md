@@ -190,8 +190,7 @@ of each one.
 - **Stored plans keep working.** An existing record is read, approved, applied and
   undone as before, apart from the cases under
   [Before you upgrade](#before-you-upgrade). Nothing on disk is rewritten.
-- **Speed.** The limit for hiding text is 1.75
-  times the old time plus 5 ms. Measured on the development machine, before and
+- **Speed.** The limit for hiding text is 1.75 times the old time plus 5 ms. Measured on the development machine, before and
   after: a whole reply of 51 KB 3.0 and 4.4 ms, of 3 MB 197 and 281 ms.
 
 ### Reads that no longer say "all" or "none" too early (unit T1: HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894)
@@ -531,7 +530,7 @@ back. The acceptance contract has the checks.
 - **An ha-mcp address with a path that you chose yourself is no longer hidden**
   after the update, because Engineering does not know it any more. Only under the old
   option name `upstream_dashboard_mcp_url` is it still hidden. A generated path is
-  still hidden everywhere.
+  still recognized by its shape.
 - An ha-mcp add-on whose name does not contain ha_mcp is no longer recognized. Its log
   can then be read, like that of any other add-on, and a custom ha-mcp path in it is not
   hidden. Engineering does not show or change add-on settings in this release.
