@@ -36,7 +36,6 @@ from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search import core_reads as r  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.tools.search import SEARCH  # noqa: E402
-from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities  # noqa: E402
 import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
 import tests.test_hamcp164_core_gate_fail_closed as hamcp164  # noqa: E402
 from tests.test_hamcp481_core_reads import Base  # noqa: E402
@@ -420,9 +419,6 @@ class GatewayRequirementTests(unittest.IsolatedAsyncioTestCase):
     not run here (the session-level tests above cover the degrade). The
     partial-admission runtime wraps a real ``CoreRuntime``; it refuses the
     lease when a requested capability is in its unadmitted set."""
-
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_the_requirement_that_reaches_acquire_is_both_profiles(self):
         core = hamcp164.RecordingCore()

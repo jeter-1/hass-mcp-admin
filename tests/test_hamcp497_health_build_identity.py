@@ -25,7 +25,7 @@ from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission.registry import REFRESH_INTERVAL_SECONDS  # noqa: E402
+from ha_mcp_engineering.signed_registry.journal import REFRESH_INTERVAL_SECONDS  # noqa: E402
 from ha_mcp_engineering.health import HealthRegistry  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 

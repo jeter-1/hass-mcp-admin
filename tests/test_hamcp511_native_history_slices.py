@@ -49,7 +49,6 @@ from ha_mcp_engineering.history_slices import native  # noqa: E402
 from ha_mcp_engineering.history_slices.service import HistorySliceService, ReadSlots  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.observability import GATEWAY_CONSUMERS, RuntimeMetrics  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 
 
@@ -638,8 +637,6 @@ class NativeServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.telemetry.audit_context["upstream_calls"], 1)
         self.assertEqual(self.telemetry.audit_context["failure"], "core_read_timeout")
         # No delegated history route remains anywhere in the package.
-        self.assertFalse(hasattr(gateway_module.UpstreamReadGateway, "history_reader"))
-        self.assertFalse(hasattr(gateway_module, "HistoryReader"))
         for path in PACKAGE.rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -683,20 +680,6 @@ class GatewayConsumerTests(unittest.TestCase):
         self.assertEqual(sum(split.values()), metrics.provider_requests["upstream_read_gateway"])
         metrics.reset()
         self.assertEqual(metrics.snapshot()["provider_routing"]["upstream_read_gateway_requests_by_consumer"], {})
-
-    def test_each_request_has_one_consumer_class(self):
-        consumer = gateway_module._gateway_consumer
-        self.assertEqual(consumer(None, "ha_synthetic"), "unattributed")
-        telemetry, token = begin_request()
-        try:
-            telemetry.tool_name = "ha_synthetic"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "delegated_tool")
-            telemetry.tool_name = "get_synthetic"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "engineering_tool")
-            telemetry.audit_context["parent_request_id"] = "synthetic-parent"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "internal_reader")
-        finally:
-            end_request(token)
 
 
 # -- parity with the delegated route (P1, P4) ----------------------------------------

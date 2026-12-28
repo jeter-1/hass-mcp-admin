@@ -29,18 +29,17 @@ entity is analyzed normally because stale references may remain.
 | Blueprint role resolution | complete or partial | Read-only blueprint mount, safe paths, YAML `!input` resolution |
 | Entity current state | transitional direct | Exact entity state requires direct HA REST; no fallback or Standard MCP claim |
 | Entity registry | transitional direct | HA WebSocket entity registry |
-| Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; admitted internal `ha_config_get_script` for counted stored fallbacks; exact registry identity |
+| Scripts (introduced in 2.4.0-beta.1; loaded source HAMCP-212) | partial or unavailable | Loaded configuration via fixed read-only `script/config`/`search/related` on the shared HAMCP-209 batch; Core's stored script configuration, read natively, for counted fallbacks; exact registry identity |
 | Scenes and groups (HAMCP-227) | complete or partial | Loaded membership from the `entity_id` attribute of the states already read; no extra request; `direct_ha_api` |
 | Dashboards (HAMCP-227) | complete, partial or unavailable | Reviewed `list_dashboards` and analysis read path plus the dashboard walker; `upstream_dashboard`; no fallback |
-| Template source (HAMCP-264) | complete, partial or unavailable | `template:` as Core loads it (`configuration.yaml`, in-mount includes, packages and labeled `template <label>:` keys; HAMCP-749), through the `dependency_index` YAML reader purpose (`upstream_read_gateway`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
+| Template source (HAMCP-264) | complete, partial or unavailable | `template:` as Core loads it (`configuration.yaml`, in-mount includes, packages and labeled `template <label>:` keys; HAMCP-749), through the `dependency_index` YAML reader purpose (`mounted_configuration`); UI template helpers built from their stored config-entry options when the stored-options reader is wired (HAMCP-580), never through an options flow; otherwise counted |
 | YAML scripts (HAMCP-264) | complete, partial or unavailable | `script:` as Core loads it (`configuration.yaml`, `scripts.yaml` and other in-mount includes, packages and labeled `script <label>:` keys; HAMCP-749), same reader; merged into the script row, where a loaded-script analysis of the same script wins (HAMCP-802/806, below) |
 | Static YAML/packages/custom integrations | outside coverage | No arbitrary filesystem or `.storage` scan |
 
 Direct inventory and automation evidence is labeled `direct_ha_api`. Script
 configuration read from Core's loaded configuration (HAMCP-212) is labeled
-`direct_ha_api`; a script read from the stored delegated route is labeled
-`upstream_read_gateway`, with the actual upstream version and reviewed contract
-fingerprint in the existing coverage policy metadata. Each script's path evidence
+`direct_ha_api`, and so is a script read from Core's stored configuration; the
+coverage policy metadata says which source was used. Each script's path evidence
 names its own source; a mixed build's coverage provider joins both. No second
 connector or client-selected provider is required.
 
@@ -83,12 +82,12 @@ document(s)".
 
 The phase admits at most 1,000 candidates, at most eight concurrent reads (also
 limited by configured dependency concurrency), and 60 seconds within the existing
-300-second build deadline. Configuration retains the existing gateway response
+300-second build deadline. Configuration retains the existing response
 limit. Script findings and dynamic references have separate 10,000/1,000 bounds;
 overflow belongs to scripts. An inventory limit discloses that the exact omitted
 identity count is unknown. Requests and cumulative read timing appear under
-`delegated_script_configuration` in the scan profile; they count gateway read
-attempts, not all internal transport requests.
+`delegated_script_configuration` in the scan profile; the key keeps its name
+and counts stored script read attempts, not all internal transport requests.
 
 #### Loaded script configuration — HAMCP-212
 
@@ -98,7 +97,7 @@ configuration file. Each available, identity-verified script candidate adds two
 fixed read-only commands to the single HAMCP-209 loaded-config batch connection
 (`loaded_config_batch`, at most 16 in flight): `script/config` and
 `search/related` with `item_type: script`. A plain loaded script needs no
-delegated read. The stored delegated read remains for these counted reasons,
+stored read. The stored read, made natively, remains for these counted reasons,
 reported in `script_stored_config_fallback_reasons` and the coverage policy:
 
 | Reason | Cause | Partial |

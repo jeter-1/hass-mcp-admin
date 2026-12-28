@@ -49,13 +49,13 @@ BEFORE = {
     "second step claimed, not sent": (3, 3, 1, 3, 1),
     "second step sent": (3, 3, 2, 3, 2),
 }
-# HAMCP-911: in these two states the plan says ``failed`` only because the start
-# marked it. 2.20.0 sent one more step and then gave the plan up. Now the plan
-# goes on, and every step goes out once.
-FINISHES = {
-    ("approval used, first step not sent", PlanStatus.FAILED),
-    ("first step verified", PlanStatus.FAILED),
-}
+# HAMCP-911: here the plan says ``failed`` only because the start marked it.
+# 2.20.0 sent one more step and then gave the plan up. Now the plan goes on, and
+# every step goes out once.
+FINISHES = {("approval used, first step not sent", PlanStatus.FAILED)}
+# Here it says ``failed`` without the text of the start, so the start did not
+# mark it. 2.20.0 sent one more step. Now nothing more is sent.
+NOTHING_MORE = {("first step verified", PlanStatus.FAILED)}
 
 
 class _Stopped(restored._LaterSteps):
@@ -255,7 +255,10 @@ class AppliedTooEarlyTests(_Stopped):
                         self.assertEqual(
                             PlanStatus.APPLIED, self.plan(created).status)
                         continue
-                    if status is not PlanStatus.APPLIED:
+                    if (
+                        status is not PlanStatus.APPLIED
+                        and (where, status) not in NOTHING_MORE
+                    ):
                         self.assertEqual(sends, len(self.sent()))
                         continue
                     # What was sent when the plan was forced, and no more.

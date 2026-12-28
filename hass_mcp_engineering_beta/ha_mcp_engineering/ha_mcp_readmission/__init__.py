@@ -1,14 +1,9 @@
-"""Production-owned capability-scoped automatic readmission primitives.
+"""Transport-free models of the retired ha-mcp readmission path.
 
-Runtime integration is intentionally limited to the read-only ha-mcp gateway.
-The generic data model remains transport-free so the merged ADR-020 vectors can
-exercise the exact production coordinator without importing test support.
+Only the reviewed ha-mcp policy and its readers still use them; they leave with
+that policy.
 """
 
-from .coordinator import (
-    CapabilityAdmissionCoordinator,
-    ReconciliationAttempt,
-)
 from .models import (
     AdmissionDisposition,
     AuthorityBundle,
@@ -39,7 +34,6 @@ __all__ = [
     "AuthorityDecision",
     "AuthoritySource",
     "AuthorityStatus",
-    "CapabilityAdmissionCoordinator",
     "CapabilityContract",
     "CapabilityDecision",
     "CapabilityKind",
@@ -49,7 +43,6 @@ __all__ = [
     "DecisionGeneration",
     "DispatchCommit",
     "ObservedCapability",
-    "ReconciliationAttempt",
     "ReconciliationResult",
     "RegistryRefreshResult",
     "RouteLease",

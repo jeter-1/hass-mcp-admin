@@ -549,6 +549,7 @@ ENTRY_POINTS = frozenset(
     {
         "sanitize_untrusted_data", "rescan_stored_plan", "redact_data", "redact_untrusted_text",
         "sanitize_log_lines", "screen_plan_content",
+        "sanitize_stored_record",
     }
 )
 
@@ -587,9 +588,11 @@ SANITIZER_SITES = {
     ("dashboard_analysis/rules.py", "custom_card_type", "sanitize_untrusted_data"): (1, "identifier"),
     ("dependency/bounded_sources.py", "_shown", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/extraction.py", "_bounded", "redact_data"): (1, "analysis"),
-    ("dependency/models.py", "_bounded_evidence_text", "sanitize_untrusted_data"): (1, "analysis"),
-    ("dependency/models.py", "_bounded_evidence_loss", "sanitize_untrusted_data"): (1, "analysis"),
-    ("dependency/models.py", "_digest_own_path_context", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-779: a record that is stored keeps the text it was stored with, so
+    # its writer and its reader use the rules it was written under.
+    ("dependency/models.py", "_bounded_evidence_text", "sanitize_stored_record"): (1, "analysis"),
+    ("dependency/models.py", "_bounded_evidence_loss", "sanitize_stored_record"): (1, "analysis"),
+    ("dependency/models.py", "_digest_own_path_context", "sanitize_stored_record"): (1, "analysis"),
     ("dependency/provider.py", "DirectHaDependencyProvider._scan_sources", "redact_data"): (2, "analysis"),
     ("dependency/provider.py", "_bounded_provider_identity", "redact_data"): (1, "analysis"),
     ("dependency/provider.py", "_EffectDisplayFilter._clean", "redact_data"): (1, "analysis"),
@@ -598,14 +601,15 @@ SANITIZER_SITES = {
     ("dependency/script_sources.py", "select_script_candidates", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/service.py", "_exit_text", "sanitize_untrusted_data"): (1, "analysis"),
     ("entity_reconciliation/service.py", "EntityReconciliationService._finish", "sanitize_untrusted_data"): (1, "analysis"),
-    ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_untrusted_data"): (1, "governance"),
+    ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_stored_record"): (1, "governance"),
     ("governance/config_validation.py", "normalize_configuration_validation", "sanitize_untrusted_data"): (2, "governance"),
     ("governance/operational_lifecycle.py", "OperationalLifecycleGateway.configuration_validation", "sanitize_untrusted_data"): (1, "governance"),
     # HAMCP-253 R1-M2: screens stored inspection metadata before projection.
     ("governance/record_inspection.py", "_Screen.open", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "rescan_stored_plan"): (1, "governance"),
     ("governance/resources.py", "persistence_safety_errors", "sanitize_untrusted_data"): (1, "governance"),
-    ("governance/semantic_projection.py", "_review_snapshot", "sanitize_untrusted_data"): (1, "governance"),
+    ("governance/resources.py", "persistence_safety_errors", "sanitize_stored_record"): (1, "governance"),
+    ("governance/semantic_projection.py", "_review_snapshot", "sanitize_stored_record"): (1, "governance"),
     # HAMCP-738 D1a: the public view's body is _public_steps; _public runs it.
     ("governance/service.py", "ChangeGovernanceService._public_steps", "rescan_stored_plan"): (1, "governance"),
     ("governance/service.py", "ChangeGovernanceService._public_plan_observability_projection", "rescan_stored_plan"): (1, "governance"),
@@ -686,9 +690,6 @@ SANITIZER_SITES = {
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider.get_dashboard_config.normalize", "sanitize_untrusted_data"): (1, "dashboard"),
-    ("providers/upstream_read_gateway.py", "UpstreamReadGateway._safe_identity_evidence", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_read_gateway.py", "UpstreamReadGateway._safe_observed_tool_name", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_read_gateway.py", "UpstreamReadGateway.execute", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "project_value", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),
@@ -1063,23 +1064,25 @@ class IdentityRecordTests(unittest.TestCase):
         self.assertEqual(safe["copy"], COLLISION)
         self.assertEqual(redact_data({"own": own}, registry=registry)["own"], own)
 
-    def test_gateway_withheld_evidence_joins_the_active_request_record(self):
-        from ha_mcp_engineering.providers import upstream_read_gateway as G
-        from ha_mcp_engineering.request_context import begin_request, end_request
+    def test_a_registered_output_joins_the_active_request_record(self):
+        from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request
 
-        self.assertTrue(S.marker_like_text(G._REDACTED_EVIDENCE))
+        placeholder = "[REDACTED]"
+        self.assertTrue(S.marker_like_text(placeholder))
         telemetry, token = begin_request("hamcp191-withheld")
         try:
-            withheld = G._withheld_evidence()
-            registry = telemetry.sanitizer_registry
-            self.assertTrue(registry.output(withheld))
-            kept = S.sanitize_untrusted_data({"e": withheld, "copy": "".join(list(withheld))}, registry=registry)
-            self.assertIs(kept.value["e"], withheld)
+            registry = current_telemetry().sanitizer_registry
+            self.assertIs(registry, telemetry.sanitizer_registry)
+            registry.register_output(placeholder)
+            self.assertTrue(registry.output(placeholder))
+            kept = S.sanitize_untrusted_data(
+                {"e": placeholder, "copy": "".join(list(placeholder))}, registry=registry)
+            self.assertIs(kept.value["e"], placeholder)
             self.assertEqual(kept.value["copy"], COLLISION)
         finally:
             end_request(token)
         # Outside a request nothing is recorded, so the placeholder collides.
-        self.assertEqual(S.sanitize_untrusted_data({"e": G._withheld_evidence()}).value["e"], COLLISION)
+        self.assertEqual(S.sanitize_untrusted_data({"e": placeholder}).value["e"], COLLISION)
 
 
 # ---------------------------------------------------------------------------
@@ -1207,7 +1210,7 @@ class StoredPlanExceptionTests(unittest.TestCase):
 
     def test_the_allow_list_proof_fails_for_a_new_caller(self):
         widened = dict(STORED_PLAN_RESCAN_SITES)
-        widened[("providers/upstream_read_gateway.py", "UpstreamReadGateway.execute", "rescan_stored_plan")] = 1
+        widened[("providers/core_dashboard.py", "CoreDashboardProvider._get_dashboard_config", "rescan_stored_plan")] = 1
         found = {site: count for site, count in scan_package().items() if site[2] == "rescan_stored_plan"}
         self.assertNotEqual(found, widened)
 
@@ -1351,7 +1354,6 @@ HAMCP191_CHANGED_FILES = (
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/core_logs.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/dispatch.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-    "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/search/yaml_redaction.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/request_context.py",

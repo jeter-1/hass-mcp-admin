@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from .script_sources import ScriptDiagnostics
 
 from ..request_context import current_telemetry
-from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import ReferenceMarkerRegistry, sanitize_stored_record
 from .semantic_registry import ReviewedCoreSemantics
 
 
@@ -118,7 +118,7 @@ def _bounded_evidence_loss(
     dropped: list[str] = []
     for index, value in enumerate(values):
         original = value if isinstance(value, str) else str(value)
-        safe = sanitize_untrusted_data(
+        safe = sanitize_stored_record(
             original, registry=extraction_registry()
         ).value
         if not isinstance(safe, str) or safe != original:
@@ -152,7 +152,7 @@ def _bounded_evidence_text(value: str | None) -> tuple[str | None, bool]:
     if value is None:
         return None, False
     original = value if isinstance(value, str) else str(value)
-    safe = sanitize_untrusted_data(original, registry=extraction_registry()).value
+    safe = sanitize_stored_record(original, registry=extraction_registry()).value
     if not isinstance(safe, str) or safe != original:
         return _evidence_digest(original), True
     if len(safe.encode("utf-8")) > MAX_OBLIGATION_TEXT_BYTES:
@@ -191,7 +191,7 @@ def _digest_own_path_context(
             and value == label
             and len(value.encode("utf-8")) > MAX_OBLIGATION_VALUE_BYTES
         ):
-            safe = sanitize_untrusted_data(
+            safe = sanitize_stored_record(
                 value, registry=extraction_registry()
             ).value
             if isinstance(safe, str) and safe == value:

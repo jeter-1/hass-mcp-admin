@@ -369,7 +369,7 @@ def bind_native_search(h):
     double = SimpleNamespace(SEARCH=SimpleNamespace(configure=lambda *_args, **_kwargs: None),
                              NAME=real.NAME, registered_tool=lambda: h.tool)
     return ({"native_search": double},
-            lambda step: step(SimpleNamespace(), h.runtime, SimpleNamespace(), {"query": "synthetic"}), None)
+            lambda step: step(SimpleNamespace(), h.runtime, {"query": "synthetic"}), None)
 
 
 def bind_security_metadata(h):

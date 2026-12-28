@@ -36,11 +36,7 @@ sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, NOW
 from native_control_fixtures import FakeHomeAssistant, SECRET
 from support.core_gate import reconcile_through_gate
-from support.retired_2_21 import (
-    FORMER_INTERNAL_ONLY as INTERNAL_ONLY_DELEGATED_READS,
-    RETIRED_BEFORE_LAST as RETIRED_DELEGATED_READS,
-    lift_last_retirements_for_module,
-)
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 from ha_mcp_engineering.clients import upstream_read
 from ha_mcp_engineering.clients.mcp import DashboardTransportError
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantUnavailableError, map_exception
@@ -77,14 +73,6 @@ KINDS = {
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08), so exposure pins drop by one.
 RETIRED_COUNT = len(RETIRED_DELEGATED_READS)
-# HAMCP-501 W6 (G1, as relayed by the architect): the delegated ha_search is
-# admitted internal-only behind native ha_search and never published.
-INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
-
-
-def setUpModule():
-    # These tests cover the gateway class, which stays until HAMCP-652 deletes it.
-    lift_last_retirements_for_module()
 
 
 def catalog(extra_names=(), *, version='9.2.0', protocol='2025-03-26'):
@@ -266,38 +254,6 @@ class DependencyScopedAdmission(Harness):
         self.assertEqual((home.writes, home.state('fan.synthetic'), home.percentage()), (1, 'on', 30))
         self.assertEqual(home.sent[0]['service'], 'set_percentage')
         self.assertEqual(home.sent[0]['service_data'], {'percentage': 30})
-
-    async def test_read_subset_still_exposes_28_and_does_not_admit_extras_or_writes(self):
-        from mcp.server.fastmcp import FastMCP
-        from ha_mcp_engineering import capabilities
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-        from test_ha_mcp_production_readmission import _settings
-        from support.ha_mcp_captures import ReceiptTransport920  # HAMCP-437
-        for name in ('_DYNAMIC_UPSTREAM_CAPABILITIES', '_UPSTREAM_READ_GATEWAY_SUMMARY'):
-            self.enterContext(patch.object(capabilities, name, deepcopy(getattr(capabilities, name))))
-        gateway = UpstreamReadGateway()
-        gateway.configure(replace(_settings('synthetic-no-key'), ha_mcp_release_registry_enabled=False),
-                          transport=ReceiptTransport920(catalog(EXTRAS).tools))
-        await gateway.initialize(FastMCP('synthetic-investigation'))
-        tools = gateway._registered_tool_registry.snapshot()
-        # 25 base reads plus the three exact-bound platform reads (HAMCP-129).
-        # HAMCP-290; HAMCP-501 W6; HAMCP-652: the yaml read is not among the
-        # 28, the other retired reads are. HAMCP-690: nor is the held
-        # ha_get_operation_status.
-        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml', 'ha_get_operation_status'}
-        self.assertEqual(len(tools), 28 - len(retired_in_base) - INTERNAL_COUNT)
-        self.assertEqual(len(tools), 2)  # HAMCP-860: 3 -> 2, ha_get_app retired (native); HAMCP-730: 17 -> 3, the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17
-        self.assertFalse(RETIRED_DELEGATED_READS & set(tools))
-        self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & set(tools))
-        self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertIn('ha_get_system_health', set(tools))
-        self.assertNotIn('ha_get_app', set(tools))  # HAMCP-860: served natively
-        self.assertFalse(set(EXTRAS).intersection(tools))
-        self.assertNotIn('ha_call_service', tools)
-        # HAMCP-638: the gateway no longer mints a typed-control authority token.
-        for name in ('power_provider_authority_token', 'fan_provider_authority_token',
-                     'helper_provider_authority_token'):
-            self.assertFalse(hasattr(gateway, name), name)
 
     async def test_whole_catalog_validator_is_unchanged_and_no_provider_validates_a_catalog(self):
         release = load_reviewed_upstream_release_registry().by_version['9.2.0']

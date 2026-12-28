@@ -373,11 +373,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
             _snapshot("2026.8.1", evidence=_evidence())
         )
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_planner_and_apply_identity_fail_closed_without_transport(self):
         self.assertIsNotNone(self.runtime.acquire((PLANNING,)))
         self.assertIsNone(
@@ -413,11 +408,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
 class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_owner_signed_reference_admits_the_exact_profile(self):
         health = await self.publish()
@@ -752,11 +742,6 @@ class OtherToolGatewayCallShapeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class UnknownCoreRefusalTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_unknown_cores_refuse_valid_and_invalid_targets_before_app(self):
         for version in ("2026.11.0", "2099.1.0"):
             runtime, _source = await core9.Core20269RuntimeTests()._runtime(

@@ -26,7 +26,6 @@ from ha_mcp_engineering.configuration_definitions.service import ConfigurationDe
 from ha_mcp_engineering.errors import HomeAssistantTimeoutError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
-from support import ha_mcp_920_yaml as yaml920  # noqa: E402
 from support.parent_request import enter_authorized_parent  # noqa: E402
 
 GAP = "definitions_in_packages_not_read"
@@ -146,7 +145,7 @@ class ReaderMergeContractTests(unittest.TestCase):
         self.assertLessEqual(set(DEFINITION_PATHS), set(config_files._CORE_DOMAIN_RULES))
 
 
-class NativeReaderTests(yaml920.Harness):
+class NativeReaderTests(unittest.IsolatedAsyncioTestCase):
     """The real fixed-path reader over a synthetic configuration mount."""
 
     def setUp(self):

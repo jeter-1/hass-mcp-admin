@@ -510,6 +510,7 @@ class F3ImportBoundaryTests(unittest.TestCase):
             "helper_value/adapter.py",  # HAMCP-311: f3.contracts only, as power
             "device_configuration/adapter.py",  # HAMCP-297: f3.contracts, as power/helper_value
             "device_configuration/service.py",  # HAMCP-297: f3.models validators, as fan/service
+            "models/responses.py",  # HAMCP-859: the pattern of a hold key only, to mask a shown key
             "governance/configuration_reverification.py",
             "governance/reverification_storage.py",
             "governance/set_aside.py",  # HAMCP-777: f3.locks values, lock hash

@@ -1,0 +1,1181 @@
+{
+ "provenance": {
+  "source_commit": "5cbc80f9f23b69f0ef5c030bad16e6878cf4088c",
+  "source_version": "2.4.2-beta.25",
+  "generator": "tests/support/record_hamcp652_delegated_replies.py",
+  "tests_run": 75,
+  "dropped": [
+   "timing"
+  ]
+ },
+ "inputs": {
+  "ha_config_get_automation": {
+   "identifier": {
+    "description": "Automation entity_id (e.g., 'automation.morning_routine') or unique_id",
+    "type": "string"
+   }
+  },
+  "ha_config_get_script": {
+   "script_id": {
+    "description": "Script identifier — bare storage key ('morning_routine') or entity_id form ('script.morning_routine'); a leading 'script.' prefix is stripped before lookup.",
+    "type": "string"
+   }
+  },
+  "ha_eval_template": {
+   "report_errors": {
+    "default": true,
+    "type": "boolean"
+   },
+   "template": {
+    "type": "string"
+   },
+   "timeout": {
+    "default": 3,
+    "type": "integer"
+   }
+  },
+  "ha_get_blueprint": {
+   "domain": {
+    "default": "automation",
+    "description": "Blueprint domain: 'automation' or 'script'",
+    "type": "string"
+   },
+   "path": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Blueprint path to get details for (e.g., 'homeassistant/motion_light.yaml'). If omitted, lists all blueprints in the domain."
+   }
+  },
+  "ha_get_device": {
+   "area_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Filter devices by area ID (e.g., 'living_room')"
+   },
+   "detail_level": {
+    "default": "summary",
+    "description": "'summary': basic device info and protocol identifiers (default for list mode). 'full': include entities and all integration details. Single device lookups always return full detail.",
+    "enum": [
+     "summary",
+     "full"
+    ],
+    "type": "string"
+   },
+   "device_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Device ID to retrieve details for. If omitted, lists devices."
+   },
+   "entity_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Entity ID to find the associated device for (e.g., 'light.living_room')"
+   },
+   "integration": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Filter devices by integration: 'zha', 'zigbee2mqtt', 'zwave_js', 'mqtt', 'hue', etc."
+   },
+   "limit": {
+    "default": 50,
+    "description": "Max devices to return per page in list mode (default: 50)",
+    "maximum": 200,
+    "minimum": 1,
+    "type": "integer"
+   },
+   "manufacturer": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Filter devices by manufacturer name (e.g., 'Philips')"
+   },
+   "offset": {
+    "default": 0,
+    "description": "Number of devices to skip for pagination (default: 0)",
+    "minimum": 0,
+    "type": "integer"
+   }
+  },
+  "ha_get_state": {
+   "attribute_keys": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Return only the specified keys from each entity's attributes dict (e.g. [\"brightness\", \"color_temp_kelvin\"] for lights). None = full attributes (default). Unknown keys are silently dropped. Requires \"attributes\" to be present in fields= (or fields=None)."
+   },
+   "entity_id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    ],
+    "description": "Entity ID or list of entity IDs to retrieve state for (e.g., 'light.kitchen' or ['light.kitchen', 'sensor.temperature'])"
+   },
+   "fields": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Return only the specified top-level entity record keys to reduce response size (e.g. [\"state\", \"attributes\"]). None = full entity record (default). Available keys: entity_id, state, attributes, last_changed, last_reported, last_updated, context."
+   }
+  },
+  "ha_list_services": {
+   "detail_level": {
+    "default": "summary",
+    "description": "'summary': service name + description only (default). 'full': include parameter field schemas.",
+    "enum": [
+     "summary",
+     "full"
+    ],
+    "type": "string"
+   },
+   "domain": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Filter by domain (e.g., 'light', 'switch', 'climate')."
+   },
+   "fields": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Return only the specified top-level response keys to reduce response size (e.g. [\"services\"]). None = full response (default). Available keys: success, domains, services, total_count, count, offset, limit, has_more, next_offset, detail_level, filters_applied."
+   },
+   "limit": {
+    "default": 50,
+    "description": "Max services to return per page (default: 50)",
+    "maximum": 200,
+    "minimum": 1,
+    "type": "integer"
+   },
+   "offset": {
+    "default": 0,
+    "description": "Number of services to skip for pagination (default: 0)",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "query": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Search in service names and descriptions."
+   },
+   "service_fields": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Project each service record to only the specified keys. E.g. [\"name\", \"description\"] returns slim service records. None = full records (default). Unknown keys yield empty records. Available keys: name, description, domain, service, fields (full mode only), target (full mode only)."
+   }
+  }
+ },
+ "replies": {
+  "01f04e3f90c33201ee2dd853880984e72290ba9878d190f7c759d3251e52a859": {
+   "tool": "ha_config_get_automation",
+   "arguments": {
+    "identifier": "automation.missing_fixture"
+   },
+   "reply": {
+    "operation": "ha_config_get_automation",
+    "error": "UpstreamReadGatewayError",
+    "error_code": "automation_not_found",
+    "message": "The requested automation configuration was not found.",
+    "details": {
+     "failure_category": "automation_not_found"
+    },
+    "retryable": false,
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_config_get_automation",
+     "classification": "automatic_read",
+     "upstream_dispatch_occurred": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": false
+   }
+  },
+  "3c89b3051e5a2efdb1b6556beef065c5e3066302d403b56f5aa9b11868a242a0": {
+   "tool": "ha_config_get_automation",
+   "arguments": {
+    "identifier": "automation.gateway_fixture"
+   },
+   "reply": {
+    "operation": "ha_config_get_automation",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "action": "get",
+     "automation_id": "automation.gateway_fixture",
+     "config": {
+      "id": "gateway_fixture",
+      "alias": "Gateway Fixture",
+      "description": "Synthetic read-only acceptance automation.",
+      "mode": "single",
+      "triggers": [],
+      "conditions": [],
+      "actions": [],
+      "category": "synthetic_category"
+     },
+     "config_hash": "da82af80ccf890c5",
+     "entity": {
+      "entity_id": "automation.gateway_fixture",
+      "unique_id": "gateway_fixture",
+      "platform": "automation",
+      "categories": {
+       "automation": "synthetic_category"
+      }
+     },
+     "validation": null,
+     "references": {
+      "entities": [],
+      "devices": [],
+      "areas": []
+     },
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_config_get_automation",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "a4d7a28e64518ed0d8233a48310f08994bce5a39d3336684ea0ccb8f3269a7d0",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "c4f4aadb85a8db18887397e3594f5cda82b7144c762ad8f965afec7d2d7b81db": {
+   "tool": "ha_config_get_automation",
+   "arguments": {
+    "identifier": "automation.gateway_fixture"
+   },
+   "reply": {
+    "operation": "ha_config_get_automation",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "action": "get",
+     "automation_id": "automation.gateway_fixture",
+     "config": {
+      "id": "gateway_fixture",
+      "alias": "Gateway Fixture",
+      "description": "Synthetic read-only acceptance automation.",
+      "mode": "single",
+      "triggers": [],
+      "conditions": [],
+      "actions": []
+     },
+     "config_hash": "da82af80ccf890c5",
+     "entity": {
+      "entity_id": "automation.gateway_fixture",
+      "unique_id": "gateway_fixture",
+      "platform": "automation",
+      "categories": {}
+     },
+     "validation": {},
+     "references": {
+      "entities": [],
+      "devices": [],
+      "areas": []
+     },
+     "fields_withheld": 2,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_config_get_automation",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "a4d7a28e64518ed0d8233a48310f08994bce5a39d3336684ea0ccb8f3269a7d0",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "cd84f28f559940203cd4a0f60795837f987be5cb9cb5133294cac0851c5113cb": {
+   "tool": "ha_config_get_automation",
+   "arguments": {
+    "identifier": "automation.gateway_fixture"
+   },
+   "reply": {
+    "operation": "ha_config_get_automation",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "action": "get",
+     "automation_id": "automation.gateway_fixture",
+     "config": {
+      "id": "gateway_fixture",
+      "alias": "Gateway Fixture",
+      "description": "Synthetic read-only acceptance automation.",
+      "mode": "single",
+      "triggers": [],
+      "conditions": [],
+      "actions": []
+     },
+     "config_hash": "da82af80ccf890c5",
+     "entity": {
+      "entity_id": "automation.gateway_fixture",
+      "unique_id": "gateway_fixture",
+      "platform": "automation",
+      "categories": {}
+     },
+     "validation": null,
+     "references": {
+      "entities": [],
+      "devices": [],
+      "areas": []
+     },
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_config_get_automation",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "a4d7a28e64518ed0d8233a48310f08994bce5a39d3336684ea0ccb8f3269a7d0",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "c57aa3dd71209c0b5128de6b67839012083a5e0efd77731c0b609476f84ce2f9": {
+   "tool": "ha_config_get_script",
+   "arguments": {
+    "script_id": "gateway_fixture"
+   },
+   "reply": {
+    "operation": "ha_config_get_script",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "action": "get",
+     "script_id": "gateway_fixture",
+     "config": {
+      "alias": "Gateway Fixture Script",
+      "description": "Synthetic read-only acceptance script.",
+      "mode": "single",
+      "sequence": [],
+      "category": "01SYNTHETIC"
+     },
+     "config_hash": "69cdb2b38b8ec66a",
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_config_get_script",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "941d56128c6a1cfc9352c9f6f69db4248431149bb2458b6fd5d9c960886d6dc2",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "aeef97dec53fb6db1496c6ee1935f9934eb81d95c19fad8f1521fda106b3fff3": {
+   "tool": "ha_eval_template",
+   "arguments": {
+    "template": "{{ 1 + 1 }}"
+   },
+   "reply": {
+    "operation": "ha_eval_template",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "template": "{{ 1 + 1 }}",
+     "result": "2",
+     "listeners": {},
+     "unavailable_fields": [
+      "evaluation_time",
+      "request_id"
+     ],
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [
+     "ha-mcp 9.2.0 does not report request_id or evaluation_time for template evaluation; they are listed in unavailable_fields and were not synthesized."
+    ],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_eval_template",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "1cd46b20bfefc8bd2489de654de78bdb225f7efb42a210f3cfcf7e97040c9a86",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "3bb68ef897065c78f8ddd51a1d2af09e3314cc6e0fcded12832739b7251503bd": {
+   "tool": "ha_get_blueprint",
+   "arguments": {
+    "domain": "automation",
+    "path": "homeassistant/motion_light.yaml"
+   },
+   "reply": {
+    "operation": "ha_get_blueprint",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "data": {
+      "path": "homeassistant/motion_light.yaml",
+      "domain": "automation",
+      "name": "motion_light",
+      "metadata": {
+       "name": "Motion-activated Light",
+       "description": "hamcp371 synthetic",
+       "source_url": null,
+       "author": null,
+       "domain": "automation",
+       "homeassistant": null
+      },
+      "inputs": {
+       "motion_entity": {
+        "name": "Motion Sensor",
+        "selector": {
+         "entity": {}
+        }
+       }
+      },
+      "used_by": [],
+      "config": {
+       "blueprint": {
+        "name": "Motion-activated Light",
+        "description": "hamcp371 synthetic",
+        "domain": "automation",
+        "input": {
+         "motion_entity": {
+          "name": "Motion Sensor",
+          "selector": {
+           "entity": {}
+          }
+         }
+        }
+       },
+       "triggers": [
+        {
+         "trigger": "state",
+         "entity_id": "binary_sensor.synthetic_motion"
+        }
+       ]
+      },
+      "yaml": "blueprint:\n  name: Motion-activated Light\n  description: hamcp371 synthetic\n  domain: automation\n  input:\n    motion_entity:\n      name: Motion Sensor\n      selector:\n        entity: {}\ntriggers:\n  - trigger: state\n    entity_id: binary_sensor.synthetic_motion\n",
+      "yaml_source": "component"
+     }
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_manage_blueprints",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "6a09a0f2e070835f0c93ba40c643069f15168d36dfd1d76815775190a194388f",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "aa1eb01f822bac208f36becc01c96d2e802ec118b5cd9da37d9ae9b634bfda49": {
+   "tool": "ha_get_blueprint",
+   "arguments": {
+    "domain": "automation",
+    "path": "homeassistant/motion_light.yaml"
+   },
+   "reply": {
+    "operation": "ha_get_blueprint",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "data": {
+      "path": "homeassistant/motion_light.yaml",
+      "domain": "automation",
+      "name": "Motion-activated Light",
+      "metadata": {
+       "name": "Motion-activated Light",
+       "description": "hamcp371 synthetic",
+       "source_url": null,
+       "author": null,
+       "domain": "automation",
+       "homeassistant": null
+      },
+      "inputs": {
+       "motion_entity": {
+        "name": "Motion Sensor",
+        "selector": {
+         "entity": {}
+        }
+       }
+      },
+      "used_by": [],
+      "config": {
+       "hamcp371_user_key": {
+        "deep": 1
+       }
+      },
+      "yaml": "hamcp371_user: 1\n",
+      "yaml_source": "component"
+     }
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_manage_blueprints",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "6a09a0f2e070835f0c93ba40c643069f15168d36dfd1d76815775190a194388f",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "fb66fc3ae79a4459555cfdfee702180fc53fa680a8384f66445fc6590de4ddb5": {
+   "tool": "ha_get_blueprint",
+   "arguments": {
+    "domain": "automation"
+   },
+   "reply": {
+    "operation": "ha_get_blueprint",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "data": {
+      "blueprints": [
+       {
+        "author": "Home Assistant",
+        "description": "Turn on a light when motion is detected.",
+        "domain": "automation",
+        "name": "motion_light",
+        "path": "homeassistant/motion_light.yaml",
+        "source_url": "https://github.com/home-assistant/core/blob/dev/homeassistant/components/automation/blueprints/motion_light.yaml"
+       },
+       {
+        "author": "Home Assistant",
+        "description": "Send a notification to a device when a person leaves a specific zone.",
+        "domain": "automation",
+        "name": "notify_leaving_zone",
+        "path": "homeassistant/notify_leaving_zone.yaml",
+        "source_url": "https://github.com/home-assistant/core/blob/dev/homeassistant/components/automation/blueprints/notify_leaving_zone.yaml"
+       }
+      ],
+      "count": 2,
+      "domain": "automation"
+     },
+     "success": true
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_manage_blueprints",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "6a09a0f2e070835f0c93ba40c643069f15168d36dfd1d76815775190a194388f",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  },
+  "3f3eaf7c348321569181cf9f5d2834593e0d5dcc8e913c30379775ec208f8490": {
+   "tool": "ha_get_device",
+   "arguments": {
+    "device_id": "synthetic-matter-wifi"
+   },
+   "reply": {
+    "operation": "ha_get_device",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "device": {
+      "device_id": "synthetic-matter-wifi",
+      "name": "Office lamp",
+      "manufacturer": "Synthetic",
+      "model": "M1",
+      "sw_version": "1.0.0",
+      "hw_version": null,
+      "serial_number": null,
+      "area_id": "office",
+      "via_device_id": null,
+      "name_by_user": null,
+      "default_name": "Office lamp",
+      "disabled_by": null,
+      "integration_type": "matter",
+      "integration_sources": [
+       "matter"
+      ],
+      "labels": [],
+      "config_entries": [
+       "01SYNTHMATTERENTRY"
+      ],
+      "connections": [
+       [
+        "mac",
+        "aa:bb:cc:dd:ee:01"
+       ]
+      ],
+      "identifiers": [
+       [
+        "matter",
+        "deviceid_0123456789ABCDEF-00000000000000A1-MatterNodeDevice"
+       ],
+       [
+        "matter",
+        "deviceid_0123456789ABCDEF-00000000000000A1-1"
+       ]
+      ],
+      "entities": [
+       {
+        "entity_id": "light.synthetic_matter_wifi",
+        "name": "Office lamp",
+        "platform": "matter"
+       }
+      ],
+      "node_diagnostics": {
+       "network_type": "wifi",
+       "node_type": "end_device",
+       "available": true,
+       "network_name": "SyntheticNet",
+       "mac_address": "aa:bb:cc:dd:ee:01",
+       "active_fabric_index": 1,
+       "ip_addresses": [
+        "192.0.2.10",
+        "2001:db8::10"
+       ],
+       "active_fabrics": [
+        {
+         "fabric_index": 1,
+         "fabric_id": 1,
+         "vendor_id": 4939,
+         "vendor_name": "Synthetic Vendor",
+         "fabric_label": "Home"
+        },
+        {
+         "fabric_index": 2,
+         "fabric_id": 2,
+         "vendor_id": 24582,
+         "vendor_name": "Synthetic Two",
+         "fabric_label": ""
+        }
+       ]
+      }
+     },
+     "entities": [
+      {
+       "entity_id": "light.synthetic_matter_wifi",
+       "name": "Office lamp",
+       "platform": "matter"
+      }
+     ],
+     "entity_count": 1,
+     "queried_by": "device_id",
+     "queried_entity_id": null
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_device",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "c6700885a55d150e6a7286189c9f00be611fb3bf82b9d37ef103d14b13f4b2f1",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-device",
+    "success": true
+   }
+  },
+  "d6a4d45d5009f2ce95b2f00e168e94439a13bf4d9a21022fcaa2f9e65aa088d5": {
+   "tool": "ha_get_device",
+   "arguments": {
+    "integration": "zigbee2mqtt"
+   },
+   "reply": {
+    "operation": "ha_get_device",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "success": true,
+     "total_count": 2,
+     "offset": 0,
+     "limit": 50,
+     "count": 2,
+     "has_more": false,
+     "next_offset": null,
+     "total_devices": 7,
+     "detail_level": "summary",
+     "integration_filter": "zigbee2mqtt",
+     "devices": [
+      {
+       "device_id": "synthetic-z2m-bridge",
+       "name": "Zigbee2MQTT Bridge",
+       "manufacturer": "Zigbee2MQTT",
+       "model": "Bridge",
+       "sw_version": "1.0.0",
+       "area_id": null,
+       "via_device_id": null,
+       "friendly_name": "Zigbee2MQTT Bridge",
+       "mqtt_topic_hint": "zigbee2mqtt/Zigbee2MQTT Bridge/...",
+       "integration_type": "zigbee2mqtt",
+       "integration_sources": [
+        "mqtt"
+       ],
+       "ieee_address": "0x00124b00aabbccdd"
+      },
+      {
+       "device_id": "synthetic-z2m-device",
+       "name": "Kitchen button",
+       "manufacturer": "Synthetic",
+       "model": "ZB2",
+       "sw_version": "1.0.0",
+       "area_id": "kitchen",
+       "via_device_id": "synthetic-z2m-bridge",
+       "friendly_name": "Kitchen button",
+       "mqtt_topic_hint": "zigbee2mqtt/Kitchen button/...",
+       "integration_type": "zigbee2mqtt",
+       "integration_sources": [
+        "mqtt"
+       ],
+       "ieee_address": "0x00124b0012345678"
+      }
+     ],
+     "filters": [
+      "integration=zigbee2mqtt"
+     ],
+     "bridge": {
+      "device_id": "synthetic-z2m-bridge",
+      "name": "Zigbee2MQTT Bridge",
+      "ieee_address": "0x00124b00aabbccdd"
+     },
+     "usage_hint": "Use 'friendly_name' for MQTT topics: zigbee2mqtt/{friendly_name}/action"
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_device",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "c6700885a55d150e6a7286189c9f00be611fb3bf82b9d37ef103d14b13f4b2f1",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-device",
+    "success": true
+   }
+  },
+  "4d41cf7e249753b5d66ab93df2d215114aeacb52a5e4083fa17c8fd634fe79d2": {
+   "tool": "ha_get_state",
+   "arguments": {
+    "entity_id": [
+     "light.synthetic_lamp",
+     "light.synthetic_absent"
+    ]
+   },
+   "reply": {
+    "operation": "ha_get_state",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "data": {
+      "count": 1,
+      "errors": [
+       {
+        "entity_id": "light.synthetic_absent"
+       }
+      ],
+      "partial": true,
+      "states": {
+       "light.synthetic_lamp": {
+        "attributes": {
+         "brightness": 128,
+         "friendly_name": "Synthetic Lamp"
+        },
+        "context": {
+         "id": "synthetic-context",
+         "parent_id": null,
+         "user_id": null
+        },
+        "entity_id": "light.synthetic_lamp",
+        "last_changed": "2026-11-01T12:00:00+00:00",
+        "last_reported": "2026-11-01T12:00:00+00:00",
+        "last_updated": "2026-11-01T12:00:00+00:00",
+        "state": "on"
+       }
+      },
+      "success": true
+     },
+     "metadata": {
+      "home_assistant_timezone": "UTC",
+      "note": "Per-record timestamp fields (last_changed, last_updated, last_reported, when, last_triggered) have been converted to UTC local time. Query-window boundary fields (period, start_time, end_time) remain in UTC.",
+      "timestamp_format": "ISO 8601 (UTC)"
+     },
+     "fields_withheld": 3,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [
+     "Some requested entity states could not be read."
+    ],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_state",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "079c4fa378e1f5c2b19f8c46bea46d5f572bc5b3724cb605794ff59edb942226",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "partial"
+    },
+    "request_id": "synthetic-hamcp319-ent",
+    "success": true
+   }
+  },
+  "6ea3465883df63539c0688cecf6dd253438c53c3048815bdf5f5c34d871f5319": {
+   "tool": "ha_get_state",
+   "arguments": {
+    "entity_id": "light.synthetic_lamp"
+   },
+   "reply": {
+    "operation": "ha_get_state",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "data": {
+      "attributes": {
+       "brightness": 128,
+       "friendly_name": "Synthetic Lamp"
+      },
+      "context": {
+       "id": "synthetic-context",
+       "parent_id": null,
+       "user_id": null
+      },
+      "entity_id": "light.synthetic_lamp",
+      "last_changed": "2026-11-01T12:00:00+00:00",
+      "last_reported": "2026-11-01T12:00:00+00:00",
+      "last_updated": "2026-11-01T12:00:00+00:00",
+      "state": "on"
+     },
+     "metadata": {
+      "home_assistant_timezone": "UTC",
+      "note": "Per-record timestamp fields (last_changed, last_updated, last_reported, when, last_triggered) have been converted to UTC local time. Query-window boundary fields (period, start_time, end_time) remain in UTC.",
+      "timestamp_format": "ISO 8601 (UTC)"
+     },
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_state",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "079c4fa378e1f5c2b19f8c46bea46d5f572bc5b3724cb605794ff59edb942226",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-ent",
+    "success": true
+   }
+  },
+  "a65702d78e3da09b3bc54ea7ac7895f1eb933aef5b53b57d4c5c5cfc377fee37": {
+   "tool": "ha_get_state",
+   "arguments": {
+    "entity_id": [
+     "light.synthetic_absent"
+    ]
+   },
+   "reply": {
+    "operation": "ha_get_state",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "data": {
+      "count": 0,
+      "errors": [
+       {
+        "entity_id": "light.synthetic_absent"
+       }
+      ],
+      "states": {},
+      "success": false
+     },
+     "metadata": {
+      "home_assistant_timezone": "UTC",
+      "note": "Per-record timestamp fields (last_changed, last_updated, last_reported, when, last_triggered) have been converted to UTC local time. Query-window boundary fields (period, start_time, end_time) remain in UTC.",
+      "timestamp_format": "ISO 8601 (UTC)"
+     },
+     "fields_withheld": 3,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [
+     "Some requested entity states could not be read."
+    ],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_state",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "079c4fa378e1f5c2b19f8c46bea46d5f572bc5b3724cb605794ff59edb942226",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "partial"
+    },
+    "request_id": "synthetic-hamcp319-ent",
+    "success": true
+   }
+  },
+  "d72a7be1d48696d475f51ccda43c12a0fb7cc4b637ce9feca6cbcb0f1a6443a2": {
+   "tool": "ha_get_state",
+   "arguments": {
+    "entity_id": "light.synthetic_absent"
+   },
+   "reply": {
+    "operation": "ha_get_state",
+    "error": "UpstreamReadGatewayError",
+    "error_code": "entity_not_found",
+    "message": "The requested entity state was not found.",
+    "details": {
+     "failure_category": "entity_not_found"
+    },
+    "retryable": false,
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_get_state",
+     "classification": "automatic_read",
+     "upstream_dispatch_occurred": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0"
+    },
+    "request_id": "synthetic-hamcp319-ent",
+    "success": false
+   }
+  },
+  "e5844d50de3f713161170fd474bd7a72b7f287c46de718b09dadfa0019c3c175": {
+   "tool": "ha_list_services",
+   "arguments": {
+    "domain": "light"
+   },
+   "reply": {
+    "operation": "ha_list_services",
+    "summary": "Completed a reviewed pure-read operation through the upstream gateway.",
+    "data": {
+     "count": 1,
+     "detail_level": "summary",
+     "domains": [
+      "light"
+     ],
+     "filters_applied": {
+      "domain": "light",
+      "query": null
+     },
+     "has_more": false,
+     "limit": 50,
+     "next_offset": null,
+     "offset": 0,
+     "services": {
+      "light.turn_on": {
+       "description": "Synthetic",
+       "name": "Turn on"
+      }
+     },
+     "success": true,
+     "total_count": 1,
+     "engineering_notes": [
+      "ha-mcp 9.2.0 does not report a field type for services; Engineering does not synthesize one."
+     ],
+     "fields_withheld": 0,
+     "fields_dropped_by_policy": 0,
+     "upstream_warnings_replaced": 0
+    },
+    "warnings": [],
+    "metadata": {
+     "provider": "upstream_read_gateway",
+     "upstream_tool": "ha_list_services",
+     "upstream_server": "ha-mcp",
+     "upstream_version": "9.2.0",
+     "classification": "automatic_read",
+     "schema_fingerprint": "c6d7591f741e487dc77c9934d076b8646c49dc7847013c572784df110a865da8",
+     "untrusted_upstream_content": true,
+     "fallback": "none",
+     "fallback_occurred": false,
+     "completeness": "complete"
+    },
+    "request_id": "synthetic-hamcp319-cfg",
+    "success": true
+   }
+  }
+ }
+}

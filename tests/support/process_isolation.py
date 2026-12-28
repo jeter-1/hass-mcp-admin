@@ -20,8 +20,8 @@ unittest's own suite machinery, not in each module:
 * Repository identity: shared local and current-worktree user.name/user.email
   are compared at module boundaries. A change fails the module without printing
   values or repairing config; later modules inherit the observed config.
-* Restoration is deep and keeps identity: the catalog globals are rewritten in
-  place, nested dicts and lists included, so code holding the global or any
+* Restoration is deep and keeps identity: watched module globals are rewritten
+  in place, nested dicts and lists included, so code holding the global or any
   value inside it sees the snapshot again (``ModuleAttributeProbe``).
 
 Only the result object of the outermost run is guarded. Suites that tests run
@@ -44,8 +44,6 @@ import unittest
 from unittest import case as _case, suite as _suite
 import warnings
 
-CATALOG_MODULE = "ha_mcp_engineering.capabilities"
-CATALOG_ATTRIBUTES = ("_DYNAMIC_UPSTREAM_CAPABILITIES", "_UPSTREAM_READ_GATEWAY_SUMMARY")
 # The registered FastMCP server is process-wide and caches one streamable HTTP
 # session manager, which the SDK lets run only once per instance.
 SERVER_MODULE, SERVER_ATTRIBUTE = "ha_mcp_engineering.tools.registry", "_SERVER"
@@ -226,8 +224,8 @@ class ModuleAttributeProbe:
     global or any dict or list inside it sees the original values again.
     """
 
-    def __init__(self, module, attribute, describe=None):
-        self.module, self.attribute, self.describe = module, attribute, describe
+    def __init__(self, module, attribute):
+        self.module, self.attribute = module, attribute
         self.name = f"{module}.{attribute}"
 
     def capture(self):
@@ -248,8 +246,7 @@ class ModuleAttributeProbe:
         if current is original and (node is None or (
                 current == value and _intact(node, current, set()))):
             return []
-        detail = self.describe(value, current) if self.describe else "changed"
-        return [f"{self.name}: {detail}"]
+        return [f"{self.name}: changed"]
 
     def restore(self, saved):
         module = sys.modules.get(self.module)
@@ -346,33 +343,6 @@ class CarriedStateProbe:
                     delattr(owner, name)
             else:
                 setattr(owner, name, value)
-
-
-def _catalog_entries(before, after):
-    def entries(value):
-        try:
-            return {str(item.get("name")): item for item in value}
-        except (TypeError, AttributeError):
-            return {}
-    old, new = entries(before), entries(after)
-    added, removed = set(new) - set(old), set(old) - set(new)
-    changed = {name for name in set(old) & set(new) if old[name] != new[name]}
-    text = f"{len(before) if isinstance(before, tuple) else '?'} -> {len(after) if isinstance(after, tuple) else '?'} entries"
-    for label, names in (("added", added), ("removed", removed), ("changed", changed)):
-        if names:
-            text += f"; {label} {_listed(names)}"
-    if not (added or removed or changed) and before == after:
-        text += "; an equal object replaced the catalog or a value inside it"
-    return text
-
-
-def _summary_keys(before, after):
-    if not isinstance(before, dict) or not isinstance(after, dict):
-        return "replaced"
-    keys = {k for k in set(before) | set(after) if before.get(k, _MISSING) != after.get(k, _MISSING)}
-    if keys:
-        return f"keys changed: {_listed(keys)}"
-    return "an equal object replaced the summary or a value inside it"
 
 
 class EnvironmentProbe:
@@ -558,8 +528,6 @@ class EventLoopProbe:
 
 
 PROBES = (
-    ModuleAttributeProbe(CATALOG_MODULE, CATALOG_ATTRIBUTES[0], _catalog_entries),
-    ModuleAttributeProbe(CATALOG_MODULE, CATALOG_ATTRIBUTES[1], _summary_keys),
     ObjectAttributeProbe(SERVER_MODULE, SERVER_ATTRIBUTE, "_session_manager"),
     CarriedStateProbe(CORE_MODULE, CORE_ATTRIBUTE, CORE_LATCH, CORE_CARRIED),
     ModuleAttributeProbe(HARNESS_SEND_MODULE, HARNESS_SEND_ATTRIBUTE),

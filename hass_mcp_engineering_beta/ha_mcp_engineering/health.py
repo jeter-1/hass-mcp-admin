@@ -12,7 +12,6 @@ from .sanitization import marker_collision_health
 from .capabilities import (
     BETA_NATIVE_CAPABILITIES,
     CAPABILITIES,
-    dynamic_upstream_capabilities,
     ha_mcp_retired_status,
 )
 from .version import SERVER_ID, SERVER_NAME, SERVER_VERSION
@@ -114,14 +113,12 @@ class HealthRegistry:
             "mcp_operation_count": metrics["mcp_operation_count"],
             "mcp_operation_methods": metrics["mcp_operation_methods"],
             "registered_tool_count": (
-                len(CAPABILITIES)
-                + len(BETA_NATIVE_CAPABILITIES)
-                + len(dynamic_upstream_capabilities())
+                len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
             "engineering_registered_tool_count": (
                 len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
-            "dynamic_upstream_tool_count": len(dynamic_upstream_capabilities()),
+            "dynamic_upstream_tool_count": 0,
             "audit": self.audit.state() if self.audit else {"enabled": False, "configured": False},
             # HAMCP-205: refused Ingress approval attempts (no identity, not an
             # administrator, role lookup failed) since process start. Counts only.

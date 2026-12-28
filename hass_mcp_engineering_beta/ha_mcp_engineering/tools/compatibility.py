@@ -72,13 +72,18 @@ from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import _DATA_LOST_WARNING, FailureResponse, dump_json
+from ..models.responses import shown as reply_mask
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import (
     REDACTION_MARKER,
     SANITIZATION_FAILURE_MARKER,
     ReferenceMarkerRegistry,
+    joined_spans,
+    overlapping_spans,
     sanitize_untrusted_data,
+    wrapped_forms,
+    wrapped_spans,
 )
 from ..search import config_files, core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
@@ -94,7 +99,7 @@ from ..trace_normalization import (
 from ..tool_framework import run_structured, timing_since
 from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
-from ..providers.upstream_device_projection import (
+from ..registry_pairs import (
     CONNECTION_FORMATS,
     IDENTIFIER_FORMATS,
     project_registry_pairs,
@@ -174,7 +179,7 @@ def _as_shown(value: dict[str, Any], *keys: str) -> dict[str, Any]:
     A value that would no longer be a mapping with ``keys`` stays as it is;
     ``dump`` still redacts it.
     """
-    shown = secret_set.redact_tree(secret_paths.redact_tree(value))
+    shown = reply_mask(value)
     return shown if isinstance(shown, dict) and all(key in shown for key in keys) else value
 
 
@@ -1507,6 +1512,15 @@ def _template_strings(value: Any):
             yield from _template_strings(item)
 
 
+def _known_secret_test(values: tuple[str, ...]):
+    """Whether a text holds one of ``values``, also with whitespace inside
+    (HAMCP-761): what the shared sanitizer hides, so its class is named."""
+
+    forms = wrapped_forms(values)
+    return lambda text: any(secret in text for secret in values) or bool(
+        wrapped_spans(text, forms))
+
+
 def _redact_template_reply(
     value: Any, classes, registry: ReferenceMarkerRegistry | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
@@ -1520,8 +1534,7 @@ def _redact_template_reply(
     """
 
     texts = tuple(_template_strings(value))
-    named = [name for name, values in classes
-             if any(secret in text for secret in values for text in texts)]
+    named = [name for name, values in classes if any(map(_known_secret_test(values), texts))]
     known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
     result = sanitize_untrusted_data(value, known_secrets=known, registry=registry)
     if not result.redaction_applied and not named:
@@ -1587,16 +1600,27 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
     telemetry = current_telemetry()
     registry = telemetry.sanitizer_registry if telemetry is not None else ReferenceMarkerRegistry()
     known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
+    forms = wrapped_forms(known)
     named: list[str] = []
     categories: list[str] = []
 
     def trusted(text: str) -> str:
-        for name, values in classes:
-            for secret in values:
-                if secret in text:
-                    text = text.replace(secret, "[REDACTED:token]")
-                    if name not in named:
-                        named.append(name)
+        wrapped = wrapped_spans(text, forms)
+        if wrapped:
+            # HAMCP-761: a secret with whitespace inside. Every find is read
+            # on the text as it came, so none is left in part.
+            name_in(text)
+            for secret in known:
+                wrapped.extend((start, stop) for start, stop in overlapping_spans(text, secret))
+            for start, stop in reversed(joined_spans(wrapped)):
+                text = text[:start] + "[REDACTED:token]" + text[stop:]
+        else:
+            for name, values in classes:
+                for secret in values:
+                    if secret in text:
+                        text = text.replace(secret, "[REDACTED:token]")
+                        if name not in named:
+                            named.append(name)
         for marker in REDACTION_MARKER.findall(text):
             category = marker[len("[REDACTED:"):-1]
             if category not in categories:
@@ -1605,7 +1629,7 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
 
     def name_in(text: str) -> None:
         for name, values in classes:
-            if name not in named and any(secret in text for secret in values):
+            if name not in named and _known_secret_test(values)(text):
                 named.append(name)
 
     def screened(text: str) -> str:
@@ -2482,6 +2506,9 @@ def stored_config_hash(body: Any) -> tuple[str | None, str | None]:
         or secret_paths.contains(json.dumps(body, indent=2, default=str))
         or secret_paths.contains(canonical)
     ):
+        return None, "redacted"
+    # HAMCP-761, 859: the same for a known secret and a bare token.
+    if reply_mask(body) != body or secret_set.rendered_in(canonical):
         return None, "redacted"
     return hashlib.sha256(canonical.encode()).hexdigest()[:16], None
 

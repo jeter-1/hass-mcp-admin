@@ -809,13 +809,15 @@ def _remove_restart_marks(plan: Any) -> None:
     if plan.configuration_check_status == "not_run_after_restart":
         plan.configuration_check_status = "not_run"
     for operation in plan.operations:
+        if operation.execution_receipt != _STEP_RESTART_MARK:
+            continue
+        # 2.20.0 left it also on a step that it sent afterwards.
+        operation.execution_receipt = None
         if (
             operation.execution_status
             is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
-            and operation.execution_receipt == _STEP_RESTART_MARK
         ):
             operation.execution_status = StepExecutionStatus.PENDING
-            operation.execution_receipt = None
 
 
 # HAMCP-883, HAMCP-911: the text ``ChangePlanRepository.recover_incomplete``
@@ -837,32 +839,84 @@ _START_FAILURES = (
 )
 
 
+# For a plan stored as failed for another reason, although a step of it was sent,
+# when it has no text of its own.
+_ALREADY_FAILED = {
+    "error_code": "configuration_apply_failed",
+    "reason": (
+        "The plan was already stored as failed. Its sent steps are still "
+        "checked, and no further step is sent."
+    ),
+}
+
+
+def _has_start_text(plan: Any) -> bool:
+    """Whether the plan's failure text is exactly what the start writes."""
+
+    info = plan.failure_information
+    if not info:
+        return False
+    if plan.contract_version == 1:
+        return info == _FIRST_CONTRACT_RESTART_MARK
+    return (
+        info.get("error_code"), info.get("reason")
+    ) in _START_FAILURES and not any(
+        value
+        for key, value in info.items()
+        if key not in {"error_code", "reason"}
+    )
+
+
+def _only_interrupted(plan: Any) -> bool:
+    """Whether only the start's own marks say that ``plan`` failed; read-only."""
+
+    failed = plan.status is PlanStatus.FAILED
+    # The start always writes its text: failed without it is not its own.
+    if (failed or plan.failure_information) and not _has_start_text(plan):
+        return False
+    if (
+        failed
+        and plan.contract_version != 1
+        and plan.execution_outcome != "not_applied"
+    ):
+        return False
+    # While a sent step is still checked, its plan stores that step as failed.
+    checking = plan.execution_outcome == "observing" and plan.status in {
+        PlanStatus.VERIFICATION_REQUIRED,
+        PlanStatus.EXPIRED,
+    }
+    for operation in plan.operations:
+        status = operation.execution_status
+        marked = operation.execution_receipt == _STEP_RESTART_MARK
+        if operation.failure_information or (
+            operation.execution_receipt and not marked
+        ):
+            return False
+        if status is StepExecutionStatus.PENDING:
+            if marked:
+                return False
+        elif status is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE:
+            if not marked:
+                return False
+        elif status is StepExecutionStatus.FAILED:
+            if not checking:
+                return False
+        elif status is not StepExecutionStatus.APPLIED_VERIFIED:
+            return False
+    return True
+
+
 def _undo_restart_failure(plan: Any) -> bool:
     """Take back what the start wrote on ``plan``, in memory.
 
-    False when anything else says that the plan failed; then the caller must
-    not use the changed object.
+    False when anything else says that the plan failed; ``plan`` is unchanged.
     """
 
-    info = plan.failure_information
-    if info is not None:
-        if plan.contract_version == 1:
-            if info != _FIRST_CONTRACT_RESTART_MARK:
-                return False
-        elif (
-            info.get("error_code"), info.get("reason")
-        ) not in _START_FAILURES or any(
-            value
-            for key, value in info.items()
-            if key not in {"error_code", "reason"}
-        ):
-            return False
-        plan.failure_information = None
+    if not _only_interrupted(plan):
+        return False
+    plan.failure_information = None
     _remove_restart_marks(plan)
-    return not any(
-        operation.failure_information or operation.execution_receipt
-        for operation in plan.operations
-    )
+    return True
 
 
 def _ended_authority(plan: Any, now: datetime) -> ErrorCode | None:
@@ -1024,11 +1078,17 @@ class _DispatchDeadlineRepository:
             if self.ended is not None:
                 raise self.ended
             # HAMCP-881, HAMCP-886, HAMCP-911: a plan that already says it is
-            # applied or failed has no step to send. Unreadable raises too.
+            # applied or failed, or why it failed, has no step to send.
+            # Unreadable raises too.
             stored = self._stored_plan(self._plan.plan_id)
             if stored is None:
                 raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
-            if stored.status in {PlanStatus.APPLIED, PlanStatus.FAILED}:
+            if (
+                stored.status in {PlanStatus.APPLIED, PlanStatus.FAILED}
+                # 2.20.0 left the text of the start on a plan that goes on.
+                or (stored.failure_information and not _has_start_text(stored))
+                or any(item.failure_information for item in stored.operations)
+            ):
                 raise GovernanceError(ErrorCode.DUPLICATE_APPLY_ATTEMPT)
 
         return self._repository.commit_dispatch_intent(
@@ -14139,19 +14199,9 @@ class F3RuntimeIntegration:
             attempt.get("child_execution_id") for attempt in task.provider_attempts
         }
         plan = self.service.repository.read_for_inspection(task.plan_id)
-        if plan is not None and not (
-            plan.status is PlanStatus.APPLYING
-            or (
-                plan.status is PlanStatus.FAILED
-                and (
-                    plan.execution_outcome == "not_applied"
-                    or (
-                        plan.contract_version == 1
-                        and plan.failure_information == _FIRST_CONTRACT_RESTART_MARK
-                    )
-                )
-            )
-        ):
+        if plan is not None and plan.status not in {
+            PlanStatus.APPLYING, PlanStatus.FAILED
+        }:
             plan = None
         return [
             item for item in intents if item[0]["child_id"] not in published
@@ -14184,10 +14234,18 @@ class F3RuntimeIntegration:
                     self.service._load_task(public_task_id), record, declaration
                 )
             if plan is not None:
-                if plan.status is PlanStatus.FAILED:
-                    # The start's "failed" text is no longer true.
-                    plan.failure_information = None
-                    _remove_restart_marks(plan)
+                if (
+                    plan.status is PlanStatus.FAILED
+                    # Otherwise the start's "failed" text is no longer true.
+                    and not _undo_restart_failure(plan)
+                    and (
+                        not plan.failure_information or _has_start_text(plan)
+                    )
+                ):
+                    # It failed for another reason, but a step was sent and
+                    # its result is not settled. The text that stays on the
+                    # plan makes the intent refuse every later step.
+                    plan.failure_information = dict(_ALREADY_FAILED)
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
                 plan.execution_outcome = "observing"
                 self.service._save(plan)

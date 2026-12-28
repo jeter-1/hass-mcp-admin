@@ -18,7 +18,7 @@ from core_registry_fixtures import CoreSigner, core_entry, core_revocation, NOW
 from ha_mcp_engineering.ha_core_readmission import CORE_IDENTITY
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
-from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
+from ha_mcp_engineering.signed_registry.journal import ReleaseRegistryOperationalError
 from ha_mcp_engineering.signed_registry import canonical_json
 from support.core_signed_reference_required import signed_reference_required
 

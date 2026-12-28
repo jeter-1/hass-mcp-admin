@@ -11,6 +11,7 @@ transaction only when it has something to write.
 from __future__ import annotations
 
 import ast
+from datetime import timedelta
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,15 @@ from tests import test_hamcp797_intent_projection as projection
 from ha_mcp_engineering.governance.models import PlanStatus
 
 SOURCE = Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta/ha_mcp_engineering"
+
+# What a plan gets that says "failed" without any text, although a step was sent.
+ALREADY_FAILED = {
+    "error_code": "configuration_apply_failed",
+    "reason": (
+        "The plan was already stored as failed. Its sent steps are "
+        "still checked, and no further step is sent."
+    ),
+}
 
 
 def awaited(path, name):
@@ -105,20 +115,114 @@ class PublishTests(projection._ProductionSweep):
         self.runtime._recovery_running = False
         self.assertEqual([], self.parent(declaration).provider_attempts)
 
-    async def test_another_failed_plan_is_not_repaired(self):
-        created, _declaration = await self.stop_after_intent()
+    async def marked_failed(self, stop, info=None):
+        """Killed with a recorded intent; then the plan says that it failed."""
+
+        created, declaration = await stop()
+        self.reopen()
+        self.assertEqual([], self.parent(declaration).provider_attempts)
         plan = self.service._load(created["plan_id"])
         plan.status = PlanStatus.FAILED
         plan.execution_outcome = "failed_post_dispatch"
+        plan.failure_information = info
         self.service.repository.save(plan)
+        return created, declaration
+
+    def assert_plan(self, created, status, outcome, info=None):
+        plan = self.service._load(created["plan_id"])
+        self.assertEqual((status, outcome), (plan.status, plan.execution_outcome))
+        self.assertEqual(info or ALREADY_FAILED, plan.failure_information)
+
+    def assert_reply(self, created, status, task_state, step, info=None):
+        """What a user sees: the state, the kept text, and what was done."""
+
+        shown = self.service.get_plan(created["plan_id"])
+        self.assertEqual(status, shown["status"])
+        self.assertEqual(info or ALREADY_FAILED, shown["failure_information"])
+        self.assertTrue(shown["dispatch_may_have_occurred"])
+        self.assertEqual(task_state, shown["execution_task"]["task_state"])
+        summary = shown["execution_task"]["verification_summary"]
+        (child,) = summary["children"]
+        self.assertEqual(step, child["normalized_outcome"])
+        verified = step == "succeeded_verified"
+        self.assertEqual(
+            ["applied_verified" if verified else "failed"],
+            [each["execution_status"] for each in shown["operations"]],
+        )
+        done = ["entity_metadata"] if verified else []
+        self.assertEqual(done, summary["completed_operation_ids"])
+
+    async def test_another_failed_plan_is_open_until_its_step_is_checked(self):
+        """HAMCP-911: nothing was carried out, so it ends failed as before."""
+
+        created, declaration = await self.marked_failed(self.stop_after_intent)
         self.runtime._recovery_running = True
         await self.runtime.recover_once("periodic")
         self.runtime._recovery_running = False
-        after = self.service._load(created["plan_id"])
-        self.assertEqual(
-            (PlanStatus.FAILED, "failed_post_dispatch"),
-            (after.status, after.execution_outcome),
+        self.assert_plan(created, PlanStatus.VERIFICATION_REQUIRED, "observing")
+        await self.settles(declaration, "verification_mismatch")
+        self.assert_plan(created, PlanStatus.FAILED, "failed_post_dispatch")
+        self.assert_reply(
+            created, "failed", "failed_post_dispatch", "verification_mismatch"
         )
+        self.assertEqual([], self.ws.writes())
+        self.assertEqual(0, len(self.runtime.locks.records()))
+
+    async def one_pass(self, order, trigger="periodic"):
+        for loop in order:
+            if loop == "recovery":
+                await self.runtime.recover_once(trigger)
+            else:
+                await self.service.reconcile_execution_tasks(trigger=trigger)
+
+    async def test_another_failed_plan_whose_step_was_carried_out(self):
+        """HAMCP-911: the verified step counts, and the failure text stays."""
+
+        other = {"error_code": "configuration_conflict", "reason": "synthetic"}
+        for order in (("recovery", "older"), ("older", "recovery")):
+            for info in (None, other):
+                with self.subTest(first=order[0], text=info is not None):
+                    await self.asyncTearDown()
+                    await self.asyncSetUp()
+                    created, declaration = await self.marked_failed(
+                        self.stop_after_send, info
+                    )
+                    # The killed process still holds its claim on the step.
+                    await self.one_pass(order, "startup")
+                    self.assert_plan(
+                        created, PlanStatus.VERIFICATION_REQUIRED, "observing", info
+                    )
+                    for _ in range(3):
+                        self.clock[0] += timedelta(minutes=6)
+                        await self.one_pass(order)
+                    self.assert_carried_out(created, declaration, info)
+                    ended = self.stored(created)
+                    self.clock[0] += timedelta(minutes=6)
+                    await self.one_pass(order)
+                    self.assertEqual(ended, self.stored(created))
+                    # A second start: new objects over the files as they are now.
+                    self.kill_point()
+                    self.reopen()
+                    await self.one_pass(order, "startup")
+                    self.clock[0] += timedelta(minutes=6)
+                    await self.one_pass(order)
+                    self.assertEqual(ended, self.stored(created))
+                    self.assert_carried_out(created, declaration, info)
+
+    def stored(self, created):
+        plan = self.service._load(created["plan_id"])
+        task = self.service.task_repository.get_for_plan(created["plan_id"])
+        return plan.to_dict(), task.to_dict()
+
+    def assert_carried_out(self, created, declaration, info):
+        self.assert_plan(created, PlanStatus.APPLIED, "succeeded_verified", info)
+        self.assert_reply(
+            created, "applied", "succeeded_verified", "succeeded_verified", info
+        )
+        self.assertEqual(1, len(self.ws.writes()))
+        self.assertEqual(1, self.record(declaration).dispatch_count)
+        self.assertEqual(0, len(self.runtime.locks.records()))
+        self.assertEqual(0, len(self.runtime._readiness_faults))
 
     def plan_path(self, created):
         (path,) = (self.root / "plans").rglob(f"{created['plan_id']}.json")
