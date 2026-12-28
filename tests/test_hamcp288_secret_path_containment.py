@@ -171,6 +171,22 @@ class MatcherTests(Canary):
         self.assertEqual(tree[7], "seven")
         self.assert_no_leak(json.dumps({str(key): value for key, value in tree.items()}))
 
+    def test_a_tree_that_json_cannot_write_is_redacted(self):
+        # A tuple as a key: the cheap look at the whole tree fails.
+        tree = SP.redact_tree({("a", 1): url(self.secret), "plain": "kept"})
+        self.assertEqual(tree, {("a", 1): f"{HOST}/{TOKEN}/mcp", "plain": "kept"})
+
+    def test_a_tree_too_deep_to_walk_is_replaced(self):
+        tree = url(self.secret)
+        for _ in range(250):
+            tree = [tree]
+        safe = SP.redact_tree(tree)
+        self.assert_no_leak(json.dumps(safe))
+        depth = 0
+        while isinstance(safe, list):
+            safe, depth = safe[0], depth + 1
+        self.assertEqual((safe, depth), (TOKEN, 201))
+
     def test_ordinary_text_is_kept(self):
         for text in ORDINARY:
             with self.subTest(text=text):

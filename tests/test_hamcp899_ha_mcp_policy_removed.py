@@ -1,13 +1,18 @@
 """HAMCP-899 (2.21.0 H4): what the end of the ha-mcp policy must not change.
 
-Every test here was green on the code before the policy, its registry and the
-provider ``standard_ha_mcp`` went, and must stay green after it:
+Every test but the last two classes was green on the code before the policy,
+its registry and the provider ``standard_ha_mcp`` went, and must stay green
+after it:
 
 - an ordinary native add-on restart takes exactly the same locks;
 - a name that once was a delegated ha-mcp read is refused with the same codes;
 - ``call_service`` and ``reload_domain`` are refused with the same codes;
 - a restart plan that v2.4.2-beta.25 stored for the ha-mcp add-on itself is
   refused, and nothing is sent.
+
+``AfterTheRemovalTests`` and ``KnownSecretTests`` hold what is new: the text
+and the provider name of a refusal, and the secrets that a read screens for now
+that no ha-mcp address is one of them.
 
 All data is synthetic.
 """
@@ -21,6 +26,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -34,6 +40,9 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.providers.dispatch import (  # noqa: E402
     CanonicalProviderDispatcher,
+)
+from ha_mcp_engineering.statistics_read import (  # noqa: E402
+    native as statistics_native,
 )
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -315,6 +324,76 @@ class StoredAddonPlanTests(unittest.IsolatedAsyncioTestCase):
             False,
         )
         self.assertEqual([], contacts.calls)
+
+
+class AfterTheRemovalTests(unittest.IsolatedAsyncioTestCase):
+    """What a caller reads now that no provider is left."""
+
+    async def test_the_two_tools_name_no_provider(self):
+        async def action():
+            raise AssertionError("the tool ran")
+
+        dispatcher = CanonicalProviderDispatcher()
+        for tool in ("call_service", "reload_domain"):
+            for reply in (
+                await dispatcher.execute(
+                    tool, action, arguments={}, response_limit=20_000),
+                await dispatcher.enforce_prevalidation(tool, response_limit=20_000),
+            ):
+                with self.subTest(tool=tool):
+                    payload = json.loads(reply)
+                    route = payload["metadata"]["routing"]
+                    self.assertEqual(
+                        ("unavailable", "none"),
+                        (route["classification"], route["provider"]),
+                    )
+
+    async def test_the_two_functions_name_no_provider(self):
+        for function, arguments in (
+            (compatibility.call_service, ("synthetic", "synthetic")),
+            (compatibility.reload_domain, ("synthetic",)),
+        ):
+            inner = getattr(function, "__wrapped__", function)
+            with self.subTest(tool=function.__name__):
+                with self.assertRaises(GovernanceError) as caught:
+                    await inner(*arguments)
+                self.assertEqual(
+                    {"provider": "none", "fallback": "none"},
+                    caught.exception.details,
+                )
+
+    async def test_a_former_read_says_where_to_look(self):
+        front, app = gate.gateway_for(gate.RecordingCore())
+        payload = gate.failure_payload(await gate.call(front, "ha_get_state"))
+        self.assertEqual(
+            "This read came from ha-mcp, which this server no longer uses. "
+            "Use a native tool; list_capabilities names them.",
+            payload["message"],
+        )
+        self.assertEqual([], app.calls)
+
+
+class KnownSecretTests(unittest.TestCase):
+    """Both credentials are screened for; an empty one never is."""
+
+    def test_statistics_and_state_runs(self):
+        for access, token, expected in (
+            ("synthetic-access", "synthetic-token", ("synthetic-access", "synthetic-token")),
+            ("", "synthetic-token", ("synthetic-token",)),
+            ("synthetic-access", "", ("synthetic-access",)),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(expected, statistics_native.known_secrets_for(
+                    SimpleNamespace(access_secret=access, ha_token=token)))
+
+    def test_a_template_reply(self):
+        with mock.patch.object(compatibility, "ACCESS_SECRET", "synthetic-access"), \
+                mock.patch.object(compatibility, "HA_TOKEN", "synthetic-token"):
+            self.assertEqual(
+                (("access_secret", ("synthetic-access",)),
+                 ("ha_token", ("synthetic-token",))),
+                compatibility._template_secret_classes(),
+            )
 
 
 if __name__ == "__main__":
