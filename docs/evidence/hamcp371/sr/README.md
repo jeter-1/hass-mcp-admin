@@ -533,6 +533,8 @@ Tests: `tests/test_hamcp371_p3_core_authority.py` (3, OK). These cover the
 PASS case, a seed without its witness (FAIL: invalid cache,
 surface-denied), and the fetcher.
 
+Since 2.21.0 `p3_core_authority.py` can no longer run (HAMCP-899 deleted the harness it imports, `scripts/hamcp371_live_replay_local.py`, and `tests/test_hamcp371_p3_core_authority.py`); `tests/test_hamcp371_core_registry_seed.py` took over the PASS case and the seed without its witness.
+
 ## 11. SR-b launch 2: PASS
 
 Ruling: architect ruling 2026-11-16 06:05 CST, step 5 (authorized once).
