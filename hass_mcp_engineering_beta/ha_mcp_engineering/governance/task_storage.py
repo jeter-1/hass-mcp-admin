@@ -25,6 +25,7 @@ from .storage import (
     TerminalRecordMemo,
     _read_record_text,
     file_stamp,
+    known_gone,
     move_to_quarantine,
     quarantine_listing,
 )
@@ -473,7 +474,7 @@ class ExecutionTaskRepository:
                 try:
                     task = self._load(path, own_identity=False)
                 except ExecutionTaskStorageError as exc:
-                    if path.exists():
+                    if not known_gone(path):
                         self._pass_over(path, stamp, exc)
                     continue
                 if task is None:
