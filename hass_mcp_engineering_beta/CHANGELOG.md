@@ -75,7 +75,8 @@ this entry with its Evidence, release CI, catalog and rollback.
   `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
   verdict and are hidden on the way out. `config_hash` of an automation, script or
   scene is `redacted` whenever its reply hides text.
-- A stored record that cannot be read no longer stops the start (HAMCP-879). One
+- A stored record that cannot be read no longer stops the start (HAMCP-879); the
+  release notes name the rare exceptions. One
   damaged plan or task sets only its own change aside: it is never sent again and
   keeps its locks, and other changes go on (HAMCP-777). When its locks cannot be
   proven, the server opens with governed changes and new direct control writes off.

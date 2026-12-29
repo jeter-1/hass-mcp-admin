@@ -239,7 +239,8 @@ of each one.
 ### Damaged stored records (unit F1a: HAMCP-879)
 
 - **The server starts anyway.** Before, one damaged stored record could stop the
-  add-on from starting. Now it starts, and reads work.
+  add-on from starting. Now it starts, and reads work. The rare exceptions are under
+  [Recovery and stored records](#recovery-and-stored-records).
 - **One damaged plan or task** usually blocks only its own change; see the next item.
   Governed changes and new direct control writes are all off only when the server
   cannot prove which locks the damaged change needs, for example when a list of steps
@@ -471,6 +472,10 @@ accepts.
   reload or a restart 24 hours after a send that was never confirmed. Every other one
   stays. The way back is the whole add-on backup from before the loss. The release of
   such a lock is planned for 2.22.0. Never delete a stored record to get rid of a lock.
+- **Some rare damage still stops the start:** the record of a direct control (fan, power,
+  helper value, device configuration) with a bad encoding or nested too deep, and a list
+  of steps (manifest) that is valid JSON but not an object. The way back is the whole
+  add-on backup from before the damage.
 - **Open: waits for F2b (#840).** These limits come with that unit:
   - **The page of one stored record** can still say that no such record exists when the
     folder of the records cannot be listed (HAMCP-920).
@@ -481,8 +486,6 @@ accepts.
   - **Checking an earlier configuration change again** (`reverify_configuration_task`)
     answers `concurrent_change` when the lock file has a bad encoding or is nested too
     deep. The word does not describe a damaged file; a better one is planned for 2.22.0.
-  - **A list of steps (manifest) that is valid JSON but not an object** still stops the
-    start. The way back is the whole add-on backup from before the damage.
 - **Going back to 2.4.2-beta.25 with a damaged record is not supported.** That
   version does not start then, or it starts and can write into another plan's
   record. Restore the whole add-on backup, even if this version later shows no
